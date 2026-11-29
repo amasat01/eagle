@@ -501,3 +501,13 @@ def test_a_builder_binds_a_tables_only_grid_kernel_by_label_on_the_gpu(tmp_path)
     g = _first_in_a_builder(k, t, channel=7)
     assert g.backend == "gpu"
     np.testing.assert_array_equal(g().get().ravel(), k(t, channel=7).get().ravel())
+
+
+def test_an_eagle_array_answers_contiguous_as_numpy_and_torch_do():
+    # eagle.Array spells it as a property; torch as a method; numpy through .flags
+    from eagle import _lane_bind, arrays
+
+    base = arrays.asarray(np.zeros((2, 3)))
+    assert _lane_bind._contiguous(base) is True
+    assert _lane_bind._contiguous(base.transpose()) is False
+    assert _lane_bind._contiguous(np.zeros((2, 3))) is True

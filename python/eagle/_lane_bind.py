@@ -80,8 +80,13 @@ def _total(axes, runtime) -> int:
 
 
 def _contiguous(value) -> bool:
+    """Whether ``value`` is C-contiguous: numpy/cupy through ``.flags``, torch through its
+    ``is_contiguous()`` method, an :class:`eagle.Array` through its ``is_contiguous`` property."""
     flags = getattr(value, "flags", None)
-    return flags.c_contiguous if flags is not None else bool(value.is_contiguous())
+    if flags is not None:
+        return bool(flags.c_contiguous)
+    answer = value.is_contiguous
+    return bool(answer() if callable(answer) else answer)
 
 
 def _first_label(axes) -> str:
