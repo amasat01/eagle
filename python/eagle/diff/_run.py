@@ -70,13 +70,23 @@ def resolve_window(window, max_steps, door):
     return window
 
 
+def _host_memory_bytes():
+    """The host RAM a run may plan for: the available pages where the OS reports them (Linux), else
+    all physical pages (macOS has ``SC_PHYS_PAGES`` but no ``SC_AVPHYS_PAGES``)."""
+    try:
+        pages = os.sysconf("SC_AVPHYS_PAGES")
+    except (ValueError, OSError):
+        pages = os.sysconf("SC_PHYS_PAGES")
+    return int(pages * os.sysconf("SC_PAGE_SIZE"))
+
+
 def resolve_budget(budget, device, door):
     """``memory_budget`` in bytes: ``None`` -> half the free device memory
     (device runs) or half the available host RAM."""
     if budget is None:
         if device:
             return int(_core.device_mem_info(-1)[1]) // 2
-        return int(os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")) // 2
+        return _host_memory_bytes() // 2
     if isinstance(budget, bool) or not isinstance(budget, int) or budget < 1:
         raise ValueError(f"{door}: memory_budget is a positive int of bytes or None "
                          f"(half the free memory), got {budget!r}")
