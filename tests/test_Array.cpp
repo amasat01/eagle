@@ -116,5 +116,16 @@ TEST(ArrayTest, BorrowedMemoryKeepsItsOwnerAliveUntilTheLastView)
     EXPECT_THROW(ea::Array::empty({ 4 }, ea::DType::F64, ea::Placement{ ea::Placement::Kind::Cuda, 0 }), std::runtime_error);
 }
 
+TEST(ArrayTest, OnlyCpuAndPinnedPlacementsAreHostMemory)
+{
+    // host() is a positive list: a device kind added later is never mistaken for host memory
+    EXPECT_TRUE((ea::Placement { ea::Placement::Kind::Cpu, 0 }.host()));
+    EXPECT_TRUE((ea::Placement { ea::Placement::Kind::Pinned, 0 }.host()));
+    EXPECT_FALSE((ea::Placement { ea::Placement::Kind::Cuda, 0 }.host()));
+    EXPECT_FALSE((ea::Placement { ea::Placement::Kind::Metal, 0 }.host()));
+    // the default allocator only makes host memory; a Metal buffer is the backend's to allocate
+    EXPECT_THROW(ea::Array::empty({ 4 }, ea::DType::F64, ea::Placement { ea::Placement::Kind::Metal, 0 }), std::runtime_error);
+}
+
 }  // namespace ArrayTest
 }  // namespace eagle_tests

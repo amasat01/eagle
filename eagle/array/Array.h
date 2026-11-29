@@ -37,11 +37,12 @@ namespace eagle::array {
 
 inline constexpr std::size_t kMaxRank = 6;
 
-/// Where the bytes live. ``Cpu`` and ``Pinned`` are host-addressable; ``Cuda`` carries a device ordinal.
+/// Where the bytes live. ``Cpu`` and ``Pinned`` are host-addressable; ``Cuda`` and ``Metal`` carry a device
+/// ordinal and are records only on the host (aether's ``hostAccessible``: a device kind is never host memory).
 struct Placement {
-    enum class Kind : std::uint8_t { Cpu = 0, Pinned = 1, Cuda = 2 } kind = Kind::Cpu;
+    enum class Kind : std::uint8_t { Cpu = 0, Pinned = 1, Cuda = 2, Metal = 3 } kind = Kind::Cpu;
     int device = 0;
-    bool host() const { return kind != Kind::Cuda; }
+    bool host() const { return kind == Kind::Cpu || kind == Kind::Pinned; }
     bool operator==(const Placement& o) const { return kind == o.kind && device == o.device; }
 };
 
@@ -65,7 +66,7 @@ using Allocator = std::function<std::shared_ptr<Storage>(Placement, std::size_t 
 inline Allocator& allocator()
 {
     static Allocator a = [](Placement p, std::size_t bytes, std::uint64_t) {
-        if (p.kind == Placement::Kind::Cuda)
+        if (!p.host())
             throw std::runtime_error("eagle::array: no device allocator is installed (the backend provides one)");
         auto s = std::make_shared<Storage>();
         const std::size_t padded = (bytes + 63) / 64 * 64;
