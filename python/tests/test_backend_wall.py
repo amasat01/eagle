@@ -161,3 +161,25 @@ def test_plugin_archs_string_lists_the_whole_device_code():
         set(re.findall(r"\.sm_(\d+)\.cubin", elf)), key=int
     )
     assert ptx.split(",") == sorted(set(re.findall(r"\.sm_(\d+)\.ptx", ptxs)), key=int)
+
+
+# --------------------------------------------------------------------------- #
+# The Metal plugin (libeagle_metal.dylib, Mach-O): its own pin, a subset of the seam
+# --------------------------------------------------------------------------- #
+def _metal_plugin_path() -> pathlib.Path:
+    forced = os.environ.get("EAGLE_BACKEND_METAL")
+    path = pathlib.Path(forced) if forced else _core_path().parent / "libeagle_metal.dylib"
+    if not path.exists():
+        pytest.skip(f"no Metal plugin installed at {path} (not an Apple build)")
+    return path
+
+
+def test_the_metal_pin_is_part_of_the_locked_seam():
+    metal = backend_wall.read_manifest(backend_wall.METAL_MANIFEST)
+    assert metal == sorted(metal, key=lambda s: s.encode())
+    assert set(metal) <= set(backend_wall.read_manifest(backend_wall.LOCKED_MANIFEST))
+
+
+def test_metal_plugin_exports_its_pin_and_links_only_the_system():
+    _tools("nm", "otool")
+    assert backend_wall.check_metal_plugin(_metal_plugin_path()) == []

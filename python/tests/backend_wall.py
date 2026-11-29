@@ -1,7 +1,7 @@
 # Copyright 2026 Alessandro Masat
 # SPDX-License-Identifier: Apache-2.0
 
-"""The backend wall checks: what the CUDA plugin exports; the core is CUDA-free.
+"""The backend wall checks: what the CUDA and Metal plugins export; the core is CUDA-free.
 
 Used by ``test_backend_wall.py`` and runnable on any artifact::
 
@@ -9,11 +9,13 @@ Used by ``test_backend_wall.py`` and runnable on any artifact::
     python backend_wall.py symbols <libeagle_cuda.so> --remint   # rewrite the manifests
     python backend_wall.py core <_core.so>
     python backend_wall.py plugin <libeagle_cuda.so> [--archs 61,70] [--ptx 90]
+    python backend_wall.py metal <libeagle_metal.dylib>
 
 Each check returns a list of problems (empty = pass); the CLI prints them and exits
 1 when there are any. The manifests are ``LC_ALL=C``-sorted name lists:
 ``expected_backend_symbols.txt`` (the locked ``eagle_backend_*`` seam) and
 ``expected_backend_x_symbols.txt`` (the experimental ``eagle_backend_x_*`` hooks).
+``expected_backend_symbols_metal.txt`` pins the Metal plugin, a subset of the locked seam.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ import sys
 HERE = pathlib.Path(__file__).resolve().parent
 LOCKED_MANIFEST = HERE / "expected_backend_symbols.txt"
 X_MANIFEST = HERE / "expected_backend_x_symbols.txt"
+METAL_MANIFEST = HERE / "expected_backend_symbols_metal.txt"
 
 #: What the plugin may need at load: glibc's pieces, the dynamic loader, OpenMP.
 PLUGIN_ALLOWED_NEEDED = (
@@ -39,6 +42,15 @@ PLUGIN_ALLOWED_NEEDED = (
     "libgomp.so.",
     "ld-linux-x86-64.so.",
     "ld-linux-aarch64.so.",
+)
+#: What the Metal plugin may link (install-name prefixes): the C++, system and Objective-C runtimes and the
+#: two frameworks it is written against.
+METAL_ALLOWED_LINKED = (
+    "/usr/lib/libc++.1.dylib",
+    "/usr/lib/libSystem.B.dylib",
+    "/usr/lib/libobjc.A.dylib",
+    "/System/Library/Frameworks/Foundation.framework/",
+    "/System/Library/Frameworks/Metal.framework/",
 )
 #: The ship build's device code: SASS for every architecture the toolkit
 #: compiles from sm_60 up, which always includes at least these, plus PTX at
@@ -105,6 +117,20 @@ def undefined(path: str | os.PathLike) -> list[str]:
     """Every undefined dynamic symbol of ``path``."""
     out = _run(_tool("nm"), "-D", "--undefined-only", str(path))
     return [ln.split()[-1].split("@", 1)[0] for ln in out.splitlines() if ln.strip()]
+
+
+def exported_macho(path: str | os.PathLike) -> list[str]:
+    """Every external symbol a Mach-O library defines (``nm -gU``), without its leading underscore, sorted."""
+    out = _run(_tool("nm"), "-gU", str(path))
+    names = {ln.split()[-1].removeprefix("_") for ln in out.splitlines() if ln.strip()}
+    return sorted(names, key=lambda s: s.encode())
+
+
+def linked_macho(path: str | os.PathLike) -> list[str]:
+    """The install names a Mach-O library links (``otool -L``), its own excluded."""
+    lines = _run(_tool("otool"), "-L", str(path)).splitlines()[1:]   # the first line names the file
+    names = [ln.strip().split(" (", 1)[0] for ln in lines if ln.strip()]
+    return [n for n in names if pathlib.PurePath(n).name != pathlib.Path(path).name]
 
 
 def section_names(path: str | os.PathLike) -> list[str]:
@@ -228,6 +254,15 @@ def check_plugin(
     return problems
 
 
+def check_metal_plugin(plugin: str | os.PathLike, manifest: pathlib.Path = METAL_MANIFEST) -> list[str]:
+    """The Metal plugin exports exactly its pin and links nothing outside the system libraries and frameworks."""
+    problems = _diff("metal seam", exported_macho(plugin), read_manifest(manifest))
+    for lib in linked_macho(plugin):
+        if not lib.startswith(METAL_ALLOWED_LINKED):
+            problems.append(f"metal plugin links {lib}, outside the system libraries and frameworks it may use")
+    return problems
+
+
 def main(argv: list[str]) -> int:
     if len(argv) < 2:
         print(__doc__)
@@ -248,6 +283,8 @@ def main(argv: list[str]) -> int:
         if "--ptx" in argv:
             ptx = tuple(a for a in argv[argv.index("--ptx") + 1].split(",") if a)
         problems = check_plugin(path, sass, ptx)
+    elif what == "metal":
+        problems = check_metal_plugin(path)
     else:
         print(__doc__)
         return 2
