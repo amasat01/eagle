@@ -172,17 +172,18 @@ inline std::vector<void*> asParams(const std::vector<std::uintptr_t>& args)
 /** @brief The CUDA backend (loaded on first use; see src/seam/Loader.h). */
 inline eagle_seam::Backend& cuda()
 {
-    return eagle_seam::backend(eagle_seam::kDefaultKind);
+    return eagle_seam::backend(eagle_seam::kCuda);
 }
 
 /** @brief Raise the Python exception a nonzero status of the CUDA backend means. */
-inline void ck(eagle_backend_status status)
+inline void ck_cuda(eagle_backend_status status)
 {
     eagle_seam::check(cuda(), status);
 }
 
-#define EB(group, sym) EAGLE_SEAM_FN(group, sym)
-#define EBX(sym) EAGLE_SEAM_XFN(sym)
+// The CUDA backend's symbols, for CUDA facilities and for calls that act on CUDA data.
+#define EB_CUDA(group, sym) EAGLE_SEAM_CUDA_FN(group, sym)
+#define EBX_CUDA(sym) EAGLE_SEAM_CUDA_XFN(sym)
 
 /** @brief A raw host pointer as an ``in(i)`` accessor of the canonical tree. */
 template <class T>
@@ -220,7 +221,7 @@ struct PyStream {
     PyStream() = default;
     PyStream(const PyStream&) = delete;
     PyStream& operator=(const PyStream&) = delete;
-    ~PyStream() { if (h) EB("stream", eagle_backend_stream_release)(h); }
+    ~PyStream() { if (h) EB_CUDA("stream", eagle_backend_stream_release)(h); }
 };
 
 struct PyCaptured {
@@ -228,7 +229,7 @@ struct PyCaptured {
     PyCaptured() = default;
     PyCaptured(const PyCaptured&) = delete;
     PyCaptured& operator=(const PyCaptured&) = delete;
-    ~PyCaptured() { if (h) EB("captured", eagle_backend_captured_release)(h); }
+    ~PyCaptured() { if (h) EB_CUDA("captured", eagle_backend_captured_release)(h); }
 };
 
 struct PyCapturer {
@@ -236,7 +237,7 @@ struct PyCapturer {
     PyCapturer() = default;
     PyCapturer(const PyCapturer&) = delete;
     PyCapturer& operator=(const PyCapturer&) = delete;
-    ~PyCapturer() { if (h) EB("capturer", eagle_backend_capturer_release)(h); }
+    ~PyCapturer() { if (h) EB_CUDA("capturer", eagle_backend_capturer_release)(h); }
 };
 
 struct PyFork {
@@ -244,7 +245,7 @@ struct PyFork {
     PyFork() = default;
     PyFork(const PyFork&) = delete;
     PyFork& operator=(const PyFork&) = delete;
-    ~PyFork() { if (h) EB("fork", eagle_backend_fork_release)(h); }
+    ~PyFork() { if (h) EB_CUDA("fork", eagle_backend_fork_release)(h); }
 };
 
 struct PyConditional {
@@ -252,7 +253,7 @@ struct PyConditional {
     PyConditional() = default;
     PyConditional(const PyConditional&) = delete;
     PyConditional& operator=(const PyConditional&) = delete;
-    ~PyConditional() { if (h) EB("conditional", eagle_backend_conditional_release)(h); }
+    ~PyConditional() { if (h) EB_CUDA("conditional", eagle_backend_conditional_release)(h); }
 };
 
 struct PyLauncher {
@@ -260,7 +261,7 @@ struct PyLauncher {
     PyLauncher() = default;
     PyLauncher(const PyLauncher&) = delete;
     PyLauncher& operator=(const PyLauncher&) = delete;
-    ~PyLauncher() { if (h) EB("launcher", eagle_backend_launcher_release)(h); }
+    ~PyLauncher() { if (h) EB_CUDA("launcher", eagle_backend_launcher_release)(h); }
 };
 
 struct PyGraph {
@@ -268,7 +269,7 @@ struct PyGraph {
     PyGraph() = default;
     PyGraph(const PyGraph&) = delete;
     PyGraph& operator=(const PyGraph&) = delete;
-    ~PyGraph() { if (h) EB("graph", eagle_backend_graph_release)(h); }
+    ~PyGraph() { if (h) EB_CUDA("graph", eagle_backend_graph_release)(h); }
 };
 
 struct PyComposer {
@@ -279,7 +280,7 @@ struct PyComposer {
     PyComposer() = default;
     PyComposer(const PyComposer&) = delete;
     PyComposer& operator=(const PyComposer&) = delete;
-    ~PyComposer() { if (h) EBX(eagle_backend_x_composer_release)(h); }
+    ~PyComposer() { if (h) EBX_CUDA(eagle_backend_x_composer_release)(h); }
 };
 
 /** The handle of a wrapper, or a RuntimeError naming the consumed object. */
@@ -384,7 +385,7 @@ bool isCapturing(std::uintptr_t stream)
     Query query = nullptr;
     std::memcpy(&query, &symbol, sizeof query);
     std::int32_t capturing = 0;
-    ck(query(stream, &capturing));
+    ck_cuda(query(stream, &capturing));
     return capturing != 0;
 }
 
@@ -401,7 +402,7 @@ void enqueueOwnedHostFunc(decltype(&::eagle_backend_host_func) hostFunc, std::ui
         const std::lock_guard lock(pendingHostFuncsMutex);
         --pendingHostFuncs;
     }
-    ck(status);
+    ck_cuda(status);
 }
 
 /** @brief A Python callable the backend may call from a stream: the owner of the reference. */
@@ -463,7 +464,7 @@ std::string capturedDebugDot(const PyCaptured& c, const std::string& path, unsig
 {
     if (c.h == nullptr)
         throw std::runtime_error("CapturedGraph is empty (no handle to dot)");
-    ck(EBX(eagle_backend_x_captured_debug_dot)(c.h, path.c_str(), flags));
+    ck_cuda(EBX_CUDA(eagle_backend_x_captured_debug_dot)(c.h, path.c_str(), flags));
     std::ifstream f(path);
     if (!f)
         throw std::runtime_error("could not read dot file: " + path);
@@ -485,7 +486,7 @@ void cudaFence(std::int32_t type, std::int32_t device, std::optional<std::intptr
     const auto code = [](std::optional<std::intptr_t> s) {
         return s ? static_cast<std::int64_t>(*s) : static_cast<std::int64_t>(EAGLE_BACKEND_STREAM_NONE);
     };
-    ck(EB("interop", eagle_backend_fence)(type, device, code(producer), code(consumer)));
+    ck_cuda(EB_CUDA("interop", eagle_backend_fence)(type, device, code(producer), code(consumer)));
 }
 
 /** A buffer of a device type no loaded backend routes. */
@@ -591,14 +592,14 @@ NB_MODULE(_core, m)
     m.def(
         "memset_device",
         [](std::uintptr_t ptr, std::uint64_t nbytes, std::uintptr_t stream) {
-            ck(EBX(eagle_backend_memset_device)(ptr, nbytes, stream));
+            ck_cuda(EBX_CUDA(eagle_backend_memset_device)(ptr, nbytes, stream));
         },
         nb::arg("ptr"), nb::arg("nbytes"), nb::arg("stream"),
         "Stream-ordered, capture-legal zero of `nbytes` of device memory (a captured memset node inside a capture).");
     m.def(
         "memcpy_device",
         [](std::uintptr_t dst, std::uintptr_t src, std::uint64_t nbytes, std::uintptr_t stream) {
-            ck(EBX(eagle_backend_memcpy_device)(dst, src, nbytes, stream));
+            ck_cuda(EBX_CUDA(eagle_backend_memcpy_device)(dst, src, nbytes, stream));
         },
         nb::arg("dst"), nb::arg("src"), nb::arg("nbytes"), nb::arg("stream"),
         "Stream-ordered, capture-legal device copy of `nbytes` (a captured "
@@ -614,7 +615,7 @@ NB_MODULE(_core, m)
         "memcpy",
         [](std::uintptr_t dst, std::uintptr_t src, std::uint64_t nbytes, std::int32_t kind, std::uintptr_t stream) {
             if (cuda().loaded()) {
-                ck(EBX(eagle_backend_memcpy)(dst, src, nbytes, kind, stream));
+                ck_cuda(EBX_CUDA(eagle_backend_memcpy)(dst, src, nbytes, kind, stream));
                 return;
             }
             if (!eagle::exec::validCopyKind(kind))
@@ -631,7 +632,7 @@ NB_MODULE(_core, m)
         [](std::uint64_t nbytes) {
             if (cuda().loaded()) {
                 std::uint64_t p = 0;
-                ck(EBX(eagle_backend_host_alloc)(nbytes, &p));
+                ck_cuda(EBX_CUDA(eagle_backend_host_alloc)(nbytes, &p));
                 return static_cast<std::uintptr_t>(p);
             }
             return nbytes == 0 ? std::uintptr_t(0)
@@ -644,7 +645,7 @@ NB_MODULE(_core, m)
         "host_free",
         [](std::uintptr_t ptr) {
             if (cuda().loaded())
-                ck(EBX(eagle_backend_host_free)(ptr));
+                ck_cuda(EBX_CUDA(eagle_backend_host_free)(ptr));
             else
                 eagle::exec::hostFree(reinterpret_cast<void*>(ptr));
         },
@@ -657,9 +658,9 @@ NB_MODULE(_core, m)
             "enqueue",
             [](PyHostFunc& h, std::uintptr_t stream) {
                 if (cuda().loaded()) {
-                    const auto hostFunc = EBX(eagle_backend_host_func);   // refused by name when absent
+                    const auto hostFunc = EBX_CUDA(eagle_backend_host_func);   // refused by name when absent
                     if (isCapturing(stream))
-                        ck(hostFunc(stream, &hostFuncTrampoline, h.fn.ptr()));
+                        ck_cuda(hostFunc(stream, &hostFuncTrampoline, h.fn.ptr()));
                     else
                         enqueueOwnedHostFunc(hostFunc, stream, h.fn.ptr());
                     return;
@@ -677,18 +678,18 @@ NB_MODULE(_core, m)
     m.def(
         "device_count", [] {
             std::int32_t n = 0;
-            ck(EBX(eagle_backend_device_count)(&n));
+            ck_cuda(EBX_CUDA(eagle_backend_device_count)(&n));
             return n;
         },
         "How many devices the backend sees.");
     m.def(
-        "set_device", [](std::int32_t device) { ck(EBX(eagle_backend_set_device)(device)); }, nb::arg("device"),
+        "set_device", [](std::int32_t device) { ck_cuda(EBX_CUDA(eagle_backend_set_device)(device)); }, nb::arg("device"),
         "Make `device` this thread's current device (its primary context).");
     m.def(
         "launch_status",
         [](std::int32_t device) {
             if (cuda().loaded())  // no backend loaded: no device launch was ever issued, so nothing is pending
-                ck(EBX(eagle_backend_launch_status)(device));
+                ck_cuda(EBX_CUDA(eagle_backend_launch_status)(device));
         },
         nb::arg("device") = -1,
         "Raise RuntimeError naming the CUDA error when a launch issued on `device` (-1: the current one) left one "
@@ -696,7 +697,7 @@ NB_MODULE(_core, m)
     m.def(
         "get_device", [] {
             std::int32_t d = 0;
-            ck(EBX(eagle_backend_get_device)(&d));
+            ck_cuda(EBX_CUDA(eagle_backend_get_device)(&d));
             return d;
         },
         "This thread's current device ordinal (no device properties read, no context made).");
@@ -707,9 +708,9 @@ NB_MODULE(_core, m)
             eagle_backend_status status;
             {
                 nb::gil_scoped_release release;
-                status = EBX(eagle_backend_device_synchronize)(device);
+                status = EBX_CUDA(eagle_backend_device_synchronize)(device);
             }
-            ck(status);                  // raising needs the GIL back
+            ck_cuda(status);                  // raising needs the GIL back
         },
         nb::arg("device") = -1, "Block the host until every stream of `device` (-1: the current one) is idle.");
     m.def("set_sync_hook", [](nb::object fn) { eagle_array_binding::sync_hook() = fn; }, nb::arg("fn"),
@@ -719,7 +720,7 @@ NB_MODULE(_core, m)
         "stream_is_capturing",
         [](std::uintptr_t stream) {
             std::int32_t capturing = 0;
-            ck(EBX(eagle_backend_stream_is_capturing)(stream, &capturing));
+            ck_cuda(EBX_CUDA(eagle_backend_stream_is_capturing)(stream, &capturing));
             return capturing != 0;
         },
         nb::arg("stream") = 0, "Is `stream` (0: the legacy default stream) inside a capture?");
@@ -728,7 +729,7 @@ NB_MODULE(_core, m)
         [](std::int32_t device) {
             struct eagle_backend_device_props p {};
             p.struct_size = sizeof p;
-            ck(EB("device", eagle_backend_device_props)(device, &p));
+            ck_cuda(EB_CUDA("device", eagle_backend_device_props)(device, &p));
             if (p.struct_size < offsetof(struct eagle_backend_device_props, free_mem_bytes) + sizeof p.free_mem_bytes)
                 throw std::runtime_error("device_mem_info: the backend reports no memory fields (seam older than 1.7)");
             return std::make_pair(p.total_mem_bytes, p.free_mem_bytes);
@@ -738,7 +739,7 @@ NB_MODULE(_core, m)
         "module_load",
         [](nb::bytes image, std::int32_t device) {
             std::uint64_t module = 0;
-            ck(EBX(eagle_backend_module_load)(image.c_str(), image.size(), device, &module));
+            ck_cuda(EBX_CUDA(eagle_backend_module_load)(image.c_str(), image.size(), device, &module));
             return static_cast<std::uintptr_t>(module);
         },
         nb::arg("image"), nb::arg("device") = -1,
@@ -748,7 +749,7 @@ NB_MODULE(_core, m)
         "module_load_jit",
         [](nb::bytes image, std::uint32_t max_registers, std::int32_t device) {
             std::uint64_t module = 0;
-            ck(EBX(eagle_backend_module_load_jit)(image.c_str(), image.size(), device, max_registers, &module));
+            ck_cuda(EBX_CUDA(eagle_backend_module_load_jit)(image.c_str(), image.size(), device, max_registers, &module));
             return static_cast<std::uintptr_t>(module);
         },
         nb::arg("image"), nb::arg("max_registers") = 0, nb::arg("device") = -1,
@@ -773,7 +774,7 @@ NB_MODULE(_core, m)
             d.struct_size = sizeof d; d.dtype = dtype; d.device = device; d.op_a = op_a; d.op_b = op_b; d.stream = stream;
             d.m = mm; d.n = nn; d.k = kk; d.lda = lda; d.ldb = ldb; d.ldc = ldc; d.a = a; d.b = b; d.c = c;
             d.batch = batch; d.stride_a = sa; d.stride_b = sb; d.stride_c = sc; d.alpha = alpha; d.beta = beta;
-            ck(EBX(eagle_backend_gemm)(&d));
+            ck_cuda(EBX_CUDA(eagle_backend_gemm)(&d));
         },
         nb::arg("dtype"), nb::arg("op_a"), nb::arg("op_b"), nb::arg("m"), nb::arg("n"), nb::arg("k"), nb::arg("a"), nb::arg("lda"),
         nb::arg("b"), nb::arg("ldb"), nb::arg("c"), nb::arg("ldc"), nb::arg("batch") = 1, nb::arg("stride_a") = 0,
@@ -782,15 +783,15 @@ NB_MODULE(_core, m)
         "Batched column-major GEMM on raw addresses: C = alpha op(A) op(B) + beta C. `host`: plain loops (OpenMP); else "
         "cuBLAS through the backend (raises BackendUnavailable when cuBLAS is absent).");
     m.def(
-        "gemm_release", [](std::uintptr_t stream, std::int32_t device) { EBX(eagle_backend_gemm_release)(device, stream); },
+        "gemm_release", [](std::uintptr_t stream, std::int32_t device) { EBX_CUDA(eagle_backend_gemm_release)(device, stream); },
         nb::arg("stream"), nb::arg("device") = -1, "Destroy the cuBLAS handle kept for (device, stream), if any.");
     m.def(
         "link_ptx",
         [](nb::bytes image, std::uint32_t max_registers, std::int32_t device) {
             std::uint64_t size = 0;
-            ck(EBX(eagle_backend_link_ptx)(image.c_str(), image.size(), device, max_registers, nullptr, 0, &size));
+            ck_cuda(EBX_CUDA(eagle_backend_link_ptx)(image.c_str(), image.size(), device, max_registers, nullptr, 0, &size));
             std::string cubin(size, '\0');
-            ck(EBX(eagle_backend_link_ptx)(image.c_str(), image.size(), device, max_registers, cubin.data(), size, &size));
+            ck_cuda(EBX_CUDA(eagle_backend_link_ptx)(image.c_str(), image.size(), device, max_registers, cubin.data(), size, &size));
             return nb::bytes(cubin.data(), cubin.size());
         },
         nb::arg("image"), nb::arg("max_registers") = 0, nb::arg("device") = -1,
@@ -799,19 +800,19 @@ NB_MODULE(_core, m)
         "module_function",
         [](std::uintptr_t module, const std::string& name) {
             std::uint64_t f = 0;
-            ck(EBX(eagle_backend_module_function)(module, name.c_str(), &f));
+            ck_cuda(EBX_CUDA(eagle_backend_module_function)(module, name.c_str(), &f));
             return static_cast<std::uintptr_t>(f);
         },
         nb::arg("module"), nb::arg("name"), "The function `name` of a loaded module (a raw handle, as an int).");
     m.def(
         "module_release",
-        [](std::uintptr_t module, std::int32_t device) { EBX(eagle_backend_module_release)(module, device); },
+        [](std::uintptr_t module, std::int32_t device) { EBX_CUDA(eagle_backend_module_release)(module, device); },
         nb::arg("module"), nb::arg("device") = -1, "Unload a module (0 is fine).");
     m.def(
         "function_attribute",
         [](std::uintptr_t function, std::int32_t attribute) {
             std::int32_t value = 0;
-            ck(EBX(eagle_backend_function_attribute)(function, attribute, &value));
+            ck_cuda(EBX_CUDA(eagle_backend_function_attribute)(function, attribute, &value));
             return value;
         },
         nb::arg("function"), nb::arg("attribute"),
@@ -831,7 +832,7 @@ NB_MODULE(_core, m)
             std::copy(block.begin(), block.end(), d.block);
             d.args = reinterpret_cast<std::uintptr_t>(a.data());
             d.arg_count = static_cast<std::uint32_t>(a.size());
-            ck(EBX(eagle_backend_launch_raw)(&d));
+            ck_cuda(EBX_CUDA(eagle_backend_launch_raw)(&d));
         },
         nb::arg("function"), nb::arg("grid"), nb::arg("block"), nb::arg("args"), nb::arg("stream") = 0,
         nb::arg("shared") = 0, nb::arg("device") = -1,
@@ -883,7 +884,7 @@ NB_MODULE(_core, m)
             if (f.size() > std::size(d.f))
                 throw std::invalid_argument("cell_op: at most 2 floats");
             std::copy(f.begin(), f.end(), d.f);
-            ck(EBX(eagle_backend_cell_op)(&d));
+            ck_cuda(EBX_CUDA(eagle_backend_cell_op)(&d));
         },
         nb::arg("op"), nb::arg("stream"), nb::arg("n") = 0, nb::arg("p") = std::vector<std::uintptr_t> {},
         nb::arg("i") = std::vector<std::int64_t> {}, nb::arg("device") = -1, nb::arg("f") = std::vector<double> {},
@@ -918,20 +919,20 @@ NB_MODULE(_core, m)
         "mem_alloc",
         [](std::int32_t kind, std::int32_t device, std::uint64_t nbytes, std::uintptr_t stream) {
             std::uint64_t chunk = 0, ptr = 0;
-            ck(EBX(eagle_backend_mem_alloc)(kind, device, nbytes, stream, &chunk, &ptr));
+            ck_cuda(EBX_CUDA(eagle_backend_mem_alloc)(kind, device, nbytes, stream, &chunk, &ptr));
             return std::make_pair(static_cast<std::uintptr_t>(chunk), static_cast<std::uintptr_t>(ptr));
         },
         nb::arg("kind"), nb::arg("device") = -1, nb::arg("nbytes"), nb::arg("stream") = 0,
         "`(chunk, address)` of `nbytes` of MEM_DEVICE (stream-ordered on `stream`) or MEM_PINNED memory; refused by "
         "name inside a capture. Free with `mem_release(chunk)`.");
     m.def(
-        "mem_release", [](std::uintptr_t chunk) { EBX(eagle_backend_mem_release)(chunk); }, nb::arg("chunk"),
+        "mem_release", [](std::uintptr_t chunk) { EBX_CUDA(eagle_backend_mem_release)(chunk); }, nb::arg("chunk"),
         "Free a `mem_alloc` chunk (0 is fine); stream-ordered, deferred while its stream is capturing.");
     m.def(
         "mem_drain",
         [] {
             std::int64_t left = 0;
-            ck(EBX(eagle_backend_mem_drain)(&left));
+            ck_cuda(EBX_CUDA(eagle_backend_mem_drain)(&left));
             return left;
         },
         "Run the deferred frees now; the number still queued.");
@@ -941,9 +942,9 @@ NB_MODULE(_core, m)
             eagle_backend_status status;
             {
                 nb::gil_scoped_release release;
-                status = EBX(eagle_backend_stream_sync)(device, stream);
+                status = EBX_CUDA(eagle_backend_stream_sync)(device, stream);
             }
-            ck(status);
+            ck_cuda(status);
         },
         nb::arg("stream") = 0, nb::arg("device") = -1,
         "Block the host until `stream` (0: the legacy default stream) is idle; only that stream. Fails inside a capture.");
@@ -951,7 +952,7 @@ NB_MODULE(_core, m)
         "event_create",
         [](std::int32_t device) {
             std::uint64_t e = 0;
-            ck(EBX(eagle_backend_event_create)(device, &e));
+            ck_cuda(EBX_CUDA(eagle_backend_event_create)(device, &e));
             return static_cast<std::uintptr_t>(e);
         },
         nb::arg("device") = -1, "A timing-free event on `device` (a raw handle, as an int).");
@@ -959,7 +960,7 @@ NB_MODULE(_core, m)
         "event_create_timed",
         [](std::int32_t device) {
             std::uint64_t e = 0;
-            ck(EBX(eagle_backend_event_create_timed)(device, &e));
+            ck_cuda(EBX_CUDA(eagle_backend_event_create_timed)(device, &e));
             return static_cast<std::uintptr_t>(e);
         },
         nb::arg("device") = -1, "An event that keeps its timestamp, on `device` (a raw handle, as an int).");
@@ -967,27 +968,27 @@ NB_MODULE(_core, m)
         "event_elapsed",
         [](std::uintptr_t start, std::uintptr_t end) {
             float ms = 0.f;
-            ck(EBX(eagle_backend_event_elapsed)(start, end, &ms));
+            ck_cuda(EBX_CUDA(eagle_backend_event_elapsed)(start, end, &ms));
             return ms;
         },
         nb::arg("start"), nb::arg("end"), "Milliseconds between two completed timed events.");
     m.def(
         "event_record",
-        [](std::uintptr_t event, std::uintptr_t stream) { ck(EBX(eagle_backend_event_record)(event, stream)); },
+        [](std::uintptr_t event, std::uintptr_t stream) { ck_cuda(EBX_CUDA(eagle_backend_event_record)(event, stream)); },
         nb::arg("event"), nb::arg("stream") = 0, "Record `event` on `stream` (0: the legacy default). Capture-legal.");
     m.def(
         "event_wait",
-        [](std::uintptr_t stream, std::uintptr_t event) { ck(EBX(eagle_backend_event_wait)(stream, event)); },
+        [](std::uintptr_t stream, std::uintptr_t event) { ck_cuda(EBX_CUDA(eagle_backend_event_wait)(stream, event)); },
         nb::arg("stream"), nb::arg("event"), "Make `stream` wait for what `event` last recorded. Capture-legal.");
     m.def(
         "event_release",
-        [](std::uintptr_t event, std::int32_t device) { EBX(eagle_backend_event_release)(event, device); },
+        [](std::uintptr_t event, std::int32_t device) { EBX_CUDA(eagle_backend_event_release)(event, device); },
         nb::arg("event"), nb::arg("device") = -1, "Destroy an event (0 is fine).");
     m.def(
         "pointer_device",
         [](std::uintptr_t ptr) {
             std::int32_t dev = -1;
-            ck(EBX(eagle_backend_pointer_device)(ptr, &dev));
+            ck_cuda(EBX_CUDA(eagle_backend_pointer_device)(ptr, &dev));
             return dev;
         },
         nb::arg("ptr"), "The device ordinal holding `ptr`, or -1 for host / unknown memory.");
@@ -995,7 +996,7 @@ NB_MODULE(_core, m)
         "memcpy_strided",
         [](std::uintptr_t dst, std::uint64_t dstPitch, std::uintptr_t src, std::uint64_t srcPitch,
            std::uint64_t widthBytes, std::uint64_t height, std::int32_t kind, std::uintptr_t stream) {
-            ck(EBX(eagle_backend_memcpy_strided)(dst, dstPitch, src, srcPitch, widthBytes, height, kind, stream));
+            ck_cuda(EBX_CUDA(eagle_backend_memcpy_strided)(dst, dstPitch, src, srcPitch, widthBytes, height, kind, stream));
         },
         nb::arg("dst"), nb::arg("dst_pitch"), nb::arg("src"), nb::arg("src_pitch"), nb::arg("width_bytes"),
         nb::arg("height"), nb::arg("kind"), nb::arg("stream") = 0,
@@ -1012,7 +1013,7 @@ NB_MODULE(_core, m)
         "event_pool_created",
         [] {
             std::int64_t n = 0;
-            ck(EB("interop", eagle_backend_event_pool_created)(&n));
+            ck_cuda(EB_CUDA("interop", eagle_backend_event_pool_created)(&n));
             return n;
         },
         "How many events the fence pool has created.");
@@ -1062,7 +1063,7 @@ NB_MODULE(_core, m)
             d["experimental"] = experimental;
             return d;
         },
-        nb::arg("kind") = eagle_seam::kDefaultKind,
+        nb::arg("kind") = eagle_seam::kCuda,
         "Load (once) and describe the backend plugin of `kind` (CUDA by default): whether it loaded, "
         "from where, its seam version and capability bits, its build info, "
         "and per capability group the reason it is unavailable ('' when "
@@ -1130,7 +1131,7 @@ NB_MODULE(_core, m)
             d.span = span;
             d.fire = fire;
             d.theta = theta;
-            ck(EB("filtering", eagle_backend_compact_device)(&d));
+            ck_cuda(EB_CUDA("filtering", eagle_backend_compact_device)(&d));
             return static_cast<std::int64_t>(d.scratch_bytes);
         },
         nb::arg("mask"), nb::arg("index_map"), nb::arg("count"), nb::arg("scratch"), nb::arg("n"),
@@ -1173,7 +1174,7 @@ NB_MODULE(_core, m)
             std::uintptr_t span, std::uintptr_t fire, std::uintptr_t scratch, std::int64_t n, std::uintptr_t stream,
             std::uint32_t flags, std::int32_t device) {
             // the group first, so a backend without `filtering` names the group
-            (void)EB("filtering", eagle_backend_compact_device);
+            (void)EB_CUDA("filtering", eagle_backend_compact_device);
             std::vector<eagle_backend_reorder_plane> table;
             auto d = reorderDesc(planes, table, n, scratch, stream, flags, device);
             d.mask = mask;
@@ -1183,7 +1184,7 @@ NB_MODULE(_core, m)
             d.count = count;
             d.span = span;
             d.fire = fire;
-            ck(EBX(eagle_backend_reorder_device)(&d));
+            ck_cuda(EBX_CUDA(eagle_backend_reorder_device)(&d));
             return static_cast<std::int64_t>(d.scratch_bytes);
         },
         nb::arg("planes"), nb::arg("mask"), nb::arg("perm"), nb::arg("inv"), nb::arg("index_map"),
@@ -1202,7 +1203,7 @@ NB_MODULE(_core, m)
         [](const std::string& symbol, const std::string& kind) {
             return eagle_seam::backend(kind).optional(symbol.c_str()) != nullptr;
         },
-        nb::arg("symbol"), nb::arg("kind") = eagle_seam::kDefaultKind,
+        nb::arg("symbol"), nb::arg("kind") = eagle_seam::kCuda,
         "Whether the loaded backend `kind` resolves the seam symbol `symbol` (a symbol bound "
         "one by one: its presence is the capability). False when the backend is not loaded.");
 
@@ -1230,7 +1231,7 @@ NB_MODULE(_core, m)
             d.mixed32 = mixed32;
             d.stale_count = stale_count;
             d.class_fire = class_fire;
-            ck(EBX(eagle_backend_compact_classes_device)(&d));
+            ck_cuda(EBX_CUDA(eagle_backend_compact_classes_device)(&d));
             return static_cast<std::int64_t>(d.scratch_bytes);
         },
         nb::arg("mask"), nb::arg("index_map"), nb::arg("count"), nb::arg("scratch"), nb::arg("n"),
@@ -1267,7 +1268,7 @@ NB_MODULE(_core, m)
             d.classes = classes;
             d.offsets = offsets;
             d.class_sorts = class_sorts;
-            ck(EBX(eagle_backend_reorder_classes_device)(&d));
+            ck_cuda(EBX_CUDA(eagle_backend_reorder_classes_device)(&d));
             return static_cast<std::int64_t>(d.scratch_bytes);
         },
         nb::arg("planes"), nb::arg("mask"), nb::arg("perm"), nb::arg("inv"), nb::arg("index_map"),
@@ -1283,7 +1284,7 @@ NB_MODULE(_core, m)
     m.def("reset_device",
         [reorderDesc](std::uintptr_t perm, std::uintptr_t inv, std::uintptr_t index_map, std::uintptr_t count,
             std::uintptr_t span, std::int64_t n, std::uintptr_t stream, std::int32_t device) {
-            (void)EB("filtering", eagle_backend_compact_device);
+            (void)EB_CUDA("filtering", eagle_backend_compact_device);
             std::vector<eagle_backend_reorder_plane> table;
             auto d = reorderDesc({}, table, n, 0, stream, 0u, device);
             d.perm = perm;
@@ -1291,7 +1292,7 @@ NB_MODULE(_core, m)
             d.index_map = index_map;
             d.count = count;
             d.span = span;
-            ck(EBX(eagle_backend_reset_device)(&d));
+            ck_cuda(EBX_CUDA(eagle_backend_reset_device)(&d));
         },
         nb::arg("perm"), nb::arg("inv"), nb::arg("index_map"), nb::arg("count"), nb::arg("span"),
         nb::arg("n"), nb::arg("stream") = 0, nb::arg("device") = -1,
@@ -1302,9 +1303,9 @@ NB_MODULE(_core, m)
 
     m.def("pointer_residency",
         [](std::uintptr_t ptr, std::int32_t device) {
-            (void)EB("filtering", eagle_backend_compact_device);
+            (void)EB_CUDA("filtering", eagle_backend_compact_device);
             std::int32_t cls = 0;
-            ck(EBX(eagle_backend_pointer_residency)(device, ptr, &cls));
+            ck_cuda(EBX_CUDA(eagle_backend_pointer_residency)(device, ptr, &cls));
             return cls;
         },
         nb::arg("ptr"), nb::arg("device") = -1,
@@ -1317,12 +1318,12 @@ NB_MODULE(_core, m)
         [reorderDesc](const std::vector<std::pair<std::uintptr_t, std::uint32_t>>& planes, std::uintptr_t perm,
             std::uintptr_t inv, std::uintptr_t scratch, std::int64_t n, std::uintptr_t stream,
             std::int32_t device) {
-            (void)EB("filtering", eagle_backend_compact_device);
+            (void)EB_CUDA("filtering", eagle_backend_compact_device);
             std::vector<eagle_backend_reorder_plane> table;
             auto d = reorderDesc(planes, table, n, scratch, stream, 0u, device);
             d.perm = perm;
             d.inv = inv;
-            ck(EBX(eagle_backend_x_restore_device)(&d));
+            ck_cuda(EBX_CUDA(eagle_backend_x_restore_device)(&d));
             return static_cast<std::int64_t>(d.scratch_bytes);
         },
         nb::arg("planes"), nb::arg("perm"), nb::arg("inv"), nb::arg("scratch"), nb::arg("n"),
@@ -1428,7 +1429,7 @@ NB_MODULE(_core, m)
             d.flags = pair ? EAGLE_BACKEND_REDUCE_PAIR_OUT : 0u;
             d.columns = columns;
             d.comp_in = comp;
-            ck(EBX(eagle_backend_x_reduce_canonical)(&d));
+            ck_cuda(EBX_CUDA(eagle_backend_x_reduce_canonical)(&d));
             return static_cast<std::int64_t>(d.work_elems);
         },
         nb::arg("in"), nb::arg("n"), nb::arg("dtype"), nb::arg("op"), nb::arg("out"), nb::arg("work_a"),
@@ -1455,7 +1456,7 @@ NB_MODULE(_core, m)
             d.n_samples = part.nSamples;
             d.stream = stream;
             std::int32_t launched = 0;
-            ck(EB("exec", eagle_backend_run_device)(&d, &launched));
+            ck_cuda(EB_CUDA("exec", eagle_backend_run_device)(&d, &launched));
             return static_cast<int>(launched);
         },
         nb::arg("function"), nb::arg("params"), nb::arg("partition"),
@@ -1486,7 +1487,7 @@ NB_MODULE(_core, m)
             d.n_samples = part.nSamples;
             d.stream = stream;
             std::vector<double> seconds(static_cast<std::size_t>(reps));
-            ck(EBX(eagle_backend_x_time_launch)(&d, reps, seconds.data()));
+            ck_cuda(EBX_CUDA(eagle_backend_x_time_launch)(&d, reps, seconds.data()));
             return seconds;
         },
         nb::arg("entry"), nb::arg("params"), nb::arg("partition"), nb::arg("reps"),
@@ -2125,7 +2126,7 @@ NB_MODULE(_core, m)
                 auto d = makeDesc<eagle_backend_stream_desc>(device);
                 d.flags = non_blocking ? EAGLE_BACKEND_STREAM_NON_BLOCKING : 0u;
                 eagle_backend_stream h = nullptr;
-                ck(EB("stream", eagle_backend_stream_create)(&d, &h));
+                ck_cuda(EB_CUDA("stream", eagle_backend_stream_create)(&d, &h));
                 new (self) PyStream();
                 self->h = h;
             },
@@ -2137,7 +2138,7 @@ NB_MODULE(_core, m)
             "ptr",
             [](const PyStream& s) {
                 std::uint64_t p = 0;
-                ck(EB("stream", eagle_backend_stream_ptr)(need(s.h, "Stream"), &p));
+                ck_cuda(EB_CUDA("stream", eagle_backend_stream_ptr)(need(s.h, "Stream"), &p));
                 return static_cast<std::uintptr_t>(p);
             }, nb::lock_self(),
             "Raw cudaStream_t as a Python int (wrap with "
@@ -2146,15 +2147,15 @@ NB_MODULE(_core, m)
             auto h = need(s.h, "Stream");
             {
                 std::uint64_t p = 0;
-                ck(EB("stream", eagle_backend_stream_ptr)(h, &p));
+                ck_cuda(EB_CUDA("stream", eagle_backend_stream_ptr)(h, &p));
                 eagle_array_binding::run_sync_hook(static_cast<std::int64_t>(p));
             }
             eagle_backend_status status;
             {
                 nb::gil_scoped_release release;  // waits on host nodes that need the GIL
-                status = EB("stream", eagle_backend_stream_synchronize)(h);
+                status = EB_CUDA("stream", eagle_backend_stream_synchronize)(h);
             }
-            ck(status);
+            ck_cuda(status);
         }, nb::lock_self());
 
     // -- CapturedGraph: move-only owner of the captured cudaGraph_t -----------
@@ -2163,7 +2164,7 @@ NB_MODULE(_core, m)
             if (c.h == nullptr)
                 return false;
             std::int32_t valid = 0;
-            ck(EB("captured", eagle_backend_captured_is_valid)(c.h, &valid));
+            ck_cuda(EB_CUDA("captured", eagle_backend_captured_is_valid)(c.h, &valid));
             return valid != 0;
         }, nb::lock_self())
         .def("debug_dot", &capturedDebugDot, nb::lock_self(), nb::arg("path"),
@@ -2179,19 +2180,19 @@ NB_MODULE(_core, m)
                 auto d = makeDesc<eagle_backend_capturer_desc>(device);
                 d.stream = stream;
                 eagle_backend_capturer h = nullptr;
-                ck(EB("capturer", eagle_backend_capturer_create)(&d, &h));
+                ck_cuda(EB_CUDA("capturer", eagle_backend_capturer_create)(&d, &h));
                 new (self) PyCapturer();
                 self->h = h;
             },
             nb::arg("stream"), nb::arg("device") = -1)
         .def("begin", [](PyCapturer& c) {
-            ck(EB("capturer", eagle_backend_capturer_begin)(need(c.h, "StreamCapturer")));
+            ck_cuda(EB_CUDA("capturer", eagle_backend_capturer_begin)(need(c.h, "StreamCapturer")));
         }, nb::lock_self())
         .def(
             "end",
             [](PyCapturer& c) {
                 eagle_backend_captured g = nullptr;
-                ck(EB("capturer", eagle_backend_capturer_end)(need(c.h, "StreamCapturer"), &g));
+                ck_cuda(EB_CUDA("capturer", eagle_backend_capturer_end)(need(c.h, "StreamCapturer"), &g));
                 auto* out = new PyCaptured();
                 out->h = g;
                 return out;
@@ -2202,7 +2203,7 @@ NB_MODULE(_core, m)
             "graph",
             [](const PyCapturer& c) {
                 std::uint64_t g = 0;
-                ck(EBX(eagle_backend_capturer_graph)(need(c.h, "StreamCapturer"), &g));
+                ck_cuda(EBX_CUDA(eagle_backend_capturer_graph)(need(c.h, "StreamCapturer"), &g));
                 return static_cast<std::uintptr_t>(g);
             }, nb::lock_self(),
             "The cudaGraph_t the in-flight capture records into, as an int (0 "
@@ -2224,7 +2225,7 @@ NB_MODULE(_core, m)
                 d.branch_count = branch_count;
                 d.wait_count = waits;
                 eagle_backend_fork h = nullptr;
-                ck(EB("fork", eagle_backend_fork_create)(&d, &h));
+                ck_cuda(EB_CUDA("fork", eagle_backend_fork_create)(&d, &h));
                 new (self) PyFork();
                 self->h = h;
             },
@@ -2237,7 +2238,7 @@ NB_MODULE(_core, m)
             "mark",
             [](PyFork& f, std::size_t producer) {
                 std::uint64_t m = 0;
-                ck(EBX(eagle_backend_fork_mark)(need(f.h, "CaptureFork"), producer, &m));
+                ck_cuda(EBX_CUDA(eagle_backend_fork_mark)(need(f.h, "CaptureFork"), producer, &m));
                 return static_cast<std::size_t>(m);
             }, nb::lock_self(),
             nb::arg("producer"),
@@ -2246,15 +2247,15 @@ NB_MODULE(_core, m)
         .def(
             "wait",
             [](PyFork& f, std::size_t waiter, std::size_t mark) {
-                ck(EBX(eagle_backend_fork_wait)(need(f.h, "CaptureFork"), waiter, mark));
+                ck_cuda(EBX_CUDA(eagle_backend_fork_wait)(need(f.h, "CaptureFork"), waiter, mark));
             }, nb::lock_self(),
             nb::arg("waiter"), nb::arg("mark"),
             "Branch `waiter` waits for `mark`: one captured edge, no node.")
-        .def("fork", [](PyFork& f) { ck(EB("fork", eagle_backend_fork_fork)(need(f.h, "CaptureFork"))); }, nb::lock_self(),
+        .def("fork", [](PyFork& f) { ck_cuda(EB_CUDA("fork", eagle_backend_fork_fork)(need(f.h, "CaptureFork"))); }, nb::lock_self(),
             "Open the fork: every branch becomes a sibling of every other, and "
             "everything captured so far becomes a predecessor of all branches. "
             "Calling twice is a no-op.")
-        .def("join", [](PyFork& f) { ck(EB("fork", eagle_backend_fork_join)(need(f.h, "CaptureFork"))); }, nb::lock_self(),
+        .def("join", [](PyFork& f) { ck_cuda(EB_CUDA("fork", eagle_backend_fork_join)(need(f.h, "CaptureFork"))); }, nb::lock_self(),
             "Close the fork: the origin waits for every branch, so work issued "
             "after the join depends on all of them. Idempotent. An unjoined "
             "branch makes StreamCapturer.end() fail and discard the graph.")
@@ -2262,7 +2263,7 @@ NB_MODULE(_core, m)
             "branch",
             [](const PyFork& f, std::size_t index) {
                 std::uint64_t s = 0;
-                ck(EB("fork", eagle_backend_fork_branch)(need(f.h, "CaptureFork"), index, &s));
+                ck_cuda(EB_CUDA("fork", eagle_backend_fork_branch)(need(f.h, "CaptureFork"), index, &s));
                 return static_cast<std::uintptr_t>(s);
             }, nb::lock_self(),
             nb::arg("index"),
@@ -2273,7 +2274,7 @@ NB_MODULE(_core, m)
             "origin",
             [](const PyFork& f) {
                 std::uint64_t s = 0;
-                ck(EB("fork", eagle_backend_fork_origin)(need(f.h, "CaptureFork"), &s));
+                ck_cuda(EB_CUDA("fork", eagle_backend_fork_origin)(need(f.h, "CaptureFork"), &s));
                 return static_cast<std::uintptr_t>(s);
             }, nb::lock_self(),
             "Raw cudaStream_t of the origin stream this fork branches from.")
@@ -2281,21 +2282,21 @@ NB_MODULE(_core, m)
             "forked",
             [](const PyFork& f) {
                 std::int32_t v = 0;
-                ck(EB("fork", eagle_backend_fork_forked)(need(f.h, "CaptureFork"), &v));
+                ck_cuda(EB_CUDA("fork", eagle_backend_fork_forked)(need(f.h, "CaptureFork"), &v));
                 return v != 0;
             }, nb::lock_self(),
             "True once fork() has run and join() has not.")
         .def("__len__",
             [](const PyFork& f) {
                 std::uint64_t n = 0;
-                ck(EB("fork", eagle_backend_fork_size)(need(f.h, "CaptureFork"), &n));
+                ck_cuda(EB_CUDA("fork", eagle_backend_fork_size)(need(f.h, "CaptureFork"), &n));
                 return static_cast<std::size_t>(n);
             }, nb::lock_self())
         .def(
             "size",
             [](const PyFork& f) {
                 std::uint64_t n = 0;
-                ck(EB("fork", eagle_backend_fork_size)(need(f.h, "CaptureFork"), &n));
+                ck_cuda(EB_CUDA("fork", eagle_backend_fork_size)(need(f.h, "CaptureFork"), &n));
                 return static_cast<std::size_t>(n);
             }, nb::lock_self(),
             "Number of branches.");
@@ -2344,7 +2345,7 @@ NB_MODULE(_core, m)
                     throw eagle_seam::Unavailable("the " + cuda().label()
                         + " predates CaptureConditional kind/arms/negate/brk_ptr/limit_ptr (seam minor 5)");
                 eagle_backend_conditional h = nullptr;
-                ck(EB("conditional", eagle_backend_conditional_create)(&d, &h));
+                ck_cuda(EB_CUDA("conditional", eagle_backend_conditional_create)(&d, &h));
                 new (self) PyConditional();
                 self->h = h;
             },
@@ -2372,7 +2373,7 @@ NB_MODULE(_core, m)
             "begin",
             [](PyConditional& c) {
                 std::uint64_t s = 0;
-                ck(EB("conditional", eagle_backend_conditional_begin)(need(c.h, "CaptureConditional"), &s));
+                ck_cuda(EB_CUDA("conditional", eagle_backend_conditional_begin)(need(c.h, "CaptureConditional"), &s));
                 return static_cast<std::uintptr_t>(s);
             }, nb::lock_self(),
             "Weave the setter kernel + conditional node (IF, or WHILE for a "
@@ -2384,7 +2385,7 @@ NB_MODULE(_core, m)
             "body_stream",
             [](const PyConditional& c) {
                 std::uint64_t s = 0;
-                ck(EB("conditional", eagle_backend_conditional_body_stream)(need(c.h, "CaptureConditional"), &s));
+                ck_cuda(EB_CUDA("conditional", eagle_backend_conditional_body_stream)(need(c.h, "CaptureConditional"), &s));
                 return static_cast<std::uintptr_t>(s);
             }, nb::lock_self(),
             "The pre-created body stream as a raw int, valid from "
@@ -2395,21 +2396,21 @@ NB_MODULE(_core, m)
             "is_loop",
             [](const PyConditional& c) {
                 std::int32_t v = 0;
-                ck(EB("conditional", eagle_backend_conditional_is_loop)(need(c.h, "CaptureConditional"), &v));
+                ck_cuda(EB_CUDA("conditional", eagle_backend_conditional_is_loop)(need(c.h, "CaptureConditional"), &v));
                 return v != 0;
             }, nb::lock_self(),
             "True for a WHILE (loop) weave, False for an IF weave.")
         .def(
             "end",
             [](PyConditional& c) {
-                ck(EB("conditional", eagle_backend_conditional_end)(need(c.h, "CaptureConditional")));
+                ck_cuda(EB_CUDA("conditional", eagle_backend_conditional_end)(need(c.h, "CaptureConditional")));
             }, nb::lock_self(),
             "Close the body capture. Idempotent, dtor-safe.")
         .def(
             "arm_stream",
             [](const PyConditional& c, std::uint64_t k) {
                 std::uint64_t s = 0;
-                ck(EBX(eagle_backend_conditional_arm_stream)(need(c.h, "CaptureConditional"), k, &s));
+                ck_cuda(EBX_CUDA(eagle_backend_conditional_arm_stream)(need(c.h, "CaptureConditional"), k, &s));
                 return static_cast<std::uintptr_t>(s);
             }, nb::lock_self(),
             nb::arg("k"),
@@ -2419,7 +2420,7 @@ NB_MODULE(_core, m)
             [](const PyConditional& c, std::int64_t arm) {
                 std::uint64_t* nodes = nullptr;
                 std::int64_t count = 0;
-                ck(EBX(eagle_backend_conditional_nodes)(need(c.h, "CaptureConditional"), arm, &nodes, &count));
+                ck_cuda(EBX_CUDA(eagle_backend_conditional_nodes)(need(c.h, "CaptureConditional"), arm, &nodes, &count));
                 return takeNodes(nodes, count);
             }, nb::lock_self(),
             nb::arg("arm") = 0,
@@ -2430,7 +2431,7 @@ NB_MODULE(_core, m)
             [](const PyConditional& c) {
                 std::uint64_t* nodes = nullptr;
                 std::int64_t count = 0;
-                ck(EBX(eagle_backend_conditional_nodes)(need(c.h, "CaptureConditional"), -1, &nodes, &count));
+                ck_cuda(EBX_CUDA(eagle_backend_conditional_nodes)(need(c.h, "CaptureConditional"), -1, &nodes, &count));
                 return takeNodes(nodes, count);
             }, nb::lock_self(),
             "eagle's setter nodes: [head] (from begin()), plus the tail of a "
@@ -2451,7 +2452,7 @@ NB_MODULE(_core, m)
         [](std::uintptr_t stream) {
             std::uint64_t* nodes = nullptr;
             std::int64_t count = 0;
-            ck(EB("attribution", eagle_backend_capture_snapshot_nodes)(stream, &nodes, &count));
+            ck_cuda(EB_CUDA("attribution", eagle_backend_capture_snapshot_nodes)(stream, &nodes, &count));
             return takeNodes(nodes, count);
         },
         nb::arg("stream"),
@@ -2465,7 +2466,7 @@ NB_MODULE(_core, m)
         "is_node_toggleable",
         [](std::uintptr_t node) {
             std::int32_t v = 0;
-            ck(EB("attribution", eagle_backend_is_node_toggleable)(node, &v));
+            ck_cuda(EB_CUDA("attribution", eagle_backend_is_node_toggleable)(node, &v));
             return v != 0;
         },
         nb::arg("node"),
@@ -2478,7 +2479,7 @@ NB_MODULE(_core, m)
     m.def(
         "capture_add_child",
         [](std::uintptr_t stream, std::uintptr_t child, bool conditional_body) {
-            ck(EBX(eagle_backend_capture_add_child)(stream, child, conditional_body ? 1 : 0));
+            ck_cuda(EBX_CUDA(eagle_backend_capture_add_child)(stream, child, conditional_body ? 1 : 0));
         },
         nb::arg("stream"), nb::arg("child"), nb::arg("conditional_body") = false,
         "Insert `child` (a cudaGraph_t another library owns, as an int) at the "
@@ -2497,7 +2498,7 @@ NB_MODULE(_core, m)
         "capture_guard_depth",
         []() {
             std::int64_t v = 0;
-            ck(EBX(eagle_backend_x_capture_guard_depth)(&v));
+            ck_cuda(EBX_CUDA(eagle_backend_x_capture_guard_depth)(&v));
             return static_cast<int>(v);
         },
         "Capture-depth counter of the calling thread (test/diagnostic only).");
@@ -2505,7 +2506,7 @@ NB_MODULE(_core, m)
         "capture_guard_pending_count",
         []() {
             std::int64_t v = 0;
-            ck(EBX(eagle_backend_x_capture_guard_pending_count)(&v));
+            ck_cuda(EBX_CUDA(eagle_backend_x_capture_guard_pending_count)(&v));
             return static_cast<std::size_t>(v);
         },
         "Number of CUDA-touching teardowns currently deferred because a "
@@ -2523,7 +2524,7 @@ NB_MODULE(_core, m)
         [](int device) {
             struct eagle_backend_device_props p {};
             p.struct_size = sizeof p;
-            ck(EB("device", eagle_backend_device_props)(device, &p));
+            ck_cuda(EB_CUDA("device", eagle_backend_device_props)(device, &p));
             p.name[sizeof p.name - 1] = '\0';
             nb::dict d;
             d["name"]                     = std::string(p.name);
@@ -2565,9 +2566,9 @@ NB_MODULE(_core, m)
                 eagle_backend_status status;
                 {
                     nb::gil_scoped_release release;  // a host node's Python callback takes the GIL
-                    status = EB("launcher", eagle_backend_launcher_launch)(h);
+                    status = EB_CUDA("launcher", eagle_backend_launcher_launch)(h);
                 }
-                ck(status);
+                ck_cuda(status);
             }, nb::lock_self(),
             "Replay the instantiated exec graph once. Raises RuntimeError if "
             "cudaGetLastError() is nonzero after the replay; see "
@@ -2579,20 +2580,20 @@ NB_MODULE(_core, m)
                 eagle_backend_status status;
                 {
                     nb::gil_scoped_release release;  // waits on host nodes that need the GIL
-                    status = EB("launcher", eagle_backend_launcher_synchronize)(h);
+                    status = EB_CUDA("launcher", eagle_backend_launcher_synchronize)(h);
                 }
-                ck(status);
+                ck_cuda(status);
             }, nb::lock_self())
         .def(
             "stream",
             [](PyLauncher& l, std::uintptr_t s) {
-                ck(EB("launcher", eagle_backend_launcher_stream)(need(l.h, "Launcher"), s));
+                ck_cuda(EB_CUDA("launcher", eagle_backend_launcher_stream)(need(l.h, "Launcher"), s));
             }, nb::lock_self(),
             nb::arg("stream"))
         .def(
             "set_logical_size",
             [](PyLauncher& l, std::int64_t logical_size) {
-                ck(EB("launcher", eagle_backend_launcher_set_logical_size)(need(l.h, "Launcher"), logical_size));
+                ck_cuda(EB_CUDA("launcher", eagle_backend_launcher_set_logical_size)(need(l.h, "Launcher"), logical_size));
             }, nb::lock_self(),
             nb::arg("logical_size"),
             "Patch every kernel node's grid/block for a new logical size.")
@@ -2600,7 +2601,7 @@ NB_MODULE(_core, m)
             "kernel_node_count",
             [](const PyLauncher& l) {
                 std::int64_t n = 0;
-                ck(EB("launcher", eagle_backend_launcher_kernel_node_count)(need(l.h, "Launcher"), &n));
+                ck_cuda(EB_CUDA("launcher", eagle_backend_launcher_kernel_node_count)(need(l.h, "Launcher"), &n));
                 return n;
             }, nb::lock_self(),
             "Number of harvested kernel-node records (cross-check for "
@@ -2608,7 +2609,7 @@ NB_MODULE(_core, m)
         .def(
             "set_node_enabled",
             [](PyLauncher& l, std::uintptr_t node, bool enabled) {
-                ck(EB("launcher", eagle_backend_launcher_set_node_enabled)(need(l.h, "Launcher"), node,
+                ck_cuda(EB_CUDA("launcher", eagle_backend_launcher_set_node_enabled)(need(l.h, "Launcher"), node,
                     enabled ? 1 : 0));
             }, nb::lock_self(),
             nb::arg("node"), nb::arg("enabled"),
@@ -2622,7 +2623,7 @@ NB_MODULE(_core, m)
         .def(
             "set_kernel_params",
             [](PyLauncher& l, std::uintptr_t node, const std::vector<std::uint64_t>& params) {
-                ck(EBX(eagle_backend_launcher_set_kernel_params)(need(l.h, "Launcher"), node, params.data(),
+                ck_cuda(EBX_CUDA(eagle_backend_launcher_set_kernel_params)(need(l.h, "Launcher"), node, params.data(),
                     static_cast<std::int64_t>(params.size())));
             }, nb::lock_self(),
             nb::arg("node"), nb::arg("params"),
@@ -2633,7 +2634,7 @@ NB_MODULE(_core, m)
         .def(
             "set_memcpy_source",
             [](PyLauncher& l, std::uintptr_t node, std::uintptr_t src) {
-                ck(EBX(eagle_backend_launcher_set_memcpy_source)(need(l.h, "Launcher"), node, src));
+                ck_cuda(EBX_CUDA(eagle_backend_launcher_set_memcpy_source)(need(l.h, "Launcher"), node, src));
             }, nb::lock_self(),
             nb::arg("node"), nb::arg("src"),
             "Re-point memcpy node `node`'s source in this exec; size, "
@@ -2646,7 +2647,7 @@ NB_MODULE(_core, m)
                     throw std::invalid_argument("set_kernel_params_many: one parameter list per node");
                 auto* h = need(l.h, "Launcher");
                 for (std::size_t i = 0; i < nodes.size(); ++i)
-                    ck(EBX(eagle_backend_launcher_set_kernel_params)(h, nodes[i], params[i].data(),
+                    ck_cuda(EBX_CUDA(eagle_backend_launcher_set_kernel_params)(h, nodes[i], params[i].data(),
                         static_cast<std::int64_t>(params[i].size())));
             }, nb::lock_self(),
             nb::arg("nodes"), nb::arg("params"),
@@ -2660,7 +2661,7 @@ NB_MODULE(_core, m)
                     throw std::invalid_argument("set_memcpy_source_many: one source per node");
                 auto* h = need(l.h, "Launcher");
                 for (std::size_t i = 0; i < nodes.size(); ++i)
-                    ck(EBX(eagle_backend_launcher_set_memcpy_source)(h, nodes[i], srcs[i]));
+                    ck_cuda(EBX_CUDA(eagle_backend_launcher_set_memcpy_source)(h, nodes[i], srcs[i]));
             }, nb::lock_self(),
             nb::arg("nodes"), nb::arg("srcs"),
             "set_memcpy_source over many nodes in one call.")
@@ -2668,7 +2669,7 @@ NB_MODULE(_core, m)
             "try_exec_update",
             [](PyLauncher& l, const PyCaptured& c) {
                 std::int32_t ok = 0;
-                ck(EBX(eagle_backend_launcher_exec_update)(need(l.h, "Launcher"), need(c.h, "CapturedGraph"), &ok));
+                ck_cuda(EBX_CUDA(eagle_backend_launcher_exec_update)(need(l.h, "Launcher"), need(c.h, "CapturedGraph"), &ok));
                 return ok != 0;
             }, nb::lock_self(),
             nb::arg("captured"),
@@ -2678,14 +2679,14 @@ NB_MODULE(_core, m)
             "clone_graph",
             [](PyLauncher& l) {
                 std::uint64_t graph = 0;
-                ck(EBX(eagle_backend_launcher_clone_graph)(need(l.h, "Launcher"), &graph));
+                ck_cuda(EBX_CUDA(eagle_backend_launcher_clone_graph)(need(l.h, "Launcher"), &graph));
                 return graph;
             }, nb::lock_self(),
             "An owned cudaGraphClone of the source graph (its node patches kept in step with the exec), as an "
             "int; destroy it with Launcher.destroy_graph. RuntimeError naming the node when CUDA refuses it.")
         .def_static(
             "destroy_graph",
-            [](std::uint64_t graph) { ck(EBX(eagle_backend_launcher_graph_destroy)(graph)); },
+            [](std::uint64_t graph) { ck_cuda(EBX_CUDA(eagle_backend_launcher_graph_destroy)(graph)); },
             nb::arg("graph"), "Destroy a graph clone_graph returned (0 is ignored).");
 
     // -- Graph: parent container; folds in the capture, instantiates ---------
@@ -2695,7 +2696,7 @@ NB_MODULE(_core, m)
             [](PyGraph* self, int device) {
                 auto d = makeDesc<eagle_backend_graph_desc>(device);
                 eagle_backend_graph h = nullptr;
-                ck(EB("graph", eagle_backend_graph_create)(&d, &h));
+                ck_cuda(EB_CUDA("graph", eagle_backend_graph_create)(&d, &h));
                 new (self) PyGraph();
                 self->h = h;
             },
@@ -2716,7 +2717,7 @@ NB_MODULE(_core, m)
                         "from_captured/add_node call, or ended in a failed "
                         "state (e.g. a forked branch that was never joined).");
                 eagle_backend_graph h = nullptr;
-                ck(EB("graph", eagle_backend_graph_from_captured)(c.h, &h));
+                ck_cuda(EB_CUDA("graph", eagle_backend_graph_from_captured)(c.h, &h));
                 c.h = nullptr; // consumed
                 auto* g = new PyGraph();
                 g->h = h;
@@ -2728,12 +2729,12 @@ NB_MODULE(_core, m)
             "replay path. Consumes the CapturedGraph.")
         .def(
             "stream",
-            [](PyGraph& g, std::uintptr_t s) { ck(EB("graph", eagle_backend_graph_stream)(need(g.h, "Graph"), s)); }, nb::lock_self(),
+            [](PyGraph& g, std::uintptr_t s) { ck_cuda(EB_CUDA("graph", eagle_backend_graph_stream)(need(g.h, "Graph"), s)); }, nb::lock_self(),
             nb::arg("stream"))
         .def(
             "add_node",
             [](PyGraph& g, PyCaptured& c) {
-                ck(EB("graph", eagle_backend_graph_add_node)(need(g.h, "Graph"), need(c.h, "CapturedGraph")));
+                ck_cuda(EB_CUDA("graph", eagle_backend_graph_add_node)(need(g.h, "Graph"), need(c.h, "CapturedGraph")));
                 c.h = nullptr; // consumed
             }, nb::lock_self(),
             nb::arg("captured").lock(),
@@ -2743,7 +2744,7 @@ NB_MODULE(_core, m)
             "launcher",
             [](const PyGraph& g) {
                 eagle_backend_launcher h = nullptr;
-                ck(EB("graph", eagle_backend_graph_launcher)(need(g.h, "Graph"), &h));
+                ck_cuda(EB_CUDA("graph", eagle_backend_graph_launcher)(need(g.h, "Graph"), &h));
                 auto* l = new PyLauncher();
                 l->h = h;
                 return l;
@@ -2753,7 +2754,7 @@ NB_MODULE(_core, m)
             "RuntimeError if cudaGetLastError() is nonzero after instantiate.")
         .def("last_node", [](const PyGraph& g) {
             std::int64_t i = 0;
-            ck(EB("graph", eagle_backend_graph_last_node)(need(g.h, "Graph"), &i));
+            ck_cuda(EB_CUDA("graph", eagle_backend_graph_last_node)(need(g.h, "Graph"), &i));
             return i;
         }, nb::lock_self());
 
@@ -2773,7 +2774,7 @@ NB_MODULE(_core, m)
                 auto d = makeDesc<eagle_backend_composer_desc>(device);
                 d.mode = mode.c_str();
                 eagle_backend_composer h = nullptr;
-                ck(EBX(eagle_backend_x_composer_create)(&d, &h));
+                ck_cuda(EBX_CUDA(eagle_backend_x_composer_create)(&d, &h));
                 new (self) PyComposer();
                 self->h = h;
             },
@@ -2788,7 +2789,7 @@ NB_MODULE(_core, m)
             [](PyComposer& c, PyLauncher& launcher, std::optional<std::string> name, nb::object pre_launch) {
                 const bool hasPre = !pre_launch.is_none();
                 std::int64_t index = 0;
-                ck(EBX(eagle_backend_x_composer_register_launcher)(need(c.h, "GraphComposer"),
+                ck_cuda(EBX_CUDA(eagle_backend_x_composer_register_launcher)(need(c.h, "GraphComposer"),
                     need(launcher.h, "Launcher"), name ? name->c_str() : nullptr,
                     hasPre ? &voidTrampoline : nullptr, hasPre ? pre_launch.ptr() : nullptr, &index));
                 launcher.h = nullptr; // consumed
@@ -2817,7 +2818,7 @@ NB_MODULE(_core, m)
             [](PyComposer& c, nb::object step, std::optional<std::string> name, nb::object pre_launch) {
                 const bool hasPre = !pre_launch.is_none();
                 std::int64_t index = 0;
-                ck(EBX(eagle_backend_x_composer_register_callable)(need(c.h, "GraphComposer"), &stepTrampoline,
+                ck_cuda(EBX_CUDA(eagle_backend_x_composer_register_callable)(need(c.h, "GraphComposer"), &stepTrampoline,
                     step.ptr(), name ? name->c_str() : nullptr, hasPre ? &voidTrampoline : nullptr,
                     hasPre ? pre_launch.ptr() : nullptr, &index));
                 c.keep.push_back(step);
@@ -2838,7 +2839,7 @@ NB_MODULE(_core, m)
                 PyComposer& n = nb::cast<PyComposer&>(nested);
                 const bool hasPre = !pre_launch.is_none();
                 std::int64_t index = 0;
-                ck(EBX(eagle_backend_x_composer_register_nested)(need(c.h, "GraphComposer"),
+                ck_cuda(EBX_CUDA(eagle_backend_x_composer_register_nested)(need(c.h, "GraphComposer"),
                     need(n.h, "GraphComposer"), name ? name->c_str() : nullptr,
                     hasPre ? &voidTrampoline : nullptr, hasPre ? pre_launch.ptr() : nullptr, &index));
                 c.keep.push_back(nested);
@@ -2853,7 +2854,7 @@ NB_MODULE(_core, m)
             "RECURSION LOCK. Returns the member's registration-order "
             "index.")
         .def(
-            "build", [](PyComposer& c) { ck(EBX(eagle_backend_x_composer_build)(need(c.h, "GraphComposer"))); }, nb::lock_self(),
+            "build", [](PyComposer& c) { ck_cuda(EBX_CUDA(eagle_backend_x_composer_build)(need(c.h, "GraphComposer"))); }, nb::lock_self(),
             "Perform whatever one-time setup this composer's mode needs "
             "(capture, for the two flat modes; bookkeeping only for "
             "mode=\"sequenced\"). May be called at most once.")
@@ -2861,7 +2862,7 @@ NB_MODULE(_core, m)
             "set_routing",
             [](PyComposer& c, const std::vector<bool>& pattern) {
                 std::vector<std::uint8_t> p(pattern.begin(), pattern.end());
-                ck(EBX(eagle_backend_x_composer_set_routing)(need(c.h, "GraphComposer"), p.data(),
+                ck_cuda(EBX_CUDA(eagle_backend_x_composer_set_routing)(need(c.h, "GraphComposer"), p.data(),
                     static_cast<std::int64_t>(p.size())));
             }, nb::lock_self(),
             nb::arg("pattern"),
@@ -2869,7 +2870,7 @@ NB_MODULE(_core, m)
             "mode -- see eagle/compose/GraphComposer.h's class doc.")
         .def(
             "launch",
-            [](PyComposer& c, int n) { ck(EBX(eagle_backend_x_composer_launch)(need(c.h, "GraphComposer"), n)); }, nb::lock_self(),
+            [](PyComposer& c, int n) { ck_cuda(EBX_CUDA(eagle_backend_x_composer_launch)(need(c.h, "GraphComposer"), n)); }, nb::lock_self(),
             nb::arg("n") = 1, "Replay n times.")
         .def(
             "fired_history",
@@ -2877,7 +2878,7 @@ NB_MODULE(_core, m)
                 std::int64_t* flat = nullptr;
                 std::int64_t* offsets = nullptr;
                 std::int64_t calls = 0;
-                ck(EBX(eagle_backend_x_composer_fired_history)(need(c.h, "GraphComposer"), &flat, &offsets, &calls));
+                ck_cuda(EBX_CUDA(eagle_backend_x_composer_fired_history)(need(c.h, "GraphComposer"), &flat, &offsets, &calls));
                 std::vector<std::vector<std::int64_t>> out(static_cast<std::size_t>(calls));
                 for (std::int64_t k = 0; k < calls; ++k)
                     out[static_cast<std::size_t>(k)].assign(flat + offsets[k], flat + offsets[k + 1]);
@@ -2889,29 +2890,29 @@ NB_MODULE(_core, m)
             "(list[list[int]] -- eagle._core's parity surface; compose.py's "
             "own GraphComposer returns frozenset per call instead).")
         .def("reset_fired_history",
-            [](PyComposer& c) { ck(EBX(eagle_backend_x_composer_reset_fired_history)(need(c.h, "GraphComposer"))); }, nb::lock_self())
+            [](PyComposer& c) { ck_cuda(EBX_CUDA(eagle_backend_x_composer_reset_fired_history)(need(c.h, "GraphComposer"))); }, nb::lock_self())
         .def_prop_ro(
             "mode",
             [](const PyComposer& c) {
                 const char* mode = nullptr;
-                ck(EBX(eagle_backend_x_composer_mode)(need(c.h, "GraphComposer"), &mode));
+                ck_cuda(EBX_CUDA(eagle_backend_x_composer_mode)(need(c.h, "GraphComposer"), &mode));
                 return std::string(mode ? mode : "");
             }, nb::lock_self())
         .def("member_names",
             [](const PyComposer& c) {
                 std::int64_t n = 0;
-                ck(EBX(eagle_backend_x_composer_num_members)(need(c.h, "GraphComposer"), &n));
+                ck_cuda(EBX_CUDA(eagle_backend_x_composer_num_members)(need(c.h, "GraphComposer"), &n));
                 std::vector<std::string> out;
                 for (std::int64_t i = 0; i < n; ++i) {
                     const char* name = nullptr;
-                    ck(EBX(eagle_backend_x_composer_member_name)(c.h, i, &name));
+                    ck_cuda(EBX_CUDA(eagle_backend_x_composer_member_name)(c.h, i, &name));
                     out.emplace_back(name ? name : "");
                 }
                 return out;
             }, nb::lock_self())
         .def("num_members", [](const PyComposer& c) {
             std::int64_t n = 0;
-            ck(EBX(eagle_backend_x_composer_num_members)(need(c.h, "GraphComposer"), &n));
+            ck_cuda(EBX_CUDA(eagle_backend_x_composer_num_members)(need(c.h, "GraphComposer"), &n));
             return n;
         }, nb::lock_self());
 
@@ -3193,7 +3194,7 @@ NB_MODULE(_core, m)
         d.hi = sc[8];
         d.t_stop = sc[9];
         d.stream = stream;
-        ck(EBX(eagle_backend_x_event_columns)(&d));
+        ck_cuda(EBX_CUDA(eagle_backend_x_event_columns)(&d));
     };
     m.def("events_apply_host", eventHost, nb::arg("op"), nb::arg("elem_bytes"), nb::arg("args"),
         "One per-sample event operation (eagle::events::Op) over host planes.");
@@ -3397,7 +3398,7 @@ NB_MODULE(_core, m)
                 d.elem_bytes = bytes;
                 d.value = value;
                 d.stream = stream;
-                ck(EBX(eagle_backend_x_diff_columns)(&d));
+                ck_cuda(EBX_CUDA(eagle_backend_x_diff_columns)(&d));
             };
             std::int32_t done = 0;
             std::int64_t ran = 0;
@@ -3465,7 +3466,7 @@ NB_MODULE(_core, m)
                 d.elem_bytes = bytes;
                 d.value = value;
                 d.stream = stream;
-                ck(EBX(eagle_backend_x_diff_columns)(&d));
+                ck_cuda(EBX_CUDA(eagle_backend_x_diff_columns)(&d));
             };
             const auto prefix = [n](std::int64_t count) { return Partition{ 0, count, n }; };
             const auto at = [&](std::int64_t j) { return live[static_cast<std::size_t>(j)]; };

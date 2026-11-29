@@ -45,8 +45,11 @@
 
 namespace eagle_seam {
 
-/** @brief The backend kind a call uses when its caller names none. */
-inline constexpr const char* kDefaultKind = "cuda";
+/** @brief The backend kinds eagle ships. A call names the kind it routes to: data-driven operations take it
+ *         from their data's device type, and CUDA facilities (graphs, capture, streams, events, gemm) name
+ *         ``kCuda`` because they are CUDA's. There is no default kind. */
+inline constexpr const char* kCuda = "cuda";
+inline constexpr const char* kMetal = "metal";
 
 /** @brief The backend (or the part of it asked for) cannot serve the call. */
 class Unavailable : public std::runtime_error {
@@ -444,16 +447,16 @@ Fn optionalFn(const char* kind, const char* sym)
 
 } // namespace eagle_seam
 
-/** Bound address of a 1.0 group symbol of the default backend, cached per call site. */
-#define EAGLE_SEAM_FN(groupName, sym)                                                                 \
+/** Bound address of a 1.0 group symbol of the CUDA backend, cached per call site (a CUDA facility). */
+#define EAGLE_SEAM_CUDA_FN(groupName, sym)                                                                 \
     ([]() -> decltype(&::sym) {                                                                       \
-        static const auto f = ::eagle_seam::groupFn<decltype(&::sym)>(::eagle_seam::kDefaultKind, groupName, #sym);       \
+        static const auto f = ::eagle_seam::groupFn<decltype(&::sym)>(::eagle_seam::kCuda, groupName, #sym);       \
         return f;                                                                                     \
     }())
 
-/** Bound address of an optional (``x_`` or post-1.0) symbol of the default backend. */
-#define EAGLE_SEAM_XFN(sym)                                                                           \
+/** Bound address of an optional (``x_`` or post-1.0) symbol of the CUDA backend (a CUDA facility). */
+#define EAGLE_SEAM_CUDA_XFN(sym)                                                                           \
     ([]() -> decltype(&::sym) {                                                                       \
-        static const auto f = ::eagle_seam::optionalFn<decltype(&::sym)>(::eagle_seam::kDefaultKind, #sym);               \
+        static const auto f = ::eagle_seam::optionalFn<decltype(&::sym)>(::eagle_seam::kCuda, #sym);               \
         return f;                                                                                     \
     }())

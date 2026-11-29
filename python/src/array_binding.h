@@ -128,7 +128,7 @@ inline void run_call(const Placement& pl, std::uint64_t stream, const Call& c)
     d.i[9] = c.dtype;
     d.f[0] = c.f0;
     d.f[1] = c.f1;
-    ck(EBX(eagle_backend_cell_op)(&d));
+    ck_cuda(EBX_CUDA(eagle_backend_cell_op)(&d));
 }
 
 /// The stream an op on ``a`` enqueues on: ``s`` if given, else the innermost open eagle stream scope for a
@@ -148,9 +148,9 @@ inline void sync(const Array& a)
         eagle_backend_status status;
         {
             nb::gil_scoped_release release;
-            status = EBX(eagle_backend_stream_sync)(a.placement().device, a.stream());   // this array's stream only
+            status = EBX_CUDA(eagle_backend_stream_sync)(a.placement().device, a.stream());   // this array's stream only
         }
-        ck(status);                                                                       // raising needs the GIL back
+        ck_cuda(status);                                                                       // raising needs the GIL back
     }
 }
 
@@ -164,9 +164,9 @@ inline void memcpy_kind(void* dst, const void* src, std::size_t bytes, bool dst_
     eagle_backend_status status;
     {
         nb::gil_scoped_release release;
-        status = EBX(eagle_backend_memcpy)(reinterpret_cast<std::uintptr_t>(dst), reinterpret_cast<std::uintptr_t>(src), bytes, kind, stream);
+        status = EBX_CUDA(eagle_backend_memcpy)(reinterpret_cast<std::uintptr_t>(dst), reinterpret_cast<std::uintptr_t>(src), bytes, kind, stream);
     }
-    ck(status);
+    ck_cuda(status);
 }
 
 /// Element-wise copy between host arrays of any strides (rank <= 6), parallel over the elements.
@@ -216,7 +216,7 @@ inline void strided_op(const Array& dst, const Array& src, std::uint64_t stream)
         d.i[6 + k] = dst.stride(k) * d.i[0];
         d.j[k] = src.stride(k) * d.i[0];
     }
-    ck(EBX(eagle_backend_cell_op)(&d));
+    ck_cuda(EBX_CUDA(eagle_backend_cell_op)(&d));
 }
 
 /// A contiguous copy of a strided device array (``CONTIGUOUS_GATHER``, rank <= 4).
@@ -252,7 +252,7 @@ inline bool pitched_copy(const Array& dst, const Array& src, int kind, std::uint
     if (ext.size() == 1 && str[0] > 0) { height = static_cast<std::uint64_t>(ext[0]); pitch = static_cast<std::uint64_t>(str[0] * it); }
     else if (ext.size() == 2 && str[1] == 1 && str[0] > 0) { width = static_cast<std::uint64_t>(ext[1] * it); height = static_cast<std::uint64_t>(ext[0]); pitch = static_cast<std::uint64_t>(str[0] * it); }
     else return false;
-    ck(EBX(eagle_backend_memcpy_strided)(reinterpret_cast<std::uintptr_t>(dst.data()), dc ? width : pitch, reinterpret_cast<std::uintptr_t>(src.data()),
+    ck_cuda(EBX_CUDA(eagle_backend_memcpy_strided)(reinterpret_cast<std::uintptr_t>(dst.data()), dc ? width : pitch, reinterpret_cast<std::uintptr_t>(src.data()),
         dc ? pitch : width, width, height, kind, stream));
     return true;
 }
@@ -260,7 +260,7 @@ inline bool pitched_copy(const Array& dst, const Array& src, int kind, std::uint
 inline bool capturing(std::uint64_t stream)
 {
     std::int32_t c = 0;
-    ck(EBX(eagle_backend_stream_is_capturing)(stream, &c));
+    ck_cuda(EBX_CUDA(eagle_backend_stream_is_capturing)(stream, &c));
     return c != 0;
 }
 
@@ -334,7 +334,7 @@ inline void cast_into(const Array& out, const Array& a, std::uint64_t stream)
     d.p[1] = reinterpret_cast<std::uintptr_t>(s.data());
     d.i[0] = static_cast<int>(to);
     d.i[1] = static_cast<int>(a.dtype());
-    ck(EBX(eagle_backend_cell_op)(&d));
+    ck_cuda(EBX_CUDA(eagle_backend_cell_op)(&d));
 }
 
 inline Array cast_to(const Array& a, DType to, std::uint64_t stream)
@@ -427,7 +427,7 @@ inline std::int64_t reduce_work_elems(const Placement& pl, std::int64_t n, int c
     d.op = EAGLE_BACKEND_REDUCE_OP_SUM;
     d.n = n;
     d.columns = 1;
-    ck(EBX(eagle_backend_x_reduce_canonical)(&d));
+    ck_cuda(EBX_CUDA(eagle_backend_x_reduce_canonical)(&d));
     return d.work_elems;
 }
 
@@ -471,7 +471,7 @@ inline void sum_into(const Array& out, const Array& a, const Array* work_a, cons
     d.stream = stream;
     d.policy = policy;
     d.columns = 1;
-    ck(EBX(eagle_backend_x_reduce_canonical)(&d));
+    ck_cuda(EBX_CUDA(eagle_backend_x_reduce_canonical)(&d));
 }
 
 /// The sum of ``a`` as a new 0-d device (or host) array: bool, u8, u32, u64 sum as int64, f16 and bf16 as float32.
@@ -728,7 +728,7 @@ inline Array array_from_cai(nb::object obj)
         for (std::size_t k = 0; k < s.size(); ++k) strides[k] = s[k] / static_cast<std::int64_t>(ea::itemsize(d));
     }
     std::int32_t dev = 0;
-    ck(EBX(eagle_backend_pointer_device)(reinterpret_cast<std::uintptr_t>(ptr), &dev));
+    ck_cuda(EBX_CUDA(eagle_backend_pointer_device)(reinterpret_cast<std::uintptr_t>(ptr), &dev));
     // CAI v3: "stream" None (or absent) means the producer needs no synchronisation, so later exports insert no wait
     const bool ordered = cai.contains("stream") && !cai["stream"].is_none();
     return Array::borrow(ptr, shape, strides, d, { Placement::Kind::Cuda, dev < 0 ? 0 : dev }, keep_object(obj), ordered);
@@ -859,12 +859,12 @@ inline void install_allocator()
         if (p.kind == Placement::Kind::Cpu) return cpu(p, bytes, stream);
         auto s = std::make_shared<ea::Storage>();
         std::uint64_t chunk = 0, ptr = 0;
-        ck(EBX(eagle_backend_mem_alloc)(p.kind == Placement::Kind::Cuda ? EAGLE_BACKEND_MEM_DEVICE : EAGLE_BACKEND_MEM_PINNED,
+        ck_cuda(EBX_CUDA(eagle_backend_mem_alloc)(p.kind == Placement::Kind::Cuda ? EAGLE_BACKEND_MEM_DEVICE : EAGLE_BACKEND_MEM_PINNED,
             p.kind == Placement::Kind::Cuda ? p.device : -1, bytes, stream, &chunk, &ptr));
         s->base = reinterpret_cast<void*>(ptr);
         s->bytes = bytes;
         s->place = p;
-        s->release = [chunk] { EBX(eagle_backend_mem_release)(chunk); };
+        s->release = [chunk] { EBX_CUDA(eagle_backend_mem_release)(chunk); };
         return s;
     };
 }
@@ -1008,7 +1008,7 @@ inline void bind(nb::module_& m)
         else if (dst.contiguous() && dst.shape() == src.shape() && dst.placement() == src.placement()) cast_into(dst, src, st);
         else copy_into(dst, cast_to(src, dst.dtype(), st), st); },
         nb::arg("dst"), nb::arg("src"), nb::arg("stream") = nb::none());
-    m.def("array_deferred_frees", [] { std::int64_t left = 0; ck(EBX(eagle_backend_mem_drain)(&left)); return left; });
+    m.def("array_deferred_frees", [] { std::int64_t left = 0; ck_cuda(EBX_CUDA(eagle_backend_mem_drain)(&left)); return left; });
 
     // elementwise: out = op(a, b); the inputs may alias `out` (same-index reads); strided operands are gathered first
     const auto bin = [](std::uint32_t op, Array& out, const Array& a, const Array& b, std::optional<std::uint64_t> stream) {
