@@ -165,7 +165,7 @@ def _pack_by_kind(
         tag = classify_arg(role, name, vec_mutables=vec_mutables, mat_mutables=mat_mutables)
         if tag in ("GREF_VEC", "GREF_MAT"):
             arr = values[name]
-            if arr.ndim == 2 and arr.shape[-1] != n:
+            if arr.ndim >= 2 and arr.shape[-1] != n:
                 raise ValueError(f"eagle.plan: plane {name!r} has {arr.shape[-1]} columns; a run binding by kind "
                                  f"addresses it with the sample pitch, {n}")
             buffer(arr)

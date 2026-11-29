@@ -227,3 +227,26 @@ def test_device_names_the_metal_ordinal_the_arrays_live_on():
     np.testing.assert_array_equal(np.asarray(x.get()), np.full(4, 2.0, np.float32))
     with pytest.raises(BufferRefused, match=r"device=1 was asked, the arrays live on metal:0"):
         plan.run(device=1, x=x)
+
+
+def test_banded_on_metal_is_refused_by_name():
+    with pytest.raises(ValueError, match=r"banded.*Metal"):
+        eagle.deploy(gather, scalar_type="banded")
+
+
+def test_the_fast_entries_define_is_a_compiled_device_rows():
+    # the fast-path entries are CUDA device code; a Metal unit is never built with them
+    from types import SimpleNamespace
+
+    from eagle import _plan_deploy
+
+    auto = SimpleNamespace(one_step=object())
+    assert not _plan_deploy._wants_fast_entries([auto], ("metal",))
+
+
+def test_a_pitched_plane_of_any_rank_must_have_one_column_per_sample():
+    from eagle._plan_pack import _pack_by_kind
+
+    plane = arrays.zeros((2, 2, 5), "float32", "metal:0")
+    with pytest.raises(ValueError, match="5 columns.*sample pitch, 4"):
+        _pack_by_kind([("mat_in", "m")], {"m": plane}, {}, 4)

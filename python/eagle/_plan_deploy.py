@@ -368,8 +368,9 @@ def _deploy_hawk(kernels, targets, cache_dir, scalar_type) -> list:
     if scalar_type == "banded":     # a device feature: only device rows are ever built for it
         if targets is None:
             targets = _usable_device_rows()
-        if not targets or _has_entry(targets, _HOST):
+        if not _usable_device_rows() or _has_entry(targets, _HOST):
             refuse_banded_on_cpu("eagle.plan.auto")
+        _refuse_banded_off_cuda(targets)
     elif targets is None:
         targets = _eager_targets()
         if not _has_entry(targets, _HOST):
@@ -383,6 +384,19 @@ def _deploy_hawk(kernels, targets, cache_dir, scalar_type) -> list:
             return [(p, (host, i)) for i, p in enumerate(built)]
     built = _hawk_plugins(kernels, targets, cache_dir, scalar_type)
     return [(p, None if host is None else (host, i)) for i, p in enumerate(built)]
+
+
+def _refuse_banded_off_cuda(targets) -> None:
+    """Refuse banded on a device row hawk does not compile for the GPU (Metal), by name: banded is a CUDA device
+    feature for GPUs with weak FP64, and a Metal device runs float32."""
+    from hawk.targets import GPU, TARGETS
+
+    for t in targets:
+        row = TARGETS[t]
+        if row.entry == _DEVICE and row.compile != GPU:
+            raise ValueError(f"eagle.plan.auto: banded is a CUDA device feature, and {t!r} is the "
+                             f"{row.backend.capitalize()} device, which runs float32; deploy it in float32 or "
+                             "float64 (float64 data is converted for Metal)")
 
 
 def _device_side(kernels, targets, cache_dir, scalar_type):
@@ -463,14 +477,16 @@ def _wants_fast_entries(kernels, targets) -> bool:
     (``<name>_range``, and an active-set kernel's ``<name>_persist``, behind
     ``HAWK_FAST_ENTRIES=1``) -- ANY kernel here automatic (``.one_step``
     set, :mod:`hawk.trace.steps`'s own ``auto`` marker), on a build that
-    includes a device target (the entries are device-only). One flag for the
+    includes a CUDA-compiled device target (the entries are CUDA device code). One flag for the
     whole bundle call, matching :func:`eagle._until_done._build_auto`'s
     own ONE-place eligibility: this is the single spot that decides eagle
     builds these kernels with the define by DEFAULT, so the ordinary
     deploy/simulate path gets the fast entries without the caller asking.
     A non-automatic kernel is unaffected either way -- the define gates
     code its own emission never reaches."""
-    if not _has_entry(targets, _DEVICE):
+    from hawk.targets import GPU, TARGETS
+
+    if not any(TARGETS[t].compile == GPU for t in targets):      # the entries are CUDA device code
         return False
     return any(getattr(k, "one_step", None) is not None for k in kernels)
 
