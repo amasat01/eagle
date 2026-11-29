@@ -31,7 +31,7 @@ warnings.filterwarnings(
 )
 
 
-def gpu_available() -> bool:
+def _cuda_available() -> bool:
     """``True`` iff CuPy is importable and sees at least one GPU."""
     try:
         import cupy as cp
@@ -40,9 +40,61 @@ def gpu_available() -> bool:
         return False
 
 
+def _metal_available() -> bool:
+    """``True`` iff eagle's Metal backend sees an Apple GPU."""
+    try:
+        from eagle import _core
+        return bool(_core.cuda_backend("metal")["loaded"]) and _core.device_count(backend="metal") > 0
+    except Exception:
+        return False
+
+
+def gpu_available() -> bool:
+    """``True`` iff a GPU is usable: a CUDA one through CuPy, or an Apple one through eagle's Metal backend."""
+    return _cuda_available() or _metal_available()
+
+
+def _on_host(a):
+    """``a`` (an eagle array, or a list or tuple of them) read back to NumPy; anything else as it is."""
+    if isinstance(a, (list, tuple)):
+        return type(a)(_on_host(x) for x in a)
+    if type(a).__module__.startswith("eagle"):
+        import numpy as np
+        return np.asarray(a.get())
+    return a
+
+
+class _MetalXp:
+    """The array module of an Apple GPU: NumPy's spelling, every array an ``eagle.Array`` on ``metal:0``, so a
+    kernel called with them runs on the GPU (the data decides). What a lesson computes between kernel calls
+    (``exp``, ``maximum``, ...) is computed on the CPU, and its result put back on the GPU."""
+
+    def __getattr__(self, name):
+        import numpy as np
+
+        attr = getattr(np, name)
+        if not callable(attr) or isinstance(attr, type):      # a dtype, a constant, a submodule
+            return attr
+
+        def on_gpu(*args, **kwargs):
+            out = attr(*_on_host(args), **{k: _on_host(v) for k, v in kwargs.items()})
+            if not isinstance(out, np.ndarray):
+                return out
+            from eagle import arrays
+            return arrays.asarray(np.ascontiguousarray(out), None, "metal:0")
+        return on_gpu
+
+    @staticmethod
+    def asnumpy(a):
+        return _on_host(a)
+
+
 def xp_for(device: str):
-    """The array module for ``device`` (``"cpu"`` or ``"gpu"``): NumPy or CuPy."""
+    """The array module for ``device`` (``"cpu"`` or ``"gpu"``): NumPy, CuPy, or on an Apple GPU NumPy's
+    spelling over eagle arrays on ``metal:0``."""
     if device == "gpu":
+        if not _cuda_available() and _metal_available():
+            return _MetalXp()
         import cupy as cp
         return cp
     import numpy as np
