@@ -53,6 +53,11 @@ def bump(x: Mutable[Scalar]):
     x = x + 1.0                                           # reads its Mutable: read-modify-write
 
 
+@kernel
+def nudge(x: Mutable[Scalar]):
+    x = x + 2.0                                           # its own unit: no earlier row has loaded it
+
+
 @pytest.fixture
 def native(monkeypatch):
     monkeypatch.setenv("HAWK_HOST_PROFILE", "native")   # the exact host profile: no FMA contraction
@@ -156,3 +161,60 @@ def test_a_float64_keyed_accumulate_on_metal_adds_into_the_callers_values():
     want = np.full(rows, 10.0)
     want[lane] += 1.0
     np.testing.assert_array_equal(np.asarray(acc.get()), want)
+
+
+def test_a_metal_unit_that_fails_to_load_leaves_the_host_side(monkeypatch):
+    # a unit the plugin cannot compile at load (no Xcode to catch it earlier) is the Metal row's refusal too
+    from eagle import _core
+
+    real = _core.module_load
+
+    def refuse(image, device=-1, *, backend):
+        if backend == "metal":
+            raise ValueError("metal: the MSL source did not compile: (injected)")
+        return real(image, device, backend=backend)
+
+    monkeypatch.setattr(_core, "module_load", refuse)
+    plan = eagle.deploy(nudge)
+    x = np.full(4, 5.0)
+    plan(x=x)
+    np.testing.assert_array_equal(x, np.full(4, 7.0))
+    with pytest.raises(ValueError, match=r"no device side.*did not compile"):
+        plan(x=arrays.asarray(x.astype(np.float32), None, "metal:0"))
+
+
+def test_the_host_side_starts_before_the_device_side_builds(monkeypatch):
+    # a default deploy builds the host beside the device, never after it
+    from eagle import _plan_deploy
+
+    order = []
+    host_side, device_side = _plan_deploy._HostSide, _plan_deploy._device_side
+
+    class Spy(host_side):
+        def __init__(self, *args):
+            order.append("host")
+            super().__init__(*args)
+
+    def device(*args):
+        order.append("device")
+        return device_side(*args)
+
+    monkeypatch.setattr(_plan_deploy, "_HostSide", Spy)
+    monkeypatch.setattr(_plan_deploy, "_device_side", device)
+    eagle.deploy(gather, scalar_type="float32")
+    assert order == ["host", "device"]
+
+
+def test_a_kernel_with_more_arguments_than_metal_binds_deploys_for_the_host_without_xcode(monkeypatch):
+    # the Metal row refuses it when it renders, so no Metal compiler is needed to find out
+    from aether_dsc import msl_core
+    from raptor.flow import exec_source
+
+    monkeypatch.setattr(msl_core, "metal_compiler", lambda: None)
+    names = [f"p{i}" for i in range(30)]
+    scope = {"hawk": hawk, "Mutable": Mutable, "Param": Param, "Scalar": Scalar}
+    exec_source(f"def wide({', '.join(f'{n}: Param' for n in names)}, y: Mutable[Scalar]):\n"
+                f"    y = {' + '.join(names)}\n", scope)
+    y = np.zeros(4)
+    eagle.deploy(kernel(scope["wide"]))(y=y, **{n: 1.0 for n in names})
+    np.testing.assert_array_equal(y, np.full(4, 30.0))

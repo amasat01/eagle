@@ -373,13 +373,13 @@ def _deploy_hawk(kernels, targets, cache_dir, scalar_type) -> list:
     elif targets is None:
         targets = _eager_targets()
         if not _has_entry(targets, _HOST):
+            host = _HostSide(kernels, cache_dir, scalar_type)        # it builds beside the device side
             built = _device_side(kernels, targets, cache_dir, scalar_type)
             if isinstance(built, str):           # the device row cannot build them: the host alone, by name
-                plugins = _hawk_plugins(kernels, _targets_of(_HOST), cache_dir, scalar_type)
+                plugins = [host.plugin(i) for i in range(len(kernels))]
                 for p in plugins:
                     p._device_refusal = built
                 return [(p, None) for p in plugins]
-            host = _HostSide(kernels, cache_dir, scalar_type)
             return [(p, (host, i)) for i, p in enumerate(built)]
     built = _hawk_plugins(kernels, targets, cache_dir, scalar_type)
     return [(p, None if host is None else (host, i)) for i, p in enumerate(built)]
@@ -387,14 +387,15 @@ def _deploy_hawk(kernels, targets, cache_dir, scalar_type) -> list:
 
 def _device_side(kernels, targets, cache_dir, scalar_type):
     """The device plugins of a default deploy, or why the device row cannot build ``kernels`` (a string). A row
-    of source its backend compiles at load (Metal) builds a narrower set of kernels than the host; its refusal
-    is kept for a call with device data, and host data still runs. A compiled row's error is raised as ever."""
+    of source its backend compiles at load (Metal) builds a narrower set of kernels than the host, refused when
+    hawk renders it or when the backend compiles it at load; its refusal is kept for a call with device data,
+    and host data still runs. A compiled row's error is raised as ever."""
     from hawk.ir import HawkError
     from hawk.targets import TARGETS
 
     try:
         return _hawk_plugins(kernels, targets, cache_dir, scalar_type)
-    except HawkError as exc:
+    except (HawkError, ValueError, RuntimeError) as exc:
         if any(TARGETS[t].compile is not None for t in targets):
             raise
         return str(exc)
