@@ -147,8 +147,10 @@ def _pack_by_kind(
 ):
     """The argument table of a backend that binds each argument by kind (Metal; hawk's
     :mod:`hawk.metal.abi`): per ``arg_spec`` slot, a plane the sample pitch addresses (``GREF_*``) is its
-    buffer; any other plane is its buffer, then its extent (:func:`_handle_extent`) as 8 bytes; a uniform is
-    its by-value bytes; ``nsamples`` takes no entry (the backend appends base, count and n_samples).
+    buffer; any other plane is its buffer, then its flat element count as 8 bytes (the length the kernel clamps
+    a computed row or a table read to; not the CUDA handle's extent, which is the sample count for a written
+    plane); a uniform is its by-value bytes; ``nsamples`` takes no entry (the backend appends base, count and
+    n_samples).
     Returns ``(boxes, addrs, sizes, kinds)``; ``boxes`` must outlive the launch call."""
     boxes, addrs, sizes, kinds = [], [], [], []
 
@@ -169,7 +171,7 @@ def _pack_by_kind(
             buffer(arr)
         elif tag in ("HANDLE", "WIDE_IN", "WIDE_OUT", "ACCUM_OUT"):
             buffer(values[name])
-            by_value(ctypes.c_int64(_handle_extent(role, values[name], n)))
+            by_value(ctypes.c_int64(_element_count(values[name])))
         elif tag == "UNIFORM":
             by_value(_pack_one(role, name, values, kw, n, 0, dtype=dtype, int_uniforms=int_uniforms))
         elif tag != "NSAMPLES":

@@ -43,6 +43,11 @@ def energy(v: Vector[3], total: Mutable[Scalar]):
     total = hawk.sum(dot(v, v))                           # a sum over samples: no Metal form yet
 
 
+@kernel
+def spread(x: Scalar, lane: Index, acc: Mutable[Scalar]):
+    hawk.scatter(acc)[lane] += x                          # keyed: acc is a table, longer than the samples
+
+
 @pytest.fixture
 def native(monkeypatch):
     monkeypatch.setenv("HAWK_HOST_PROFILE", "native")   # the exact host profile: no FMA contraction
@@ -113,3 +118,16 @@ def test_a_bound_metal_plan_is_refused_by_name():
     state = arrays.asarray(_state(16), None, "metal:0")
     with pytest.raises(BufferRefused, match=r"eagle\.plan\.bind: .* runs on metal.*plan\.run"):
         plan.device.bind(state=state, rho=0.5, out=arrays.zeros((3, 16), "float32", "metal:0"))
+
+
+def test_a_keyed_scatter_reaches_every_row_of_a_table_longer_than_the_samples():
+    # the table's length is its element count (24), not the sample count (8): every row is reachable
+    n, rows = 8, 24
+    x = np.arange(1, n + 1, dtype=np.float32)
+    lane = (3 * np.arange(n) + 2).astype(np.int32)        # rows 2, 5, ..., 23
+    acc = arrays.zeros((rows,), "float32", "metal:0")
+    eagle.deploy(spread, scalar_type="float32")(x=arrays.asarray(x, None, "metal:0"),
+                                                 lane=arrays.asarray(lane, None, "metal:0"), acc=acc)
+    want = np.zeros(rows, np.float32)
+    want[lane] = x
+    np.testing.assert_array_equal(np.asarray(acc.get()), want)
