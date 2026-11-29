@@ -195,6 +195,8 @@ inline eagle_seam::Backend& backendFor(const std::string& kind)
 /** @brief Raise the Python exception a nonzero status of @p kind's backend means. */
 inline void ck_on(const std::string& kind, eagle_backend_status status)
 {
+    if (status == EAGLE_BACKEND_OK)
+        return;   // the common case looks no backend up
     eagle_seam::check(backendFor(kind), status);
 }
 

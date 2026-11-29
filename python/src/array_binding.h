@@ -14,6 +14,7 @@
  */
 #pragma once
 
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -166,10 +167,25 @@ inline void run_call(const Placement& pl, std::uint64_t stream, const Call& c)
 
 /// The stream an op on ``a`` enqueues on: ``s`` if given, else the innermost open eagle stream scope for a
 /// device array (so an op inside a capture is captured), else the array's own stream (no scope open).
+/// Whether backend ``kind`` has streams: read once per kind, when it is loaded (its capabilities never change).
+inline bool has_streams(const std::string& kind)
+{
+    static std::atomic<int> known[eagle_seam::kKindCount] {};   // 0 unread, 1 none, 2 streams
+    std::atomic<int>& slot = known[eagle_seam::kindSlot(kind.c_str())];
+    int v = slot.load(std::memory_order_acquire);
+    if (v == 0) {
+        eagle_seam::Backend& b = backendFor(kind);
+        if (!b.loaded())
+            return false;   // not loaded: its ops refuse by name; nothing to cache yet
+        v = (b.capabilities() & EAGLE_BACKEND_CAP_STREAM) ? 2 : 1;
+        slot.store(v, std::memory_order_release);
+    }
+    return v == 2;
+}
+
 inline std::uint64_t stream_of(const Array& a, const std::optional<std::uint64_t>& s)
 {
-    if (!a.placement().host()
-        && (backendFor(backend_of(a.placement())).capabilities() & EAGLE_BACKEND_CAP_STREAM) == 0)
+    if (!a.placement().host() && !has_streams(backend_of(a.placement())))
         return 0;   // a stream is its backend's: one without streams (Metal) has the one stream 0, whatever is given
     if (s) return *s;
     if (a.placement().host()) return a.stream();
