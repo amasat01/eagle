@@ -48,6 +48,11 @@ def spread(x: Scalar, lane: Index, acc: Mutable[Scalar]):
     hawk.scatter(acc)[lane] += x                          # keyed: acc is a table, longer than the samples
 
 
+@kernel
+def bump(x: Mutable[Scalar]):
+    x = x + 1.0                                           # reads its Mutable: read-modify-write
+
+
 @pytest.fixture
 def native(monkeypatch):
     monkeypatch.setenv("HAWK_HOST_PROFILE", "native")   # the exact host profile: no FMA contraction
@@ -130,4 +135,24 @@ def test_a_keyed_scatter_reaches_every_row_of_a_table_longer_than_the_samples():
                                                  lane=arrays.asarray(lane, None, "metal:0"), acc=acc)
     want = np.zeros(rows, np.float32)
     want[lane] = x
+    np.testing.assert_array_equal(np.asarray(acc.get()), want)
+
+
+def test_a_float64_mutable_on_metal_keeps_its_value():
+    # a Mutable is read as well as written: the float32 run starts from the caller's values, converted
+    x = arrays.asarray(np.full(16, 5.0), None, "metal:0")
+    with pytest.warns(eagle.PerformanceWarning, match="float32 on the Metal device"):
+        eagle.deploy(bump)(x=x)
+    np.testing.assert_array_equal(np.asarray(x.get()), np.full(16, 6.0))
+
+
+def test_a_float64_keyed_accumulate_on_metal_adds_into_the_callers_values():
+    n, rows = 8, 24
+    acc = arrays.asarray(np.full(rows, 10.0), None, "metal:0")
+    lane = (3 * np.arange(n) + 2).astype(np.int32)
+    with pytest.warns(eagle.PerformanceWarning, match="float32 on the Metal device"):
+        eagle.deploy(spread)(x=arrays.asarray(np.ones(n), None, "metal:0"),
+                             lane=arrays.asarray(lane, None, "metal:0"), acc=acc)
+    want = np.full(rows, 10.0)
+    want[lane] += 1.0
     np.testing.assert_array_equal(np.asarray(acc.get()), want)

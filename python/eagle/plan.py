@@ -527,11 +527,17 @@ def _run_device_plan(plugin, arg_spec, kw, n: int, parts, *, launch=None, gather
             _refuse_supplied_cell(name, kw)
             device_arrays[name] = cells.rows[name]
         elif role in OUTPUT_ROLES and name in kw and convert and _wider_float(kw[name], _output_dtype(plugin, name, dtype)):
-            # the run writes a plane of its own precision, converted into the caller's after the run
+            # the run writes a plane of its own precision, converted into the caller's after the run; a plane it
+            # also reads (a Mutable, an accumulate) starts from the caller's values, converted on the host
             want = _output_dtype(plugin, name, dtype)
-            _layout.warn_converted(name, arrays.asarray(kw[name]).dtype, want, backend)
+            caller = arrays.asarray(kw[name])
+            _layout.warn_converted(name, caller.dtype, want, backend)
             written_back[name] = kw[name]
-            device_arrays[name] = _alloc.zeros(xp, tuple(arrays.asarray(kw[name]).shape), dtype=want)
+            if role == "out":
+                device_arrays[name] = _alloc.zeros(xp, tuple(caller.shape), dtype=want)
+            else:
+                host = caller if caller.device in ("cpu", "pinned") else caller.get()
+                device_arrays[name] = arrays.asarray(arrays.ascontiguousarray(host.astype(want)), device=xp)
         elif role in OUTPUT_ROLES:
             device_arrays[name] = (
                 _lane_bind.check_sink(
