@@ -10,10 +10,14 @@ GPU kind names the backend plugin (``libeagle_<kind>``) that serves it."""
 import os
 import sys
 from pathlib import Path
+from types import MappingProxyType
 
 #: DLPack device types: host memory (``kDLCPU``, ``kDLCUDAHost``) and the GPU kinds.
 _DLPACK_KINDS = {1: "host", 3: "host", 2: "cuda", 8: "metal", 10: "hip"}
 GPU_KINDS = ("cuda", "hip", "metal")
+#: The backend kind that loads a manifest artifact of each format (``raptor.schema.manifest.MANIFEST_FORMATS``
+#: but ``host``, which no device backend loads).
+FORMAT_BACKENDS = MappingProxyType({"ptx": "cuda", "cubin": "cuda", "fatbin": "cuda", "msl": "metal"})
 _EXT = {"darwin": ".dylib", "win32": ".dll"}.get(sys.platform, ".so")
 
 
@@ -35,8 +39,12 @@ def device_kind(array) -> str:
 
 def installed_gpu_kinds() -> tuple:
     """The GPU kinds with a backend plugin on hand: an ``$EAGLE_BACKEND_<KIND>``
-    file or a ``libeagle_<kind>`` beside the core."""
-    here = Path(__file__).parent
+    file or a ``libeagle_<kind>`` beside the core (where the core's loader looks:
+    beside ``eagle._core``, which an editable install keeps apart from the sources)."""
+    import importlib.util
+
+    spec = importlib.util.find_spec("eagle._core")
+    here = Path(spec.origin).parent if spec is not None and spec.origin else Path(__file__).parent
     return tuple(k for k in GPU_KINDS
                  if Path(os.environ.get(f"EAGLE_BACKEND_{k.upper()}", here / f"libeagle_{k}{_EXT}")).is_file())
 

@@ -190,3 +190,29 @@ kernel void k(device float* o [[buffer(0)]], device const float* x [[buffer(1)]]
         assert np.isnan(got[0]) and got[1] == 0.0
     finally:
         _core.module_release(module, -1, **M)
+
+
+def test_a_stream_of_another_backend_does_not_reach_a_metal_array():
+    # eagle's generic code passes its current (CUDA) stream to an array op; the Metal backend has no streams,
+    # so an op on a metal array runs on its one stream whatever stream is given
+    dst = arrays.zeros((4,), "float32", "metal:0")
+    arrays.copyto(dst, np.arange(4, dtype=np.float32), 1)
+    np.testing.assert_array_equal(np.asarray(dst.get()), np.arange(4, dtype=np.float32))
+
+
+def test_the_installed_metal_plugin_is_the_gpu_kind():
+    # the plugin sits beside eagle._core (where the loader finds it), not beside the Python sources
+    from eagle import _device_kind
+
+    assert "metal" in _device_kind.installed_gpu_kinds()
+    assert _device_kind.gpu_kind() == "metal"
+
+
+def test_a_graph_of_metal_planes_is_refused_by_name():
+    # a GPU graph is CUDA stream capture; Metal has none yet
+    import eagle
+    from eagle._graph_kinds import _copy
+
+    a, b = arrays.zeros((4,), "float32", "metal:0"), arrays.zeros((4,), "float32", "metal:0")
+    with pytest.raises(ValueError, match=r"Graph.build: the planes live on metal.*CUDA"):
+        eagle.Graph().add_node(_copy(a, b)).build()

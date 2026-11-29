@@ -29,6 +29,7 @@ from ._plan_pack import (
 )
 from ._plan_planes import (
     FUSED_STEPS_SLOT,
+    device_backend,
     _BIND_TARGETS,
     _adapt_planes,
     _check_bound_names,
@@ -123,6 +124,10 @@ def _bind_one(p: Plan, planes: dict, device=None) -> BoundPlan:
             "launch to record; drive it through Plan.run()"
         )
     attr, device_type, framework = target
+    if device_type == DEVICE_CUDA and device_backend(plugin) != "cuda":
+        raise BufferRefused(f"eagle.plan.bind: {getattr(plugin, 'name', 'this kernel')!r} runs on "
+                            f"{device_backend(plugin)}, and a bound launch packs CUDA's by-value arguments; "
+                            "run it with plan.run")
     on = None
     if device_type == DEVICE_CUDA:
         on = planes_device(arg_spec, planes, door="plan.bind", device=device)
@@ -727,7 +732,7 @@ class BoundPlan:
             _split.COLLECT.names.append(self._kernel_name())
         self._named(_core.launch_raw, self._entry, (grid, 1, 1), (threads, 1, 1), addrs, handle,
                     device=_ordinal(self._device))
-        _stream.check_launch(self._kernel_name(), _ordinal(self._device))
+        _stream.check_launch(self._kernel_name(), _ordinal(self._device), backend="cuda")
         return None
 
     def launch(self, stream=None, *, grid=None, block=None) -> None:
@@ -801,7 +806,7 @@ class BoundPlan:
         for entry, part in self._fold or ():
             self._named(eexec.DeviceKernel.run, entry, addrs, part, stream=handle, device=self._device,
                         backend="cuda")
-        _stream.check_launch(self._kernel_name(), _ordinal(self._device))
+        _stream.check_launch(self._kernel_name(), _ordinal(self._device), backend="cuda")
         if self._copies:
             with _stream.on_device(self._device), scoped_stream(handle):
                 for a in self._copies.values():

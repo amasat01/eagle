@@ -73,7 +73,7 @@ class _DeviceKernel(Structure):
 
     def run(
         self, function, params, partition, *, stream: int = 0, block: int = 256,
-        device: int = -1, backend: str,
+        device: int = -1, backend: str, param_sizes=(), param_kinds=(),
     ) -> int:
         """Launch ``function`` (a function handle of ``backend``, as an int) once
         over ``partition``. ``params`` is a sequence of int addresses, one
@@ -81,8 +81,9 @@ class _DeviceKernel(Structure):
         appended by the binding. ``backend`` (``"cuda"``, ``"metal"``) is the one
         the function was loaded by, and ``device`` the device it was loaded on
         (``-1``: the stream's, else the current one); ``stream=0`` is that
-        device's default stream. Returns 1 if launched, 0 for an empty
-        partition."""
+        device's default stream. ``param_sizes``/``param_kinds`` (one entry per
+        param) are for a backend that binds each argument by kind (Metal).
+        Returns 1 if launched, 0 for an empty partition."""
         return _call(
             _core.run_device,
             function,
@@ -92,6 +93,8 @@ class _DeviceKernel(Structure):
             block=block,
             device=device,
             backend=backend,
+            param_sizes=list(param_sizes),
+            param_kinds=list(param_kinds),
         )
 
     def grid(self, count: int, block: int = 256) -> int:

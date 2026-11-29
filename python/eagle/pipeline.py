@@ -758,7 +758,7 @@ class GraphPipeline:
 
     def _check(self, when: str) -> None:
         """Read the launch error left by the graph's ``when`` (``instantiate`` or ``replay``): a query, no wait."""
-        _stream.check_launch(f"graph {self._kernel_list()} at {when}", getattr(self, "_device", -1))
+        _stream.check_launch(f"graph {self._kernel_list()} at {when}", getattr(self, "_device", -1), backend="cuda")
 
     def synchronize(self):
         """Block the host until this pipeline's enqueued replays have

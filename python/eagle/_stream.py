@@ -183,7 +183,7 @@ def host_callback():
         _CALLBACK.on = before
 
 
-def check_launch(kernel: str, device: int = -1) -> None:
+def check_launch(kernel: str, device: int = -1, *, backend: str) -> None:
     """Read the launch error the device launches issued so far left pending (a query, never a wait) and raise
     it by name: ``kernel`` is the kernel (or graph) whose launch it was."""
     from . import _core
@@ -193,7 +193,7 @@ def check_launch(kernel: str, device: int = -1) -> None:
     from ._backend import BackendUnavailable
 
     try:
-        _core.launch_status(device, backend="cuda")
+        _core.launch_status(device, backend=backend)
     except BackendUnavailable:                  # no usable driver: no device launch could have been issued
         return
     except RuntimeError as exc:

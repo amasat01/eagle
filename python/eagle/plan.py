@@ -33,13 +33,14 @@ they cannot disagree about how a role packs.
 
 from __future__ import annotations
 
+import functools
 from dataclasses import dataclass
 
 
 from . import _alloc, _core, _stream, arrays
-from .dtypes import dtype_name
+from .dtypes import dtype_name, dtype_of
 from .interop import BufferRefused, scoped_stream
-from .launch import _current_device_ordinal
+from .launch import _device_ordinal
 
 from . import _cell_rows, _counters, _layout, _split
 from ._graph_reduce import check_policy
@@ -51,7 +52,8 @@ from .abi import DEVICE_CPU, DEVICE_CUDA
 from .roles import INPUT_ROLES, OUTPUT_ROLES
 from ._plan_binding import BoundPlan, FUSED_STEPS_SLOT, _bind_plan, one_step_word
 from . import _lane_bind
-from ._plan_pack import _data_ptr, _integer_uniforms, _mutable_shapes, _pack_args
+from ._plan_pack import _data_ptr, _integer_uniforms, _mutable_shapes, _pack_args, _pack_by_kind
+from ._plan_planes import device_backend
 from ._plan_planes import (
     _adapt_planes,
     _bound,
@@ -435,7 +437,8 @@ def _checked_device(p, arg_spec, kw, door, device):
 def _checked_out(name, role, arr, want, *, device):
     """Refuse, before any launch, a caller-supplied output ``arr`` that is
     not the plane the kernel writes: the dtype, contiguity or device must
-    match. Returns ``arr``."""
+    match. ``device`` is the run's device token (``"cuda:0"``, ``"metal:0"``),
+    ``None`` for a host run. Returns ``arr``."""
     if dtype_name(arr.dtype) != dtype_name(want):
         raise BufferRefused(
             f"eagle.plan.run: {role} {name!r} must be {dtype_name(want)} "
@@ -447,7 +450,8 @@ def _checked_out(name, role, arr, want, *, device):
             f"kernel writes the plane in place); got strides {arr.strides}"
         )
     if device:
-        on, here = _core.pointer_device(_data_ptr(arr), backend="cuda"), _current_device_ordinal()
+        backend, _, here = device.partition(":")
+        on, here = _core.pointer_device(_data_ptr(arr), backend=backend), int(here)
         if on != here:
             raise BufferRefused(
                 f"eagle.plan.run: {role} {name!r} lives on device {on}, the run is on device {here}"
@@ -456,10 +460,20 @@ def _checked_out(name, role, arr, want, *, device):
 
 
 def _on_run_device(value, device: str):
-    """``value`` (a caller's output) as an :class:`eagle.Array`: where it lies on a device, else uploaded to the
-    run's ``device`` (the result is written back to the caller's own buffer afterwards)."""
+    """``value`` (a caller's output) as an :class:`eagle.Array`: where it lies on the run's backend, else uploaded
+    to the run's ``device`` (the result is written back to the caller's own buffer afterwards)."""
     a = arrays.asarray(value)
-    return a if a.device.startswith("cuda") else arrays.asarray(a, device=device)
+    return a if a.device.partition(":")[0] == device.partition(":")[0] else arrays.asarray(a, device=device)
+
+
+#: The backends whose device runs a narrower float than float64: a wider plane is converted, with a warning.
+_FLOAT32_BACKENDS = frozenset({"metal"})
+
+
+def _wider_float(value, want) -> bool:
+    """Whether ``value`` (an array) is a float wider than the dtype ``want``."""
+    have = arrays.asarray(value).dtype
+    return have.kind == "f" and have.itemsize > dtype_of(want).itemsize
 
 
 def _torch_stream_context(kw):
@@ -484,13 +498,19 @@ def _run_device_plan(plugin, arg_spec, kw, n: int, parts, *, launch=None, gather
     when ``keep_device`` (device-resident inputs, no gather follows): then
     they stay as cupy arrays — a caller-supplied contiguous output of the
     declared dtype is the caller's own buffer, written in place."""
-    xp = f"cuda:{_current_device_ordinal()}"
+    backend = device_backend(plugin)
+    device = _device_ordinal(backend)
+    xp = f"{backend}:{device}"
+    convert = backend if backend in _FLOAT32_BACKENDS else None
+    by_kind = backend != "cuda"              # a backend that binds each argument by kind (Metal)
 
     if launch is None:
         declared = getattr(plugin, "block", None)     # the artifact's exact threads per block
 
-        def launch(fn, addrs, part):
-            return _launch_device(fn, addrs, part, declared)
+        def launch(fn, addrs, part, sizes=(), kinds=()):
+            return _launch_device(fn, addrs, part, declared, backend=backend, param_sizes=sizes, param_kinds=kinds)
+    elif by_kind:
+        raise BufferRefused(f"eagle.plan.run: a {backend} run takes eagle's own launch, not a partitioned one")
 
     out_names = _output_names(arg_spec)
     dtype = _plane_dtype(plugin)
@@ -498,17 +518,26 @@ def _run_device_plan(plugin, arg_spec, kw, n: int, parts, *, launch=None, gather
     vec_mut, mat_mut = _mutable_shapes(plugin)
     extents = _lane_bind.extents_of(plugin, kw)
     cells = _cell_rows.scratch(plugin, n, xp, dtype, policy)
-    device_arrays = {}
+    if cells is not None and by_kind:
+        raise BufferRefused(f"eagle.plan.run: {_plugin_name(plugin)!r} keeps cell rows (a sum over samples), "
+                            f"which have no {backend} form yet; run it on the host or on CUDA")
+    device_arrays, written_back = {}, {}
     for role, name in arg_spec:
         if cells is not None and name in cells.rows:
             _refuse_supplied_cell(name, kw)
             device_arrays[name] = cells.rows[name]
+        elif role in OUTPUT_ROLES and name in kw and convert and _wider_float(kw[name], _output_dtype(plugin, name, dtype)):
+            # the run writes a plane of its own precision, converted into the caller's after the run
+            want = _output_dtype(plugin, name, dtype)
+            _layout.warn_converted(name, arrays.asarray(kw[name]).dtype, want, backend)
+            written_back[name] = kw[name]
+            device_arrays[name] = _alloc.zeros(xp, tuple(arrays.asarray(kw[name]).shape), dtype=want)
         elif role in OUTPUT_ROLES:
             device_arrays[name] = (
                 _lane_bind.check_sink(
                     plugin, name,
                     _checked_out(name, role, _on_run_device(kw[name], xp),
-                                 _output_dtype(plugin, name, dtype), device=True), n, extents, kw)
+                                 _output_dtype(plugin, name, dtype), device=xp), n, extents, kw)
                 if name in kw
                 else _alloc.zeros(xp, _lane_bind.output_shape(plugin, name, widths.get(name, 1), n, extents, kw),
                                dtype=_output_dtype(plugin, name, dtype))
@@ -516,7 +545,8 @@ def _run_device_plan(plugin, arg_spec, kw, n: int, parts, *, launch=None, gather
         elif role in INPUT_ROLES:
             device_arrays[name] = _device_plane(_bound(kw, name, role), dtype,
                                                    declared=_declared_dtype(plugin, name),
-                                                   name=name, role=role, kernel=_plugin_name(plugin))
+                                                   name=name, role=role, kernel=_plugin_name(plugin),
+                                                   device=xp, convert=convert)
     owned = _cell_rows.owned_pairs(plugin, kw)
     for target, comp in owned:      # the run owns it: the target's shape, zeroed
         device_arrays[comp] = _alloc.zeros_like(xp, device_arrays[target])
@@ -525,9 +555,15 @@ def _run_device_plan(plugin, arg_spec, kw, n: int, parts, *, launch=None, gather
         for name in out_names:
             _check_gatherable(device_arrays[name])
 
-    device = _current_device_ordinal()
     fn = function_on(plugin, device)
     for part in parts:
+        if by_kind:
+            boxes, addrs, sizes, kinds = _pack_by_kind(
+                arg_spec, device_arrays, kw, n, vec_mutables=vec_mut, mat_mutables=mat_mut, dtype=dtype,
+                int_uniforms=_integer_uniforms(plugin))
+            launch(fn, addrs, part, sizes, kinds)
+            del boxes
+            continue
         boxes, addrs = _pack_args(
             arg_spec, device_arrays, kw, n, DEVICE_CUDA,
             vec_mutables=vec_mut, mat_mutables=mat_mut, dtype=dtype,
@@ -535,14 +571,18 @@ def _run_device_plan(plugin, arg_spec, kw, n: int, parts, *, launch=None, gather
         )
         launch(fn, addrs, part)
         for entry, whole in _cell_rows.fold_steps(plugin, device_arrays, owned, device):
-            _launch_device(entry, addrs, whole)
+            _launch_device(entry, addrs, whole, backend=backend)
         del boxes  # kept alive until run() returns, below this loop's scope
     name = str(getattr(plugin, "name", None) or getattr(plugin, "kernel", "?"))
-    _stream.check_launch(name)
+    _stream.check_launch(name, backend=backend)
     try:
-        _core.device_synchronize(backend="cuda")
+        _core.device_synchronize(backend=backend)
     except RuntimeError as exc:
         raise RuntimeError(f"eagle: kernel {name!r}: the launch failed ({exc})") from None
+    for out, caller in written_back.items():       # converted on the host: the backend has no float64
+        wide = arrays.asarray(device_arrays[out], device="cpu").astype(arrays.asarray(caller).dtype)
+        _layout._copyto(caller, wide)
+        device_arrays[out] = caller
     if keep_device and gather is None:
         return _returned(*_finished(plugin, cells, device_arrays, out_names))
     # planes come home before anything else looks at them: this makes the
@@ -649,14 +689,16 @@ def _launch_host(entry, addrs, part):
     return eexec.HostTeam.run(entry, addrs, part)
 
 
-def _launch_device(fn, addrs, part, block=None):
-    """The single-process device launch — the twin of :func:`_launch_host`.
-    ``block`` is the artifact's declared ``launch.block`` (``None``: the default)."""
+def _launch_device(fn, addrs, part, block=None, *, backend, param_sizes=(), param_kinds=()):
+    """The single-process device launch on ``backend`` — the twin of :func:`_launch_host`.
+    ``block`` is the artifact's declared ``launch.block`` (``None``: the default); ``param_sizes``/``param_kinds``
+    are a by-kind backend's argument table (:func:`eagle._plan_pack._pack_by_kind`)."""
     # eagle's current stream (the ``eagle.stream`` scope, which a torch call opens for the run): the legacy
-    # stream does not wait for a non-blocking one
-    return eexec.DeviceKernel.run(fn, addrs, part, stream=_stream.current(),
+    # stream does not wait for a non-blocking one. A backend without streams has its one, 0.
+    stream = _stream.current() if backend == "cuda" else 0
+    return eexec.DeviceKernel.run(fn, addrs, part, stream=stream,
                                   **({} if block is None else {"block": block}),
-                                  backend="cuda")
+                                  backend=backend, param_sizes=param_sizes, param_kinds=param_kinds)
 
 
 def _check_gatherable(plane) -> None:
@@ -730,7 +772,7 @@ def _run_rank_plan(p: Plan, plugin, arg_spec, kw, n: int, parts, policy="compens
         )
 
     aligned = bool(_cell_rows.cells_of(plugin))
-    inner_launch = _launch_device if inner is eexec.DeviceKernel else _launch_host
+    inner_launch = functools.partial(_launch_device, backend="cuda") if inner is eexec.DeviceKernel else _launch_host
 
     def launch(entry, addrs, part):
         if not aligned:

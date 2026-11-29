@@ -769,6 +769,10 @@ class Graph:
                 raise ValueError(f"eagle.Graph.build: backend={backend!r} but the "
                                  f"planes live on the {'cpu' if kind == 'host' else 'gpu'}")
             be = "cpu" if want == "host" else "gpu"
+        on = kind if kind not in (None, "host") else want if backend is not None else None
+        if be == "gpu" and on not in (None, "cuda"):
+            raise ValueError(f"eagle.Graph.build: the planes live on {on}, and a GPU graph is CUDA stream "
+                             f"capture, which {on} has none of; run its kernels with plan.run")
         if be != "gpu" or "host" not in kinds:
             return be, None
         host = set()

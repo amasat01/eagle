@@ -124,6 +124,59 @@ def _mutable_shapes(plugin):
     return frozenset(vec), frozenset(mat)
 
 
+def _handle_extent(role, arr, n: int) -> int:
+    """The extent a handle-shaped plane carries. A lookup/wide_in buffer's own
+    length is not a sample count, and no sidecar declares one (it's a runtime
+    quantity), so the handle carries the plane's own extent instead of packing
+    n: a lookup table its ELEMENT count (a read clamps its flat index to it), a
+    wide_in its trailing extent."""
+    return (_element_count(arr) if role == "lookup"
+            else _trailing_extent(arr) if role in _BUFFER_SHAPED_ROLES else int(n))
+
+
+def _pack_by_kind(
+    arg_spec,
+    values,
+    kw,
+    n: int,
+    *,
+    vec_mutables=frozenset(),
+    mat_mutables=frozenset(),
+    dtype=None,
+    int_uniforms=frozenset(),
+):
+    """The argument table of a backend that binds each argument by kind (Metal; hawk's
+    :mod:`hawk.metal.abi`): per ``arg_spec`` slot, a plane the sample pitch addresses (``GREF_*``) is its
+    buffer; any other plane is its buffer, then its extent (:func:`_handle_extent`) as 8 bytes; a uniform is
+    its by-value bytes; ``nsamples`` takes no entry (the backend appends base, count and n_samples).
+    Returns ``(boxes, addrs, sizes, kinds)``; ``boxes`` must outlive the launch call."""
+    boxes, addrs, sizes, kinds = [], [], [], []
+
+    def buffer(arr):
+        addrs.append(_data_ptr(arr)), sizes.append(0), kinds.append(_core.PARAM_BUFFER)
+
+    def by_value(box):
+        boxes.append(box)
+        addrs.append(ctypes.addressof(box)), sizes.append(ctypes.sizeof(box)), kinds.append(_core.PARAM_BYTES)
+
+    for role, name in arg_spec:
+        tag = classify_arg(role, name, vec_mutables=vec_mutables, mat_mutables=mat_mutables)
+        if tag in ("GREF_VEC", "GREF_MAT"):
+            arr = values[name]
+            if arr.ndim == 2 and arr.shape[-1] != n:
+                raise ValueError(f"eagle.plan: plane {name!r} has {arr.shape[-1]} columns; a run binding by kind "
+                                 f"addresses it with the sample pitch, {n}")
+            buffer(arr)
+        elif tag in ("HANDLE", "WIDE_IN", "WIDE_OUT", "ACCUM_OUT"):
+            buffer(values[name])
+            by_value(ctypes.c_int64(_handle_extent(role, values[name], n)))
+        elif tag == "UNIFORM":
+            by_value(_pack_one(role, name, values, kw, n, 0, dtype=dtype, int_uniforms=int_uniforms))
+        elif tag != "NSAMPLES":
+            raise ValueError(f"eagle.plan: unhandled ABI tag {tag!r} for role {role!r}")
+    return boxes, addrs, sizes, kinds
+
+
 def _pack_args(
     arg_spec,
     values,
@@ -189,13 +242,7 @@ def _pack_one(
         return _gref_mirror_box(values[name], n, device_type)
     if tag in ("HANDLE", "WIDE_IN", "WIDE_OUT", "ACCUM_OUT"):
         arr = values[name]
-        # a lookup/wide_in buffer's own length is not a sample count, and no
-        # sidecar declares one (it's a runtime quantity), so the handle
-        # carries the plane's own extent instead of packing n
-        # a lookup table carries its own ELEMENT count (a read clamps its flat index to it), a wide_in its trailing extent
-        extent = (_element_count(arr) if role == "lookup"
-                  else _trailing_extent(arr) if role in _BUFFER_SHAPED_ROLES else n)
-        return _scalar_handle_box(_data_ptr(arr), extent, device_type)
+        return _scalar_handle_box(_data_ptr(arr), _handle_extent(role, arr, n), device_type)
     if tag == "UNIFORM":
         shape = tuple(getattr(kw[name], "shape", ()))
         if shape:

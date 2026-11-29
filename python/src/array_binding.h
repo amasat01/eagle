@@ -168,6 +168,9 @@ inline void run_call(const Placement& pl, std::uint64_t stream, const Call& c)
 /// device array (so an op inside a capture is captured), else the array's own stream (no scope open).
 inline std::uint64_t stream_of(const Array& a, const std::optional<std::uint64_t>& s)
 {
+    if (!a.placement().host()
+        && (backendFor(backend_of(a.placement())).capabilities() & EAGLE_BACKEND_CAP_STREAM) == 0)
+        return 0;   // a stream is its backend's: one without streams (Metal) has the one stream 0, whatever is given
     if (s) return *s;
     if (a.placement().host()) return a.stream();
     static const nb::object* const current = new nb::object(nb::module_::import_("eagle._stream").attr("scoped"));   // never destroyed: a static destructor would run after the interpreter is gone

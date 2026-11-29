@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+from types import MappingProxyType
+
 from . import _layout, _stream
 from .abi import DEVICE_CPU, DEVICE_CUDA
 from . import arrays
@@ -291,14 +293,20 @@ def _refuse_banded_cast(have, plan, name):
             f"float64 array are never cast into each other, convert explicitly with {fix}")
 
 
-def _plan_float(arr, dtype, name):
+def _plan_float(arr, dtype, name, convert=None):
     """``arr`` (an array the caller holds) as a C-contiguous plane of the
     plan's float ``dtype``. A narrower float is promoted and a strided plane
     copied, each with one :class:`~eagle.PerformanceWarning` per call site;
-    a wider float is refused (never a silent downcast)."""
+    a wider float is refused (never a silent downcast), unless ``convert``
+    names the backend whose run is narrower (Metal runs float32 only): then it
+    is converted on the host, with one warning per call site and plane."""
     plan, copied = _dt(dtype), False
     _refuse_banded_cast(arr.dtype, plan, name)
     if arr.dtype != plan:
+        if arr.dtype.kind == "f" and convert is not None and arr.dtype.itemsize > plan.itemsize:
+            _layout.warn_converted(name, arr.dtype, plan, convert)
+            # on the host: a backend without float64 arithmetic cannot cast it
+            return arrays.ascontiguousarray((arr if _on_host(arr) else arr.get()).astype(plan))
         if arr.dtype.kind == "f":
             if arr.dtype.itemsize > plan.itemsize:
                 raise ValueError(
@@ -314,7 +322,7 @@ def _plan_float(arr, dtype, name):
     return arr
 
 
-def _host_plane(value, dtype, *, declared=None, name=None, role="input", kernel=None):
+def _host_plane(value, dtype, *, declared=None, name=None, role="input", kernel=None, convert=None):
     """A caller-supplied input plane as a contiguous host array of the
     artifact's Real dtype; an integer/bool array (an index table, a
     ``terminated`` mask) passes through at its own dtype instead, after
@@ -331,7 +339,7 @@ def _host_plane(value, dtype, *, declared=None, name=None, role="input", kernel=
     if not hasattr(value, "dtype"):          # a list or number: converted, not promoted
         _refuse_banded_cast(arr.dtype, _dt(dtype), name)
         return arrays.ascontiguousarray(arr.astype(_dt(dtype)))
-    return _plan_float(arr, dtype, name)
+    return _plan_float(arr, dtype, name, convert)
 
 
 #: Value types known to live on the host.
@@ -359,17 +367,35 @@ def residency(planes, *, door: str = "eagle.plan.auto", what: str = "kernel") ->
 
 
 def device_resident(value) -> bool:
-    """Whether ``value`` is already in device memory (a cupy array, or
-    anything exporting ``__cuda_array_interface__``); a CPU or
-    grad-tracked tensor raises there, so both answer ``False``."""
+    """Whether ``value`` is already in device memory, on any backend (:func:`resident_backend`)."""
+    return resident_backend(value) is not None
+
+
+#: DLPack device type -> the backend whose memory it is.
+_DLPACK_BACKENDS = MappingProxyType({2: "cuda", 8: "metal"})
+
+
+def resident_backend(value):
+    """The backend whose device memory ``value`` is in: ``"cuda"`` (a cupy array, anything exporting
+    ``__cuda_array_interface__``, a DLPack CUDA producer), ``"metal"`` (an eagle array on ``metal:N``, a DLPack
+    Metal producer), else ``None`` (host data; a CPU or grad-tracked tensor raises on the probes, so it answers
+    ``None``)."""
     from .interop import BufferView
 
     if isinstance(value, BufferView):
-        return value.device[0] == 2
+        return _DLPACK_BACKENDS.get(value.device[0])
     try:
-        return getattr(value, "__cuda_array_interface__", None) is not None
+        if getattr(value, "__cuda_array_interface__", None) is not None:
+            return "cuda"
     except Exception:  # noqa: BLE001 -- torch raises RuntimeError for a grad-tracked tensor
-        return False
+        return None
+    probe = getattr(value, "__dlpack_device__", None)
+    if probe is None or type(value).__module__.partition(".")[0] == "numpy":
+        return None
+    try:
+        return _DLPACK_BACKENDS.get(int(probe()[0]))
+    except Exception:  # noqa: BLE001 -- a producer that cannot say is host data here
+        return None
 
 
 def _device_inputs(arg_spec, kw) -> bool:
@@ -382,15 +408,25 @@ def _device_inputs(arg_spec, kw) -> bool:
     )
 
 
-def _device_plane(value, dtype, *, declared=None, name=None, role="input", kernel=None):
+def _device_plane(value, dtype, *, declared=None, name=None, role="input", kernel=None, device=None,
+                  convert=None):
     """:func:`_host_plane`'s device twin: a device-resident plane is
     wrapped where it lies and cast only on the device when needed; anything
-    else goes through :func:`_host_plane` and is uploaded once."""
+    else goes through :func:`_host_plane` and is uploaded once, to ``device``
+    (a device token, ``"cuda:N"`` by default: the current CUDA device). A
+    plane resident on another backend than ``device``'s is refused by name.
+    ``convert`` names the backend of a narrower run (see :func:`_plan_float`)."""
     from .launch import _current_device_ordinal
 
-    if not device_resident(value):
-        return arrays.asarray(_host_plane(value, dtype, declared=declared, name=name, role=role, kernel=kernel),
-                              device=f"cuda:{_current_device_ordinal()}")
+    device = device or f"cuda:{_current_device_ordinal()}"
+    backend = device.partition(":")[0]
+    held = resident_backend(value)
+    if held is None:
+        return arrays.asarray(_host_plane(value, dtype, declared=declared, name=name, role=role, kernel=kernel,
+                                          convert=convert), device=device)
+    if held != backend:
+        raise BufferRefused(f"eagle.plan.run: {role} {name!r} is in {held} memory, and this kernel's device side "
+                            f"runs on {backend}; move it to the host or to {backend}, or deploy it for {held}")
     arr = arrays.asarray(value)
     if declared is not None and declared.kind in "iub":
         arr = widen_index(arr, declared, name=name, kernel=kernel)
@@ -399,6 +435,8 @@ def _device_plane(value, dtype, *, declared=None, name=None, role="input", kerne
         return arrays.ascontiguousarray(arr)
     if arr.dtype == dtype and arr.is_contiguous:
         return arr
+    if convert is not None and arr.dtype.kind == "f" and arr.dtype.itemsize > _dt(dtype).itemsize:
+        return arrays.asarray(_plan_float(arr, dtype, name, convert), device=device)
     return _plan_float(arr, dtype, name)
 
 
@@ -575,7 +613,7 @@ def _single_returned(plugin, arg_spec, out_names, supplied, result):
 def _on_host(value) -> bool:
     """Whether ``value`` is a host array (numpy or :class:`eagle.Array` on cpu or pinned memory)."""
     root = type(value).__module__.partition(".")[0]
-    return root == "numpy" or (root == "eagle" and not value.device.startswith("cuda"))
+    return root == "numpy" or (root == "eagle" and value.device in ("cpu", "pinned"))
 
 
 def _restore_layouts(arg_spec, adapted, result):
@@ -776,7 +814,7 @@ def array_device(value):
 
     if isinstance(value, BufferView):
         return value.device[1] if value.device[0] == 2 else None
-    if not device_resident(value):
+    if resident_backend(value) != "cuda":
         return None
     return _cai_device(value.__cuda_array_interface__["data"][0])
 
@@ -809,6 +847,17 @@ def device_scope(device):
     """A context making ``device`` current for the planes a call allocates
     (nothing when it already is, or ``None``)."""
     return _stream.on_device(device)
+
+
+def device_backend(plugin) -> str:
+    """The backend that runs ``plugin``'s device function: the one the hawk row it was built for names
+    (``device_backend``), else the loaded artifact's (its format's); a plugin with neither came from a
+    ptx/cubin/fatbin manifest, CUDA's."""
+    named = getattr(plugin, "device_backend", None)
+    if named is None:
+        keep = getattr(plugin, "_keepalive", ())
+        named = getattr(keep[-1] if keep else None, "backend", None)
+    return named or "cuda"
 
 
 def function_on(plugin, device: int) -> int:

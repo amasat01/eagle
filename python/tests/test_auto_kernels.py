@@ -200,7 +200,7 @@ def test_a_list_gives_a_tuple_of_plans_in_order_from_one_bundle(cache):
     assert isinstance(plans, tuple) and len(plans) == 3
     assert [p.plugin.name for p in plans] == ["ak_energy", "ak_affine", "ak_osc"]
     plans[0].host  # a default GPU deploy builds its host side in the background
-    sides = 2 if plan_deploy._eager_targets() == ("cuda",) else 1
+    sides = 2 if plans[0]._host is not None else 1           # a device side, and the host built beside it
     manifests = [json.loads(m.read_text())
                  for m in cache.glob("bundles/*/manifest.json")]
     assert [[e["id"] for e in m["plugins"]] for m in manifests].count(
@@ -214,7 +214,7 @@ def test_a_list_gives_a_tuple_of_plans_in_order_from_one_bundle(cache):
 def test_targets_default_and_explicit(cache):
     plain = eplan.auto(ak_affine, cache_dir=cache)
     assert (getattr(plain.plugin, "device_function", None) is not None) \
-        == ("cuda" in plan_deploy._default_targets())
+        == plan_deploy._has_entry(plan_deploy._default_targets(), "device")
     host_only = eplan.auto(ak_affine, targets=("host",), cache_dir=cache)
     assert getattr(host_only.plugin, "device_function", None) is None
     assert host_only.plugin.host_entry

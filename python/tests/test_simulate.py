@@ -487,14 +487,21 @@ def test_the_artifact_is_hawks_own(tmp_path):
     eagle.simulate(sim_osc, **_osc_kw())
     from hawk.emit import FAST_ENTRIES_MACRO
 
-    targets = plan_deploy._eager_targets()
-    # the define eagle builds an automatic kernel with (its fast entries)
-    defines = ((f"{FAST_ENTRIES_MACRO}=1",)
-               if plan_deploy._wants_fast_entries([sim_osc], targets) else ())
-    used = default_cache_dir() / "bundles" / plan_deploy._bundle_key([sim_osc], targets,
-                                                                     defines)
+    from hawk.ir import HawkError
+
+    def built(targets):
+        # the define eagle builds an automatic kernel with (its fast entries), and the mode its rows build
+        defines = ((f"{FAST_ENTRIES_MACRO}=1",)
+                   if plan_deploy._wants_fast_entries([sim_osc], targets) else ())
+        mode = plan_deploy._build_mode(targets, "float64")
+        build_bundle([sim_osc], tmp_path / "ref", targets=targets, defines=defines, mode=mode)
+        return default_cache_dir() / "bundles" / plan_deploy._bundle_key([sim_osc], targets, defines, mode)
+
+    try:
+        used = built(plan_deploy._eager_targets())
+    except HawkError:       # a device row of source (Metal) cannot build it: eagle deployed the host alone
+        used = built(plan_deploy._targets_of("host"))
     ref = tmp_path / "ref"
-    build_bundle([sim_osc], ref, targets=targets, defines=defines)
     got, want = _artifact_digests(used), _artifact_digests(ref)
     assert want and got == want
 

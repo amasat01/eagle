@@ -89,18 +89,21 @@ class LoadedKernel(LaunchMixin):
             self._meta, name=ptx_path.name
         )
 
-        from .launch import _current_device_ordinal
+        from ._device_kind import FORMAT_BACKENDS
+        from .launch import _device_ordinal
 
+        #: The backend that loads and runs the artifact: its format's (a sidecar without one is PTX).
+        self.backend = FORMAT_BACKENDS[self._meta.get("format", "ptx")]
         self.image_path = str(ptx_path)
         self._image = ptx_path.read_bytes()
-        self.device_id = _current_device_ordinal()
+        self.device_id = _device_ordinal(self.backend)
         self._modules = {}
         self._functions = {}
         self.fn = self.function(self.device_id)
 
     def function(self, device: int, name: str | None = None):
-        """The function ``name`` (default: the kernel) on CUDA device ``device``, loaded into that
-        device's context the first time it is asked for (a kernel has no device of its own)."""
+        """The function ``name`` (default: the kernel) on device ``device`` of the artifact's backend, loaded
+        there the first time it is asked for (a kernel has no device of its own)."""
         from . import _core
         from .launch import SeamFunction
 
@@ -109,8 +112,9 @@ class LoadedKernel(LaunchMixin):
         if fn is None:
             module = self._modules.get(device)
             if module is None:
-                module = self._modules[device] = _core.module_load(self._image, device, backend="cuda")
-            fn = self._functions[(device, name)] = SeamFunction(_core.module_function(module, name, backend="cuda"))
+                module = self._modules[device] = _core.module_load(self._image, device, backend=self.backend)
+            fn = self._functions[(device, name)] = SeamFunction(
+                _core.module_function(module, name, backend=self.backend))
             fn.device = device
         return fn
 

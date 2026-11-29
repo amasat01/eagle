@@ -67,6 +67,11 @@ class AutoPlan:
         if p is None:
             attr, structure = _AUTO_TARGETS[name]
             plugin = self._side(name)
+            refusal = getattr(plugin, "_device_refusal", None)
+            if getattr(plugin, attr, None) is None and refusal is not None:
+                raise ValueError(
+                    f"eagle.plan.auto: the data is on the {name}, and this kernel has no device side here: "
+                    f"{refusal}; pass host data to run it on the host")
             if getattr(plugin, attr, None) is None:
                 raise ValueError(
                     f"eagle.plan.auto: the data is on the {name}, but this plugin "
@@ -362,15 +367,37 @@ def _deploy_hawk(kernels, targets, cache_dir, scalar_type) -> list:
     host = None
     if scalar_type == "banded":     # a device feature: only device rows are ever built for it
         if targets is None:
-            targets = _targets_of(_DEVICE)
-        if not _has_entry(_default_targets(), _DEVICE) or _has_entry(targets, _HOST):
+            targets = _usable_device_rows()
+        if not targets or _has_entry(targets, _HOST):
             refuse_banded_on_cpu("eagle.plan.auto")
     elif targets is None:
         targets = _eager_targets()
-        if targets == _targets_of(_DEVICE):
+        if not _has_entry(targets, _HOST):
+            built = _device_side(kernels, targets, cache_dir, scalar_type)
+            if isinstance(built, str):           # the device row cannot build them: the host alone, by name
+                plugins = _hawk_plugins(kernels, _targets_of(_HOST), cache_dir, scalar_type)
+                for p in plugins:
+                    p._device_refusal = built
+                return [(p, None) for p in plugins]
             host = _HostSide(kernels, cache_dir, scalar_type)
+            return [(p, (host, i)) for i, p in enumerate(built)]
     built = _hawk_plugins(kernels, targets, cache_dir, scalar_type)
     return [(p, None if host is None else (host, i)) for i, p in enumerate(built)]
+
+
+def _device_side(kernels, targets, cache_dir, scalar_type):
+    """The device plugins of a default deploy, or why the device row cannot build ``kernels`` (a string). A row
+    of source its backend compiles at load (Metal) builds a narrower set of kernels than the host; its refusal
+    is kept for a call with device data, and host data still runs. A compiled row's error is raised as ever."""
+    from hawk.ir import HawkError
+    from hawk.targets import TARGETS
+
+    try:
+        return _hawk_plugins(kernels, targets, cache_dir, scalar_type)
+    except HawkError as exc:
+        if any(TARGETS[t].compile is not None for t in targets):
+            raise
+        return str(exc)
 
 
 class _HostSide:
@@ -485,7 +512,7 @@ def _build_by_name(kernels, targets, cache_dir, scalar_type=None) -> tuple:
     targets = _default_targets() if targets is None else tuple(targets)
     defines = (f"{FAST_ENTRIES_MACRO}=1",) if _wants_fast_entries(kernels, targets) else ()
     root = default_cache_dir() if cache_dir is None else Path(cache_dir)
-    mode = scalar_type or "float64"
+    mode = _build_mode(targets, scalar_type or "float64")
     where = root / "bundles" / _bundle_key(kernels, targets, defines, mode)
     # hawk writes a bundle folder in place: one build of it at a time here (a
     # background host build and a repeat deploy of the same kernels meet)
@@ -540,30 +567,59 @@ def _has_entry(targets, entry: str) -> bool:
 
 
 def _default_targets() -> tuple:
-    """Every host row, plus every device row with a usable device and compiler."""
-    host = _targets_of(_HOST)
-    try:
-        from . import _core
+    """Every host row, plus the device row this machine can run (:func:`_usable_device_rows`)."""
+    return _targets_of(_HOST) + _usable_device_rows()
 
-        if _core.device_count(backend="cuda") < 1:
-            return host
-    except Exception:
-        return host
+
+def _usable_device_rows() -> tuple:
+    """The first device row whose backend sees a device and, for a row hawk compiles, whose compiler is usable
+    (a bundle has one device entry; a machine has one kind of GPU). ``()`` when there is none."""
+    from hawk.targets import TARGETS
+
+    from . import _core
+
+    for target in _targets_of(_DEVICE):
+        row = TARGETS[target]
+        try:
+            if _core.device_count(backend=row.backend) < 1:
+                continue
+        except Exception:
+            continue
+        if row.compile is not None and not _device_compiler_usable():
+            continue
+        return (target,)
+    return ()
+
+
+def _device_compiler_usable() -> bool:
+    """Whether hawk's device compiler (nvcc, else NVRTC) can compile here."""
     from hawk.compile import device_compiler_kind, nvrtc
 
-    if device_compiler_kind() != "nvcc":
-        try:
-            nvrtc.nvrtc_version()
-        except Exception:
-            return host
-    return host + _targets_of(_DEVICE)
+    if device_compiler_kind() == "nvcc":
+        return True
+    try:
+        nvrtc.nvrtc_version()
+    except Exception:
+        return False
+    return True
 
 
 def _eager_targets() -> tuple:
     """What a default deploy waits for: the device alone when a GPU is usable
     (the host builds in the background, :class:`_HostSide`), else the host."""
-    device = _targets_of(_DEVICE)
-    return device if _has_entry(_default_targets(), _DEVICE) else _targets_of(_HOST)
+    return _usable_device_rows() or _targets_of(_HOST)
+
+
+def _build_mode(targets, mode: str) -> str:
+    """The scalar mode a bundle of ``targets`` builds in: ``mode``, unless every row builds only narrower ones
+    (Metal: float32 only), when it is their mode; the planes are then converted at run time, with a warning
+    (:func:`eagle._layout.warn_converted`)."""
+    from hawk.targets import TARGETS
+
+    rows = [TARGETS[t].modes for t in targets]
+    if mode == "float64" and rows and all(m is not None and mode not in m for m in rows):
+        return rows[0][0]
+    return mode
 
 
 def _bundle_key(kernels, targets, defines=(), mode="float64") -> str:
@@ -609,7 +665,9 @@ def _bundle_key(kernels, targets, defines=(), mode="float64") -> str:
     # called only when a device row is actually a target, same gate as hawk's own
     # unit key, so a host-only request never pays for the device probe and
     # two different GPUs' default builds never share one folder.
-    if _has_entry(targets, _DEVICE):
+    from hawk.targets import GPU, TARGETS
+
+    if any(TARGETS[t].compile == GPU for t in targets):
         from hawk.artifact import arch as _hawk_arch
 
         h.update(_hawk_arch().encode())

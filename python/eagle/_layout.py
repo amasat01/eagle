@@ -362,6 +362,17 @@ def warn_once(category, name, message) -> None:
     _seen.add(key)       # only once the warning did not raise (strict mode)
 
 
+def warn_converted(name, have, want, backend):
+    """One :class:`~eagle.PerformanceWarning` per call site and plane: a float plane converted to the
+    precision ``backend`` runs (Metal: float32 only), a copy each call; an output is written back."""
+    from ._dispatch_door import PerformanceWarning
+
+    warn_once(PerformanceWarning, f"{name} on {backend}",
+              f"plane {name!r} is {dtype_name(have)}: the run is {dtype_name(want)} on the {backend.capitalize()} "
+              f"device, so the plane is converted each call (a copy, and an output is written back); pass "
+              f"{dtype_name(want)} to avoid it. A future eagle runs float64 on {backend.capitalize()}.")
+
+
 def warn_promoted(name, have, want) -> None:
     """The one :class:`~eagle.PerformanceWarning` per call site for a float
     plane ``have`` copied up to the build's ``want`` (dtype names)."""
