@@ -46,6 +46,7 @@
  * | 10  | device      | device_props                                          |
  * | 11  | interop     | fence, event_pool_created (+ memset_device, memcpy_device, memcpy, host_alloc, host_free, host_func, bound per symbol) |
  * |     | (minor 7)   | device_count, set_device, get_device, launch_status, device_synchronize, stream_is_capturing, module_load, module_load_jit, module_function, module_release, link_ptx, gemm, gemm_release, function_attribute, launch_raw, cell_op, memcpy_strided, mem_alloc, mem_release, mem_drain, pointer_device, stream_sync, event_create, event_create_timed, event_elapsed, event_record, event_wait, event_release: bound per symbol, no group bit |
+ * |     | (minor 9)   | no new symbol: ``launch_desc.param_kinds`` appended, for a backend that binds each argument by kind |
  * | 12  | filtering   | compact_device (+ reorder_device, bound per symbol)   |
  * | 13  | conditional IF/ELSE | none: ``conditional_desc.kind`` IF_ELSE is accepted (driver >= 12.8) |
  * | 14  | conditional SWITCH  | none: ``conditional_desc.kind`` SWITCH is accepted (driver >= 12.8)  |
@@ -104,7 +105,7 @@ extern "C" {
 /** Seam major version: the core accepts exactly this major. */
 #define EAGLE_BACKEND_VERSION_MAJOR 1u
 /** Seam minor version this header describes (informational). */
-#define EAGLE_BACKEND_VERSION_MINOR 8u
+#define EAGLE_BACKEND_VERSION_MINOR 9u
 /** The packed version a backend built from this header reports. */
 #define EAGLE_BACKEND_VERSION ((EAGLE_BACKEND_VERSION_MAJOR << 16) | EAGLE_BACKEND_VERSION_MINOR)
 
@@ -253,7 +254,16 @@ struct eagle_backend_launch_desc {
     int64_t nparams;
     int64_t base, count, n_samples; /**< the partition triple */
     uint64_t stream;
+    /* Appended in minor 9: how each of the nparams arguments is passed, or NULL when every one is the
+     * address of its storage (the CUDA convention, which needs no kinds). A backend that binds
+     * arguments by kind (Metal: a device buffer, or bytes copied into the argument table) reads it with
+     * ``param_sizes``. */
+    const uint32_t* param_kinds;
 };
+
+/** ``eagle_backend_launch_desc.param_kinds`` values (minor 9). */
+#define EAGLE_BACKEND_PARAM_BUFFER 0u  /**< ``params[i]`` is a device address the backend allocated */
+#define EAGLE_BACKEND_PARAM_BYTES  1u  /**< ``params[i]`` points at ``param_sizes[i]`` bytes passed by value */
 
 struct eagle_backend_composer_desc {
     uint32_t struct_size;

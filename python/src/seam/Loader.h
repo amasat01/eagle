@@ -30,6 +30,7 @@
 
 #include <dlfcn.h>
 
+#include <atomic>
 #include <cctype>
 #include <cstdint>
 #include <cstdlib>
@@ -50,6 +51,17 @@ namespace eagle_seam {
  *         ``kCuda`` because they are CUDA's. There is no default kind. */
 inline constexpr const char* kCuda = "cuda";
 inline constexpr const char* kMetal = "metal";
+
+/** @brief How many backend kinds a call can be routed to (the per-kind caches' size). */
+inline constexpr int kKindCount = 2;
+
+/** @brief The cache slot of backend kind @p kind; an unknown kind is refused by name. */
+inline int kindSlot(const char* kind)
+{
+    if (std::strcmp(kind, kCuda) == 0) return 0;
+    if (std::strcmp(kind, kMetal) == 0) return 1;
+    throw std::invalid_argument(std::string("eagle: unknown backend '") + kind + "' (known: cuda, metal)");
+}
 
 /** @brief The backend (or the part of it asked for) cannot serve the call. */
 class Unavailable : public std::runtime_error {
@@ -460,3 +472,29 @@ Fn optionalFn(const char* kind, const char* sym)
         static const auto f = ::eagle_seam::optionalFn<decltype(&::sym)>(::eagle_seam::kCuda, #sym);               \
         return f;                                                                                     \
     }())
+
+/** Bound address of 1.0 group symbol @p sym of backend @p kind, cached per call site and kind. */
+#define EAGLE_SEAM_FN_ON(kind, groupName, sym)                                                        \
+    ([](const char* k) -> decltype(&::sym) {                                                          \
+        static std::atomic<decltype(&::sym)> slots[::eagle_seam::kKindCount] = {};                    \
+        auto& slot = slots[::eagle_seam::kindSlot(k)];                                                \
+        auto f = slot.load(std::memory_order_acquire);                                                \
+        if (f == nullptr) {  /* a racing resolve stores the same address; a refusal is not cached */  \
+            f = ::eagle_seam::groupFn<decltype(&::sym)>(k, groupName, #sym);                          \
+            slot.store(f, std::memory_order_release);                                                 \
+        }                                                                                             \
+        return f;                                                                                     \
+    }(kind))
+
+/** Bound address of optional (``x_`` or post-1.0) symbol @p sym of backend @p kind. */
+#define EAGLE_SEAM_XFN_ON(kind, sym)                                                                  \
+    ([](const char* k) -> decltype(&::sym) {                                                          \
+        static std::atomic<decltype(&::sym)> slots[::eagle_seam::kKindCount] = {};                    \
+        auto& slot = slots[::eagle_seam::kindSlot(k)];                                                \
+        auto f = slot.load(std::memory_order_acquire);                                                \
+        if (f == nullptr) {                                                                           \
+            f = ::eagle_seam::optionalFn<decltype(&::sym)>(k, #sym);                                  \
+            slot.store(f, std::memory_order_release);                                                 \
+        }                                                                                             \
+        return f;                                                                                     \
+    }(kind))
