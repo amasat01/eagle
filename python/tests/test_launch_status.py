@@ -43,7 +43,7 @@ def inject(monkeypatch):
     real = _core.launch_status
 
     def arm():
-        def once(device=-1):
+        def once(device=-1, *, backend):
             monkeypatch.setattr(_core, "launch_status", real)
             raise RuntimeError("CUDA launch error cudaErrorLaunchOutOfResources: injected")
         monkeypatch.setattr(_core, "launch_status", once)
@@ -143,7 +143,7 @@ def test_a_host_node_graph_runs_clean_and_a_not_permitted_error_still_raises(pla
     assert seen
     real = _core.launch_status
 
-    def refuse(device=-1):
+    def refuse(device=-1, *, backend):
         raise RuntimeError("eagle: cudaGetDevice: operation not permitted")
 
     monkeypatch.setattr(_core, "launch_status", refuse)

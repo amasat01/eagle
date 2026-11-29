@@ -796,9 +796,11 @@ class BoundPlan:
                 self._entry, addrs, part, stream=handle, device=self._device,
                 block=int(_launch._resolved_block(self._entry, part.count, block, self._device,
                                                   self._declared_block)),
+                backend="cuda",
             )
         for entry, part in self._fold or ():
-            self._named(eexec.DeviceKernel.run, entry, addrs, part, stream=handle, device=self._device)
+            self._named(eexec.DeviceKernel.run, entry, addrs, part, stream=handle, device=self._device,
+                        backend="cuda")
         _stream.check_launch(self._kernel_name(), _ordinal(self._device))
         if self._copies:
             with _stream.on_device(self._device), scoped_stream(handle):
