@@ -218,3 +218,12 @@ def test_a_kernel_with_more_arguments_than_metal_binds_deploys_for_the_host_with
     y = np.zeros(4)
     eagle.deploy(kernel(scope["wide"]))(y=y, **{n: 1.0 for n in names})
     np.testing.assert_array_equal(y, np.full(4, 30.0))
+
+
+def test_device_names_the_metal_ordinal_the_arrays_live_on():
+    plan = eagle.deploy(bump, scalar_type="float32").device
+    x = arrays.asarray(np.full(4, 1.0, np.float32), None, "metal:0")
+    plan.run(device=0, x=x)
+    np.testing.assert_array_equal(np.asarray(x.get()), np.full(4, 2.0, np.float32))
+    with pytest.raises(BufferRefused, match=r"device=1 was asked, the arrays live on metal:0"):
+        plan.run(device=1, x=x)

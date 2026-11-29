@@ -431,7 +431,31 @@ def _checked_device(p, arg_spec, kw, door, device):
     if p.structure is not eexec.DeviceKernel and p.inner is not eexec.DeviceKernel:
         raise BufferRefused(f"eagle.{door}: device={device} names a CUDA device, "
                             "and this plan runs on the host")
+    backend = device_backend(p.plugin)
+    if backend != "cuda":           # its own ordinals, checked against the planes; no CUDA device scope
+        on = _planes_ordinal(arg_spec, kw, backend)
+        if on is not None and on != device:
+            raise BufferRefused(f"eagle.{door}: device={device} was asked, the arrays live on {backend}:{on}")
+        return None
     return planes_device(arg_spec, kw, door=door, device=device)
+
+
+def _planes_ordinal(arg_spec, kw, backend):
+    """The ordinal of ``backend``'s device the planes of ``kw`` resident there live on (``None``: none is);
+    planes on two of its devices are refused by name."""
+    from ._plan_planes import resident_backend
+
+    found = None
+    for _role, name in arg_spec:
+        value = kw.get(name)
+        if value is None or resident_backend(value) != backend:
+            continue
+        on = int(arrays.asarray(value).device.partition(":")[2] or 0)
+        if found is not None and on != found:
+            raise BufferRefused(f"eagle.plan.run: {name!r} lives on {backend}:{on}, the other planes on "
+                                f"{backend}:{found}; a run uses one device")
+        found = on
+    return found
 
 
 def _checked_out(name, role, arr, want, *, device):
@@ -499,7 +523,8 @@ def _run_device_plan(plugin, arg_spec, kw, n: int, parts, *, launch=None, gather
     they stay as cupy arrays — a caller-supplied contiguous output of the
     declared dtype is the caller's own buffer, written in place."""
     backend = device_backend(plugin)
-    device = _device_ordinal(backend)
+    device = (_device_ordinal(backend) if backend == "cuda"
+              else _planes_ordinal(arg_spec, kw, backend) or _device_ordinal(backend))
     xp = f"{backend}:{device}"
     convert = backend if backend in _FLOAT32_BACKENDS else None
     by_kind = backend != "cuda"              # a backend that binds each argument by kind (Metal)
