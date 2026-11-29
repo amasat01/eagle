@@ -7,6 +7,8 @@
 #                   its own with two compilers, the python suite (-m "not gpu and not interop_matrix"), and the
 #                   docs (nbcheck, strict Sphinx, public-name inventory, freshness)
 #   make gate-gpu   the legs that need a GPU: the C++ gate (cuda mode, -Werror) and the python suite (-m gpu)
+#   make gate-py-metal  the python suite's Metal rows (-m metal) on an Apple GPU, where the CPU venv carries the
+#                   Metal plugin
 #   make gate-all   both
 #
 # Stages, for the inner loop and for CI jobs that run one leg: gate-lint gate-names gate-cpp gate-py gate-docs gate-cpp-cuda gate-py-gpu
@@ -67,10 +69,10 @@ export HAWK_NVCC ?= $(NVCC)
 need_nvcc = @[ -n "$(NVCC)" ] && [ -x "$(NVCC)" ] || { echo "gate: no nvcc: set CUDACXX (or CUDA_PATH with bin/nvcc)" >&2; exit 2; }
 
 .PHONY: help gate gate-gpu gate-all gate-fresh gate-lint gate-names gate-cpp gate-py gate-docs gate-cpp-cuda gate-cpp-cuda-build gate-py-gpu \
-        gate-env-cpu gate-env-gpu gate-clean gate-doxygen sanitize-cpp tsan-cpp tsan-ft ft-stress nodriver sdist-install release-gate
+        gate-py-metal gate-env-cpu gate-env-gpu gate-clean gate-doxygen sanitize-cpp tsan-cpp tsan-ft ft-stress nodriver sdist-install release-gate
 
 help:
-	@sed -n '4,26p' Makefile
+	@sed -n '4,28p' Makefile
 
 # -- a fresh start ------------------------------------------------------------------------------------------------
 gate-clean:
@@ -224,6 +226,10 @@ gate-py-gpu: gate-env-gpu
 	$(if $(GPU_RUN),,@echo "gate: GPU_RUN is empty; the GPU rows run on whatever GPU is visible")
 	$(if $(AETHER_SRC),EAGLE_TEST_AETHER_INCLUDE="$(AETHER_SRC)",) \
 	  $(GPU_RUN) env -u PYTHONPATH -u LD_LIBRARY_PATH "$(GD)/venv_gpu/bin/python" -m pytest -q -rs -m "gpu and not interop_matrix" -n $(GPU_PYTEST_JOBS) --dist loadfile $(or $(PYTEST_ARGS),python/tests)
+
+# -- the Metal leg: an Apple GPU, the CPU venv (on Apple it builds libeagle_metal.dylib beside the core) ---------------
+gate-py-metal: gate-env-cpu
+	env -u PYTHONPATH -u LD_LIBRARY_PATH "$(GD)/venv_cpu/bin/python" -m pytest -q -rs -m metal $(or $(PYTEST_ARGS),python/tests)
 
 # ======================================================================================================================
 # The CI-only jobs. CI calls these; they are not part of `gate`. The commands are the ones the workflow carried.
