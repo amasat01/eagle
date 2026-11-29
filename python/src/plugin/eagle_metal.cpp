@@ -11,8 +11,10 @@
  *    the system would pick. One command queue per device is its one stream, 0.
  *  - Memory: one shared-storage ``MTL::Buffer`` per ``mem_alloc``. The address eagle sees is the buffer's
  *    ``contents()``; a table maps any address inside one back to (buffer, offset) for binding and blits.
- *  - Modules: ``module_load`` compiles MSL source with ``newLibrary`` (the OS's newest MSL; the source's own
- *    prelude pins safe math and no contraction), and ``module_function`` is a compute pipeline.
+ *  - Modules: ``module_load`` compiles MSL source with ``newLibrary`` (the OS's newest MSL) with fast math off,
+ *    as every compile here is: the IEEE operations the host build performs, the source's own pragmas or not
+ *    (a ``math_mode(safe)`` pragma does not reach every operation: a negation keeps its fast-math flags).
+ *    ``module_function`` is a compute pipeline.
  *  - ``run_device``: one compute dispatch of one thread per sample of the partition. Each argument is bound by
  *    its ``param_kinds`` entry (a buffer, or bytes), then base / count / n_samples take the next three slots.
  *  - ``cell_op``: FILL, CAST, CONTIGUOUS_GATHER and STRIDED_COPY as built-in kernels; any other op is refused
@@ -362,6 +364,14 @@ eagle_backend_status wait(std::int32_t d)
     return EAGLE_BACKEND_OK;
 }
 
+/// Compile options with fast math off (every macOS with Metal has ``fastMathEnabled``; ``mathMode`` is newer).
+MTL::CompileOptions* safeOptions()
+{
+    MTL::CompileOptions* opts = MTL::CompileOptions::alloc()->init();
+    opts->setFastMathEnabled(false);
+    return opts;
+}
+
 /// The built-in kernel @p name of device @p d (compiled on first use).
 MTL::ComputePipelineState* builtin(std::int32_t d, const char* name)
 {
@@ -372,7 +382,7 @@ MTL::ComputePipelineState* builtin(std::int32_t d, const char* name)
     NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
     NS::Error* err = nullptr;
     if (dv.builtins == nullptr) {
-        MTL::CompileOptions* opts = MTL::CompileOptions::alloc()->init();
+        MTL::CompileOptions* opts = safeOptions();
         dv.builtins = dv.dev->newLibrary(NS::String::string(kBuiltins, NS::UTF8StringEncoding), opts, &err);
         opts->release();
         if (dv.builtins == nullptr) {
@@ -875,7 +885,7 @@ __attribute__((visibility("default"))) eagle_backend_status eagle_backend_module
         return ordinalStatus();
     NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
     const std::string source(static_cast<const char*>(image), bytes);
-    MTL::CompileOptions* opts = MTL::CompileOptions::alloc()->init();
+    MTL::CompileOptions* opts = safeOptions();
     NS::Error* err = nullptr;
     MTL::Library* lib = devices()[static_cast<std::size_t>(d)].dev->newLibrary(
         NS::String::string(source.c_str(), NS::UTF8StringEncoding), opts, &err);

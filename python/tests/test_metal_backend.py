@@ -170,3 +170,23 @@ def test_an_op_the_backend_lacks_is_refused_by_name():
     a = arrays.asarray([1.0, 2.0], "float32", "metal:0")
     with pytest.raises(RuntimeError, match="cell op 9"):
         _core.cell_op(_core.CELL_ADD, 0, 2, [a.ptr, a.ptr, a.ptr], [6], -1, **M)
+
+
+def test_a_module_compiles_with_fast_math_off():
+    # MSL source with no pragma of its own: the backend's compile options alone decide the math. Under fast
+    # math the compiler may fold inf * 0 to 0; IEEE (and the host build) give NaN.
+    src = b"""#include <metal_stdlib>
+kernel void k(device float* o [[buffer(0)]], device const float* x [[buffer(1)]],
+              uint i [[thread_position_in_grid]]) { o[i] = x[i] * 0.0f; }
+"""
+    module = _core.module_load(src, -1, **M)
+    try:
+        fn = _core.module_function(module, "k", **M)
+        x = arrays.asarray([np.inf, 1.0], "float32", "metal:0")
+        o = arrays.zeros((2,), "float32", "metal:0")
+        _core.run_device(fn, [o.ptr, x.ptr], _core.Partition(0, 2, 2), **M, param_sizes=[0, 0],
+                         param_kinds=[_core.PARAM_BUFFER, _core.PARAM_BUFFER])
+        got = np.asarray(o.get())
+        assert np.isnan(got[0]) and got[1] == 0.0
+    finally:
+        _core.module_release(module, -1, **M)
