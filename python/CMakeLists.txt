@@ -514,6 +514,62 @@ install(TARGETS eagle_xla LIBRARY DESTINATION eagle)
 message(STATUS "> libeagle_xla.so: built here (XLA FFI C API header vendored from jaxlib 0.11.2)")
 
 # ---------------------------------------------------------------------------
+# libeagle_metal.dylib — the Metal backend plugin (eagle-backend/1 C seam), Apple only.
+#
+# Plain C++ against metal-cpp (Apple's header-only C++ interface to Metal) and the Foundation and Metal
+# frameworks. It compiles a bundle's MSL source when it is loaded (MTLDevice newLibrary), so neither building it
+# nor running what it loads needs Xcode. EAGLE_PYTHON_METAL_PLUGIN: ON (the default on Apple) builds it, OFF
+# leaves it out. metal-cpp: -DMETAL_CPP_DIR wins, else $METAL_CPP_DIR, else Apple's release zip (hash-pinned).
+# An export list keeps the C seam (eagle_backend_*) its only symbols.
+# ---------------------------------------------------------------------------
+if(APPLE)
+  set(_eagle_metal_default ON)
+else()
+  set(_eagle_metal_default OFF)
+endif()
+option(EAGLE_PYTHON_METAL_PLUGIN "Build libeagle_metal.dylib, the Metal backend plugin (Apple only)" ${_eagle_metal_default})
+if(EAGLE_PYTHON_METAL_PLUGIN AND NOT APPLE)
+  message(FATAL_ERROR "EAGLE_PYTHON_METAL_PLUGIN=ON needs an Apple platform (Metal); this is ${CMAKE_SYSTEM_NAME}")
+endif()
+if(EAGLE_PYTHON_METAL_PLUGIN)
+  set(METAL_CPP_DIR "" CACHE PATH "metal-cpp root (holding Metal/Metal.hpp, or include/Metal/Metal.hpp); empty: $METAL_CPP_DIR, else Apple's zip")
+  set(_metal_cpp "${METAL_CPP_DIR}")
+  if(NOT _metal_cpp)
+    set(_metal_cpp "$ENV{METAL_CPP_DIR}")
+  endif()
+  if(_metal_cpp)
+    find_path(_eagle_metal_cpp_inc Metal/Metal.hpp
+      HINTS "${_metal_cpp}" "${_metal_cpp}/include" NO_DEFAULT_PATH NO_CACHE REQUIRED)
+  else()
+    include(FetchContent)
+    FetchContent_Declare(metal_cpp
+      URL https://developer.apple.com/metal/cpp/files/metal-cpp_26.zip
+      URL_HASH SHA256=4df3c078b9aadcb516212e9cb03004cbc5ce9a3e9c068fa3144d021db585a3a4)
+    FetchContent_MakeAvailable(metal_cpp)
+    set(_eagle_metal_cpp_inc "${metal_cpp_SOURCE_DIR}")
+  endif()
+  add_library(eagle_metal SHARED src/plugin/eagle_metal.cpp)
+  target_compile_features(eagle_metal PRIVATE cxx_std_20)
+  # the seam header (src/seam) and eagle/array/kernels.h (a fill's bits are the host fill's)
+  target_include_directories(eagle_metal PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${_eagle_hdr_root}")
+  target_include_directories(eagle_metal SYSTEM PRIVATE "${_eagle_metal_cpp_inc}")
+  target_compile_definitions(eagle_metal PRIVATE EAGLE_METAL_VERSION="${eagle_VERSION}" NDEBUG)
+  target_compile_options(eagle_metal PRIVATE ${_eagle_warn_as_err})
+  target_link_libraries(eagle_metal PRIVATE "-framework Foundation" "-framework Metal")
+  set(_eagle_metal_exports "${CMAKE_CURRENT_SOURCE_DIR}/src/plugin/eagle_metal.exp")
+  target_link_options(eagle_metal PRIVATE "LINKER:-exported_symbols_list,${_eagle_metal_exports}" "LINKER:-dead_strip")
+  set_target_properties(eagle_metal PROPERTIES
+    OUTPUT_NAME eagle_metal
+    LINK_DEPENDS "${_eagle_metal_exports}"
+    CXX_VISIBILITY_PRESET "hidden"
+    POSITION_INDEPENDENT_CODE ON)
+  install(TARGETS eagle_metal LIBRARY DESTINATION eagle)
+  message(STATUS "> libeagle_metal.dylib: built here (metal-cpp from ${_eagle_metal_cpp_inc})")
+else()
+  message(STATUS "> libeagle_metal.dylib: NOT included (EAGLE_PYTHON_METAL_PLUGIN=OFF)")
+endif()
+
+# ---------------------------------------------------------------------------
 # eagle._mpi — the OPTIONAL second extension: eagle::exec::RankPartition.
 #
 # WHY IT IS A SECOND MODULE. `eagle/exec/RankPartition.h` refuses to compile
@@ -596,7 +652,7 @@ endif()
 # and Apple silicon kills a process that maps an invalid one: re-sign (ad hoc) and verify every installed extension.
 if(APPLE)
   install(CODE [[
-    file(GLOB _exts "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/eagle/*.so")
+    file(GLOB _exts "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/eagle/*.so" "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}/eagle/*.dylib")
     foreach(_f IN LISTS _exts)
       execute_process(COMMAND codesign --force --sign - "${_f}" COMMAND_ERROR_IS_FATAL ANY)
       execute_process(COMMAND codesign --verify --strict "${_f}" COMMAND_ERROR_IS_FATAL ANY)

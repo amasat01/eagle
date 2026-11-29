@@ -1,0 +1,2 @@
+# Export list of libeagle_metal.dylib for Apple's ld: the C seam and nothing else.
+_eagle_backend_*
