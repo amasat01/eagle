@@ -125,7 +125,7 @@ class Adapter:
     def _placed(self, a):
         """``a`` where this adapter's tensors live: a device result of a host call comes to the host."""
         _refuse_permuted_export(a, self.name)
-        return a if self.cuda or not a.device.startswith("cuda") else a.get()
+        return a if self.cuda or not a.device.startswith(("cuda", "metal")) else a.get()
 
 
 class _CupyAdapter(Adapter):
@@ -303,7 +303,7 @@ def _refuse_permuted_export(a, framework: str) -> None:
 def to_array(x, *, device=None, stream=None):
     """Import a framework / DLPack / CUDA-array-interface / buffer-protocol tensor as an
     :class:`eagle.Array`, zero-copy: the array views the producer's memory and keeps the producer alive.
-    ``device`` (``"cpu"``, ``"pinned"`` or ``"cuda:N"``) moves it there when it lives elsewhere.
+    ``device`` (``"cpu"``, ``"pinned"``, ``"cuda:N"`` or ``"metal:N"``) moves it there when it lives elsewhere.
     ``stream`` (any ``__cuda_stream__`` object, a ``.cuda_stream`` / ``.ptr`` stream or a raw handle,
     default eagle's current stream) is the stream the caller will use a device producer's data on: the
     producer's pending work is ordered before it. Also the pre-import helper for the capturable ``launch``

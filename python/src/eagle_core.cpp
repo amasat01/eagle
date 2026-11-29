@@ -492,12 +492,13 @@ std::string capturedDebugDot(const PyCaptured& c, const std::string& path, unsig
     return ss.str();
 }
 
-// -- The CUDA fence, as the interop layer's provider for the CUDA device types --
+// -- The backends' fences, as the interop layer's provider per DLPack device type --
 
-void cudaFence(std::int32_t type, std::int32_t device, std::optional<std::intptr_t> producer,
+/** Order @p producer before @p consumer on a buffer of DLPack device type @p type, through backend @p kind. */
+void fenceOn(const std::string& kind, std::int32_t type, std::int32_t device, std::optional<std::intptr_t> producer,
     std::optional<std::intptr_t> consumer)
 {
-    eagle_seam::Backend& b = cuda();
+    eagle_seam::Backend& b = backendFor(kind);
     b.require();
     if (!b.servesDeviceType(type))
         throw eagle_seam::Unavailable("eagle: the " + b.label() + " does not serve DLPack device type "
@@ -505,14 +506,26 @@ void cudaFence(std::int32_t type, std::int32_t device, std::optional<std::intptr
     const auto code = [](std::optional<std::intptr_t> s) {
         return s ? static_cast<std::int64_t>(*s) : static_cast<std::int64_t>(EAGLE_BACKEND_STREAM_NONE);
     };
-    ck_cuda(EB_CUDA("interop", eagle_backend_fence)(type, device, code(producer), code(consumer)));
+    ck_on(kind, EB_ON(kind, "interop", eagle_backend_fence)(type, device, code(producer), code(consumer)));
 }
 
-/** A buffer of a device type no loaded backend routes. */
+void cudaFence(std::int32_t type, std::int32_t device, std::optional<std::intptr_t> producer,
+    std::optional<std::intptr_t> consumer)
+{
+    fenceOn(eagle_seam::kCuda, type, device, producer, consumer);
+}
+
+void metalFence(std::int32_t type, std::int32_t device, std::optional<std::intptr_t> producer,
+    std::optional<std::intptr_t> consumer)
+{
+    fenceOn(eagle_seam::kMetal, type, device, producer, consumer);
+}
+
+/** A buffer of a device type no eagle backend routes. */
 void noBackendFence(std::int32_t type, std::int32_t, std::optional<std::intptr_t>, std::optional<std::intptr_t>)
 {
-    throw eagle_seam::Unavailable(
-        "eagle: no eagle backend serves DLPack device type " + std::to_string(type) + " (only kind 'cuda' exists)");
+    throw eagle_seam::Unavailable("eagle: no eagle backend serves DLPack device type " + std::to_string(type)
+        + " (the backends serve CUDA, 2/3/13, and Metal, 8)");
 }
 
 
@@ -1036,12 +1049,14 @@ NB_MODULE(_core, m)
         "Stream-ordered, capture-legal copy of `height` rows of `width_bytes` bytes, row starts `dst_pitch` / "
         "`src_pitch` bytes apart, direction `kind` (COPY_H2D, COPY_D2H, COPY_D2D).");
     // The interop layer re-fences a device buffer through a provider per DLPack
-    // device type: the CUDA types route to the cuda backend (loaded on that first
-    // use), every other device type raises BackendUnavailable naming it.
+    // device type: the CUDA types route to the cuda backend and kDLMetal to the metal
+    // backend (each loaded on that first use); every other device type raises
+    // BackendUnavailable naming it.
     for (std::int32_t type = 2; type < 64; ++type)
         eagle::interop::set_fence_provider(type, &noBackendFence);
     for (std::int32_t type : { std::int32_t(kDLCUDA), std::int32_t(kDLCUDAHost), std::int32_t(kDLCUDAManaged) })
         eagle::interop::set_fence_provider(type, &cudaFence);
+    eagle::interop::set_fence_provider(std::int32_t(kDLMetal), &metalFence);
     m.def(
         "event_pool_created",
         [] {

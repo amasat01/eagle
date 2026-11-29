@@ -54,6 +54,7 @@ def check_aether_abi(meta: dict, *, kind: str, name: str) -> None:
 #: DLPack device-type codes a mirror's device tag carries (``DLDeviceType``).
 DEVICE_CPU = 1
 DEVICE_CUDA = 2
+DEVICE_METAL = 8
 
 class GRef(ctypes.Structure):
     """Host mirror of ``aether::Array<double,3>::ViewT`` (sizeof == 40, alignof == 8; verified by

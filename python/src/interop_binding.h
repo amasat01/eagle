@@ -61,6 +61,21 @@ inline void fence_streams(std::optional<std::intptr_t> producer, std::optional<s
 #endif
 }
 
+/// ``fence_streams`` for a buffer of DLPack device type ``type``: CUDA's fence, else the fence of the backend that
+/// serves the type (a provider eagle_core registers per type, which names the type no backend serves).
+inline void fence_streams_on(std::int32_t type, std::optional<std::intptr_t> producer, std::optional<std::intptr_t> consumer,
+    int device)
+{
+    if (type == kDLCUDA) {
+        fence_streams(producer, consumer, device);
+        return;
+    }
+    eagle::interop::FenceProvider provider = eagle::interop::fence_provider(type);
+    if (provider == nullptr)
+        throw eagle::interop::InteropError("device: no fence serves DLPack device type " + std::to_string(type));
+    provider(type, device, producer, consumer);
+}
+
 inline void versioned_capsule_destructor(PyObject* cap)
 {
     if (PyCapsule_IsValid(cap, kVersionedName)) {

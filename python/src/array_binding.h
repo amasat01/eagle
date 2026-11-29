@@ -75,16 +75,49 @@ inline DType parse_dtype(nb::handle h)
 
 inline Placement parse_place(const std::string& s)
 {
+    // the ordinal after "<kind>:", or -1 when it is not a plain non-negative number
+    const auto ordinal = [&s](std::size_t at) {
+        const std::string n = s.substr(at);
+        return n.empty() || n.size() > 9 || n.find_first_not_of("0123456789") != std::string::npos ? -1 : std::stoi(n);
+    };
     if (s == "cpu") return { Placement::Kind::Cpu, 0 };
     if (s == "pinned") return { Placement::Kind::Pinned, 0 };
     if (s == "cuda") return { Placement::Kind::Cuda, 0 };
-    if (s.rfind("cuda:", 0) == 0) return { Placement::Kind::Cuda, std::stoi(s.substr(5)) };
-    throw nb::value_error(("device '" + s + "' is not cpu, pinned, cuda or cuda:N").c_str());
+    if (s == "metal") return { Placement::Kind::Metal, 0 };
+    if (s.rfind("cuda:", 0) == 0 && ordinal(5) >= 0) return { Placement::Kind::Cuda, ordinal(5) };
+    if (s.rfind("metal:", 0) == 0 && ordinal(6) >= 0) return { Placement::Kind::Metal, ordinal(6) };
+    throw nb::value_error(("device '" + s + "' is not cpu, pinned, cuda, cuda:N, metal or metal:N").c_str());
 }
 
 inline std::string place_str(const Placement& p)
 {
-    return p.kind == Placement::Kind::Cpu ? "cpu" : p.kind == Placement::Kind::Pinned ? "pinned" : "cuda:" + std::to_string(p.device);
+    switch (p.kind) {
+    case Placement::Kind::Cpu: return "cpu";
+    case Placement::Kind::Pinned: return "pinned";
+    case Placement::Kind::Metal: return "metal:" + std::to_string(p.device);
+    default: return "cuda:" + std::to_string(p.device);
+    }
+}
+
+/// The backend a placement's bytes live under: CUDA serves cuda and pinned memory, Metal its own. The data decides;
+/// host memory has no backend, so asking for one is a bug.
+inline const std::string& backend_of(const Placement& p)
+{
+    static const std::string cuda = eagle_seam::kCuda, metal = eagle_seam::kMetal;
+    if (p.kind == Placement::Kind::Metal) return metal;
+    if (p.kind == Placement::Kind::Cuda || p.kind == Placement::Kind::Pinned) return cuda;
+    throw std::logic_error("eagle array: host memory has no backend");
+}
+
+/// The backend a copy between ``dst`` and ``src`` (one of them on a device) runs on: the device side's. Device sides
+/// of two backends are refused by name: neither backend reads the other's memory.
+inline const std::string& copy_backend(const Placement& dst, const Placement& src)
+{
+    if (dst.host()) return backend_of(src);
+    if (!src.host() && backend_of(src) != backend_of(dst))
+        throw std::invalid_argument("eagle copy: " + place_str(src) + " -> " + place_str(dst)
+            + " crosses backends; copy through a host array");
+    return backend_of(dst);
 }
 
 inline std::size_t item_of(const Array& a) { return ea::itemsize(a.dtype()); }
@@ -128,7 +161,7 @@ inline void run_call(const Placement& pl, std::uint64_t stream, const Call& c)
     d.i[9] = c.dtype;
     d.f[0] = c.f0;
     d.f[1] = c.f1;
-    ck_cuda(EBX_CUDA(eagle_backend_cell_op)(&d));
+    CALL_ON(backend_of(pl), eagle_backend_cell_op, &d);
 }
 
 /// The stream an op on ``a`` enqueues on: ``s`` if given, else the innermost open eagle stream scope for a
@@ -145,28 +178,33 @@ inline std::uint64_t stream_of(const Array& a, const std::optional<std::uint64_t
 inline void sync(const Array& a)
 {
     if (!a.placement().host()) {
+        const std::string& backend = backend_of(a.placement());
+        const auto stream_sync = EBX_ON(backend, eagle_backend_stream_sync);
         eagle_backend_status status;
         {
             nb::gil_scoped_release release;
-            status = EBX_CUDA(eagle_backend_stream_sync)(a.placement().device, a.stream());   // this array's stream only
+            status = stream_sync(a.placement().device, a.stream());   // this array's stream only
         }
-        ck_cuda(status);                                                                       // raising needs the GIL back
+        ck_on(backend, status);                                       // raising needs the GIL back
     }
 }
 
 // ---- copies ---------------------------------------------------------------------------------------
 
-inline void memcpy_kind(void* dst, const void* src, std::size_t bytes, bool dst_host, bool src_host, std::uint64_t stream)
+/// A copy of ``bytes`` on ``backend`` (the device side's, see ``copy_backend``); a host-to-host copy is a memcpy.
+inline void memcpy_kind(void* dst, const void* src, std::size_t bytes, bool dst_host, bool src_host, std::uint64_t stream,
+    const std::string& backend)
 {
     if (bytes == 0) return;
     if (dst_host && src_host) { std::memcpy(dst, src, bytes); return; }
     const int kind = dst_host ? EAGLE_BACKEND_COPY_D2H : src_host ? EAGLE_BACKEND_COPY_H2D : EAGLE_BACKEND_COPY_D2D;
+    const auto copy = EBX_ON(backend, eagle_backend_memcpy);
     eagle_backend_status status;
     {
         nb::gil_scoped_release release;
-        status = EBX_CUDA(eagle_backend_memcpy)(reinterpret_cast<std::uintptr_t>(dst), reinterpret_cast<std::uintptr_t>(src), bytes, kind, stream);
+        status = copy(reinterpret_cast<std::uintptr_t>(dst), reinterpret_cast<std::uintptr_t>(src), bytes, kind, stream);
     }
-    ck_cuda(status);
+    ck_on(backend, status);
 }
 
 /// Element-wise copy between host arrays of any strides (rank <= 6), parallel over the elements.
@@ -216,7 +254,7 @@ inline void strided_op(const Array& dst, const Array& src, std::uint64_t stream)
         d.i[6 + k] = dst.stride(k) * d.i[0];
         d.j[k] = src.stride(k) * d.i[0];
     }
-    ck_cuda(EBX_CUDA(eagle_backend_cell_op)(&d));
+    CALL_ON(backend_of(dst.placement()), eagle_backend_cell_op, &d);
 }
 
 /// A contiguous copy of a strided device array (``CONTIGUOUS_GATHER``, rank <= 4).
@@ -236,7 +274,7 @@ inline Array dense(const Array& a, std::uint64_t stream)
 
 /// ``dst`` and ``src`` as one pitched 2-D copy (``memcpy_strided``) when one side is contiguous and the other is a
 /// pitched block: unit axes dropped, contiguous axes merged, at most two left, unit innermost stride, positive pitch.
-inline bool pitched_copy(const Array& dst, const Array& src, int kind, std::uint64_t stream)
+inline bool pitched_copy(const Array& dst, const Array& src, int kind, std::uint64_t stream, const std::string& backend)
 {
     const bool dc = dst.contiguous();
     if (dc == src.contiguous()) return false;
@@ -252,15 +290,17 @@ inline bool pitched_copy(const Array& dst, const Array& src, int kind, std::uint
     if (ext.size() == 1 && str[0] > 0) { height = static_cast<std::uint64_t>(ext[0]); pitch = static_cast<std::uint64_t>(str[0] * it); }
     else if (ext.size() == 2 && str[1] == 1 && str[0] > 0) { width = static_cast<std::uint64_t>(ext[1] * it); height = static_cast<std::uint64_t>(ext[0]); pitch = static_cast<std::uint64_t>(str[0] * it); }
     else return false;
-    ck_cuda(EBX_CUDA(eagle_backend_memcpy_strided)(reinterpret_cast<std::uintptr_t>(dst.data()), dc ? width : pitch, reinterpret_cast<std::uintptr_t>(src.data()),
-        dc ? pitch : width, width, height, kind, stream));
+    CALL_ON(backend, eagle_backend_memcpy_strided, reinterpret_cast<std::uintptr_t>(dst.data()), dc ? width : pitch,
+        reinterpret_cast<std::uintptr_t>(src.data()), dc ? pitch : width, width, height, kind, stream);
     return true;
 }
 
-inline bool capturing(std::uint64_t stream)
+/// Whether ``stream`` of ``backend`` is capturing; a backend with no capture never is.
+inline bool capturing(const std::string& backend, std::uint64_t stream)
 {
+    if (backendFor(backend).optional("eagle_backend_stream_is_capturing") == nullptr) return false;
     std::int32_t c = 0;
-    ck_cuda(EBX_CUDA(eagle_backend_stream_is_capturing)(stream, &c));
+    CALL_ON(backend, eagle_backend_stream_is_capturing, stream, &c);
     return c != 0;
 }
 
@@ -279,19 +319,20 @@ inline void copy_into(const Array& dst, const Array& src, std::uint64_t stream)
         else host_strided_copy(dst, src);
         return;
     }
+    const std::string& backend = copy_backend(dst.placement(), src.placement());
     const bool plain = dst.contiguous() && src.contiguous();
     if (!dh && !sh && dst.placement().device == src.placement().device && dst.rank() <= 4 && !plain) { strided_op(dst, src, stream); return; }
-    if (plain) { memcpy_kind(dst.data(), src.data(), dst.nbytes(), dh, sh, stream); return; }
+    if (plain) { memcpy_kind(dst.data(), src.data(), dst.nbytes(), dh, sh, stream, backend); return; }
     if (dh != sh) {
         const int kind = dh ? EAGLE_BACKEND_COPY_D2H : EAGLE_BACKEND_COPY_H2D;
-        if (pitched_copy(dst, src, kind, stream)) return;
-        if (capturing(stream)) throw std::invalid_argument("eagle copy: a strided host operand that is not a pitched 2-D block needs a staging copy, which a capturing stream cannot do; copy through a contiguous array first");
+        if (pitched_copy(dst, src, kind, stream, backend)) return;
+        if (capturing(backend, stream)) throw std::invalid_argument("eagle copy: a strided host operand that is not a pitched 2-D block needs a staging copy, which a capturing stream cannot do; copy through a contiguous array first");
     }
     const Array s = dense(src, stream);
-    if (dst.contiguous()) { memcpy_kind(dst.data(), s.data(), dst.nbytes(), dh, sh, stream); return; }
+    if (dst.contiguous()) { memcpy_kind(dst.data(), s.data(), dst.nbytes(), dh, sh, stream, backend); return; }
     if (dh) {
         Array tmp = Array::empty(dst.shape(), dst.dtype(), { Placement::Kind::Cpu, 0 });
-        memcpy_kind(tmp.data(), s.data(), tmp.nbytes(), true, false, stream);
+        memcpy_kind(tmp.data(), s.data(), tmp.nbytes(), true, false, stream, backend);
         sync(src);
         host_strided_copy(dst, tmp);
         return;
@@ -299,7 +340,7 @@ inline void copy_into(const Array& dst, const Array& src, std::uint64_t stream)
     Array staged = s;
     if (sh || s.placement().device != dst.placement().device) {
         staged = Array::empty(dst.shape(), dst.dtype(), dst.placement(), stream);
-        memcpy_kind(staged.data(), s.data(), staged.nbytes(), false, sh, stream);
+        memcpy_kind(staged.data(), s.data(), staged.nbytes(), false, sh, stream, backend);
     }
     strided_op(dst, staged, stream);
 }
@@ -334,7 +375,7 @@ inline void cast_into(const Array& out, const Array& a, std::uint64_t stream)
     d.p[1] = reinterpret_cast<std::uintptr_t>(s.data());
     d.i[0] = static_cast<int>(to);
     d.i[1] = static_cast<int>(a.dtype());
-    ck_cuda(EBX_CUDA(eagle_backend_cell_op)(&d));
+    CALL_ON(backend_of(a.placement()), eagle_backend_cell_op, &d);
 }
 
 inline Array cast_to(const Array& a, DType to, std::uint64_t stream)
@@ -427,7 +468,7 @@ inline std::int64_t reduce_work_elems(const Placement& pl, std::int64_t n, int c
     d.op = EAGLE_BACKEND_REDUCE_OP_SUM;
     d.n = n;
     d.columns = 1;
-    ck_cuda(EBX_CUDA(eagle_backend_x_reduce_canonical)(&d));
+    CALL_ON(backend_of(pl), eagle_backend_x_reduce_canonical, &d);
     return d.work_elems;
 }
 
@@ -471,7 +512,7 @@ inline void sum_into(const Array& out, const Array& a, const Array* work_a, cons
     d.stream = stream;
     d.policy = policy;
     d.columns = 1;
-    ck_cuda(EBX_CUDA(eagle_backend_x_reduce_canonical)(&d));
+    CALL_ON(backend_of(a.placement()), eagle_backend_x_reduce_canonical, &d);
 }
 
 /// The sum of ``a`` as a new 0-d device (or host) array: bool, u8, u32, u64 sum as int64, f16 and bf16 as float32.
@@ -612,7 +653,12 @@ inline DType from_dl(DLDataType t)
 
 inline DLDevice dl_device(const Placement& p)
 {
-    return DLDevice { p.kind == Placement::Kind::Cpu ? kDLCPU : p.kind == Placement::Kind::Pinned ? kDLCUDAHost : kDLCUDA, p.device };
+    switch (p.kind) {
+    case Placement::Kind::Cpu: return DLDevice { kDLCPU, p.device };
+    case Placement::Kind::Pinned: return DLDevice { kDLCUDAHost, p.device };
+    case Placement::Kind::Metal: return DLDevice { kDLMetal, p.device };
+    default: return DLDevice { kDLCUDA, p.device };
+    }
 }
 
 inline Placement from_dl_device(DLDevice d)
@@ -620,7 +666,8 @@ inline Placement from_dl_device(DLDevice d)
     if (d.device_type == kDLCPU) return { Placement::Kind::Cpu, 0 };
     if (d.device_type == kDLCUDAHost) return { Placement::Kind::Pinned, 0 };
     if (d.device_type == kDLCUDA) return { Placement::Kind::Cuda, d.device_id };
-    throw nb::value_error("DLPack: only cpu, pinned and CUDA devices are supported");
+    if (d.device_type == kDLMetal) return { Placement::Kind::Metal, d.device_id };
+    throw nb::value_error("DLPack: only cpu, pinned, CUDA and Metal devices are supported");
 }
 
 /// What an exported tensor owns: a view (keeps the storage alive), its shape and element strides.
@@ -648,7 +695,9 @@ inline nb::object export_dlpack(const Array& a, bool versioned, const nb::object
     if (a.dtype() == DType::BandPartial) throw nb::type_error("DLPack has no band_partial dtype: it is a scratch element");
     if (!a.placement().host() && !stream.is_none()) {
         const auto s = nb::cast<std::intptr_t>(stream);
-        if (s >= 0 && a.ordered()) eagle_interop_binding::fence_streams(a.stream() == 0 ? 1 : static_cast<std::intptr_t>(a.stream()), s, a.placement().device);
+        const std::int32_t type = dl_device(a.placement()).device_type;
+        const auto producer = type == kDLCUDA && a.stream() == 0 ? 1 : static_cast<std::intptr_t>(a.stream());  // 1: CUDA's legacy stream
+        if (s >= 0 && a.ordered()) eagle_interop_binding::fence_streams_on(type, producer, s, a.placement().device);
     }
     auto* e = new Exported { a, a.shape(), {}, {}, {} };
     for (std::size_t k = 0; k < a.rank(); ++k) e->strides.push_back(a.stride(k));
@@ -857,14 +906,16 @@ inline void install_allocator()
     auto cpu = ea::allocator();
     ea::allocator() = [cpu](Placement p, std::size_t bytes, std::uint64_t stream) {
         if (p.kind == Placement::Kind::Cpu) return cpu(p, bytes, stream);
+        const std::string backend = backend_of(p);   // pinned memory is CUDA's; a device array's, its own backend's
+        const bool pinned = p.kind == Placement::Kind::Pinned;
         auto s = std::make_shared<ea::Storage>();
         std::uint64_t chunk = 0, ptr = 0;
-        ck_cuda(EBX_CUDA(eagle_backend_mem_alloc)(p.kind == Placement::Kind::Cuda ? EAGLE_BACKEND_MEM_DEVICE : EAGLE_BACKEND_MEM_PINNED,
-            p.kind == Placement::Kind::Cuda ? p.device : -1, bytes, stream, &chunk, &ptr));
+        CALL_ON(backend, eagle_backend_mem_alloc, pinned ? EAGLE_BACKEND_MEM_PINNED : EAGLE_BACKEND_MEM_DEVICE,
+            pinned ? -1 : p.device, bytes, stream, &chunk, &ptr);
         s->base = reinterpret_cast<void*>(ptr);
         s->bytes = bytes;
         s->place = p;
-        s->release = [chunk] { EBX_CUDA(eagle_backend_mem_release)(chunk); };
+        s->release = [chunk, backend] { EBX_ON(backend, eagle_backend_mem_release)(chunk); };
         return s;
     };
 }

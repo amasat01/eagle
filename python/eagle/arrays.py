@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """The numpy spelling over :class:`eagle.Array` (host and device); imports no array library.
 
-``device`` is ``"cpu"``, ``"pinned"`` or ``"cuda:N"`` (default: the input's). Ops write into ``out`` when given
-and only enqueue (one kernel node in a capture). ``flatnonzero``, ``unique`` and ``bincount`` read the data on
-the host: bind-time bookkeeping, never inside a graph. Scalars come back as 0-d arrays (``int(x)``, ``.item()``).
+``device`` is ``"cpu"``, ``"pinned"``, ``"cuda:N"`` or ``"metal:N"`` (default: the input's). Ops write into
+``out`` when given and only enqueue (one kernel node in a capture). ``flatnonzero``, ``unique`` and ``bincount``
+read the data on the host: bind-time bookkeeping, never inside a graph. Scalars come back as 0-d arrays
+(``int(x)``, ``.item()``).
 """
 from __future__ import annotations
 

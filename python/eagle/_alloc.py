@@ -12,8 +12,8 @@ from ._backend import BackendUnavailable
 
 
 def place(like) -> str:
-    """The device token (``"cpu"``, ``"pinned"`` or ``"cuda:N"``) where the array ``like`` lives (any array
-    protocol producer, or an :class:`eagle.Array`)."""
+    """The device token (``"cpu"``, ``"pinned"``, ``"cuda:N"`` or ``"metal:N"``) where the array ``like`` lives
+    (any array protocol producer, or an :class:`eagle.Array`)."""
     return (like if isinstance(like, arrays.Array) else arrays.asarray(like)).device
 
 
