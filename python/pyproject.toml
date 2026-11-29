@@ -153,6 +153,7 @@ markers = [
     "ft: free-threading rows (need a free-threaded interpreter; skip on a GIL build)",
     "gpu: requires cupy + a CUDA GPU",
     "gpu2: requires cupy + TWO CUDA GPUs (skipped, never passed, on one)",
+    "metal: requires the Metal backend plugin (libeagle_metal.dylib) + an Apple GPU",
     "torch: requires torch (CPU or CUDA) + cupy GPU",
     "torch_gpu: requires a CUDA build of torch (skipped where torch is CPU-only)",
     "interop_matrix: interop certification matrix row (deselect explicitly via -m 'not interop_matrix'; the only sanctioned way a row may not run)",

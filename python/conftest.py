@@ -66,6 +66,16 @@ def _mpi_available() -> bool:
         return False
 
 
+def _metal_available() -> bool:
+    """Whether the Metal backend plugin is installed and sees a device (an Apple GPU)."""
+    try:
+        from eagle import _core
+
+        return bool(_core.cuda_backend("metal")["loaded"]) and _core.device_count(backend="metal") > 0
+    except Exception:
+        return False
+
+
 def _torch_available() -> bool:
     """Whether torch imports (CPU or CUDA) — enough for detection / host round-trips."""
     try:
@@ -92,6 +102,7 @@ def _exact_host_profile():
 CUPY_AVAILABLE = _cupy_available()
 TORCH_AVAILABLE = _torch_available()
 MPI_AVAILABLE = _mpi_available()
+METAL_AVAILABLE = _metal_available()
 
 
 #: The rank bed (``tests/mpi/``) is a DISTRIBUTED suite: every row in it runs on
@@ -124,6 +135,7 @@ _MARKERS = (
     "torch_gpu: requires a CUDA build of torch",
     "interop_matrix: interop certification matrix row",
     "mpi: needs the optional eagle._mpi extension",
+    "metal: requires the Metal backend plugin + an Apple GPU",
     "repo_local: certifies the repository, not the installed wheel",
     "wall_clock: compares measured run times; runs only with EAGLE_WALL_CLOCK_ROWS=1",
 )
@@ -164,6 +176,9 @@ def pytest_collection_modifyitems(config, items):
         for marker, (available, reason) in gates.items():
             if marker in item.keywords and not available:
                 item.add_marker(pytest.mark.skip(reason=reason))
+        # by the marker itself, not the keywords: a test NAMED for metal still runs without it
+        if item.get_closest_marker("metal") and not METAL_AVAILABLE:
+            item.add_marker(pytest.mark.skip(reason="the Metal backend plugin or an Apple GPU is not available"))
 
 
 #: framework thread rows: test module -> the framework whose import may switch the GIL back on
