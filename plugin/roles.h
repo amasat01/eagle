@@ -418,7 +418,7 @@ inline std::string buffer_kinds_joined() {
 // registries refuse it.
 // KEEP IN SYNC with ``eagle/python/eagle/roles.py``'s ``MANIFEST_FORMATS``
 // (order-independent; the cross-check test enforces set equality).
-inline constexpr const char* const kManifestFormats[] = { "ptx", "cubin", "fatbin", "host" };
+inline constexpr const char* const kManifestFormats[] = { "ptx", "cubin", "fatbin", "msl", "host" };
 
 // The reserved ``lookup`` plane a finishing kernel counts newly finished samples into: one
 // ``uint32`` cell. Both C++ registries allocate, zero before each run and bind it

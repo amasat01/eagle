@@ -280,6 +280,32 @@ TEST(PluginRegistryManifestTest, RejectsUnknownManifestFormat)
     }
 }
 
+// ``msl`` is a known format (Metal Shading Language source) that only the Metal
+// backend, reached through eagle's Python registry, can load. The device registry
+// refuses it by name rather than handing Metal source to ``cuModuleLoadData``; like the
+// unknown-format row, the check runs before any sidecar parse or module load.
+TEST(PluginRegistryManifestTest, RejectsMslManifestFormatByName)
+{
+    const std::string manifestJson = R"({
+  "aether_abi": "aether-abi/1",
+  "schema_version": 1,
+  "pattern": "vector",
+  "plugins": [
+    {"id": "gravity", "order": 0, "enabled": true,
+     "artifact": "gravity.metal", "sidecar": "gravity.msl.json", "format": "msl"}
+  ]
+})";
+    const std::string manifestPath = writeTmp("msl_format_manifest.json", manifestJson);
+    try {
+        eagle::cuda::PluginRegistry::from_manifest(manifestPath);
+        FAIL() << "expected from_manifest to refuse the Metal-only format 'msl'";
+    } catch (const std::runtime_error& e) {
+        const std::string msg = e.what();
+        EXPECT_NE(msg.find("format 'msl'"), std::string::npos) << msg;
+        EXPECT_NE(msg.find("Metal"), std::string::npos) << msg;
+    }
+}
+
 // A manifest stamped a schema_version newer than this build supports —
 // kPluginMaxSchemaVersion + 1: the loader
 // CEILING and the cross-repo constant (kPluginSchemaVersion) are separate

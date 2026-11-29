@@ -35,7 +35,7 @@ struct ManifestEntry {
     bool enabled = true;
     std::string artifact;   // filename, relative to the manifest's directory
     std::string sidecar;    // filename, relative to the manifest's directory
-    std::string format;     // "ptx" | "cubin" | "fatbin" | "host"
+    std::string format;     // "ptx" | "cubin" | "fatbin" | "msl" | "host"
 };
 
 struct Manifest {
@@ -302,6 +302,13 @@ inline void validate_manifest_formats(const Manifest& m, bool host = false) {
             throw std::runtime_error("manifest plugin '" + e.id +
                 "': format 'host' is a host library; load it with the host "
                 "(CPU) registry");
+        // ``msl`` is Metal Shading Language source: the Metal backend compiles it when eagle's Python
+        // registry loads the bundle. Neither C++ registry can (the device one would hand it to
+        // ``cuModuleLoadData``), so it is refused by name rather than mis-loaded.
+        if (e.format == "msl")
+            throw std::runtime_error("manifest plugin '" + e.id +
+                "': format 'msl' is Metal Shading Language source; it is loaded by eagle's "
+                "Python registry through the Metal backend, not by the C++ registries");
         if (!is_valid_manifest_format(e.format))
             throw std::runtime_error("manifest plugin '" + e.id +
                 "': unknown artifact format '" + e.format + "' (supported: " +
