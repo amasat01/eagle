@@ -553,7 +553,7 @@ def _cai_device(ptr) -> int:
         return 0
     from . import _core
 
-    return max(0, int(_core.pointer_device(int(ptr))))
+    return max(0, int(_core.pointer_device(int(ptr), backend="cuda")))
 
 
 class BufferView:

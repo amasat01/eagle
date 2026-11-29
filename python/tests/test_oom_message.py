@@ -70,7 +70,8 @@ def test_device_kernel_run_out_of_memory_carries_the_same_context():
     count = 65536 * 1024                           # 64M threads x 320 kB of local memory
     with pytest.raises(ValueError, match="out of memory") as err:
         eexec.DeviceKernel.run(kernel.kernel.ptr, [ctypes.addressof(box)],
-                               eexec.Partition(0, count, count), block=1024)
+                               eexec.Partition(0, count, count), block=1024,
+                               backend="cuda")
     text = str(err.value)
     assert f"kernel local memory {local} bytes per thread" in text
     assert "MiB free of" in text and "MiB total" in text

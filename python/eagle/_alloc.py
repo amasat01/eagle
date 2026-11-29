@@ -54,7 +54,7 @@ def asarray(xp, data, dtype=None):
 def synchronize() -> None:
     """Block the host until the current device's work is done."""
     try:
-        _core.device_synchronize(-1)
+        _core.device_synchronize(-1, backend="cuda")
     except BackendUnavailable:      # no usable device: nothing of ours is in flight on one
         pass
 
@@ -62,7 +62,7 @@ def synchronize() -> None:
 def zero(xp, array, stream, nbytes=None):
     """Zero ``array`` (or its first ``nbytes``) on ``stream`` (a raw handle): a memset node under capture."""
     if array.device.startswith("cuda") and array.is_contiguous:
-        _core.memset_device(array.ptr, array.nbytes if nbytes is None else nbytes, stream)
+        _core.memset_device(array.ptr, array.nbytes if nbytes is None else nbytes, stream, backend="cuda")
         return
     if nbytes is not None:
         array = array.ravel().view(arrays.uint8)[:nbytes]

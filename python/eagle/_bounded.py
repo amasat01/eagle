@@ -74,7 +74,7 @@ class _Bounded:
 
     def __del__(self):
         try:
-            _core.module_release(self._module, self._device)
+            _core.module_release(self._module, self._device, backend="cuda")
         except Exception:
             pass
 
@@ -107,9 +107,9 @@ def _load_bounded(loaded, name: str, cap: int, device=None):
     except Exception:           # a driver refusal
         return None
     try:
-        func = _core.module_function(module, name)
+        func = _core.module_function(module, name, backend="cuda")
     except Exception:
-        _core.module_release(module, device)
+        _core.module_release(module, device, backend="cuda")
         return None
     return _Bounded(module, func, device)
 

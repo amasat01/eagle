@@ -368,7 +368,7 @@ def _check_count(label: str, value) -> int:
 
 def _bump(dev: str, cell) -> None:
     """``cell[0] += 1`` as one single-thread built-in kernel node on the current stream."""
-    _core.cell_op(_core.CELL_BUMP, _stream.current(), 1, [cell.ptr], [], int(dev.split(":")[1]))
+    _core.cell_op(_core.CELL_BUMP, _stream.current(), 1, [cell.ptr], [], int(dev.split(":")[1]), backend="cuda")
 
 
 def _mask_count(dev: str, finished, terminated) -> None:
@@ -384,7 +384,7 @@ def _mask_count(dev: str, finished, terminated) -> None:
     if mask.shape[0] > 0:
         if not mask.is_contiguous:
             mask = mask.copy()
-        _core.cell_op(_core.CELL_MASK_COUNT, stream, mask.shape[0], [mask.ptr, finished.ptr], [], int(dev.split(":")[1]))
+        _core.cell_op(_core.CELL_MASK_COUNT, stream, mask.shape[0], [mask.ptr, finished.ptr], [], int(dev.split(":")[1]), backend="cuda")
 
 
 def _next_k(k: int, newly: int, live: int, k_max: int, k_min: int = AUTO_K_MIN,
@@ -425,7 +425,8 @@ def _policy_op(device: int, cells_args, k_max: int, k_min: int = AUTO_K_MIN) -> 
     """One policy step as the built-in ``POLICY`` kernel node on the current stream.
     ``cells_args`` is ``(finished, total, cells, word, go, hist)``, all device arrays."""
     _core.cell_op(_core.CELL_POLICY, _stream.current(), 1, [a.ptr for a in cells_args],
-                  [k_min, k_max, _K, _FIN_AT, _DONE, _CAP, _R, _MAPPED, RATE_SCALE], device)
+                  [k_min, k_max, _K, _FIN_AT, _DONE, _CAP, _R, _MAPPED, RATE_SCALE], device,
+                  backend="cuda")
 
 
 def _run_host(runner) -> None:
@@ -1557,7 +1558,7 @@ class Runner:
 
                 t0 = time.perf_counter()
                 self.pipeline = GraphPipeline().add(self.loop).build()
-                _core.device_synchronize()
+                _core.device_synchronize(backend="cuda")
                 self._build_s = time.perf_counter() - t0
             self.pipeline.launch()
         else:

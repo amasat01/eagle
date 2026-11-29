@@ -130,7 +130,7 @@ def copy_run(payload):
             dst[...] = src
             return
         (s, nbytes), (d, _) = _address(src), _address(dst)
-        _core.memcpy(d, s, nbytes, _direction(src, dst), current_stream())
+        _core.memcpy(d, s, nbytes, _direction(src, dst), current_stream(), backend="cuda")
     return run
 
 

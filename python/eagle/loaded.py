@@ -109,8 +109,8 @@ class LoadedKernel(LaunchMixin):
         if fn is None:
             module = self._modules.get(device)
             if module is None:
-                module = self._modules[device] = _core.module_load(self._image, device)
-            fn = self._functions[(device, name)] = SeamFunction(_core.module_function(module, name))
+                module = self._modules[device] = _core.module_load(self._image, device, backend="cuda")
+            fn = self._functions[(device, name)] = SeamFunction(_core.module_function(module, name, backend="cuda"))
             fn.device = device
         return fn
 

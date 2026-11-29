@@ -114,7 +114,7 @@ _ENQUEUED = """
     if sys.argv[1] == "drop":
         del node
         gc.collect()                        # its HostFunc is freed before the call runs
-        _core.device_synchronize(-1)
+        _core.device_synchronize(-1, backend="cuda")
         assert RAN == [1], RAN
 """
 

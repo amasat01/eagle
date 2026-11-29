@@ -4,7 +4,7 @@
 """``load_manifest`` loads byte-identical plugin CONTENT once per process.
 
 WHAT THE MEMO IS FOR. ``LoadedKernel.__init__`` ends in
-``_core.module_load(...)``, and that call JITs the artifact's PTX through the
+``_core.module_load(..., backend="cuda")``, and that call JITs the artifact's PTX through the
 driver. It is the dominant cost of loading a deployed unit, and it is paid per
 PATH: a producer that publishes the same kernel into a fresh deployment
 directory — which is what an AOT toolchain does every time it re-authors a

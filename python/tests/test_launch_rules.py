@@ -66,7 +66,8 @@ def test_device_policy_kernel_matches_the_host_face(rate, newly):
     from eagle import _core
 
     _core.cell_op(_core.CELL_POLICY, 0, 1, [a.data.ptr for a in (finished, total, cells, word, go, hist)],
-                  [ud.AUTO_K_MIN, 1000, ud._K, ud._FIN_AT, ud._DONE, ud._CAP, ud._R, ud._MAPPED, ud.RATE_SCALE])
+                  [ud.AUTO_K_MIN, 1000, ud._K, ud._FIN_AT, ud._DONE, ud._CAP, ud._R, ud._MAPPED, ud.RATE_SCALE],
+                  backend="cuda")
     cp.cuda.Device().synchronize()
     want = ud._next_k(_K, newly, _LIVE, 1000, ud.AUTO_K_MIN, round(rate * ud.RATE_SCALE) / ud.RATE_SCALE)
     assert int(cells[ud._K].get()) == want

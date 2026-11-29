@@ -31,22 +31,22 @@ class Dev:
     """A device buffer of ``nbytes`` from ``mem_alloc``, filled from / read to a ctypes array."""
 
     def __init__(self, nbytes):
-        self.chunk, self.ptr = _core.mem_alloc(_core.MEM_DEVICE, -1, nbytes, 0)
+        self.chunk, self.ptr = _core.mem_alloc(_core.MEM_DEVICE, -1, nbytes, 0, backend="cuda")
         self.nbytes = nbytes
 
     def put(self, arr):
-        _core.memcpy(self.ptr, ctypes.addressof(arr), self.nbytes, _core.COPY_H2D, 0)
-        _core.device_synchronize()
+        _core.memcpy(self.ptr, ctypes.addressof(arr), self.nbytes, _core.COPY_H2D, 0, backend="cuda")
+        _core.device_synchronize(backend="cuda")
         return self
 
     def get(self, ctype, n):
         out = (ctype * n)()
-        _core.memcpy(ctypes.addressof(out), self.ptr, self.nbytes, _core.COPY_D2H, 0)
-        _core.device_synchronize()
+        _core.memcpy(ctypes.addressof(out), self.ptr, self.nbytes, _core.COPY_D2H, 0, backend="cuda")
+        _core.device_synchronize(backend="cuda")
         return list(out)
 
     def free(self):
-        _core.mem_release(self.chunk)
+        _core.mem_release(self.chunk, backend="cuda")
 
 
 def _arr(ctype, values):
@@ -138,7 +138,7 @@ def _kernel_nodes(captured) -> int:
 def test_each_op_adds_one_kernel_node_replays_and_equals_its_host_twin(op):
     dtype, out, out_ct, keep, p, i, floats = _prepare(op)
     s = _core.Stream(non_blocking=True)
-    captured = _capture(s, lambda: _core.cell_op(op, s.ptr(), N, p, i, -1, floats))
+    captured = _capture(s, lambda: _core.cell_op(op, s.ptr(), N, p, i, -1, floats, backend="cuda"))
     assert _kernel_nodes(captured) == 1
     launcher = _core.Graph.from_captured(captured).launcher()
     launcher.stream(s.ptr())
@@ -152,9 +152,9 @@ def test_each_op_adds_one_kernel_node_replays_and_equals_its_host_twin(op):
     for b in [out] + keep:
         n = b.nbytes
         h = (ctypes.c_uint8 * n)()
-        _core.memcpy(ctypes.addressof(h), b.ptr, n, _core.COPY_D2H, 0)
+        _core.memcpy(ctypes.addressof(h), b.ptr, n, _core.COPY_D2H, 0, backend="cuda")
         hp.append(h)
-    _core.device_synchronize()
+    _core.device_synchronize(backend="cuda")
     ref_dst = (ctypes.c_uint8 * out.nbytes)()
     if op == _core.CELL_CUMSUM:
         hp_ptrs = [ctypes.addressof(ref_dst), ctypes.addressof(hp[1])]
@@ -179,11 +179,11 @@ def test_the_multi_block_cumsum_has_no_lane_ceiling():
     x = Dev(n * 8).put(_arr(ctypes.c_int64, [1] * n))
     out, scratch = Dev(n * 8), Dev(_core.cumsum_scratch_bytes(n))
     s = _core.Stream(non_blocking=True)
-    _core.cell_op(_core.CELL_CUMSUM, s.ptr(), n, [out.ptr, x.ptr, scratch.ptr], [0] * 9 + [I64])
+    _core.cell_op(_core.CELL_CUMSUM, s.ptr(), n, [out.ptr, x.ptr, scratch.ptr], [0] * 9 + [I64], backend="cuda")
     s.synchronize()
     tail = (ctypes.c_int64 * 3)()
-    _core.memcpy(ctypes.addressof(tail), out.ptr + (n - 3) * 8, 24, _core.COPY_D2H, 0)
-    _core.device_synchronize()
+    _core.memcpy(ctypes.addressof(tail), out.ptr + (n - 3) * 8, 24, _core.COPY_D2H, 0, backend="cuda")
+    _core.device_synchronize(backend="cuda")
     assert list(tail) == [n - 2, n - 1, n]
     for b in (x, out, scratch):
         b.free()
@@ -196,12 +196,12 @@ def test_a_synchronisation_inside_a_capture_fails():
     cap = _core.StreamCapturer(s.ptr())
     cap.begin()
     try:
-        _core.cell_op(_core.CELL_FILL, s.ptr(), 8, [buf.ptr], [3] + [0] * 8 + [I64])
+        _core.cell_op(_core.CELL_FILL, s.ptr(), 8, [buf.ptr], [3] + [0] * 8 + [I64], backend="cuda")
         assert _core.stream_is_capturing(s.ptr()) is True
         with pytest.raises(Exception):
             s.synchronize()           # not capture-legal: the non-vacuity row of every op above
         with pytest.raises(Exception):
-            _core.device_synchronize()
+            _core.device_synchronize(backend="cuda")
     finally:
         try:
             cap.end()
@@ -212,26 +212,26 @@ def test_a_synchronisation_inside_a_capture_fails():
 
 @pytest.mark.gpu
 def test_memory_is_stream_ordered_pointer_device_knows_it_and_a_capture_defers_the_free():
-    chunk, ptr = _core.mem_alloc(_core.MEM_DEVICE, -1, 4096, 0)
-    assert ptr % 256 == 0 and _core.pointer_device(ptr) == 0
-    host_chunk, host_ptr = _core.mem_alloc(_core.MEM_PINNED, -1, 128, 0)
-    assert _core.pointer_device(host_ptr) == -1
-    assert _core.mem_alloc(_core.MEM_DEVICE, -1, 0, 0) == (0, 0)
+    chunk, ptr = _core.mem_alloc(_core.MEM_DEVICE, -1, 4096, 0, backend="cuda")
+    assert ptr % 256 == 0 and _core.pointer_device(ptr, backend="cuda") == 0
+    host_chunk, host_ptr = _core.mem_alloc(_core.MEM_PINNED, -1, 128, 0, backend="cuda")
+    assert _core.pointer_device(host_ptr, backend="cuda") == -1
+    assert _core.mem_alloc(_core.MEM_DEVICE, -1, 0, 0, backend="cuda") == (0, 0)
     s = _core.Stream(non_blocking=True)
-    victim_chunk, _ = _core.mem_alloc(_core.MEM_DEVICE, -1, 1024, s.ptr())
+    victim_chunk, _ = _core.mem_alloc(_core.MEM_DEVICE, -1, 1024, s.ptr(), backend="cuda")
     cap = _core.StreamCapturer(s.ptr())
     cap.begin()
     try:
         with pytest.raises(Exception, match="allocation inside a stream capture is refused"):
-            _core.mem_alloc(_core.MEM_DEVICE, -1, 64, s.ptr())
-        _core.mem_release(victim_chunk)               # deferred: the stream is capturing
+            _core.mem_alloc(_core.MEM_DEVICE, -1, 64, s.ptr(), backend="cuda")
+        _core.mem_release(victim_chunk, backend="cuda")               # deferred: the stream is capturing
         assert _core.mem_drain() == 1
     finally:
         cap.end()
     assert _core.mem_drain() == 0
-    _core.mem_release(chunk)
-    _core.mem_release(host_chunk)
-    _core.mem_release(0)
+    _core.mem_release(chunk, backend="cuda")
+    _core.mem_release(host_chunk, backend="cuda")
+    _core.mem_release(0, backend="cuda")
 
 
 _HOST_CHILD = """
@@ -278,7 +278,7 @@ def test_a_captured_zero_is_one_memset_node_and_no_kernel():
     assert dot.count('shape="octagon"') == 0            # no kernel
     assert dot.count("MEMSET") + dot.count("Memset") + dot.count("memset") == 1
     _core.Graph.from_captured(captured).launcher().launch()
-    _core.device_synchronize()
+    _core.device_synchronize(backend="cuda")
     assert a.get().tolist() == [0] * (1 << 12)
     del a
 

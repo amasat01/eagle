@@ -164,7 +164,7 @@ def stream():
 def _to(arr, dev, st):
     out = xp.empty(arr.shape, arr.dtype, dev, st)
     _core.array_copyto(out, arr)
-    _core.device_synchronize()
+    _core.device_synchronize(backend="cuda")
     return out
 
 
@@ -181,7 +181,7 @@ def test_device_arrays_copy_view_cast_and_round_trip_through_the_host(stream):
     assert d.astype(xp.float32).get().tolist() == h.astype(xp.float32).tolist()
     assert d.astype(xp.float16).get().tolist() == h.astype(xp.float16).tolist()
     assert float(d.sum()) == float(h.sum()) and d.sum().device == dev and xp.add(d, d).get().tolist() == xp.add(h, h).tolist()
-    assert _core.pointer_device(d.ptr) == 0
+    assert _core.pointer_device(d.ptr, backend="cuda") == 0
     with pytest.raises(BufferError):
         memoryview(d)
 
@@ -191,7 +191,7 @@ def test_fill_setitem_and_copy_without_a_stream_follow_the_scope_into_a_capture(
     from eagle import _stream
     a = xp.zeros((16,), xp.float32, "cuda:0")           # allocated on the default stream, not ``stream``
     b = xp.zeros((16,), xp.float32, "cuda:0")
-    _core.device_synchronize()
+    _core.device_synchronize(backend="cuda")
 
     def enqueue():
         with _stream.scope(stream.ptr()):
@@ -201,7 +201,7 @@ def test_fill_setitem_and_copy_without_a_stream_follow_the_scope_into_a_capture(
                 a.copy()                         # a copy allocates: refused in a capture, on the scope stream outside one
 
     captured = _capture(stream, enqueue)
-    _core.device_synchronize()
+    _core.device_synchronize(backend="cuda")
     assert a.get().tolist() == [0.0] * 16 and b.get().tolist() == [0.0] * 16   # nothing ran at build
     assert _dot_kernel_nodes(captured, "scope_default") == 2
     launcher = _core.Graph.from_captured(captured).launcher()
@@ -242,7 +242,7 @@ def test_setitem_and_asarray_take_a_cai_or_dlpack_device_source(stream):
     dst2 = xp.zeros((4,), xp.float64, "cuda:0", stream.ptr())
     dst2[:] = dl
     assert dl.seen and dl.seen[0] is not None
-    _core.device_synchronize()
+    _core.device_synchronize(backend="cuda")
     assert dst.get().tolist() == dst2.get().tolist() == [1.0, 2.0, 3.0, 4.0]
     assert xp.asarray(Cai(src)).ptr == src.ptr
 
@@ -267,7 +267,7 @@ def test_dlpack_and_cai_round_trips_with_cupy_and_a_capture_inside_a_cupy_stream
     cp = pytest.importorskip("cupy")
     dev, st = "cuda:0", stream.ptr()
     d = _to(xp.arange(8, dtype=xp.float64), dev, st)
-    _core.device_synchronize()
+    _core.device_synchronize(backend="cuda")
     c = cp.from_dlpack(d)
     assert int(c.data.ptr) == d.ptr and c.dtype == cp.float64
     assert int(cp.asarray(d).data.ptr) == d.ptr
@@ -394,7 +394,7 @@ def test_a_host_read_or_an_allocation_inside_a_capture_fails_by_name(stream):
         with pytest.raises(Exception):
             d.sum(st)                     # allocates its result
         with pytest.raises(Exception):
-            _core.stream_sync(st)         # the stream sync is not capture-legal either
+            _core.stream_sync(st, backend="cuda")         # the stream sync is not capture-legal either
         with pytest.raises(Exception):
             d.item()
     finally:
@@ -489,7 +489,7 @@ def test_an_array_on_a_cupy_stream_object_keeps_the_stream_alive_until_its_free(
     del a
     gc.collect()
     assert alive() is None                               # released after the free was enqueued: no crash on the dead stream
-    _core.device_synchronize()
+    _core.device_synchronize(backend="cuda")
 
 
 def test_to_names_the_framework_and_raises_with_an_install_hint_when_it_is_missing(monkeypatch):

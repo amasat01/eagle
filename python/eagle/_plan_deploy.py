@@ -545,7 +545,7 @@ def _default_targets() -> tuple:
     try:
         from . import _core
 
-        if _core.device_count() < 1:
+        if _core.device_count(backend="cuda") < 1:
             return host
     except Exception:
         return host

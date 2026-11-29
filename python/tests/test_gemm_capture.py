@@ -430,7 +430,7 @@ def test_the_seam_gemm_on_eagle_arrays_matches_the_host_twin():
     from eagle.gemm.capture import gemm_call
 
     gemm_call(params, {"a": a, "b": b, "out": out})
-    _core.device_synchronize()
+    _core.device_synchronize(backend="cuda")
     np.testing.assert_allclose(np.asarray(out.get()), a_h @ b_h, rtol=1e-5, atol=_band(a_h @ b_h))
 
 
@@ -452,7 +452,7 @@ def test_a_captured_seam_gemm_is_one_kernel_node_and_replays():
             handle.sgemm(params, {"a": a, "b": b, "out": out})
         finally:
             captured = cap.end()
-        _core.device_synchronize()
+        _core.device_synchronize(backend="cuda")
         assert np.asarray(out.get()).max() == 0.0               # nothing ran at build
         with tempfile.TemporaryDirectory() as d:
             dot = captured.debug_dot(os.path.join(d, "gemm_capture.dot"), 0)

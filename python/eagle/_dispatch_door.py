@@ -424,7 +424,8 @@ class DispatchRunner:
         if self._device:
             eexec.DeviceKernel.run(bound._entry, bound._addrs, part,
                                    stream=_stream.current(), block=block,
-                                   device=-1 if bound._device is None else bound._device)
+                                   device=-1 if bound._device is None else bound._device,
+                                   backend="cuda")
         else:
             eexec.HostTeam.run(bound._entry, bound._addrs, part)
 
@@ -572,7 +573,7 @@ class DispatchRunner:
             self._aset.class_sorts[0] = 0
         finished = int(arrays.count_nonzero(self._m))
         if self._device:
-            _core.device_synchronize()
+            _core.device_synchronize(backend="cuda")
         launches = split_steps * self._k + (plain.launches if plain else 0)
         by_k = dict(plain.launches_by_k) if plain else {}
         if split_steps:

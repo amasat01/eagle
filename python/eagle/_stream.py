@@ -108,7 +108,7 @@ class Event:
         """Block the host until the stream this event was last recorded on is idle."""
         from . import _core
 
-        _core.stream_sync(self._stream, self._device)
+        _core.stream_sync(self._stream, self._device, backend="cuda")
 
     def elapsed_ms(self, start: "Event") -> float:
         """Milliseconds from ``start`` to this event (both timed and recorded); waits for this one first."""
@@ -157,12 +157,12 @@ def on_device(device):
     from .launch import _current_device_ordinal
 
     previous = _current_device_ordinal()     # 0 on a thread that has no context yet: the CUDA default
-    _core.set_device(int(device))
+    _core.set_device(int(device), backend="cuda")
     try:
         yield
     finally:
         if previous != device:
-            _core.set_device(previous)
+            _core.set_device(previous, backend="cuda")
 
 
 class _Callback(threading.local):
@@ -193,7 +193,7 @@ def check_launch(kernel: str, device: int = -1) -> None:
     from ._backend import BackendUnavailable
 
     try:
-        _core.launch_status(device)
+        _core.launch_status(device, backend="cuda")
     except BackendUnavailable:                  # no usable driver: no device launch could have been issued
         return
     except RuntimeError as exc:

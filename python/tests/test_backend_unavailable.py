@@ -252,7 +252,7 @@ def test_mandatory_only_backend_python_entries_raise_naming_the_group(tmp_path):
             "conditional": lambda: c.CaptureConditional(1, 8),
             "attribution": lambda: c.is_node_toggleable(8),
             "graph": lambda: c.Graph(),
-            "exec": lambda: c.run_device(8, [], c.Partition(0, 1, 1)),
+            "exec": lambda: c.run_device(8, [], c.Partition(0, 1, 1), backend="cuda"),
             "device": lambda: c.device_props(0),
             "interop": lambda: c.event_pool_created(),
             "filtering": lambda: c.compact_device(8, 8, 8, 0, 1),
@@ -291,7 +291,7 @@ def test_a_backend_older_than_the_transfer_symbols_refuses_each_by_name(tmp_path
         """
         c = eagle._core
         calls = {
-            "eagle_backend_memcpy": lambda: c.memcpy(8, 16, 8, c.COPY_H2H),
+            "eagle_backend_memcpy": lambda: c.memcpy(8, 16, 8, c.COPY_H2H, backend="cuda"),
             "eagle_backend_host_alloc": lambda: c.host_alloc(8),
             "eagle_backend_host_free": lambda: c.host_free(8),
             "eagle_backend_host_func": lambda: c.HostFunc(lambda: None).enqueue(0),

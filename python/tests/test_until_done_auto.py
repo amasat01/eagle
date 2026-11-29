@@ -1836,7 +1836,7 @@ def test_device_reset_launches_no_fill_kernel(auto, monkeypatch):
     monkeypatch.setattr(ud._alloc, "zero", lambda dev, array, stream, nbytes=None:
                         zeroed.append(array.size) or real(dev, array, stream, nbytes))
     runner.reset()
-    _core.device_synchronize()
+    _core.device_synchronize(backend="cuda")
     assert zeroed == [runner.n, 1]
     from eagle import arrays
 

@@ -804,7 +804,7 @@ class RunReverse:
             if t in values:
                 values[t] = arrays.add(values[t], per[t0])
         if rec.device:
-            _core.stream_sync(_stream.current(), -1)
+            _core.stream_sync(_stream.current(), -1, backend="cuda")
         return values
 
     def _restore(self):
@@ -813,7 +813,7 @@ class RunReverse:
 
     def _sync(self):
         if self.rec.device:
-            _core.device_synchronize(-1)
+            _core.device_synchronize(-1, backend="cuda")
             _counters.bump("host_syncs")
 
     def _hook(self, j):

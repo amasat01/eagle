@@ -73,14 +73,15 @@ class _DeviceKernel(Structure):
 
     def run(
         self, function, params, partition, *, stream: int = 0, block: int = 256,
-        device: int = -1,
+        device: int = -1, backend: str,
     ) -> int:
-        """Launch ``function`` (a ``CUfunction`` handle, as an int) once
+        """Launch ``function`` (a function handle of ``backend``, as an int) once
         over ``partition``. ``params`` is a sequence of int addresses, one
         per already-packed by-value argument; the partition triple is
-        appended by the binding. ``device`` is the CUDA device the function
-        was loaded on (``-1``: the stream's, else the current one); ``stream=0``
-        is that device's default stream. Returns 1 if launched, 0 for an empty
+        appended by the binding. ``backend`` (``"cuda"``, ``"metal"``) is the one
+        the function was loaded by, and ``device`` the device it was loaded on
+        (``-1``: the stream's, else the current one); ``stream=0`` is that
+        device's default stream. Returns 1 if launched, 0 for an empty
         partition."""
         return _call(
             _core.run_device,
@@ -90,6 +91,7 @@ class _DeviceKernel(Structure):
             stream=stream,
             block=block,
             device=device,
+            backend=backend,
         )
 
     def grid(self, count: int, block: int = 256) -> int:

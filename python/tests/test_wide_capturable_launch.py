@@ -68,7 +68,7 @@ def _seam_kernel(source, name):
     from eagle import _core
     from eagle.launch import SeamFunction
 
-    return SeamFunction(_core.module_function(_core.module_load(compiler.compile_using_nvrtc(source)[0]), name))
+    return SeamFunction(_core.module_function(_core.module_load(compiler.compile_using_nvrtc(source)[0], backend="cuda"), name, backend="cuda"))
 
 
 # ============================================================================

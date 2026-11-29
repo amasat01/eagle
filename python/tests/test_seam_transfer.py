@@ -43,19 +43,19 @@ def test_every_direction_copies_and_a_copy_onto_itself_is_nothing():
         h[:] = np.arange(n)
         d, d2 = cp.zeros(n), cp.zeros(n)
         back = np.zeros(n)
-        _core.memcpy(d.data.ptr, ptr, n * 8, _core.COPY_H2D)
-        _core.memcpy(d2.data.ptr, d.data.ptr, n * 8, _core.COPY_D2D)
-        _core.memcpy(back.ctypes.data, d2.data.ptr, n * 8, _core.COPY_D2H)
+        _core.memcpy(d.data.ptr, ptr, n * 8, _core.COPY_H2D, backend="cuda")
+        _core.memcpy(d2.data.ptr, d.data.ptr, n * 8, _core.COPY_D2D, backend="cuda")
+        _core.memcpy(back.ctypes.data, d2.data.ptr, n * 8, _core.COPY_D2H, backend="cuda")
         cp.cuda.Device().synchronize()
         assert (back == np.arange(n)).all()
         h2 = np.zeros(n)
-        _core.memcpy(h2.ctypes.data, ptr, n * 8, _core.COPY_H2H)
+        _core.memcpy(h2.ctypes.data, ptr, n * 8, _core.COPY_H2H, backend="cuda")
         cp.cuda.Device().synchronize()
         assert (h2 == np.arange(n)).all()
-        _core.memcpy(ptr, ptr, n * 8, _core.COPY_H2H)  # the same storage: nothing to do
-        _core.memcpy(ptr, 0, 0, _core.COPY_H2H)  # no bytes: nothing to do
+        _core.memcpy(ptr, ptr, n * 8, _core.COPY_H2H, backend="cuda")  # the same storage: nothing to do
+        _core.memcpy(ptr, 0, 0, _core.COPY_H2H, backend="cuda")  # no bytes: nothing to do
         with pytest.raises(ValueError, match="kind"):
-            _core.memcpy(ptr, h2.ctypes.data, 8, 9)
+            _core.memcpy(ptr, h2.ctypes.data, 8, 9, backend="cuda")
     finally:
         _core.host_free(ptr)
 
@@ -82,9 +82,9 @@ def test_a_captured_copy_and_host_function_run_on_every_replay():
         cap = _core.StreamCapturer(s.ptr())
         with wrap_external_stream(s.ptr()):
             cap.begin()
-            _core.memcpy(d.data.ptr, ptr, n * 8, _core.COPY_H2D, s.ptr())
+            _core.memcpy(d.data.ptr, ptr, n * 8, _core.COPY_H2D, s.ptr(), backend="cuda")
             inc(d)
-            _core.memcpy(ptr, d.data.ptr, n * 8, _core.COPY_D2H, s.ptr())
+            _core.memcpy(ptr, d.data.ptr, n * 8, _core.COPY_D2H, s.ptr(), backend="cuda")
             fn.enqueue(s.ptr())
             captured = cap.end()
         assert hits == []  # captured, not run
@@ -114,9 +114,9 @@ HOST_TWIN = textwrap.dedent(
     b = np.zeros(n)
     for kind in (_core.COPY_H2D, _core.COPY_D2H, _core.COPY_D2D, _core.COPY_H2H):
         b[:] = 0
-        _core.memcpy(b.ctypes.data, ptr, n * 8, kind)
+        _core.memcpy(b.ctypes.data, ptr, n * 8, kind, backend="cuda")
         assert (b == np.arange(n)).all()
-    _core.memcpy(ptr, ptr, n * 8, _core.COPY_H2H)
+    _core.memcpy(ptr, ptr, n * 8, _core.COPY_H2H, backend="cuda")
     assert _core.host_alloc(0) == 0
     hits = []
     _core.HostFunc(lambda: hits.append(1)).enqueue(0)

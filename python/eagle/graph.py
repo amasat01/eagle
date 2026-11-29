@@ -252,7 +252,7 @@ def _device_sync():
     issued on it, is done (this also waits other threads' device work)."""
     from . import _core
 
-    _core.device_synchronize(-1)
+    _core.device_synchronize(-1, backend="cuda")
 
 
 def _wait_stream(stream, events):

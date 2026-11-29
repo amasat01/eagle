@@ -106,7 +106,7 @@ cp = pytest.importorskip("cupy")
 def _bump(stream_handle, cell):
     from eagle import _core
 
-    _core.cell_op(_core.CELL_BUMP, stream_handle, 0, [cell.data.ptr])
+    _core.cell_op(_core.CELL_BUMP, stream_handle, 0, [cell.data.ptr], backend="cuda")
 
 
 @pytest.mark.gpu

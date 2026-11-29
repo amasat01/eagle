@@ -447,7 +447,7 @@ def _checked_out(name, role, arr, want, *, device):
             f"kernel writes the plane in place); got strides {arr.strides}"
         )
     if device:
-        on, here = _core.pointer_device(_data_ptr(arr)), _current_device_ordinal()
+        on, here = _core.pointer_device(_data_ptr(arr), backend="cuda"), _current_device_ordinal()
         if on != here:
             raise BufferRefused(
                 f"eagle.plan.run: {role} {name!r} lives on device {on}, the run is on device {here}"
@@ -540,7 +540,7 @@ def _run_device_plan(plugin, arg_spec, kw, n: int, parts, *, launch=None, gather
     name = str(getattr(plugin, "name", None) or getattr(plugin, "kernel", "?"))
     _stream.check_launch(name)
     try:
-        _core.device_synchronize()
+        _core.device_synchronize(backend="cuda")
     except RuntimeError as exc:
         raise RuntimeError(f"eagle: kernel {name!r}: the launch failed ({exc})") from None
     if keep_device and gather is None:
@@ -655,7 +655,8 @@ def _launch_device(fn, addrs, part, block=None):
     # eagle's current stream (the ``eagle.stream`` scope, which a torch call opens for the run): the legacy
     # stream does not wait for a non-blocking one
     return eexec.DeviceKernel.run(fn, addrs, part, stream=_stream.current(),
-                                  **({} if block is None else {"block": block}))
+                                  **({} if block is None else {"block": block}),
+                                  backend="cuda")
 
 
 def _check_gatherable(plane) -> None:

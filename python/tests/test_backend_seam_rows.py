@@ -113,7 +113,7 @@ def _run_op(op, stream, n=0, p=(), i=()):
     from eagle import _core
 
     cp.cuda.Device().synchronize()  # the operands were written on cupy's stream; this one does not wait for it
-    _core.cell_op(op, stream.ptr(), n, [int(x) for x in p], [int(x) for x in i])
+    _core.cell_op(op, stream.ptr(), n, [int(x) for x in p], [int(x) for x in i], backend="cuda")
     stream.synchronize()
 
 
@@ -326,8 +326,8 @@ _KERNEL = 'extern "C" __global__ void fill(int* a, int base) { a[threadIdx.x] = 
 def test_device_scope_symbols_match_cupy():
     from eagle import _core
 
-    assert _core.device_count() == cp.cuda.runtime.getDeviceCount()
-    _core.set_device(0)
+    assert _core.device_count(backend="cuda") == cp.cuda.runtime.getDeviceCount()
+    _core.set_device(0, backend="cuda")
     assert cp.cuda.runtime.getDevice() == 0
     free, total = cp.cuda.runtime.memGetInfo()
     got_total, got_free = _core.device_mem_info(0)
@@ -335,7 +335,7 @@ def test_device_scope_symbols_match_cupy():
     s = _fresh_stream()
     assert _core.stream_is_capturing(s.ptr()) is False
     assert _core.stream_is_capturing(0) is False
-    _core.device_synchronize()
+    _core.device_synchronize(backend="cuda")
 
 
 _NOOP_PTX = b""".version 7.0
@@ -350,9 +350,9 @@ def test_ptx_loads_jit_under_a_register_cap():
     from eagle import _core
 
     module = _core.module_load_jit(_NOOP_PTX, 16)
-    fn = _core.module_function(module, "noop")
+    fn = _core.module_function(module, "noop", backend="cuda")
     assert 0 <= _core.function_attribute(fn, 4) <= 16
-    _core.module_release(module)
+    _core.module_release(module, backend="cuda")
     with pytest.raises(Exception):
         _core.module_load_jit(b"not ptx", 16)
 
@@ -376,8 +376,8 @@ def test_a_module_loads_its_function_launches_raw_and_unloads():
     from cupy.cuda import compiler
 
     image = compiler.compile_using_nvrtc(_KERNEL)[0]  # a cubin (or PTX text): either loads
-    module = _core.module_load(image)
-    fn = _core.module_function(module, "fill")
+    module = _core.module_load(image, backend="cuda")
+    fn = _core.module_function(module, "fill", backend="cuda")
     out = cp.zeros(8, dtype=cp.int32)
     cp.cuda.Device().synchronize()  # the zero fill was written on cupy's stream; the raw launch below does not wait for it
     ptr, base = ctypes.c_void_p(out.data.ptr), ctypes.c_int(100)
@@ -386,10 +386,10 @@ def test_a_module_loads_its_function_launches_raw_and_unloads():
     s.synchronize()
     assert out.get().tolist() == list(range(100, 108))
     with pytest.raises(IndexError, match="no function named 'missing'"):
-        _core.module_function(module, "missing")
+        _core.module_function(module, "missing", backend="cuda")
     assert _core.function_attribute(fn, 0) >= 32 and _core.function_attribute(fn, 4) > 0
-    _core.module_release(module)
-    _core.module_release(0)
+    _core.module_release(module, backend="cuda")
+    _core.module_release(0, backend="cuda")
 
 
 @pytest.mark.gpu
@@ -458,8 +458,8 @@ def test_get_device_reads_the_current_device_ordinal():
     from eagle import _core
     from eagle.launch import _current_device_ordinal
 
-    _core.set_device(0)
-    assert _core.get_device() == cp.cuda.runtime.getDevice() == 0
+    _core.set_device(0, backend="cuda")
+    assert _core.get_device(backend="cuda") == cp.cuda.runtime.getDevice() == 0
     assert _current_device_ordinal() == 0
 
 
@@ -499,4 +499,4 @@ def test_launch_status_is_a_query_that_finds_nothing_pending_after_good_launches
     from eagle import _core
 
     cp.arange(10).sum()                                  # work in flight: the query does not wait for it
-    assert _core.launch_status() is None
+    assert _core.launch_status(backend="cuda") is None

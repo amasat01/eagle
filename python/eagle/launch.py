@@ -117,7 +117,7 @@ def _reset_pick_cache() -> None:
 def _current_device_ordinal() -> int:
     """The ordinal of the current device (``0`` when it cannot be read)."""
     try:
-        return int(_core.get_device())
+        return int(_core.get_device(backend="cuda"))
     except Exception:
         return 0
 
@@ -836,5 +836,5 @@ class LaunchMixin:
         with origin.launch_context():
             artifacts = prepare()
         if origin.blocking:
-            _core.device_synchronize(-1)
+            _core.device_synchronize(-1, backend="cuda")
         return export(artifacts)

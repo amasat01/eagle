@@ -185,6 +185,25 @@ inline void ck_cuda(eagle_backend_status status)
 #define EB_CUDA(group, sym) EAGLE_SEAM_CUDA_FN(group, sym)
 #define EBX_CUDA(sym) EAGLE_SEAM_CUDA_XFN(sym)
 
+/** @brief The backend named @p kind: the one a data-driven call's data lives on (refused by name when unknown). */
+inline eagle_seam::Backend& backendFor(const std::string& kind)
+{
+    eagle_seam::kindSlot(kind.c_str());
+    return eagle_seam::backend(kind);
+}
+
+/** @brief Raise the Python exception a nonzero status of @p kind's backend means. */
+inline void ck_on(const std::string& kind, eagle_backend_status status)
+{
+    eagle_seam::check(backendFor(kind), status);
+}
+
+// A data-driven call names its backend. EBX_ON resolves the symbol in that backend; CALL_ON also
+// checks the status against the same backend, so the error text is always the right one's.
+#define EB_ON(kind, group, sym) EAGLE_SEAM_FN_ON((kind).c_str(), group, sym)
+#define EBX_ON(kind, sym) EAGLE_SEAM_XFN_ON((kind).c_str(), sym)
+#define CALL_ON(kind, sym, ...) ck_on((kind), EBX_ON((kind), sym)(__VA_ARGS__))
+
 /** @brief A raw host pointer as an ``in(i)`` accessor of the canonical tree. */
 template <class T>
 struct HostPtr {
@@ -591,10 +610,10 @@ NB_MODULE(_core, m)
     m.attr("LOOP_UNCAPPED") = 0xFFFFFFFFu;
     m.def(
         "memset_device",
-        [](std::uintptr_t ptr, std::uint64_t nbytes, std::uintptr_t stream) {
-            ck_cuda(EBX_CUDA(eagle_backend_memset_device)(ptr, nbytes, stream));
+        [](std::uintptr_t ptr, std::uint64_t nbytes, std::uintptr_t stream, const std::string& backend) {
+            CALL_ON(backend, eagle_backend_memset_device, ptr, nbytes, stream);
         },
-        nb::arg("ptr"), nb::arg("nbytes"), nb::arg("stream"),
+        nb::arg("ptr"), nb::arg("nbytes"), nb::arg("stream"), nb::kw_only(), nb::arg("backend"),
         "Stream-ordered, capture-legal zero of `nbytes` of device memory (a captured memset node inside a capture).");
     m.def(
         "memcpy_device",
@@ -613,9 +632,10 @@ NB_MODULE(_core, m)
     m.attr("COPY_H2H") = EAGLE_BACKEND_COPY_H2H;
     m.def(
         "memcpy",
-        [](std::uintptr_t dst, std::uintptr_t src, std::uint64_t nbytes, std::int32_t kind, std::uintptr_t stream) {
-            if (cuda().loaded()) {
-                ck_cuda(EBX_CUDA(eagle_backend_memcpy)(dst, src, nbytes, kind, stream));
+        [](std::uintptr_t dst, std::uintptr_t src, std::uint64_t nbytes, std::int32_t kind, std::uintptr_t stream,
+           const std::string& backend) {
+            if (backendFor(backend).loaded()) {
+                CALL_ON(backend, eagle_backend_memcpy, dst, src, nbytes, kind, stream);
                 return;
             }
             if (!eagle::exec::validCopyKind(kind))
@@ -623,7 +643,8 @@ NB_MODULE(_core, m)
             eagle::exec::memcpyAsync(reinterpret_cast<void*>(dst), reinterpret_cast<const void*>(src), nbytes,
                 static_cast<eagle::exec::CopyKind>(kind), nullptr);
         },
-        nb::arg("dst"), nb::arg("src"), nb::arg("nbytes"), nb::arg("kind"), nb::arg("stream") = 0,
+        nb::arg("dst"), nb::arg("src"), nb::arg("nbytes"), nb::arg("kind"), nb::arg("stream") = 0, nb::kw_only(),
+        nb::arg("backend"),
         "Stream-ordered, capture-legal copy of `nbytes` in direction `kind` (COPY_H2D, COPY_D2H, "
         "COPY_D2D, COPY_H2H): a memcpy node inside a capture. The ranges are distinct or the same "
         "address, which is a no-op. Without a backend it is a plain memcpy.");
@@ -676,43 +697,47 @@ NB_MODULE(_core, m)
     // Seam minor 7: device scope, modules, raw launch, built-in cell ops, strided copy. Each is
     // bound on its own: a backend without one raises BackendUnavailable naming it.
     m.def(
-        "device_count", [] {
+        "device_count", [](const std::string& backend) {
             std::int32_t n = 0;
-            ck_cuda(EBX_CUDA(eagle_backend_device_count)(&n));
+            CALL_ON(backend, eagle_backend_device_count, &n);
             return n;
         },
-        "How many devices the backend sees.");
+        nb::kw_only(), nb::arg("backend"), "How many devices `backend` sees.");
     m.def(
-        "set_device", [](std::int32_t device) { ck_cuda(EBX_CUDA(eagle_backend_set_device)(device)); }, nb::arg("device"),
+        "set_device", [](std::int32_t device, const std::string& backend) { CALL_ON(backend, eagle_backend_set_device, device); },
+        nb::arg("device"), nb::kw_only(), nb::arg("backend"),
         "Make `device` this thread's current device (its primary context).");
     m.def(
         "launch_status",
-        [](std::int32_t device) {
-            if (cuda().loaded())  // no backend loaded: no device launch was ever issued, so nothing is pending
-                ck_cuda(EBX_CUDA(eagle_backend_launch_status)(device));
+        [](std::int32_t device, const std::string& backend) {
+            if (backendFor(backend).loaded())  // no backend loaded: no device launch was ever issued, so nothing is pending
+                CALL_ON(backend, eagle_backend_launch_status, device);
         },
-        nb::arg("device") = -1,
+        nb::arg("device") = -1, nb::kw_only(), nb::arg("backend"),
         "Raise RuntimeError naming the CUDA error when a launch issued on `device` (-1: the current one) left one "
         "pending (and clear it). A query of the launch error, not a wait.");
     m.def(
-        "get_device", [] {
+        "get_device", [](const std::string& backend) {
             std::int32_t d = 0;
-            ck_cuda(EBX_CUDA(eagle_backend_get_device)(&d));
+            CALL_ON(backend, eagle_backend_get_device, &d);
             return d;
         },
+        nb::kw_only(), nb::arg("backend"),
         "This thread's current device ordinal (no device properties read, no context made).");
     m.def(
         "device_synchronize",
-        [](std::int32_t device) {
+        [](std::int32_t device, const std::string& backend) {
             eagle_array_binding::run_sync_hook(-1);
+            const auto sync = EBX_ON(backend, eagle_backend_device_synchronize);
             eagle_backend_status status;
             {
                 nb::gil_scoped_release release;
-                status = EBX_CUDA(eagle_backend_device_synchronize)(device);
+                status = sync(device);
             }
-            ck_cuda(status);                  // raising needs the GIL back
+            ck_on(backend, status);           // raising needs the GIL back
         },
-        nb::arg("device") = -1, "Block the host until every stream of `device` (-1: the current one) is idle.");
+        nb::arg("device") = -1, nb::kw_only(), nb::arg("backend"),
+        "Block the host until every stream of `device` (-1: the current one) of `backend` is idle.");
     m.def("set_sync_hook", [](nb::object fn) { eagle_array_binding::sync_hook() = fn; }, nb::arg("fn"),
           "Run `fn(stream)` before eagle waits on the device (`fn(-1)`) or a stream, or reads "
           "device data back to the host (`get`, `tolist`). `None` unsets it.");
@@ -737,14 +762,14 @@ NB_MODULE(_core, m)
         nb::arg("device") = -1, "`(total_bytes, free_bytes)` of `device` (-1: the current one).");
     m.def(
         "module_load",
-        [](nb::bytes image, std::int32_t device) {
+        [](nb::bytes image, std::int32_t device, const std::string& backend) {
             std::uint64_t module = 0;
-            ck_cuda(EBX_CUDA(eagle_backend_module_load)(image.c_str(), image.size(), device, &module));
+            CALL_ON(backend, eagle_backend_module_load, image.c_str(), image.size(), device, &module);
             return static_cast<std::uintptr_t>(module);
         },
-        nb::arg("image"), nb::arg("device") = -1,
-        "Load a cubin, fatbin or PTX text (bytes) into `device`'s primary context; the module handle, "
-        "as an int. Free it with `module_release` on the same device.");
+        nb::arg("image"), nb::arg("device") = -1, nb::kw_only(), nb::arg("backend"),
+        "Load a module image (bytes) into `device` of `backend`: a cubin, fatbin or PTX text for CUDA, MSL "
+        "source for Metal. The module handle, as an int; free it with `module_release` on the same backend.");
     m.def(
         "module_load_jit",
         [](nb::bytes image, std::uint32_t max_registers, std::int32_t device) {
@@ -798,16 +823,19 @@ NB_MODULE(_core, m)
         "Link PTX text for `device` under a cap of `max_registers` registers per thread (0: no cap): the cubin, as bytes.");
     m.def(
         "module_function",
-        [](std::uintptr_t module, const std::string& name) {
+        [](std::uintptr_t module, const std::string& name, const std::string& backend) {
             std::uint64_t f = 0;
-            ck_cuda(EBX_CUDA(eagle_backend_module_function)(module, name.c_str(), &f));
+            CALL_ON(backend, eagle_backend_module_function, module, name.c_str(), &f);
             return static_cast<std::uintptr_t>(f);
         },
-        nb::arg("module"), nb::arg("name"), "The function `name` of a loaded module (a raw handle, as an int).");
+        nb::arg("module"), nb::arg("name"), nb::kw_only(), nb::arg("backend"),
+        "The function `name` of a module `backend` loaded (a raw handle, as an int).");
     m.def(
         "module_release",
-        [](std::uintptr_t module, std::int32_t device) { EBX_CUDA(eagle_backend_module_release)(module, device); },
-        nb::arg("module"), nb::arg("device") = -1, "Unload a module (0 is fine).");
+        [](std::uintptr_t module, std::int32_t device, const std::string& backend) {
+            EBX_ON(backend, eagle_backend_module_release)(module, device);
+        },
+        nb::arg("module"), nb::arg("device") = -1, nb::kw_only(), nb::arg("backend"), "Unload a module (0 is fine).");
     m.def(
         "function_attribute",
         [](std::uintptr_t function, std::int32_t attribute) {
@@ -870,7 +898,8 @@ NB_MODULE(_core, m)
     m.def(
         "cell_op",
         [](std::uint32_t op, std::uintptr_t stream, std::int64_t n, const std::vector<std::uintptr_t>& p,
-           const std::vector<std::int64_t>& i, std::int32_t device, const std::vector<double>& f) {
+           const std::vector<std::int64_t>& i, std::int32_t device, const std::vector<double>& f,
+           const std::string& backend) {
             eagle_backend_cell_op_desc d {};
             d.struct_size = sizeof d;
             d.op = op;
@@ -884,10 +913,11 @@ NB_MODULE(_core, m)
             if (f.size() > std::size(d.f))
                 throw std::invalid_argument("cell_op: at most 2 floats");
             std::copy(f.begin(), f.end(), d.f);
-            ck_cuda(EBX_CUDA(eagle_backend_cell_op)(&d));
+            CALL_ON(backend, eagle_backend_cell_op, &d);
         },
         nb::arg("op"), nb::arg("stream"), nb::arg("n") = 0, nb::arg("p") = std::vector<std::uintptr_t> {},
         nb::arg("i") = std::vector<std::int64_t> {}, nb::arg("device") = -1, nb::arg("f") = std::vector<double> {},
+        nb::kw_only(), nb::arg("backend"),
         "Enqueue one built-in op (the CELL_* codes) on `stream`: capture-legal, integer kernels, no JIT. "
         "`p` are device addresses and `i` integer arguments, per op (see eagle_backend.h).");
     m.def(
@@ -917,16 +947,17 @@ NB_MODULE(_core, m)
     m.attr("MEM_PINNED") = EAGLE_BACKEND_MEM_PINNED;
     m.def(
         "mem_alloc",
-        [](std::int32_t kind, std::int32_t device, std::uint64_t nbytes, std::uintptr_t stream) {
+        [](std::int32_t kind, std::int32_t device, std::uint64_t nbytes, std::uintptr_t stream, const std::string& backend) {
             std::uint64_t chunk = 0, ptr = 0;
-            ck_cuda(EBX_CUDA(eagle_backend_mem_alloc)(kind, device, nbytes, stream, &chunk, &ptr));
+            CALL_ON(backend, eagle_backend_mem_alloc, kind, device, nbytes, stream, &chunk, &ptr);
             return std::make_pair(static_cast<std::uintptr_t>(chunk), static_cast<std::uintptr_t>(ptr));
         },
-        nb::arg("kind"), nb::arg("device") = -1, nb::arg("nbytes"), nb::arg("stream") = 0,
+        nb::arg("kind"), nb::arg("device") = -1, nb::arg("nbytes"), nb::arg("stream") = 0, nb::kw_only(), nb::arg("backend"),
         "`(chunk, address)` of `nbytes` of MEM_DEVICE (stream-ordered on `stream`) or MEM_PINNED memory; refused by "
         "name inside a capture. Free with `mem_release(chunk)`.");
     m.def(
-        "mem_release", [](std::uintptr_t chunk) { EBX_CUDA(eagle_backend_mem_release)(chunk); }, nb::arg("chunk"),
+        "mem_release", [](std::uintptr_t chunk, const std::string& backend) { EBX_ON(backend, eagle_backend_mem_release)(chunk); },
+        nb::arg("chunk"), nb::kw_only(), nb::arg("backend"),
         "Free a `mem_alloc` chunk (0 is fine); stream-ordered, deferred while its stream is capturing.");
     m.def(
         "mem_drain",
@@ -938,15 +969,16 @@ NB_MODULE(_core, m)
         "Run the deferred frees now; the number still queued.");
     m.def(
         "stream_sync",
-        [](std::uintptr_t stream, std::int32_t device) {
+        [](std::uintptr_t stream, std::int32_t device, const std::string& backend) {
+            const auto sync = EBX_ON(backend, eagle_backend_stream_sync);
             eagle_backend_status status;
             {
                 nb::gil_scoped_release release;
-                status = EBX_CUDA(eagle_backend_stream_sync)(device, stream);
+                status = sync(device, stream);
             }
-            ck_cuda(status);
+            ck_on(backend, status);
         },
-        nb::arg("stream") = 0, nb::arg("device") = -1,
+        nb::arg("stream") = 0, nb::arg("device") = -1, nb::kw_only(), nb::arg("backend"),
         "Block the host until `stream` (0: the legacy default stream) is idle; only that stream. Fails inside a capture.");
     m.def(
         "event_create",
@@ -986,12 +1018,13 @@ NB_MODULE(_core, m)
         nb::arg("event"), nb::arg("device") = -1, "Destroy an event (0 is fine).");
     m.def(
         "pointer_device",
-        [](std::uintptr_t ptr) {
+        [](std::uintptr_t ptr, const std::string& backend) {
             std::int32_t dev = -1;
-            ck_cuda(EBX_CUDA(eagle_backend_pointer_device)(ptr, &dev));
+            CALL_ON(backend, eagle_backend_pointer_device, ptr, &dev);
             return dev;
         },
-        nb::arg("ptr"), "The device ordinal holding `ptr`, or -1 for host / unknown memory.");
+        nb::arg("ptr"), nb::kw_only(), nb::arg("backend"),
+        "The device ordinal of `backend` holding `ptr`, or -1 for host / unknown memory.");
     m.def(
         "memcpy_strided",
         [](std::uintptr_t dst, std::uint64_t dstPitch, std::uintptr_t src, std::uint64_t srcPitch,
@@ -1442,30 +1475,41 @@ NB_MODULE(_core, m)
         "must hold; otherwise it returns 0. policy: 0 compensated, 1 ordered, 2 auto (float sums; "
         "the rest are exact). Under ordered the result equals `reduce_canonical_host` bit for bit.");
 
+    // How run_device binds each param, for a backend that binds by kind (param_kinds).
+    m.attr("PARAM_BUFFER") = EAGLE_BACKEND_PARAM_BUFFER;
+    m.attr("PARAM_BYTES") = EAGLE_BACKEND_PARAM_BYTES;
     m.def("run_device",
         [](std::uintptr_t function, const std::vector<std::uintptr_t>& params,
-           const Partition& part, std::uintptr_t stream, unsigned block, int device) {
+           const Partition& part, std::uintptr_t stream, unsigned block, int device, const std::string& backend,
+           const std::vector<std::uint64_t>& paramSizes, const std::vector<std::uint32_t>& paramKinds) {
             std::vector<std::uint64_t> p(params.begin(), params.end());
+            if ((!paramSizes.empty() && paramSizes.size() != p.size()) || (!paramKinds.empty() && paramKinds.size() != p.size()))
+                throw std::invalid_argument("run_device: param_sizes and param_kinds, when given, have one entry per param");
             auto d = makeDesc<eagle_backend_launch_desc>(device);
             d.block = block;
             d.function = function;
             d.params = p.data();
+            d.param_sizes = paramSizes.empty() ? nullptr : paramSizes.data();
+            d.param_kinds = paramKinds.empty() ? nullptr : paramKinds.data();
             d.nparams = static_cast<std::int64_t>(p.size());
             d.base = part.base;
             d.count = part.count;
             d.n_samples = part.nSamples;
             d.stream = stream;
             std::int32_t launched = 0;
-            ck_cuda(EB_CUDA("exec", eagle_backend_run_device)(&d, &launched));
+            ck_on(backend, EB_ON(backend, "exec", eagle_backend_run_device)(&d, &launched));
             return static_cast<int>(launched);
         },
         nb::arg("function"), nb::arg("params"), nb::arg("partition"),
-        nb::arg("stream") = 0, nb::arg("block") = 256, nb::arg("device") = -1,
-        "ONE cuLaunchKernel over one partition, with the int64 triple appended "
-        "after the role args and the grid derived from the partition's `count` "
-        "`function` is a CUfunction handle and `params` a list of "
+        nb::arg("stream") = 0, nb::arg("block") = 256, nb::arg("device") = -1, nb::kw_only(), nb::arg("backend"),
+        nb::arg("param_sizes") = std::vector<std::uint64_t> {}, nb::arg("param_kinds") = std::vector<std::uint32_t> {},
+        "ONE launch of `backend` over one partition, with the int64 triple appended "
+        "after the role args and the grid derived from the partition's `count`. "
+        "`function` is a function handle of `backend` and `params` a list of "
         "pointers, both as integers. `device` -1 is the stream's device, else the current one; "
-        "a stream of another device is refused by name. Returns 1, or 0 for an empty partition.");
+        "a stream of another device is refused by name. `param_sizes` and `param_kinds` "
+        "(PARAM_BUFFER, PARAM_BYTES), when given, have one entry per param, for a backend that "
+        "binds each argument by kind. Returns 1, or 0 for an empty partition.");
 
     m.def("time_launch",
         [](std::uintptr_t entry, const std::vector<std::uintptr_t>& params, const Partition& part,
