@@ -216,3 +216,11 @@ def test_a_graph_of_metal_planes_is_refused_by_name():
     a, b = arrays.zeros((4,), "float32", "metal:0"), arrays.zeros((4,), "float32", "metal:0")
     with pytest.raises(ValueError, match=r"Graph.build: the planes live on metal.*CUDA"):
         eagle.Graph().add_node(_copy(a, b)).build()
+
+
+def test_a_compile_error_is_reported_without_the_warnings_around_it():
+    # a nested namespace draws a C++17-extension warning (as the MSL core's prelude does); the refusal names the error
+    src = b"namespace outer::inner { inline float f(float x) { return x; } }\nkernel void broken( {"
+    with pytest.raises(ValueError) as err:
+        _core.module_load(src, -1, **M)
+    assert "error" in str(err.value) and "C++17 extension" not in str(err.value)

@@ -73,6 +73,28 @@ std::string describe(NS::Error* e)
     return e->localizedDescription()->utf8String();
 }
 
+/// A compiler's diagnostics with the warnings (and their notes) dropped: the errors, which say why it refused.
+/// Unchanged when it holds no error diagnostic.
+std::string errorsOnly(const std::string& text)
+{
+    std::string out;
+    bool keep = false, any = false;
+    std::size_t at = 0;
+    while (at < text.size()) {
+        const std::size_t end = std::min(text.find('\n', at), text.size());
+        const std::string line = text.substr(at, end - at);
+        if (line.find(": error: ") != std::string::npos) {
+            keep = any = true;
+        } else if (line.find(": warning: ") != std::string::npos) {
+            keep = false;
+        }
+        if (keep)
+            out += line + "\n";
+        at = end + 1;
+    }
+    return any ? out : text;
+}
+
 // ---- the built-in kernels -------------------------------------------------------------------------------------
 
 /// One element of a fill: its bit pattern (computed on the host by eagle's own conversion) and size.
@@ -196,6 +218,7 @@ struct Device {
     MTL::Device* dev = nullptr;
     MTL::CommandQueue* queue = nullptr;
     MTL::CommandBuffer* last = nullptr;              // the last committed command buffer (retained)
+    std::string failure;                             // the first command buffer failure not yet reported
     MTL::Library* builtins = nullptr;
     std::map<std::string, MTL::ComputePipelineState*> pipelines;   // built-in kernels, by name
 };
@@ -301,10 +324,26 @@ std::string hex(std::uint64_t v)
     return b;
 }
 
+eagle_backend_status otherDevice(const std::string& what, std::int32_t on, std::int32_t run)
+{
+    return fail(EAGLE_BACKEND_INVALID_ARGUMENT, what + " is on device " + std::to_string(on) + ", and the work runs on "
+        "device " + std::to_string(run) + "; copy it across through the host");
+}
+
 eagle_backend_status notOurs(const char* what, std::uint64_t addr)
 {
     return fail(EAGLE_BACKEND_INVALID_ARGUMENT,
         std::string(what) + " " + hex(addr) + " is not inside a buffer the metal backend allocated");
+}
+
+/// The allocation holding @p addr, which must be on device @p d; else the status that refuses it.
+eagle_backend_status findOn(std::int32_t d, const char* what, std::uint64_t addr, MTL::Buffer*& buffer,
+    std::uint64_t& offset)
+{
+    std::int32_t on = d;
+    if (!find(addr, buffer, offset, &on))
+        return notOurs(what, addr);
+    return on == d ? EAGLE_BACKEND_OK : otherDevice(what, on, d);
 }
 
 /// Encode with @p encode on a new command buffer of device @p d, and commit it (enqueue only).
@@ -316,8 +355,18 @@ eagle_backend_status submit(std::int32_t d, F&& encode)
     MTL::CommandBuffer* cmd = dv.queue->commandBuffer();
     const eagle_backend_status status = encode(cmd);
     if (status == EAGLE_BACKEND_OK) {
-        cmd->commit();
+        // any buffer that fails is kept until the next wait reports it, whichever buffer that wait is on
+        cmd->addCompletedHandler([d](MTL::CommandBuffer* done) {
+            if (done->status() != MTL::CommandBufferStatusError)
+                return;
+            std::lock_guard<std::mutex> lock(state().m);
+            std::string& failure = devices()[static_cast<std::size_t>(d)].failure;
+            if (failure.empty())
+                failure = describe(done->error());
+        });
+        // committed and recorded as one step: the buffer a wait waits on is the newest one committed
         std::lock_guard<std::mutex> lock(state().m);
+        cmd->commit();
         cmd->retain();
         if (dv.last != nullptr)
             dv.last->release();
@@ -335,33 +384,38 @@ MTL::CommandBuffer* lastOf(std::int32_t d)
     return cmd != nullptr ? cmd->retain() : nullptr;
 }
 
-/// A failed command buffer's status as an error (and the buffer forgotten, so it is reported once).
-eagle_backend_status reportFailure(std::int32_t d, MTL::CommandBuffer* cmd)
+/// The first command buffer failure on device @p d not yet reported, as an error, reported once. @p cmd (retained by
+/// the caller, released here; may be null) is the buffer the caller looked at: its own failure counts even when its
+/// completion handler has not run yet.
+eagle_backend_status takeFailure(std::int32_t d, MTL::CommandBuffer* cmd)
 {
-    const std::string why = describe(cmd->error());
+    std::string why;
     {
         std::lock_guard<std::mutex> lock(state().m);
         Device& dv = devices()[static_cast<std::size_t>(d)];
-        if (dv.last == cmd) {
+        if (cmd != nullptr && cmd->status() == MTL::CommandBufferStatusError && dv.failure.empty())
+            dv.failure = describe(cmd->error());
+        why.swap(dv.failure);
+        if (!why.empty() && cmd != nullptr && dv.last == cmd) {
             dv.last->release();
             dv.last = nullptr;
         }
     }
-    cmd->release();
+    if (cmd != nullptr)
+        cmd->release();
+    if (why.empty())
+        return EAGLE_BACKEND_OK;
     return fail(EAGLE_BACKEND_ERROR, "a command buffer on device " + std::to_string(d) + " failed: " + why);
 }
 
-/// Block until all work committed to device @p d is done.
+/// Block until all work committed to device @p d is done (the queue runs its buffers in commit order, so the last
+/// one's completion is everyone's), and report a failure among them.
 eagle_backend_status wait(std::int32_t d)
 {
     MTL::CommandBuffer* cmd = lastOf(d);
-    if (cmd == nullptr)
-        return EAGLE_BACKEND_OK;
-    cmd->waitUntilCompleted();
-    if (cmd->status() == MTL::CommandBufferStatusError)
-        return reportFailure(d, cmd);
-    cmd->release();
-    return EAGLE_BACKEND_OK;
+    if (cmd != nullptr)
+        cmd->waitUntilCompleted();
+    return takeFailure(d, cmd);
 }
 
 /// Compile options with fast math off (every macOS with Metal has ``fastMathEnabled``; ``mathMode`` is newer).
@@ -433,8 +487,8 @@ eagle_backend_status cellFill(std::int32_t d, const eagle_backend_cell_op_desc& 
 {
     MTL::Buffer* buf = nullptr;
     std::uint64_t off = 0;
-    if (!find(c.p[0], buf, off))
-        return notOurs("FILL's destination", c.p[0]);
+    if (const eagle_backend_status found = findOn(d, "FILL's destination", c.p[0], buf, off); found != EAGLE_BACKEND_OK)
+        return found;
     FillArgs a {};
     a.n = c.n;
     const int dtype = static_cast<int>(c.i[9]);
@@ -475,10 +529,10 @@ eagle_backend_status cellCast(std::int32_t d, const eagle_backend_cell_op_desc& 
     }
     MTL::Buffer *db = nullptr, *sb = nullptr;
     std::uint64_t doff = 0, soff = 0;
-    if (!find(c.p[0], db, doff))
-        return notOurs("CAST's destination", c.p[0]);
-    if (!find(c.p[1], sb, soff))
-        return notOurs("CAST's source", c.p[1]);
+    if (const eagle_backend_status found = findOn(d, "CAST's destination", c.p[0], db, doff); found != EAGLE_BACKEND_OK)
+        return found;
+    if (const eagle_backend_status found = findOn(d, "CAST's source", c.p[1], sb, soff); found != EAGLE_BACKEND_OK)
+        return found;
     const CastArgs a { c.n, to, from };
     MTL::ComputePipelineState* pso = builtin(d, "eagle_cast");
     if (pso == nullptr)
@@ -521,10 +575,10 @@ eagle_backend_status cellStrided(std::int32_t d, const eagle_backend_cell_op_des
     // Each side is bound whole: a negative stride may address bytes before the first element.
     MTL::Buffer *db = nullptr, *sb = nullptr;
     std::uint64_t doff = 0, soff = 0;
-    if (!find(c.p[0], db, doff))
-        return notOurs("the copy's destination", c.p[0]);
-    if (!find(c.p[1], sb, soff))
-        return notOurs("the copy's source", c.p[1]);
+    if (const eagle_backend_status found = findOn(d, "the copy's destination", c.p[0], db, doff); found != EAGLE_BACKEND_OK)
+        return found;
+    if (const eagle_backend_status found = findOn(d, "the copy's source", c.p[1], sb, soff); found != EAGLE_BACKEND_OK)
+        return found;
     a.dst_base = static_cast<std::int64_t>(doff);
     a.src_base = static_cast<std::int64_t>(soff);
     MTL::ComputePipelineState* pso = builtin(d, "eagle_strided_copy");
@@ -645,8 +699,11 @@ __attribute__((visibility("default"))) eagle_backend_status eagle_backend_run_de
         Bound& b = bound[static_cast<std::size_t>(i)];
         b = Bound { nullptr, 0, nullptr, 0 };
         if (l.param_kinds[i] == EAGLE_BACKEND_PARAM_BUFFER) {
-            if (l.params[i] != 0 && !find(l.params[i], b.buffer, b.offset))
+            std::int32_t on = fn->device;
+            if (l.params[i] != 0 && !find(l.params[i], b.buffer, b.offset, &on))
                 return notOurs(("run_device: argument " + std::to_string(i) + ",").c_str(), l.params[i]);
+            if (on != fn->device)
+                return otherDevice("run_device: argument " + std::to_string(i), on, fn->device);
         } else if (l.param_kinds[i] == EAGLE_BACKEND_PARAM_BYTES) {
             if (l.param_sizes == nullptr || l.param_sizes[i] == 0 || l.params[i] == 0)
                 return fail(EAGLE_BACKEND_INVALID_ARGUMENT, "run_device: argument " + std::to_string(i)
@@ -851,13 +908,7 @@ __attribute__((visibility("default"))) eagle_backend_status eagle_backend_launch
     const std::int32_t d = ordinal(device);
     if (d < 0)
         return ordinalStatus();
-    MTL::CommandBuffer* cmd = lastOf(d);
-    if (cmd == nullptr)
-        return EAGLE_BACKEND_OK;
-    if (cmd->status() == MTL::CommandBufferStatusError)
-        return reportFailure(d, cmd);
-    cmd->release();
-    return EAGLE_BACKEND_OK;
+    return takeFailure(d, lastOf(d));
 }
 
 __attribute__((visibility("default"))) eagle_backend_status eagle_backend_device_synchronize(int32_t device)
@@ -892,7 +943,7 @@ __attribute__((visibility("default"))) eagle_backend_status eagle_backend_module
     opts->release();
     eagle_backend_status status = EAGLE_BACKEND_OK;
     if (lib == nullptr)
-        status = fail(EAGLE_BACKEND_INVALID_ARGUMENT, "the MSL source did not compile: " + describe(err));
+        status = fail(EAGLE_BACKEND_INVALID_ARGUMENT, "the MSL source did not compile: " + errorsOnly(describe(err)));
     else
         *module = reinterpret_cast<std::uint64_t>(new Module { lib, d, {} });
     pool->release();
