@@ -100,7 +100,8 @@ class LoadedKernel(LaunchMixin):
 
     def function(self, device: int, name: str | None = None):
         """The function ``name`` (default: the kernel) on CUDA device ``device``, loaded into that
-        device's context the first time it is asked for (a kernel has no device of its own)."""
+        device's context the first time it is asked for (a kernel has no device of its own).
+        A driver that refuses the image is reported with the file it came from."""
         from . import _core
         from .launch import SeamFunction
 
@@ -109,7 +110,13 @@ class LoadedKernel(LaunchMixin):
         if fn is None:
             module = self._modules.get(device)
             if module is None:
-                module = self._modules[device] = _core.module_load(self._image, device)
+                try:
+                    module = self._modules[device] = _core.module_load(self._image, device)
+                except RuntimeError as exc:
+                    raise RuntimeError(
+                        f"{exc}\nthe driver refused the image {self.image_path} on CUDA device {device}. If the file is "
+                        "damaged, delete it together with the build cache it was copied from and build again; otherwise "
+                        "build it for this device's architecture and driver.") from exc
             fn = self._functions[(device, name)] = SeamFunction(_core.module_function(module, name))
             fn.device = device
         return fn
