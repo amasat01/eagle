@@ -205,10 +205,13 @@ struct GroupScratchFacts {
     std::string name;
     std::int32_t dtype    = 0;
     std::int64_t elements = 0, bytes = 0; ///< per group
-    std::int32_t realisation = 0; ///< EG_SCRATCH_LOCAL or EG_SCRATCH_PLANE
-    std::int32_t kind        = 0; ///< EG_SCRATCH_AUTHORED or EG_SCRATCH_WORK
-    std::int32_t slot
-        = -1; ///< PLANE: the slot eagle makes and binds the plane to, else -1
+    std::int32_t host_realisation   = 0; ///< EG_SCRATCH_LOCAL or EG_SCRATCH_PLANE
+    std::int32_t device_realisation = 0; ///< EG_SCRATCH_LOCAL or EG_SCRATCH_PLANE
+    std::int32_t kind               = 0; ///< EG_SCRATCH_AUTHORED or EG_SCRATCH_WORK
+    std::int32_t slot = -1; ///< the slot eagle makes and binds, -1 for none
+
+    /** @brief Whether a plan of the host or, with @p device, of the device holds the entry in a plane. */
+    bool in_plane(bool device) const { return (device ? device_realisation : host_realisation) == EG_SCRATCH_PLANE; }
 };
 
 /** @brief A unit's group record (eg_unit_meta.group), checked at eg_unit_load; the device launch reads it

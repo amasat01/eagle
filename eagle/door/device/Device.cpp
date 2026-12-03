@@ -251,7 +251,7 @@ unsigned group_threads(const eg_unit_s& u) {
 unsigned group_shared_bytes(const DeviceState& d, const eg_unit_s& u) {
     std::int64_t bytes = 0;
     for (const GroupScratchFacts& entry : u.group_record.scratch)
-        if (entry.realisation != EG_SCRATCH_PLANE) bytes += (entry.bytes + 7) / 8 * 8;
+        if (!entry.in_plane(true)) bytes += (entry.bytes + 7) / 8 * 8;
     if (bytes > d.smem_per_block)
         refuse(EG_NOT_WRITTEN, "unit '" + u.name + "' on DEVICE: a group's local scratch is " + std::to_string(bytes) +
                " bytes and the card's shared memory per block is " + std::to_string(d.smem_per_block) + "; the unit's build states a larger local limit than this card has");

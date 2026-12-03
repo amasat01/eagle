@@ -637,8 +637,12 @@ void plan_new(eg_ctx& ctx, const eg_plan_desc* desc, eg_plan** out) {
             plan->fault = make_plane(ctx, DLDataType{ kDLInt, 64, 1 }, { 2 }, device);
             bind_handle(*plan, d.unit->fault_slot, plan->fault->tensor->dl_tensor.data, 2);
         }
-        for (const GroupScratchFacts& sc : d.unit->group_record.scratch) {    // a group's scratch realised as a plane: one slice per group of the launch (the entry sees no thread, so a slice per group is the most that can run at once), filled by the groups
-            if (sc.realisation != EG_SCRATCH_PLANE) continue;
+        for (const GroupScratchFacts& sc : d.unit->group_record.scratch) {    // a group's scratch this target holds in a plane: one slice per group of the launch (the entry sees no thread, so a slice per group is the most that can run at once), filled by the groups; an entry it holds in its own text leaves its slot empty
+            if (sc.slot < 0) continue;
+            if (!sc.in_plane(device)) {
+                bind_handle(*plan, sc.slot, nullptr, 0);
+                continue;
+            }
             std::int64_t cells = 0;
             if (__builtin_mul_overflow(group_count(*d.unit, d.n_samples), sc.elements, &cells))
                 refuse(EG_BAD_REQUEST, "unit '" + d.unit->name + "': the scratch plane '" + sc.name + "' of " + std::to_string(d.n_samples) + " lanes does not fit 64 bits");

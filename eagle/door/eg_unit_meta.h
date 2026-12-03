@@ -428,7 +428,8 @@ struct eg_unit_team {
     int32_t of_stage;         /**< CHUNKS, TARGETS: index in the kernel's stages of the unit whose body holds ``of_slot``; -1: the source unit */
 };
 
-/** Where a group's scratch plane lives (``eg_unit_group_scratch.realisation``). */
+/** Where one target holds a group's scratch entry
+ * (``eg_unit_group_scratch.host_realisation`` and ``device_realisation``). */
 typedef int32_t eg_scratch_realisation;
 #define EG_SCRATCH_LOCAL 0 /**< an array of the unit's own text, on the stack of the thread that runs the group */
 #define EG_SCRATCH_PLANE 1 /**< a plane eagle makes at ``eg_plan_new``: ``slot`` names the LOOKUP slot the entry reads it through */
@@ -452,9 +453,13 @@ struct eg_unit_group_scratch {
                             or UINT32 plane) */
     int32_t rank;        /**< the length of ``shape``: 0 for a scalar value */
     eg_scratch_realisation
-        realisation; /**< where the plane lives: LOCAL (the unit's own text
-                        holds it) or PLANE (eagle makes it at ``eg_plan_new``).
-                        A zero-filled member is LOCAL */
+        host_realisation; /**< where the host entry holds it: LOCAL (the unit's
+                             own text) or PLANE (eagle makes it at
+                             ``eg_plan_new``). A zero-filled member is LOCAL */
+    eg_scratch_realisation
+        device_realisation; /**< the same for the device function: each target
+                               states its own, and only the plan's target's
+                               decides whether eagle makes a plane */
     const int64_t* shape; /**< ``rank`` extents of one value, each >= 1, NULL
                              when rank is 0 */
     int64_t elements; /**< scalars per group: the group's size bound times the
@@ -463,18 +468,19 @@ struct eg_unit_group_scratch {
                          ``dtype`` (REAL is the unit's ``scalar_type``: 4 bytes for
                          FLOAT32, else 8; INT64 8; INT32 4; BOOL 1) */
     const char* name; /**< the declared name; reasons quote it */
-    int32_t slot; /**< PLANE: the unit's LOOKUP slot of this plane's element
-                     type that eagle makes, else -1. The plane holds one slice
-                     per group of the launch, ``elements`` scalars each; the
-                     slice of group ``g`` starts ``g * elements`` scalars in
-                     and holds component ``k`` of the values from ``k *
-                     max_size`` on (one array per component, as a LOCAL plane
-                     is held) */
+    int32_t slot; /**< the unit's LOOKUP slot of this entry's element type that
+                     eagle makes, or -1 for an entry LOCAL on both targets that
+                     has none. A target that holds the entry LOCAL ignores the
+                     slot. In a PLANE the plane holds one slice per group of the
+                     launch, ``elements`` scalars each; the slice of group ``g``
+                     starts ``g * elements`` scalars in and holds component
+                     ``k`` of the values from ``k * max_size`` on (one array per
+                     component, as a LOCAL entry is held) */
     eg_scratch_kind
         kind; /**< whose memory it is: AUTHORED (a declared scratch plane) or
                  WORK (the operands of a reduce or scan, one scalar per lane,
                  ``rank`` 0). A zero-filled member is AUTHORED. The entry's
-                 realisation is chosen alike for both kinds */
+                 realisations are chosen alike for both kinds */
 };
 
 /** The group of a unit (``eg_unit_meta.group``, NULL: the unit has none): a

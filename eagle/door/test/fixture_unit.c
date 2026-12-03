@@ -1540,7 +1540,7 @@ static const struct eg_unit_launch grp_launch_boxed = { .struct_size = sizeof(st
 static const int64_t grp_shape3[] = { 3 };
 #define GRP_SCRATCH(var, dtype_, rank_, shape_, elements_, bytes_, name_)                                                                         \
     static const struct eg_unit_group_scratch var = { .struct_size = sizeof(struct eg_unit_group_scratch), .dtype = dtype_, .rank = rank_,    \
-        .shape = shape_, .elements = elements_, .bytes = bytes_, .name = name_ }
+        .shape = shape_, .elements = elements_, .bytes = bytes_, .name = name_, .slot = -1 }
 GRP_SCRATCH(grp_t8, EG_DTYPE_REAL, 0, NULL, 8, 64, "t");              /* 8 doubles */
 GRP_SCRATCH(grp_t8_short, EG_DTYPE_REAL, 0, NULL, 8, 63, "t");        /* bytes that are not elements x width */
 GRP_SCRATCH(grp_t9, EG_DTYPE_REAL, 0, NULL, 9, 72, "t");              /* more values than a group of 8 holds */
@@ -1552,15 +1552,26 @@ GRP_SCRATCH(grp_u8, EG_DTYPE_UINT32, 0, NULL, 8, 32, "t");            /* a type 
  * that is no lookup (x), and a lookup of another element type (the slot is REAL, the scratch int32) */
 #define GRP_SCRATCH_PLANE(var, dtype_, bytes_, slot_)                                                                                            \
     static const struct eg_unit_group_scratch var = { .struct_size = sizeof(struct eg_unit_group_scratch), .dtype = dtype_, .rank = 0,         \
-        .realisation = EG_SCRATCH_PLANE, .elements = 8, .bytes = bytes_, .name = "t", .slot = slot_ }
+        .host_realisation = EG_SCRATCH_PLANE, .device_realisation = EG_SCRATCH_PLANE, .elements = 8, .bytes = bytes_, .name = "t",         \
+        .slot = slot_ }
 GRP_SCRATCH_PLANE(grp_t8_plane, EG_DTYPE_REAL, 64, 4);
 GRP_SCRATCH_PLANE(grp_t8_plane_out, EG_DTYPE_REAL, 64, 9);
 GRP_SCRATCH_PLANE(grp_t8_plane_x, EG_DTYPE_REAL, 64, 0);
 GRP_SCRATCH_PLANE(grp_t8_plane_int, EG_DTYPE_INT32, 32, 4);
+/* the same 8 doubles where the two targets differ, and where a member contradicts the record */
+#define GRP_SCRATCH_TARGETS(var, host_, device_, slot_)                                                                                            \
+    static const struct eg_unit_group_scratch var = { .struct_size = sizeof(struct eg_unit_group_scratch), .dtype = EG_DTYPE_REAL, .rank = 0, \
+        .host_realisation = host_, .device_realisation = device_, .elements = 8, .bytes = 64, .name = "t", .slot = slot_ }
+GRP_SCRATCH_TARGETS(grp_t8_host_plane, EG_SCRATCH_PLANE, EG_SCRATCH_LOCAL, 4);
+GRP_SCRATCH_TARGETS(grp_t8_device_plane, EG_SCRATCH_LOCAL, EG_SCRATCH_PLANE, 4);
+GRP_SCRATCH_TARGETS(grp_t8_plane_no_slot, EG_SCRATCH_LOCAL, EG_SCRATCH_PLANE, -1);
+GRP_SCRATCH_TARGETS(grp_t8_host_alien, 2, EG_SCRATCH_LOCAL, 4);
+GRP_SCRATCH_TARGETS(grp_t8_device_alien, EG_SCRATCH_LOCAL, 2, 4);
 /* the work array of a reduce over 8 lanes: held by the runtime at the slot given, local, of rank 1 (refused), and of a kind the header does not name (refused) */
 #define GRP_SCRATCH_WORK(var, rank_, shape_, elements_, bytes_, realisation_, slot_, kind_)                                                       \
     static const struct eg_unit_group_scratch var = { .struct_size = sizeof(struct eg_unit_group_scratch), .dtype = EG_DTYPE_REAL, .rank = rank_, \
-        .realisation = realisation_, .shape = shape_, .elements = elements_, .bytes = bytes_, .name = "hawk_work_7", .slot = slot_, .kind = kind_ }
+        .host_realisation = realisation_, .device_realisation = realisation_, .shape = shape_, .elements = elements_, .bytes = bytes_,      \
+        .name = "hawk_work_7", .slot = slot_, .kind = kind_ }
 GRP_SCRATCH_WORK(grp_w8_plane, 0, NULL, 8, 64, EG_SCRATCH_PLANE, 5, EG_SCRATCH_WORK);
 GRP_SCRATCH_WORK(grp_w8_local, 0, NULL, 8, 64, EG_SCRATCH_LOCAL, -1, EG_SCRATCH_WORK);
 GRP_SCRATCH_WORK(grp_w8_rank1, 1, grp_shape3, 24, 192, EG_SCRATCH_LOCAL, -1, EG_SCRATCH_WORK);
@@ -1573,6 +1584,11 @@ static const struct eg_unit_group_scratch* const grp_list_plane[] = { &grp_t8_pl
 static const struct eg_unit_group_scratch* const grp_list_plane_out[] = { &grp_t8_plane_out };
 static const struct eg_unit_group_scratch* const grp_list_plane_x[] = { &grp_t8_plane_x };
 static const struct eg_unit_group_scratch* const grp_list_plane_int[] = { &grp_t8_plane_int };
+static const struct eg_unit_group_scratch* const grp_list_host_plane[] = { &grp_t8_host_plane };
+static const struct eg_unit_group_scratch* const grp_list_device_plane[] = { &grp_t8_device_plane };
+static const struct eg_unit_group_scratch* const grp_list_plane_no_slot[] = { &grp_t8_plane_no_slot };
+static const struct eg_unit_group_scratch* const grp_list_host_alien[] = { &grp_t8_host_alien };
+static const struct eg_unit_group_scratch* const grp_list_device_alien[] = { &grp_t8_device_alien };
 static const struct eg_unit_group_scratch* const grp_list_t8[] = { &grp_t8 };
 static const struct eg_unit_group_scratch* const grp_list_t8_short[] = { &grp_t8_short };
 static const struct eg_unit_group_scratch* const grp_list_t9[] = { &grp_t9 };
@@ -1639,6 +1655,11 @@ GRP_RECORD(grp_rec_planed, EG_GROUP_COUNT, 2, 0, NULL, -1, 8, 8, 64, 1, grp_list
 GRP_RECORD(grp_rec_planed_out, EG_GROUP_COUNT, 2, 0, NULL, -1, 8, 8, 64, 1, grp_list_plane_out, 0);
 GRP_RECORD(grp_rec_planed_x, EG_GROUP_COUNT, 2, 0, NULL, -1, 8, 8, 64, 1, grp_list_plane_x, 0);
 GRP_RECORD(grp_rec_planed_int, EG_GROUP_COUNT, 2, 0, NULL, -1, 8, 8, 32, 1, grp_list_plane_int, 0);
+GRP_RECORD(grp_rec_host_plane, EG_GROUP_COUNT, 2, 0, NULL, -1, 8, 8, 64, 1, grp_list_host_plane, 0);
+GRP_RECORD(grp_rec_device_plane, EG_GROUP_COUNT, 2, 0, NULL, -1, 8, 8, 64, 1, grp_list_device_plane, 0);
+GRP_RECORD(grp_rec_plane_no_slot, EG_GROUP_COUNT, 2, 0, NULL, -1, 8, 8, 64, 1, grp_list_plane_no_slot, 0);
+GRP_RECORD(grp_rec_host_alien, EG_GROUP_COUNT, 2, 0, NULL, -1, 8, 8, 64, 1, grp_list_host_alien, 0);
+GRP_RECORD(grp_rec_device_alien, EG_GROUP_COUNT, 2, 0, NULL, -1, 8, 8, 64, 1, grp_list_device_alien, 0);
 GRP_RECORD(grp_rec_work, EG_GROUP_COUNT, 2, 0, NULL, -1, 8, 8, 128, 2, grp_list_work, 0);
 GRP_RECORD(grp_rec_work_local, EG_GROUP_COUNT, 2, 0, NULL, -1, 8, 8, 64, 1, grp_list_work_local, 0);
 GRP_RECORD(grp_rec_work_rank1, EG_GROUP_COUNT, 2, 0, NULL, -1, 8, 8, 192, 1, grp_list_work_rank1, 0);
@@ -1655,6 +1676,14 @@ GRP_PLANED_UNIT(unit_grp_planed, "grp_planed", 0x5b, grp_rec_planed);
 GRP_PLANED_UNIT(unit_grp_planed_out, "grp_planed_out", 0x5c, grp_rec_planed_out);
 GRP_PLANED_UNIT(unit_grp_planed_x, "grp_planed_x", 0x5d, grp_rec_planed_x);
 GRP_PLANED_UNIT(unit_grp_planed_int, "grp_planed_int", 0x5e, grp_rec_planed_int);
+GRP_PLANED_UNIT(unit_grp_host_plane, "grp_host_plane", 0xcb, grp_rec_host_plane);
+/* a host entry that holds the scratch in its own text never reads the slot the runtime leaves empty */
+static const struct eg_unit_meta unit_grp_device_plane = { .struct_size = sizeof(struct eg_unit_meta), .name = "grp_device_plane", .digest = DIGEST(0xcc),
+    .pattern = EG_PATTERN_PURE, .scalar_type = EG_SCALAR_FLOAT64, .host_entry = "grp_count_host", .device_image_format = EG_IMAGE_NONE,
+    .body = &grp_planed_body, .launch = &grp_launch_flat, .group = &grp_rec_device_plane };
+GRP_PLANED_UNIT(unit_grp_plane_no_slot, "grp_plane_no_slot", 0xcd, grp_rec_plane_no_slot);
+GRP_PLANED_UNIT(unit_grp_host_alien, "grp_host_alien", 0xce, grp_rec_host_alien);
+GRP_PLANED_UNIT(unit_grp_device_alien, "grp_device_alien", 0xcf, grp_rec_device_alien);
 /* the slots of a unit with a planed scratch and a planed work array: the planed unit's, and the work plane eagle makes */
 SLOT(slot_grp_wrk, EG_ROLE_LOOKUP, "wrk");
 static const struct eg_unit_slot* const grp_work_slots[] = { &slot_grp_x, &slot_grp_key, &slot_grp_y, &slot_grp_u, &slot_grp_scr, &slot_grp_wrk };
@@ -1731,7 +1760,8 @@ static const struct eg_unit_meta* const units[] = { &unit_axpb, &unit_wait, &uni
                                                     &unit_grp_unbounded, &unit_grp_twice, &unit_grp_bad_dtype, &unit_grp_bound, &unit_grp_boxed, &unit_grp_distinct, &unit_grp_distinct_reads,
                                                     &unit_grp_distinct_uniform, &unit_grp_distinct_unordered, &unit_grp_planed, &unit_grp_planed_out,
                                                     &unit_grp_planed_x, &unit_grp_planed_int, &unit_grp_work, &unit_grp_work_local, &unit_grp_work_rank1,
-                                                    &unit_grp_work_kind, &unit_grp_key_bound0, &unit_grp_alien_bound, &unit_grp_key_small, &unit_grp_key_noorder, &unit_grp_alien_order };
+                                                    &unit_grp_work_kind, &unit_grp_key_bound0, &unit_grp_alien_bound, &unit_grp_key_small, &unit_grp_key_noorder, &unit_grp_alien_order,
+                                                    &unit_grp_host_plane, &unit_grp_device_plane, &unit_grp_plane_no_slot, &unit_grp_host_alien, &unit_grp_device_alien };
 
 static const struct eg_library_meta library = {
     .struct_size = sizeof(struct eg_library_meta),

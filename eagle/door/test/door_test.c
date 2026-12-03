@@ -9038,6 +9038,9 @@ static void check_group_refusals(eg_ctx* ctx) {
         { "grp_planed_out", 0x5c, EG_BAD_REQUEST, "is a PLANE whose slot 9 names no slot (the unit has 5)", "a planed scratch whose slot the unit does not have" },
         { "grp_planed_x", 0x5d, EG_BAD_REQUEST, "is a PLANE whose slot 'x' is not a LOOKUP of the plane's element type", "a planed scratch whose slot is no lookup" },
         { "grp_planed_int", 0x5e, EG_BAD_REQUEST, "is a PLANE whose slot 'scr' is not a LOOKUP of the plane's element type", "a planed scratch whose slot has another element type" },
+        { "grp_plane_no_slot", 0xcd, EG_BAD_REQUEST, "is a PLANE whose slot -1 names no slot", "a scratch a target holds in a plane without a made slot" },
+        { "grp_host_alien", 0xce, EG_BAD_REQUEST, "host_realisation 2 is neither LOCAL nor PLANE", "a host realisation the header does not name" },
+        { "grp_device_alien", 0xcf, EG_BAD_REQUEST, "device_realisation 2 is neither LOCAL nor PLANE", "a device realisation the header does not name" },
         { "grp_work_rank1", 0x6b, EG_BAD_REQUEST, "is a WORK array of rank 1 (one scalar per lane: rank 0)", "a work array that is not a scalar per lane" },
         { "grp_work_kind", 0x6c, EG_BAD_REQUEST, "kind 9 is neither AUTHORED nor WORK", "a scratch entry of a kind the header does not name" },
         { "grp_boxed", 0x56, EG_NOT_WRITTEN, "a group on a unit with a thread box is not written", "a group on a unit with a thread box" },
@@ -9207,6 +9210,28 @@ static void check_made_slots_of(eg_ctx* ctx, eg_unit* unit, const char* what,
     eg_plane_free(ctx, plane);
 }
 
+/* The two targets of a record state their own realisation, and a host plan follows the host's. Oracle: the values the two entries are documented
+   to write over groups of 8 lanes: the one over a plane reads its own group's slice of a plane of 8 values per group (100 * group + rank, plus 0.001
+   times the plane's length), the one that holds the scratch in its own text writes 1000 * group + the group's size. Either way the slot is eagle's. */
+static void check_group_scratch_targets(eg_ctx* ctx) {
+    eg_unit *plane = NULL, *local = NULL;
+    check(load(ctx, "grp_host_plane", 0xcb, &plane) == EG_OK && load(ctx, "grp_device_plane", 0xcc, &local) == EG_OK,
+          "group scratch targets: eg_unit_load of a unit the host planes and one the device planes");
+    if (plane == NULL || local == NULL) return;
+    const int64_t n = 19, groups = 3;
+    double x[32] = { 0 }, planed[32] = { 0 }, own[32] = { 0 };
+    int32_t key[32] = { 0 };
+    int ok = group_run(ctx, plane, EG_STRUCTURE_HOST_SERIAL, n, 0, NULL, NULL, x, key, planed) == EG_OK
+        && group_run(ctx, local, EG_STRUCTURE_HOST_SERIAL, n, 0, NULL, NULL, x, key, own) == EG_OK;
+    for (int64_t l = 0; ok && l < n; ++l)
+        ok = planed[l] == 100.0 * (double)(l / 8) + (double)(l % 8) + 0.001 * (double)(groups * 8)
+            && own[l] == 1000.0 * (double)(l / 8) + (double)(l / 8 < 2 ? 8 : 3);
+    check(ok, "group scratch targets: a host plan reads a plane where the host's realisation says PLANE and leaves the slot empty where it says LOCAL");
+    const int32_t scratch[1] = { 4 };
+    check_made_slots_of(ctx, local, "a unit whose group scratch only the device holds in a plane", 1, scratch);
+    check(eg_unit_free(ctx, plane) == EG_OK && eg_unit_free(ctx, local) == EG_OK, "group scratch targets: the units are freed once their plans are");
+}
+
 static void check_made_slots(eg_ctx* ctx)
 {
     eg_unit *plain = NULL, *planed = NULL, *vw = NULL, *vr = NULL,
@@ -9315,6 +9340,7 @@ int main(int argc, char** argv) {
     check_group_distinct(ctx);
     check_group_scratch_plane(ctx);
     check_group_work_plane(ctx);
+    check_group_scratch_targets(ctx);
     check_made_slots(ctx);
     check_group_refusals(ctx);
     check_gather_table(ctx);

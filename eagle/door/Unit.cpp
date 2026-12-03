@@ -1016,14 +1016,18 @@ void read_group(const eg_unit_meta& m, eg_unit_s& unit)
             refuse(EG_BAD_REQUEST,
                 named + "is a WORK array of rank " + std::to_string(s.rank)
                     + " (one scalar per lane: rank 0)");
+        for (const auto& [member, value] :
+            { std::pair{ "host_realisation", s.host_realisation },
+                std::pair{ "device_realisation", s.device_realisation } })
+            if (value != EG_SCRATCH_LOCAL && value != EG_SCRATCH_PLANE)
+                refuse(EG_BAD_REQUEST,
+                    named + member + " " + std::to_string(value)
+                        + " is neither LOCAL nor PLANE");
         GroupScratchFacts plane{ s.name, s.dtype, s.elements, s.bytes,
-            s.realisation, s.kind, -1 };
-        if (s.realisation == EG_SCRATCH_PLANE)
-            plane.slot = made_lookup_slot(s.slot, s.dtype, unit, named, "PLANE");
-        else if (s.realisation != EG_SCRATCH_LOCAL)
-            refuse(EG_BAD_REQUEST,
-                named + "realisation " + std::to_string(s.realisation)
-                    + " is neither LOCAL nor PLANE");
+            s.host_realisation, s.device_realisation, s.kind, -1 };
+        if (s.slot != -1 || plane.in_plane(false) || plane.in_plane(true))
+            plane.slot = made_lookup_slot(s.slot, s.dtype, unit, named,
+                plane.in_plane(false) || plane.in_plane(true) ? "PLANE" : "LOCAL scratch entry");
         f.scratch.push_back(plane);
     }
     if (g.scratch_bytes != total)
