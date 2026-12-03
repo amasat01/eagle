@@ -467,13 +467,7 @@ static void refusal_rows(struct rig* r, const struct units* u) {
           "eg_graph_reverse and eg_graph_launch of a graph whose plan was rebound: refused BAD_REQUEST by name");
     eg_graph_free(ctx, partial);
 
-    /* a node that is not a launch, and the units no vjp may cover */
-    ok = eg_record_begin(ctx) == EG_OK && reduce_op(ctx, px, pw, EG_REDUCE_MAX) == EG_OK;
-    check(ok && refused(end_diff(ctx, 0, NULL, &none), EG_BAD_REQUEST, ctx, "only op='sum' reverses"),
-          "eg_record_end with EG_RECORD_DIFF over a recorded reduce MAX: refused BAD_REQUEST by name");
-    eg_graph* copy_only = NULL;
-    eg_record_end(ctx, NULL, &copy_only);
-    eg_graph_free(ctx, copy_only);
+    /* the units no vjp may cover */
     eg_plane* ua[] = { px, NULL, py };
     eg_plan* uf = plan_with(r, u->uscale, 3, ua, &k);
     const struct eg_node_vjp uv[] = { { 0, u->uscale_vjp } };
@@ -491,7 +485,7 @@ static void refusal_rows(struct rig* r, const struct units* u) {
     drop(ctx, 6, all);
 }
 
-/* The refusals a DEVICE recording adds: a reduce with no gradient, and a tape plan that is refused (it ends the recording). */
+/* The refusal a DEVICE recording adds: a tape plan that is refused ends the recording. */
 static void device_refusal_rows(struct rig* r, const struct units* u) {
     eg_ctx* ctx = r->ctx;
     double x[N], y[N], z[N], w[1];
@@ -508,18 +502,10 @@ static void device_refusal_rows(struct rig* r, const struct units* u) {
     eg_plane* b[] = { py, pz };
     eg_plan* f = plan_with(r, u->scale, 3, a, NULL);
     eg_plan* g = plan_with(r, u->square, 2, b, NULL);
-    const struct eg_node_vjp both[] = { { 0, u->scale_vjp }, { 1, u->square_vjp } }, wrong[] = { { 0, u->square_vjp } };
+    const struct eg_node_vjp wrong[] = { { 0, u->square_vjp } };
     eg_graph *none = NULL, *plain = NULL;
 
-    int ok = f && g && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, f, NULL) == EG_OK && reduce_op(ctx, py, pw, EG_REDUCE_MAX) == EG_OK &&
-             eg_launch(ctx, g, NULL) == EG_OK;
-    verdict(r, ok && refused(end_diff(ctx, 2, both, &none), EG_BAD_REQUEST, ctx, "only op='sum' reverses") && none == NULL,
-            "eg_record_end with EG_RECORD_DIFF over a recording that holds a reduce MAX between two launches: refused BAD_REQUEST by name");
-    ok = ok && eg_record_end(ctx, NULL, &plain) == EG_OK;
-    verdict(r, ok, "the same recording, still open after the refusal, ends as a plain graph");
-    eg_graph_free(ctx, plain);
-
-    ok = eg_record_begin(ctx) == EG_OK && eg_launch(ctx, f, NULL) == EG_OK && eg_launch(ctx, g, NULL) == EG_OK;
+    int ok = f && g && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, f, NULL) == EG_OK && eg_launch(ctx, g, NULL) == EG_OK;
     verdict(r, ok && refused(end_diff(ctx, 1, wrong, &none), EG_BAD_REQUEST, ctx, "not a derived unit") &&
                    refused(eg_record_end(ctx, NULL, &none), EG_BAD_REQUEST, ctx, "not recording"),
             "eg_record_end with a vjp of another unit: refused BAD_REQUEST by name, and the refusal ends the device recording");
@@ -1212,7 +1198,7 @@ static void copy_row(struct rig* r, const struct units* u, int after) {
     release(r);
 }
 
-/* y = w x, s = sum y, J = c s: every sample's adjoint is the seed c, so dJ/dx_i = c w and dJ/dw = c sum x. Then the reduces with no gradient. */
+/* y = w x, s = sum y, J = c s: every sample's adjoint is the seed c, so dJ/dx_i = c w and dJ/dw = c sum x. Then the 2-D reduces, which have no gradient. */
 static void reduce_row(struct rig* r, const struct units* u) {
     eg_ctx* ctx = r->ctx;
     double x[N], y[N], s[1], w[1], seed[1] = { 1.3 }, gx[N], gw[1], wx[N], ww[1] = { 0.0 };
@@ -1247,13 +1233,60 @@ static void reduce_row(struct rig* r, const struct units* u) {
     memset(q, 0, sizeof(q));
     memset(two, 0, sizeof(two));
     eg_plane *pq = mk2(r, &tq, 2, q), *p2 = mk(r, &tt2, 2, two);
-    eg_graph* none = NULL;
-    ok = pq && p2 && eg_record_begin(ctx) == EG_OK && reduce_op(ctx, pq, p2, EG_REDUCE_SUM) == EG_OK;
-    verdict(r, ok && refused(end_diff(ctx, 0, NULL, &none), EG_NOT_WRITTEN, ctx, "only a 1-D op='sum' reduce reverses") && none == NULL,
-            "eg_record_end with EG_RECORD_DIFF over a 2-D sum reduce: refused NOT_WRITTEN with the 1-D text");
-    ok = eg_record_end(ctx, NULL, &none) == EG_OK;
-    verdict(r, ok, "the recording left open by that refusal ends as a plain graph");
-    eg_graph_free(ctx, none);
+    const struct {
+        eg_reduce_op op;
+        const char *text, *refusal, *plain;
+    } wide[] = {
+        { EG_REDUCE_SUM, "only a 1-D op='sum' reduce reverses", "eg_record_end with EG_RECORD_DIFF over a 2-D sum reduce: refused NOT_WRITTEN with the 1-D text",
+          "the recording left open by the 2-D sum refusal ends as a plain graph" },
+        { EG_REDUCE_MAX, "only a 1-D reduce reverses", "eg_record_end with EG_RECORD_DIFF over a 2-D max reduce: refused NOT_WRITTEN with the 1-D text",
+          "the recording left open by the 2-D max refusal ends as a plain graph" },
+    };
+    for (int c = 0; c < 2; ++c) {
+        eg_graph* none = NULL;
+        ok = pq && p2 && eg_record_begin(ctx) == EG_OK && reduce_op(ctx, pq, p2, wide[c].op) == EG_OK;
+        verdict(r, ok && refused(end_diff(ctx, 0, NULL, &none), EG_NOT_WRITTEN, ctx, wide[c].text) && none == NULL, wide[c].refusal);
+        ok = eg_record_end(ctx, NULL, &none) == EG_OK;
+        verdict(r, ok, wide[c].plain);
+        eg_graph_free(ctx, none);
+    }
+    release(r);
+}
+
+/* y = w x, s = max y, J = c s, with the largest value twice: the adjoint goes to the lower of the two lanes, so dJ/dx_i = c w
+ * there and 0 elsewhere, and dJ/dw = c times that x. A device recording ends and runs, and refuses the reverse by name. */
+static void max_reduce_row(struct rig* r, const struct units* u) {
+    eg_ctx* ctx = r->ctx;
+    double x[N], y[N], s[1], w[1], seed[1] = { 1.3 }, gx[N], gw[1], wx[N], ww[1];
+    struct tensor tx, ty, ts, tw, tseed, tgx, tgw;
+    fill(x, w, 0.5);
+    x[2] = x[5] = 9.0;
+    memset(y, 0, sizeof(y));
+    s[0] = 0.0;
+    eg_plane *px = mk(r, &tx, N, x), *py = mk(r, &ty, N, y), *ps = mk(r, &ts, 1, s), *pw = mk(r, &tw, 1, w), *pseed = mk(r, &tseed, 1, seed);
+    eg_plane *pgx = mk(r, &tgx, N, gx), *pgw = mk(r, &tgw, 1, gw);
+    eg_plane* a[] = { px, pw, py };
+    eg_plan* f = plan_with(r, u->scale, 3, a, NULL);
+    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp } };
+    eg_graph* graph = NULL;
+    up(r);
+    int ok = f && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, f, NULL) == EG_OK && reduce_op(ctx, py, ps, EG_REDUCE_MAX) == EG_OK &&
+             end_diff(ctx, 1, vjps, &graph) == EG_OK && eg_graph_launch(ctx, graph) == EG_OK;
+    eg_plane *in[] = { px, pw }, *gr[] = { pgx, pgw };
+    if (r->device) {
+        verdict(r, ok && refused(reverse(ctx, graph, ps, pseed, 2, in, gr), EG_NOT_WRITTEN, ctx,
+                                 "the transpose of a minimum or maximum eg_reduce is not written for a device recording"),
+                "eg_graph_reverse through a max reduce: refused NOT_WRITTEN by name");
+    } else {
+        ok = ok && reverse(ctx, graph, ps, pseed, 2, in, gr) == EG_OK;
+        memset(wx, 0, sizeof(wx));
+        wx[2] = seed[0] * w[0];
+        ww[0] = seed[0] * x[2];
+        verdict(r, ok && s[0] == w[0] * x[2] && close_to(gx, wx, N) && close_to(gw, ww, 1),
+                "eg_graph_reverse through a max reduce (y = w x, s = max y, J = 1.3 s) with the largest value in lanes 2 and 5: dJ/dx is 1.3 w in lane 2 and 0 elsewhere, dJ/dw = 1.3 x_2");
+    }
+    eg_graph_free(ctx, graph);
+    eg_plan_free(ctx, f);
     release(r);
 }
 
@@ -1583,6 +1616,7 @@ static void leaf_rows(struct rig* r, const struct units* u) {
     copy_row(r, u, 0);
     copy_row(r, u, 1);
     reduce_row(r, u);
+    max_reduce_row(r, u);
     fft_row(r, EG_FFT_C2C, 0, EG_FFT_NORM_BACKWARD, 8, 1, "a C2C forward transform (backward norm, n = 8)");
     fft_row(r, EG_FFT_C2C, 1, EG_FFT_NORM_BACKWARD, 8, 0, "a C2C inverse transform (backward norm, 1/n)");
     fft_row(r, EG_FFT_C2C, 0, EG_FFT_NORM_FORWARD, 8, 0, "a C2C forward transform (forward norm, 1/n)");
