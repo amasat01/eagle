@@ -7,6 +7,7 @@
 
 #include "eagle/door/Context.h"
 
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -91,6 +92,14 @@ OrderOp order_check(const eg_ctx& ctx, const eg_order_desc& desc);
  * permutation is one value, so every thread count gives the same bits. Refuses
  * (EG_BAD_REQUEST) with the number of keys outside [0, bound). */
 void order_exec(const OrderOp& o, int threads);
+/** @brief The sort a launch of @p plan, whose unit groups by key, runs before
+ * its bodies: the unit's key plane into the order and starts planes eagle made.
+ */
+eg_order_desc key_order_desc(const eg_plan_s& plan);
+/** @brief Why the runs of a group by key, held in @p starts, cannot be launched:
+ * the first run longer than the max_size @p unit states, worded as the refusal;
+ * empty when every run fits or no size is stated. */
+std::string long_key_run(const eg_unit_s& unit, const std::int32_t* starts);
 
 /** @brief A checked reorder: the planes to move, the order and the extent. */
 struct ReorderOp {

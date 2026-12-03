@@ -535,8 +535,6 @@ void plan_new(eg_ctx& ctx, const eg_plan_desc* desc, eg_plan** out) {
                     + "': a unit with a group is not launched by this backend "
                       "yet");
     const bool device = d.structure == EG_STRUCTURE_DEVICE;
-    if (device && d.unit->group_record.membership == EG_GROUP_KEY)
-        refuse(EG_NOT_WRITTEN, "unit '" + d.unit->name + "': a unit with a group by key is not launched on the device yet");
     if (device) device_plan_check(ctx, *d.unit);
     else if (d.structure != EG_STRUCTURE_HOST_TEAM && d.structure != EG_STRUCTURE_HOST_SERIAL)
         refuse(EG_BAD_REQUEST, "unknown structure " + std::to_string(d.structure));
@@ -652,8 +650,8 @@ void plan_new(eg_ctx& ctx, const eg_plan_desc* desc, eg_plan** out) {
         if (d.unit->group_record.membership == EG_GROUP_KEY) {    // the lanes in the stable order of their keys, and where each key's run starts: derived at every launch
             const GroupFacts& g = d.unit->group_record;
             const DLDataType i32{ kDLInt, 32, 1 };
-            plan->key_order = make_plane(ctx, i32, { std::max<std::int64_t>(d.n_samples, 1) }, false);
-            plan->key_starts = make_plane(ctx, i32, { g.key_bound + 1 }, false);
+            plan->key_order = make_plane(ctx, i32, { std::max<std::int64_t>(d.n_samples, 1) }, device);
+            plan->key_starts = make_plane(ctx, i32, { g.key_bound + 1 }, device);
             bind_handle(*plan, g.order_slot, plan->key_order->tensor->dl_tensor.data, static_cast<std::uint64_t>(d.n_samples));
             bind_handle(*plan, g.starts_slot, plan->key_starts->tensor->dl_tensor.data, static_cast<std::uint64_t>(g.key_bound) + 1);
         }

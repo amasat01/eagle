@@ -781,6 +781,10 @@ void fold_cell(const eg_plan_s& plan, std::size_t i, const DLTensor& rows, const
               plan.work[2 * i + 1]->tensor->dl_tensor.data);
 }
 
+/** @brief Queue on the context's stream, ahead of the bodies of @p plan, whose unit groups by key, the sort of its lanes into
+ *  runs and the check that no run is longer than the group states. */
+void queue_key_runs(const eg_plan_s& plan);
+
 /** @brief Queue one launch per partition of @p plan on @p stream: grid from the partition's count and the
  *  meta's block (else the resolved one), the bound views and uniforms by value, then the triple; then each
  *  companion's fold function over its target and each cell's rows folded into the cell the caller bound
@@ -793,6 +797,7 @@ void launch_on(const eg_plan_s& plan, std::uint64_t stream, bool products = true
         gemm_launch(plan, stream);
         return;
     }
+    if (u.group_record.membership == EG_GROUP_KEY) queue_key_runs(plan);    // a runner refuses such a unit: the stream is the context's
     const auto s = reinterpret_cast<CUstream>(stream);
     std::size_t group = 0;
     for (const DispatchFacts& f : u.dispatches) {    // an AUTO group's counters eagle made: zeroed in the stream at every launch (nothing reads them)
@@ -1536,21 +1541,17 @@ void record_outside_step(eg_ctx& ctx, OutsideKeys* found) {
 
 namespace {
 
+/** @brief The address of the first element of the plane @p p. */
+void* first_element(const eg_plane_s* p) { return static_cast<char*>(p->tensor->dl_tensor.data) + p->tensor->dl_tensor.byte_offset; }
+
 /** @brief The checked sort @p o on the stream in scope of the calling thread, kept in the recording if there is one: stable radix passes over
  *  the bits the bound needs (eagle/cuda/KeyedSort.cuh). Keys outside [0, bound) fail the call when it runs eagerly (it waits for the count)
  *  and the next ``eg_graph_launch`` or ``eg_sync`` after a replay (a host step reads the count the replay copied to page-locked memory). */
-void order_leaf(eg_ctx& ctx, const host::OrderOp& o) {
-    const auto at = [](const eg_plane_s* p) -> void* {
-        return static_cast<char*>(p->tensor->dl_tensor.data) + p->tensor->dl_tensor.byte_offset;
-    };
-    Node leaf;
-    leaf.kind = Node::Order;
-    leaf.order = o;
-    note_leaf(ctx, "eg_order_by_key", { { o.keys, 0, -1, "keys" }, { o.order, 1, -1, "order" }, { o.starts, 1, -1, "starts" } }, std::move(leaf));
+void queue_sort(eg_ctx& ctx, const host::OrderOp& o) {
     const std::uint64_t stream = ctx.dev.stream;
     Current current(ctx.dev);
     if (o.n == 0) {
-        zero_bytes(stream, at(o.starts), static_cast<std::size_t>(o.bound + 1) * sizeof(std::uint32_t));
+        zero_bytes(stream, first_element(o.starts), static_cast<std::size_t>(o.bound + 1) * sizeof(std::uint32_t));
         return;
     }
     const DLDataType& type = o.keys->tensor->dl_tensor.dtype;
@@ -1558,7 +1559,7 @@ void order_leaf(eg_ctx& ctx, const host::OrderOp& o) {
     const std::size_t temp_bytes = order_temp_bytes(o.n, o.bound);
     if (ctx.dev_rec == nullptr) {
         void* temp = scan_state_for(ctx, stream, 0, temp_bytes);
-        order_step(stream, type.bits, is_signed, at(o.keys), o.n, o.bound, at(o.order), at(o.starts), temp);
+        order_step(stream, type.bits, is_signed, first_element(o.keys), o.n, o.bound, first_element(o.order), first_element(o.starts), temp);
         std::uint32_t outside = 0;
         read_bytes(stream, &outside, temp, sizeof(outside));
         if (outside != 0) refuse(EG_BAD_REQUEST, key_refusal(outside, o.bound));
@@ -1572,7 +1573,7 @@ void order_leaf(eg_ctx& ctx, const host::OrderOp& o) {
         where = "the page-locked count";
         found = new OutsideKeys{ static_cast<std::uint32_t*>(host_pinned_new(sizeof(std::uint32_t))), key_refusal, o.bound };
         where = "the sort";
-        order_step(stream, type.bits, is_signed, at(o.keys), o.n, o.bound, at(o.order), at(o.starts), temp);
+        order_step(stream, type.bits, is_signed, first_element(o.keys), o.n, o.bound, first_element(o.order), first_element(o.starts), temp);
         where = "the copy of the count";
         queue_read_bytes(stream, found->count, temp, sizeof(std::uint32_t));    // a copy node of the capture, read by the host step after it
     } catch (const std::exception& why) {
@@ -1582,7 +1583,67 @@ void order_leaf(eg_ctx& ctx, const host::OrderOp& o) {
     record_outside_step(ctx, found);
 }
 
+/** @brief ``queue_sort`` as a node of its own: noted in the recording as the sort the caller asked for. */
+void order_leaf(eg_ctx& ctx, const host::OrderOp& o) {
+    Node leaf;
+    leaf.kind = Node::Order;
+    leaf.order = o;
+    note_leaf(ctx, "eg_order_by_key", { { o.keys, 0, -1, "keys" }, { o.order, 1, -1, "order" }, { o.starts, 1, -1, "starts" } }, std::move(leaf));
+    queue_sort(ctx, o);
+}
+
+/** @brief What the host step of a recorded launch of a group by key reads after the replay's copy: where each run starts, in
+ *  page-locked memory, and the unit whose stated size the runs are held to. */
+struct KeyRuns {
+    std::int32_t* starts;
+    const eg_unit_s* unit;
+};
+
+/** @brief Release @p runs: its page-locked starts and itself. */
+void free_key_runs(KeyRuns* runs) {
+    host_pinned_free(runs->starts);
+    delete runs;
+}
+
+/** @brief Keep, in the recording on @p ctx, the check of the run lengths of @p unit that each replay copies from @p starts: a run
+ *  longer than the group states fails the replay by name (its block ran no body). */
+void record_run_check(eg_ctx& ctx, const eg_unit_s& unit, const void* starts, std::size_t bytes) {
+    auto* runs = new KeyRuns{ nullptr, &unit };
+    try {
+        runs->starts = static_cast<std::int32_t*>(host_pinned_new(bytes));
+        queue_read_bytes(ctx.dev.stream, runs->starts, starts, bytes);
+        device_record_host_step(
+            ctx,
+            [](void* user, StepFailure& failure) noexcept {
+                const auto* held = static_cast<const KeyRuns*>(user);
+                const std::string why = host::long_key_run(*held->unit, held->starts);
+                if (!why.empty()) failure.set(why);
+            },
+            runs, [](eg_ctx&, void* user) { free_key_runs(static_cast<KeyRuns*>(user)); });
+    } catch (...) {
+        free_key_runs(runs);
+        throw;
+    }
+}
+
 }  // namespace
+
+void queue_key_runs(const eg_plan_s& plan) {
+    eg_ctx& ctx = *plan.ctx;
+    const eg_unit_s& u = *plan.unit;
+    queue_sort(ctx, host::order_check(ctx, host::key_order_desc(plan)));
+    if (u.group_record.max_size < 1 || plan.n_samples == 0) return;
+    const void* starts = first_element(plan.key_starts);
+    const std::size_t bytes = static_cast<std::size_t>(u.group_record.key_bound + 1) * sizeof(std::int32_t);
+    if (ctx.dev_rec != nullptr) {
+        record_run_check(ctx, u, starts, bytes);
+        return;
+    }
+    std::vector<std::int32_t> held(bytes / sizeof(std::int32_t));
+    read_bytes(ctx.dev.stream, held.data(), starts, bytes);
+    const std::string why = host::long_key_run(u, held.data());
+    if (!why.empty()) refuse(EG_BAD_REQUEST, why);
+}
 
 /** @brief eg_order_by_key over device planes: the checks and the node are the host's; the sort runs as ``order_leaf``. */
 void device_order_by_key(eg_ctx& ctx, const eg_order_desc& d) { order_leaf(ctx, host::order_check(ctx, d)); }
@@ -1940,6 +2001,7 @@ void device_runner_new(eg_ctx& ctx, const eg_runner_desc* desc, eg_runner** out)
             const char* inside = !u.companions.empty() || !u.cells.empty() ? "companion or cell folding"
                                  : u.index_count_slot >= 0                  ? "an index set"
                                  : u.dev_box_t > 0                          ? "a device thread box"
+                                 : u.group_record.membership == EG_GROUP_KEY ? "a group by key"
                                                                             : nullptr;
             if (inside != nullptr)
                 refuse(EG_NOT_WRITTEN, "plans[" + std::to_string(i) + "]: " + inside + " inside a device runner loop "
@@ -2968,10 +3030,12 @@ void reapply_bindings(DeviceGraph& graph) {
     for (std::size_t i = 0; i < graph.plans.size(); ++i) {
         const eg_plan_s& plan = *graph.plans[i];
         if (binding_bytes(plan) == graph.bound[i]) continue;
-        if (graph.diff != nullptr || gemm_routed(plan))
-            refuse(EG_BAD_REQUEST, "eg_graph_launch: a plan of unit '" + plan.unit->name + "' was rebound since the recording; " +
-                   (graph.diff != nullptr ? "a graph recorded with EG_RECORD_DIFF replays the planes it recorded" : "a product plan's bindings are fixed in the recording") +
-                   ": record it again");
+        const char* fixed = graph.diff != nullptr                            ? "a graph recorded with EG_RECORD_DIFF replays the planes it recorded"
+                            : gemm_routed(plan)                               ? "a product plan's bindings are fixed in the recording"
+                            : plan.unit->group_record.membership == EG_GROUP_KEY ? "the keys a group by key sorts are fixed in the recording"
+                                                                              : nullptr;
+        if (fixed != nullptr)
+            refuse(EG_BAD_REQUEST, "eg_graph_launch: a plan of unit '" + plan.unit->name + "' was rebound since the recording; " + fixed + ": record it again");
         std::size_t k = 0;
         for (const exec::Partition& p : plan.parts) {
             if (p.count <= 0) continue;

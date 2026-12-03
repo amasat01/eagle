@@ -8796,7 +8796,7 @@ static void check_group_accepted(eg_ctx* ctx) {
     for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i) {
         eg_unit* unit = NULL;
         eg_plan* p = NULL;
-        char name[160], stem[96];
+        char name[160];
         snprintf(name, sizeof(name), "group: a unit with membership %s loads", rows[i].what);
         const int loaded = load(ctx, rows[i].name, rows[i].byte, &unit) == EG_OK && unit != NULL;
         check(loaded, name);
@@ -8805,9 +8805,6 @@ static void check_group_accepted(eg_ctx* ctx) {
             check(loaded && plan(ctx, unit, EG_STRUCTURE_HOST_SERIAL, 8, 0, NULL, NULL, &p) == EG_OK && p != NULL, name);
             eg_plan_free(ctx, p);
             p = NULL;
-            snprintf(name, sizeof(name), "group: a device plan of the %s unit is refused NOT_WRITTEN, naming the unit and the key", rows[i].name);
-            snprintf(stem, sizeof(stem), "unit '%s': a unit with a group by key is not launched on the device", rows[i].name);
-            check(loaded && plan(ctx, unit, EG_STRUCTURE_DEVICE, 8, 0, NULL, NULL, &p) == EG_NOT_WRITTEN && p == NULL && reason_has(ctx, stem), name);
         }
         eg_unit_free(ctx, unit);
     }

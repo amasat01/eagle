@@ -820,6 +820,33 @@ std::int64_t order_keys(const OrderOp& o, int threads)
 
 } // namespace
 
+eg_order_desc key_order_desc(const eg_plan_s& plan)
+{
+    const GroupFacts& g = plan.unit->group_record;
+    eg_order_desc desc {};
+    desc.struct_size = sizeof(desc);
+    desc.keys   = plan.bindings[static_cast<std::size_t>(g.key_slot)].plane;
+    desc.order  = plan.key_order;
+    desc.starts = plan.key_starts;
+    desc.bound  = g.key_bound;
+    return desc;
+}
+
+std::string long_key_run(const eg_unit_s& unit, const std::int32_t* starts)
+{
+    const GroupFacts& g = unit.group_record;
+    if (g.max_size < 1) return {};
+    for (std::int64_t key = 0; key < g.key_bound; ++key) {
+        const std::int64_t run = starts[key + 1] - starts[key];
+        if (run > g.max_size)
+            return "unit '" + unit.name + "': the group of key "
+                + std::to_string(key) + " holds " + std::to_string(run)
+                + " lanes, more than the max_size " + std::to_string(g.max_size)
+                + " the group states; raise max_size";
+    }
+    return {};
+}
+
 /** @brief Check a sort request; refuses as eg_order_by_key states. */
 OrderOp order_check(const eg_ctx& ctx, const eg_order_desc& desc)
 {

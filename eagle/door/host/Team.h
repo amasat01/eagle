@@ -184,20 +184,9 @@ inline void order_groups(const eg_plan_s& plan, int threads) {
         std::fill_n(first, g.key_bound + 1, 0);
         return;
     }
-    eg_order_desc desc{};
-    desc.struct_size = sizeof(desc);
-    desc.keys = plan.bindings[static_cast<std::size_t>(g.key_slot)].plane;
-    desc.order = plan.key_order;
-    desc.starts = plan.key_starts;
-    desc.bound = g.key_bound;
-    order_exec(order_check(*plan.ctx, desc), threads);
-    if (g.max_size < 1) return;
-    for (std::int64_t key = 0; key < g.key_bound; ++key) {
-        const std::int64_t run = first[key + 1] - first[key];
-        if (run > g.max_size)
-            refuse(EG_BAD_REQUEST, "unit '" + plan.unit->name + "': the group of key " + std::to_string(key) + " holds " + std::to_string(run) +
-                   " lanes, more than the max_size " + std::to_string(g.max_size) + " the group states; raise max_size");
-    }
+    order_exec(order_check(*plan.ctx, key_order_desc(plan)), threads);
+    const std::string why = long_key_run(*plan.unit, first);
+    if (!why.empty()) refuse(EG_BAD_REQUEST, why);
 }
 
 /** @brief Run @p plan once over each of its partitions on at most @p threads threads
