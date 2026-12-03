@@ -2,6 +2,16 @@
 
 Releases after 0.6.4 are on [GitHub](https://github.com/amasat01/eagle/releases): the notes are the pull request body.
 
+## 0.7.11 (2026-12-03)
+
+### Added
+
+**A host table runs a sample range on the calling thread.** `eagle_host_table_run_range(table, base, count)` runs every node of the table over `[base, base + count)` on the calling thread, with no OpenMP construct, so several threads can each run their own range of one table at the same moment. A range that is not whole granules of 8 samples returns `EAGLE_HOST_TABLE_BAD_RANGE`; a table with a node that couples samples (a `wide_out` or `accum_out` plane, or a `lookup` or `wide_in` plane that a node of the table writes) returns `EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL`. `eagle_host_table_run` is unchanged. The `eagle_host_table` struct gains the `run_range` and `range_granule` members after `run`; `eagle_host_table_range_granule(table)` reads the granule a range must align to.
+
+### Fixed
+
+**A scan or slice called inside a region of one thread opens no team.** `cpu::Scan` and `util::slice::OMPscatter` asked for their own parallel region unconditionally, and inside a region of one thread (where `omp_in_parallel()` is false) that ran a nested full team on every call; they now open one only when the caller is in no region at all.
+
 ## 0.7.10 (2026-12-01)
 
 ### Fixed

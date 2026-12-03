@@ -764,6 +764,18 @@ plain C); a runtime that already has an OpenMP region runs the graph inside it::
         int status = eagle_host_table_run(table);   /* 0 on success */
     }
 
+A runtime that already owns one sample range per thread runs the table on exactly that
+range, on the calling thread and with no OpenMP construct, so a sample's step ``k`` precedes its
+step ``k + 1`` in one thread's program order::
+
+    int status = eagle_host_table_run_range(table, base, count);   /* from each thread, on its own range */
+
+``base`` must be a multiple of ``eagle_host_table_range_granule(table)`` (8 samples, one cache line of doubles) and the range must end on a granule boundary or at the last
+sample; otherwise the call returns ``EAGLE_HOST_TABLE_BAD_RANGE`` and runs nothing. It needs a table
+whose nodes touch only rows of their own samples: a plan with a ``wide_out`` or ``accum_out`` plane, or
+with a ``lookup`` or ``wide_in`` plane that a node of the table writes (a read-only one is fine), makes the table refuse with ``EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL``, and
+``eagle_host_table_run`` still runs it. Several threads may call it at once on disjoint ranges.
+
 The traps, each refused or documented rather than silent:
 
 - Every thread of the region must call ``eagle_host_table_run``. The nodes share their tiles

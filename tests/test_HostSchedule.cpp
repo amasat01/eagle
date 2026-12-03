@@ -14,6 +14,8 @@
 #include <atomic>
 #include <cmath>
 #include <stdexcept>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #ifdef _OPENMP
@@ -194,6 +196,175 @@ TEST(HostTableTest, AStaleTableIsRefusedAndRunsNothing)
     version->fetch_add(1);   // a bind or rebuild
     EXPECT_EQ(eagle_host_table_run(&table.head), EAGLE_HOST_TABLE_STALE);
     EXPECT_STRNE(eagle_host_table_message(EAGLE_HOST_TABLE_STALE), "ok");
+    EXPECT_EQ(f.a[0], before);
+}
+
+// --- the host table over a sample range: the calling thread, no work-sharing
+// construct ---
+
+namespace {
+
+// Two stages of two branches each over Fork's planes, so every sample passes
+// four nodes in order.
+HostTable makeForkTable(
+    Fork& f, int n, const HostVersion& version, bool sampleLocal)
+{
+    std::vector<std::vector<HostBranch>> stages;
+    for (int stage = 0; stage < 2; ++stage)
+        stages.push_back(f.branches(1, n));
+    return HostTable(std::move(stages), version, sampleLocal);
+}
+
+// The shared run of a Fork table, the oracle of the range runs.
+void runShared(Fork& f, int n)
+{
+    HostVersion version = newVersion();
+    HostTable table     = makeForkTable(f, n, version, true);
+    ASSERT_EQ(eagle_host_table_run(&table.head), EAGLE_HOST_TABLE_OK);
+}
+
+} // namespace
+
+TEST(HostTableRangeTest, TheWholeRangeEqualsTheSharedRunBitwise)
+{
+    const int n = 50000;
+    Fork shared(2, n), ranged(2, n);
+    runShared(shared, n);
+    HostVersion version = newVersion();
+    HostTable table     = makeForkTable(ranged, n, version, true);
+    EXPECT_EQ(
+        eagle_host_table_run_range(&table.head, 0, n), EAGLE_HOST_TABLE_OK);
+    for (int k = 0; k < 2; ++k) {
+        EXPECT_EQ(shared.a[k], ranged.a[k]);
+        EXPECT_EQ(shared.b[k], ranged.b[k]);
+    }
+}
+
+TEST(HostTableRangeTest, DisjointRangesRunAtOnceEqualTheSharedRunBitwise)
+{
+    const int n = 50000, threads = 4;
+    const int tile = static_cast<int>(HostTeam::tile_size(0));
+    Fork shared(2, n), ranged(2, n);
+    runShared(shared, n);
+    HostVersion version = newVersion();
+    HostTable table     = makeForkTable(ranged, n, version, true);
+    const int tiles     = (n + tile - 1) / tile;
+    std::vector<int> status(threads, -1);
+    std::vector<std::thread> pool;
+    for (int t = 0; t < threads; ++t)
+        pool.emplace_back([&, t] {
+            const int first = t * tiles / threads * tile,
+                      last  = std::min(n, (t + 1) * tiles / threads * tile);
+            status[t]
+                = eagle_host_table_run_range(&table.head, first, last - first);
+        });
+    for (std::thread& th : pool)
+        th.join();
+    for (int t = 0; t < threads; ++t)
+        EXPECT_EQ(status[t], EAGLE_HOST_TABLE_OK);
+    for (int k = 0; k < 2; ++k) {
+        EXPECT_EQ(shared.a[k], ranged.a[k]);
+        EXPECT_EQ(shared.b[k], ranged.b[k]);
+    }
+}
+
+TEST(HostTableRangeTest, ARangeThatIsNotWholeTilesIsRefusedAndWritesNothing)
+{
+    const int n = 50000, tile = static_cast<int>(HostTeam::tile_size(0));
+    Fork f(1, n);
+    HostVersion version         = newVersion();
+    HostTable table             = makeForkTable(f, n, version, true);
+    const std::vector<double> a = f.a[0], b = f.b[0];
+    EXPECT_EQ(eagle_host_table_run_range(&table.head, 1, tile),
+        EAGLE_HOST_TABLE_BAD_RANGE); // base off a tile
+    EXPECT_EQ(eagle_host_table_run_range(&table.head, 0, tile + 1),
+        EAGLE_HOST_TABLE_BAD_RANGE); // end off a tile
+    EXPECT_EQ(eagle_host_table_run_range(&table.head, 0, n + tile),
+        EAGLE_HOST_TABLE_BAD_RANGE); // past the samples
+    EXPECT_EQ(eagle_host_table_run_range(&table.head, -tile, tile),
+        EAGLE_HOST_TABLE_BAD_RANGE);
+    EXPECT_STRNE(eagle_host_table_message(EAGLE_HOST_TABLE_BAD_RANGE), "ok");
+    EXPECT_EQ(f.a[0], a);
+    EXPECT_EQ(f.b[0], b);
+}
+
+TEST(HostTableRangeTest, TheGranuleTheTableReportsIsWhatARangeAlignsTo)
+{
+    const int n = 5000;
+    Fork f(1, n);
+    HostVersion version     = newVersion();
+    HostTable table         = makeForkTable(f, n, version, true);
+    const long long granule = eagle_host_table_range_granule(&table.head);
+    ASSERT_GT(granule, 0);
+    EXPECT_EQ(eagle_host_table_run_range(&table.head, granule, granule),
+        EAGLE_HOST_TABLE_OK);
+    EXPECT_EQ(eagle_host_table_run_range(&table.head, granule + 1, granule),
+        EAGLE_HOST_TABLE_BAD_RANGE);
+}
+
+// A small table cut into ranges below one tile, as a caller with a few hundred
+// samples per thread would.
+static void expectSplitEqualsSharedRun(
+    int n, const std::vector<std::pair<int, int>>& cuts)
+{
+    Fork shared(2, n), ranged(2, n);
+    runShared(shared, n);
+    HostVersion version = newVersion();
+    HostTable table     = makeForkTable(ranged, n, version, true);
+    std::vector<std::thread> pool;
+    std::vector<int> status(cuts.size(), -1);
+    for (std::size_t t = 0; t < cuts.size(); ++t)
+        pool.emplace_back([&, t] {
+            status[t] = eagle_host_table_run_range(
+                &table.head, cuts[t].first, cuts[t].second);
+        });
+    for (std::thread& th : pool)
+        th.join();
+    for (int code : status)
+        EXPECT_EQ(code, EAGLE_HOST_TABLE_OK);
+    for (int k = 0; k < 2; ++k) {
+        EXPECT_EQ(shared.a[k], ranged.a[k]);
+        EXPECT_EQ(shared.b[k], ranged.b[k]);
+    }
+}
+
+TEST(HostTableRangeTest, FourRangesOf128SamplesEqualTheSharedRunBitwise)
+{
+    expectSplitEqualsSharedRun(
+        512, { { 0, 128 }, { 128, 128 }, { 256, 128 }, { 384, 128 } });
+}
+
+TEST(HostTableRangeTest, AnOddSplitOnGranuleBoundariesEqualsTheSharedRunBitwise)
+{
+    expectSplitEqualsSharedRun(512, { { 0, 8 }, { 8, 248 }, { 256, 256 } });
+}
+
+TEST(HostTableRangeTest, ATableThatIsNotSampleLocalRefusesARangeAndStillRuns)
+{
+    const int n = 5000;
+    Fork f(1, n), shared(1, n);
+    runShared(shared, n);
+    HostVersion version              = newVersion();
+    HostTable table                  = makeForkTable(f, n, version, false);
+    const std::vector<double> before = f.a[0];
+    EXPECT_EQ(eagle_host_table_run_range(&table.head, 0, n),
+        EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL);
+    EXPECT_STRNE(
+        eagle_host_table_message(EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL), "ok");
+    EXPECT_EQ(f.a[0], before);
+    EXPECT_EQ(eagle_host_table_run(&table.head), EAGLE_HOST_TABLE_OK);
+    EXPECT_EQ(f.a[0], shared.a[0]);
+}
+
+TEST(HostTableRangeTest, AStaleTableRefusesARangeAndRunsNothing)
+{
+    Fork f(1, 64);
+    HostVersion version              = newVersion();
+    HostTable table                  = makeForkTable(f, 64, version, true);
+    const std::vector<double> before = f.a[0];
+    version->fetch_add(1);
+    EXPECT_EQ(
+        eagle_host_table_run_range(&table.head, 0, 64), EAGLE_HOST_TABLE_STALE);
     EXPECT_EQ(f.a[0], before);
 }
 
