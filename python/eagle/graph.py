@@ -1383,7 +1383,8 @@ def _is_sample_local(nodes) -> bool:
     samples, and a node of any other kind says nothing about its planes: none of them is sample-local."""
     if any(node.kind != "launch" for node in nodes):
         return False
-    written = [array for node in nodes for _name, array, _role in node.writes]
+    writes = get_node_kind("launch").writes
+    written = [array for node in nodes for _name, array, _role in writes(node)]
     for node in nodes:
         planes = node.payload._planes
         for role, name in node.payload._arg_spec:

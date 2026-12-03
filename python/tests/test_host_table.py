@@ -86,7 +86,11 @@ def _lookup_plans(tmp_path):
     def lk_gather(table: hawk.Table[hawk.Scalar], where: hawk.Index, y: hawk.Mutable[hawk.Scalar]):
         y = table.at(where)
 
-    return ep.auto([lk_fill, lk_gather], targets=("host",), cache_dir=str(tmp_path / "hawk_cache"))
+    # one bundle each: a bundle declares one execution axis, and a gather reads across samples where a fill does not
+    return [
+        ep.auto([kernel], targets=("host",), cache_dir=str(tmp_path / "hawk_cache"))[0]
+        for kernel in (lk_fill, lk_gather)
+    ]
 
 
 def test_a_lookup_plane_no_node_writes_keeps_the_table_sample_local(tmp_path):
