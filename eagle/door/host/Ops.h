@@ -100,6 +100,11 @@ eg_order_desc key_order_desc(const eg_plan_s& plan);
  * the first run longer than the max_size @p unit states, worded as the refusal;
  * empty when every run fits or no size is stated. */
 std::string long_key_run(const eg_unit_s& unit, const std::int32_t* starts);
+/** @brief Why the ordered scatter stage @p st of @p plan, whose status plane
+ * holds @p count @p flags, dropped adds: a flag past element 0 says a key outside
+ * its cells that was not the skip key -1; empty when none is set. */
+std::string dropped_adds(const eg_plan_s& plan, const StageFacts& st,
+    const std::int32_t* flags, std::int64_t count);
 
 /** @brief A checked reorder: the planes to move, the order and the extent. */
 struct ReorderOp {

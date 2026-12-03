@@ -527,6 +527,27 @@ struct eg_plan_s {
     std::uint64_t launches = 0;               ///< eg_launch calls on this plan (a replay of a graph is not one)
 };
 
+namespace eagle {
+namespace door {
+
+/** @brief The cells of the plane an ordered scatter stage @p st adds into: the elements of the caller's plane bound to its target slot. */
+inline std::int64_t scatter_cells(const eg_plan_s& plan, const StageFacts& st) {
+    return elements(plan.bindings[static_cast<std::size_t>(st.of_slot)].plane->tensor->dl_tensor);
+}
+
+/** @brief The blocks team stage @p st of the split plan @p plan is launched over, on the host and the device: one per group of
+ *  each key, one per cell or per chunk of an ordered scatter, else as many as hold the lanes. */
+inline std::int64_t team_blocks(const eg_plan_s& plan, const StageFacts& st) {
+    if (st.grid == EG_GRID_KEYS) return key_count(*plan.unit, plan.unit->keyed[static_cast<std::size_t>(st.keyed)], plan.n_samples) * st.groups;
+    if (st.grid == EG_GRID_TARGETS) return scatter_cells(plan, st);
+    if (st.grid == EG_GRID_CHUNKS) return chunks_of(plan.n_samples, scatter_cells(plan, st), plan.unit->scatter_chunks);
+    const std::int64_t per_block = static_cast<std::int64_t>(st.lanes) * st.warps;
+    return (plan.n_samples + per_block - 1) / per_block;
+}
+
+}  // namespace door
+}  // namespace eagle
+
 /** @brief The slots a plain launch of @p p reads as its set of positions: an index set's, or the active set of a plan no runner owns
  *  (the caller binds the map and the count); -1: none (a prefix set has a count and no map). */
 inline std::int32_t set_map_slot(const eg_plan_s& p) {

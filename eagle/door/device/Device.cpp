@@ -834,11 +834,6 @@ void device_plan_check(const eg_ctx& ctx, const eg_unit_s& unit) {
     const std::string who = "unit '" + unit.name + "' on DEVICE: ";
     if (unit.stages.empty() && unit.function == 0) refuse(EG_NOT_WRITTEN, who + "the unit has no device image");
     for (const StageFacts& st : unit.stages)
-        if (st.grid == EG_GRID_CHUNKS || st.grid == EG_GRID_TARGETS)
-            refuse(EG_NOT_WRITTEN, who + "the stage '" + st.ref_name + "' is an ordered scatter (team grid " + (st.grid == EG_GRID_CHUNKS ? "CHUNKS" : "TARGETS") + "), which is not written on the device");
-    for (const TeamPlaneFacts& t : unit.team_planes)
-        if (t.unit == EG_UNIT_TARGET) refuse(EG_NOT_WRITTEN, who + "the team plane '" + t.name + "' has TARGET units (an ordered scatter's partial sums), which are not written on the device");
-    for (const StageFacts& st : unit.stages)
         if (st.unit->function == 0) refuse(EG_NOT_WRITTEN, who + "the stage '" + st.ref_name + "' has no device image");
     for (const CompanionFacts& c : unit.companions)
         if (c.device_fold == 0)
@@ -977,10 +972,7 @@ void launch_split(const eg_plan_s& plan) {
         }
         const auto fn = reinterpret_cast<CUfunction>(su.function);
         if (st.team) {
-            const std::int64_t per_block = static_cast<std::int64_t>(st.lanes) * st.warps;
-            const std::int64_t blocks = st.grid == EG_GRID_KEYS
-                ? key_count(u, u.keyed[static_cast<std::size_t>(st.keyed)], plan.n_samples) * st.groups
-                : (plan.n_samples + per_block - 1) / per_block;
+            const std::int64_t blocks = team_blocks(plan, st);
             if (blocks <= 0) continue;
             std::int64_t base = 0, count = blocks, n = plan.n_samples;
             params.push_back(&base);
@@ -1005,6 +997,14 @@ void launch_split(const eg_plan_s& plan) {
             fold_cell(plan, c, plan.rows[c]->tensor->dl_tensor, plan.comps[c], sc.op, static_cast<char*>(o->tensor->dl_tensor.data) + o->tensor->dl_tensor.byte_offset, d.stream,
                       0, plan.rows[c]->tensor->dl_tensor.shape[0]);
         }
+    }
+    for (const StageFacts& st : u.stages) {    // an ordered scatter that dropped adds fails the launch by name: its flags are read back (a stream sync)
+        if (st.grid != EG_GRID_CHUNKS || st.status_plane < 0) continue;
+        const DLTensor& flags = plan.team[static_cast<std::size_t>(st.status_plane)]->tensor->dl_tensor;
+        std::vector<std::int32_t> held(static_cast<std::size_t>(elements(flags)));
+        device_read(*plan.ctx, flags.data, held.data(), held.size() * sizeof(std::int32_t));
+        const std::string why = host::dropped_adds(plan, st, held.data(), elements(flags));
+        if (!why.empty()) refuse(EG_FAULT, why);
     }
 }
 
@@ -2002,6 +2002,7 @@ void device_runner_new(eg_ctx& ctx, const eg_runner_desc* desc, eg_runner** out)
                                  : u.index_count_slot >= 0                  ? "an index set"
                                  : u.dev_box_t > 0                          ? "a device thread box"
                                  : u.group_record.membership == EG_GROUP_KEY ? "a group by key"
+                                 : !u.stages.empty()                        ? "a split unit (an ordered scatter or a team stage)"
                                                                             : nullptr;
             if (inside != nullptr)
                 refuse(EG_NOT_WRITTEN, "plans[" + std::to_string(i) + "]: " + inside + " inside a device runner loop "

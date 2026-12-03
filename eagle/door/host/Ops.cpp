@@ -847,6 +847,23 @@ std::string long_key_run(const eg_unit_s& unit, const std::int32_t* starts)
     return {};
 }
 
+std::string dropped_adds(const eg_plan_s& plan, const StageFacts& st,
+    const std::int32_t* flags, std::int64_t count)
+{
+    bool outside = false;
+    for (std::int64_t i = 1; i < count; ++i)
+        outside = outside || flags[i] != 0;
+    if (!outside) return {};
+    const std::string& of
+        = plan.unit->slots[static_cast<std::size_t>(st.of_slot)].name;
+    return plan.unit->name + ": hawk.scatter(" + of
+        + ", contract='ordered') got a key outside [0, "
+        + std::to_string(scatter_cells(plan, st))
+        + ") that is not the skip key -1; those adds were dropped, the rest "
+          "are in "
+        + of;
+}
+
 /** @brief Check a sort request; refuses as eg_order_by_key states. */
 OrderOp order_check(const eg_ctx& ctx, const eg_order_desc& desc)
 {
