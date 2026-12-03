@@ -119,6 +119,26 @@ def test_a_lookup_plane_some_node_writes_makes_the_table_not_sample_local(tmp_pa
     assert np.array_equal(y, (x + 1.0)[where])
 
 
+def test_a_write_to_part_of_a_lookup_plane_makes_the_table_not_sample_local(tmp_path):
+    """Oracle: NumPy's fill of the upper rows of the buffer whose first ``n`` rows the gather looks up."""
+    n = 1000
+    fill, gather = _lookup_plans(tmp_path)
+    x, buf, y = np.arange(n, dtype=np.float64), -np.arange(n + n // 2, dtype=np.float64), np.zeros(n)
+    table, written = buf[:n], buf[n // 2 :]
+    where = ((np.arange(n) * 7 + 3) % n).astype(np.int32)
+    want = buf.copy()
+    want[n // 2 :] = x + 1.0
+    g = eagle.Graph()
+    g.add(fill.bind(x=x, y=written))
+    g.add(gather.bind(table=table, where=where, y=y))
+    g = g.build(backend="cpu")
+    handle = g.host_table()
+    assert run_table_range(handle, 0, n) == 3
+    assert not y.any()
+    assert run_table(handle) == 0
+    assert np.array_equal(y, want[:n][where])
+
+
 def test_a_group_of_branches_is_a_table_too(tmp_path):
     chains, arrays, expected = host_fork(tmp_path, 3, 5000)
     g = eagle.Graph().add_group([list(chain) for chain in chains]).build(backend="cpu")
