@@ -245,14 +245,16 @@ unsigned group_threads(const eg_unit_s& u) {
     return static_cast<unsigned>(std::max(warp, std::min(wanted, static_cast<std::int64_t>(u.max_threads) / warp * warp)));
 }
 
-/** @brief The dynamic shared memory one group of @p u asks for: each scratch plane's bytes rounded up to eight, the carve the unit's text makes.
- *  Refuses by name a group whose scratch does not fit the card's shared memory per block. */
+/** @brief The dynamic shared memory one group of @p u asks for: the bytes of each scratch entry the unit keeps local, rounded up to eight,
+ *  the carve the unit's text makes; an entry realised as a plane takes none. Refuses by name local scratch that does not fit the card's
+ *  shared memory per block. */
 unsigned group_shared_bytes(const DeviceState& d, const eg_unit_s& u) {
     std::int64_t bytes = 0;
-    for (const GroupScratchFacts& plane : u.group_record.scratch) bytes += (plane.bytes + 7) / 8 * 8;
+    for (const GroupScratchFacts& entry : u.group_record.scratch)
+        if (entry.realisation != EG_SCRATCH_PLANE) bytes += (entry.bytes + 7) / 8 * 8;
     if (bytes > d.smem_per_block)
-        refuse(EG_NOT_WRITTEN, "unit '" + u.name + "' on DEVICE: a group's scratch is " + std::to_string(bytes) +
-               " bytes and the card's shared memory per block is " + std::to_string(d.smem_per_block) + "; scratch in a device plane is not written yet");
+        refuse(EG_NOT_WRITTEN, "unit '" + u.name + "' on DEVICE: a group's local scratch is " + std::to_string(bytes) +
+               " bytes and the card's shared memory per block is " + std::to_string(d.smem_per_block) + "; the unit's build states a larger local limit than this card has");
     return static_cast<unsigned>(bytes);
 }
 
