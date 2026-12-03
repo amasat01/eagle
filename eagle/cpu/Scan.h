@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "eagle/cpu/Host.h"
 #include "eagle/filtering/scan_detail.h"
 #include "eagle/typedefs.h"
 #include "eagle/util/DeviceError.h"
@@ -24,7 +25,7 @@ struct Scan {
      *
      *  Context-aware: nested in a parallel region, ``scanBlock_`` and
      *  ``applyOffsets_`` work-share via ``omp for`` and the sequential
-     *  prefix is wrapped in ``omp single``. Outside a parallel region,
+     *  prefix is wrapped in ``omp single``. Outside any region,
      *  each step opens its own ``parallel for``. */
     template<typename T, typename OP, bool Inclusive,
         unsigned int blockSize_ = 1024>
@@ -124,7 +125,7 @@ protected:
                 }
                 blockSums(b) = acc;
             },
-            /*parallel=*/true);
+            /*parallel=*/mayOpenTeam());
     }
 
     /** @brief Apply offsets.  Mirrors ``scanBlock_`` shape. */
@@ -145,7 +146,7 @@ protected:
                     results(i) = OP{}(results(i), offset);
                 }
             },
-            /*parallel=*/true);
+            /*parallel=*/mayOpenTeam());
     }
 };
 

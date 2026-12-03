@@ -2035,28 +2035,39 @@ NB_MODULE(_core, m)
              "Mark every table made at the current value stale.");
 
     nb::class_<eagle::exec::HostTable>(m, "HostTable")
-        .def("__init__",
-            [](eagle::exec::HostTable* self, const eagle::exec::HostVersion& version,
-               const std::vector<std::vector<std::vector<std::tuple<std::uintptr_t,
-                   std::vector<std::uintptr_t>, std::vector<Partition>>>>>& stages) {
+        .def(
+            "__init__",
+            [](eagle::exec::HostTable* self,
+                const eagle::exec::HostVersion& version,
+                const std::vector<
+                    std::vector<std::vector<std::tuple<std::uintptr_t,
+                        std::vector<std::uintptr_t>, std::vector<Partition>>>>>&
+                    stages,
+                bool sampleLocal) {
                 std::vector<std::vector<eagle::exec::HostBranch>> out;
                 for (const auto& stage : stages) {
                     auto& branches = out.emplace_back();
                     for (const auto& branch : stage) {
                         auto& b = branches.emplace_back();
                         for (const auto& [entry, params, parts] : branch) {
-                            if (entry == 0) throw std::runtime_error("host table: null host entry");
+                            if (entry == 0)
+                                throw std::runtime_error(
+                                    "host table: null host entry");
                             b.push_back({ reinterpret_cast<eagle::exec::HostEntryV2>(entry),
                                           asParams(params), parts });
                         }
                     }
                 }
-                new (self) eagle::exec::HostTable(std::move(out), version);
+                new (self) eagle::exec::HostTable(
+                    std::move(out), version, sampleLocal);
             },
-            nb::arg("version"), nb::arg("stages"))
-        .def_prop_ro("handle", [](eagle::exec::HostTable& self) {
-            return reinterpret_cast<std::uintptr_t>(&self.head);
-        }, "Address of the `eagle_host_table` (plugin/graph_handoff.h).")
+            nb::arg("version"), nb::arg("stages"), nb::arg("sample_local"))
+        .def_prop_ro(
+            "handle",
+            [](eagle::exec::HostTable& self) {
+                return reinterpret_cast<std::uintptr_t>(&self.head);
+            },
+            "Address of the `eagle_host_table` (plugin/graph_handoff.h).")
         .def("stale", &eagle::exec::HostTable::stale);
 
     m.def("host_tile_size", &HostTeam::tile_size, nb::arg("bytes_per_sample") = 0,

@@ -37,6 +37,7 @@ from ._graph_edges import (SHARES_MEMORY_MAX_WORK, Edge, check_conflicts,
                            arrays_overlap, derive_edges)
 from ._active_set import _address
 from .interop import scoped_stream
+from .roles import PER_SAMPLE_ROLES
 from .sidecar import refuse_derived
 
 __all__ = ["CudaGraphHandle", "Edge", "Graph", "Node", "NodeKind", "SHARES_MEMORY_MAX_WORK",
@@ -1057,9 +1058,10 @@ class Graph:
         if self._backend == "gpu":
             raise RuntimeError("eagle.Graph.host_table: a GPU graph has no host table; use cuda_graph()")
         ctx = LowerCtx(self._backend)
-        stages = []
+        stages, host_nodes = [], []
         for node in self._nodes:
             branches = node.payload if node.kind == "group" else [[node]]
+            host_nodes.extend(n for branch in branches for n in branch)
             stage = [[_native_entry(n, ctx) for n in branch] for branch in branches]
             for branch, nodes in zip(stage, branches):
                 for entry, n in zip(branch, nodes):
@@ -1070,7 +1072,9 @@ class Graph:
             stages.append(stage)
         if getattr(self, "_host_version", None) is None:
             self._host_version = _core.HostVersion()
-        return _HostTableHandle(self, _core.HostTable(self._host_version, stages))
+        counts = {part.n_samples for stage in stages for branch in stage for entry in branch for part in entry[2]}
+        sample_local = len(counts) <= 1 and _is_sample_local(host_nodes)
+        return _HostTableHandle(self, _core.HostTable(self._host_version, stages, sample_local))
 
     def cuda_graph(self) -> CudaGraphHandle:
         """An owned clone of the built GPU graph's CUDA graph, taken now, for a foreign runtime to add with
@@ -1369,6 +1373,27 @@ class Graph:
         from ._builder import bind
 
         return bind(self, planes)
+
+
+def _is_sample_local(nodes) -> bool:
+    """Whether the host nodes of one table touch only rows of their own samples: every node is a plan
+    launch and every plane has a per-sample role or is a scalar. A ``lookup`` or ``wide_in`` plane is an
+    input read at any row, so it keeps the table sample-local only while no node of the table writes it
+    (an overlapping array counts as written). A ``wide_out`` or ``accum_out`` plane is written across
+    samples, and a node of any other kind says nothing about its planes: none of them is sample-local."""
+    if any(node.kind != "launch" for node in nodes):
+        return False
+    written = [array for node in nodes for _name, array, _role in node.writes]
+    for node in nodes:
+        planes = node.payload._planes
+        for role, name in node.payload._arg_spec:
+            if role in PER_SAMPLE_ROLES or role in ("uniform", "nsamples"):
+                continue
+            shared_input = role in ("lookup", "wide_in") and name in planes
+            if shared_input and not any(arrays_overlap(w, planes[name]) for w in written):
+                continue
+            return False
+    return True
 
 
 class _HostTableHandle:

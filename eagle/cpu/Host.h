@@ -5,9 +5,26 @@
 
 #include "eagle/typedefs.h"
 #include <type_traits>
+#if defined(_OPENMP)
+#include <omp.h>
+#endif
 
 namespace eagle {
 namespace cpu {
+
+/** @brief True when the caller is in no OpenMP region at all: only then may a
+ * helper open a team of its own. Inside a region of ONE thread
+ * `omp_in_parallel()` is false, and a helper that asked for a team there would
+ *  run a nested full team on every call; `omp_get_level()` counts that region.
+ */
+inline bool mayOpenTeam()
+{
+#if defined(_OPENMP)
+    return omp_get_level() == 0;
+#else
+    return true;
+#endif
+}
 
 struct Host {
 
