@@ -500,6 +500,8 @@ struct eg_unit_group {
                      for AXES the product of the extents of the spanned axes, -1
                      when one is a run-time extent; for KEY the stated bound,
                      -1: not stated. A scratch plane needs a bound */
+    int64_t key_bound; /**< KEY: the bound of the keys, every key of a lane lies
+                          in [0, key_bound), >= 1; else 0 */
     int64_t scratch_bytes; /**< the bytes of all scratch entries of one group,
                               local and held by the runtime alike: the sum of
                               the entries' ``bytes``, 0 without scratch */
@@ -516,6 +518,14 @@ struct eg_unit_group {
                          one is written. Absent (an older record): none */
     int32_t n_distinct;            /**< the length of ``distinct_slots`` */
     int32_t reserved1;
+    int32_t order_slot; /**< KEY: the slot of the INT32 LOOKUP plane eagle makes
+                           to hold the lanes of the launch in the stable order
+                           of their keys (one place per lane), else -1 */
+    int32_t starts_slot; /**< KEY: the slot of the INT32 LOOKUP plane eagle
+                            makes to hold the first place of each key in
+                            ``order`` (``key_bound + 1`` places: the group of
+                            key k is the lanes ``order[starts[k]]`` up to
+                            ``order[starts[k + 1]]``), else -1 */
 };
 
 /* ---- derived units ------------------------------------------------------- */

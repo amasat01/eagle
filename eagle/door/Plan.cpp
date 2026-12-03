@@ -33,11 +33,11 @@ std::vector<exec::Partition> split_evenly(std::int64_t range, std::int64_t parts
 
 /** @brief The groups of a launch over @p n lanes of a unit with a group: the unit's entry runs a range of GROUPS, a group wholly in one
  *  call. A COUNT group takes @p count consecutive lanes (the last may be partial); an AXES group takes the lanes along the spanned
- *  lane axes, the other axes tell the groups apart, so the launch must hold a whole number of them. */
+ *  lane axes, the other axes tell the groups apart, so the launch must hold a whole number of them; a KEY group is the lanes of one
+ *  key, so there is one group per key of [0, key_bound), empty for a key no lane holds. */
 std::int64_t group_count(const eg_unit_s& unit, std::int64_t n) {
     const GroupFacts& g = unit.group_record;
-    if (g.membership == EG_GROUP_KEY)
-        refuse(EG_NOT_WRITTEN, "unit '" + unit.name + "': a unit with a group by key is not launched by this backend yet");
+    if (g.membership == EG_GROUP_KEY) return g.key_bound;
     if (g.membership == EG_GROUP_COUNT) return (n + g.count - 1) / g.count;
     std::int64_t fixed = 1;    // the lanes of the static axes: a run-time axis takes the launch's n over them
     for (std::int64_t e : unit.lane_extents) fixed *= e > 0 ? e : 1;
@@ -535,6 +535,8 @@ void plan_new(eg_ctx& ctx, const eg_plan_desc* desc, eg_plan** out) {
                     + "': a unit with a group is not launched by this backend "
                       "yet");
     const bool device = d.structure == EG_STRUCTURE_DEVICE;
+    if (device && d.unit->group_record.membership == EG_GROUP_KEY)
+        refuse(EG_NOT_WRITTEN, "unit '" + d.unit->name + "': a unit with a group by key is not launched on the device yet");
     if (device) device_plan_check(ctx, *d.unit);
     else if (d.structure != EG_STRUCTURE_HOST_TEAM && d.structure != EG_STRUCTURE_HOST_SERIAL)
         refuse(EG_BAD_REQUEST, "unknown structure " + std::to_string(d.structure));
@@ -642,6 +644,14 @@ void plan_new(eg_ctx& ctx, const eg_plan_desc* desc, eg_plan** out) {
                 refuse(EG_BAD_REQUEST, "unit '" + d.unit->name + "': the scratch plane '" + sc.name + "' of " + std::to_string(d.n_samples) + " lanes does not fit 64 bits");
             plan->group_scratch.push_back(make_plane(ctx, scratch_dtype(sc.dtype, d.unit->scalar_type), { std::max<std::int64_t>(cells, 1) }, device, false, false));
             bind_handle(*plan, sc.slot, plan->group_scratch.back()->tensor->dl_tensor.data, static_cast<std::uint64_t>(cells));
+        }
+        if (d.unit->group_record.membership == EG_GROUP_KEY) {    // the lanes in the stable order of their keys, and where each key's run starts: derived at every launch
+            const GroupFacts& g = d.unit->group_record;
+            const DLDataType i32{ kDLInt, 32, 1 };
+            plan->key_order = make_plane(ctx, i32, { std::max<std::int64_t>(d.n_samples, 1) }, false);
+            plan->key_starts = make_plane(ctx, i32, { g.key_bound + 1 }, false);
+            bind_handle(*plan, g.order_slot, plan->key_order->tensor->dl_tensor.data, static_cast<std::uint64_t>(d.n_samples));
+            bind_handle(*plan, g.starts_slot, plan->key_starts->tensor->dl_tensor.data, static_cast<std::uint64_t>(g.key_bound) + 1);
         }
         if (d.unit->finish.present && d.unit->finish.steps_slot >= 0)    // the steps word of an AUTO unit
             bind_handle(*plan, d.unit->finish.steps_slot, steps_cell(*plan), 1);
@@ -780,6 +790,7 @@ void plan_new(eg_ctx& ctx, const eg_plan_desc* desc, eg_plan** out) {
         ctx.plans.insert(plan);
     } catch (...) {
         for (eg_plane_s* r : plan->group_scratch) plane_release(ctx, r);
+        for (eg_plane_s* r : { plan->key_order, plan->key_starts }) if (r != nullptr) plane_release(ctx, r);
         for (eg_plane_s* r : plan->mix) plane_release(ctx, r);
         for (eg_plane_s* r : plan->segdev) plane_release(ctx, r);
         for (auto& v : plan->segteam) for (eg_plane_s* r : v) plane_release(ctx, r);
@@ -809,6 +820,7 @@ void plan_free(eg_ctx& ctx, eg_plan_s* plan) {
     for (eg_plane_s* r : plan->rows) plane_release(ctx, r);
     for (eg_plane_s* r : plan->team) if (r != nullptr) plane_release(ctx, r);
     for (eg_plane_s* r : plan->group_scratch) plane_release(ctx, r);
+    for (eg_plane_s* r : { plan->key_order, plan->key_starts }) if (r != nullptr) plane_release(ctx, r);
     for (eg_plane_s* r : plan->mix) plane_release(ctx, r);
     for (eg_plane_s* r : plan->segdev) plane_release(ctx, r);
     for (auto& v : plan->segteam) for (eg_plane_s* r : v) plane_release(ctx, r);

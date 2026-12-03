@@ -786,24 +786,24 @@ std::int64_t scratch_width(std::int32_t dtype, std::int32_t scalar_type)
     }
 }
 
-/** @brief The slot eagle makes for the scratch plane @p s realised as a plane: a LOOKUP of the plane's element type that no other
- * record of the unit owns. Marks it made, so a caller binding it is refused by name; returns its index. */
-std::int32_t made_scratch_slot(const eg_unit_group_scratch& s, eg_unit_s& unit, const std::string& named)
+/** @brief The slot eagle makes for a plane of element type @p dtype: a LOOKUP of that type that no other record of the unit owns.
+ * Marks it made, so a caller binding it is refused by name; returns its index. @p named opens the reason. */
+std::int32_t made_lookup_slot(std::int32_t at, eg_wire_dtype dtype, eg_unit_s& unit, const std::string& named, const char* what)
 {
     const std::int32_t n_slots = static_cast<std::int32_t>(unit.slots.size());
-    if (s.slot < 0 || s.slot >= n_slots)
+    if (at < 0 || at >= n_slots)
         refuse(EG_BAD_REQUEST,
-            named + "is a PLANE whose slot " + std::to_string(s.slot) + " names no slot (the unit has "
+            named + "is a " + what + " whose slot " + std::to_string(at) + " names no slot (the unit has "
                 + std::to_string(n_slots) + ")");
-    SlotFacts& slot = unit.slots[static_cast<std::size_t>(s.slot)];
-    if (slot.role != EG_ROLE_LOOKUP || slot.dtype != s.dtype || slot.gathered || slot.param_plane)
+    SlotFacts& slot = unit.slots[static_cast<std::size_t>(at)];
+    if (slot.role != EG_ROLE_LOOKUP || slot.dtype != dtype || slot.gathered || slot.param_plane)
         refuse(EG_BAD_REQUEST,
-            named + "is a PLANE whose slot '" + slot.name + "' is not a LOOKUP of the plane's element type");
+            named + "is a " + what + " whose slot '" + slot.name + "' is not a LOOKUP of the plane's element type");
     if (slot.made || slot.like != -1)
         refuse(EG_BAD_REQUEST,
-            named + "is a PLANE whose slot '" + slot.name + "' is a slot another record of the unit already owns");
+            named + "is a " + what + " whose slot '" + slot.name + "' is a slot another record of the unit already owns");
     slot.made = true;
-    return s.slot;
+    return at;
 }
 
 /** @brief The product of @p extents, 1 for none; refuses a product that does
@@ -836,6 +836,10 @@ std::int64_t check_membership(
     if (g.membership != EG_GROUP_KEY && g.key_slot != -1)
         refuse(EG_BAD_REQUEST,
             bad + "states key_slot " + std::to_string(g.key_slot)
+                + ", an operand of membership KEY");
+    if (g.membership != EG_GROUP_KEY && g.key_bound != 0)
+        refuse(EG_BAD_REQUEST,
+            bad + "states key_bound " + std::to_string(g.key_bound)
                 + ", an operand of membership KEY");
     if (g.membership == EG_GROUP_COUNT) {
         if (g.count < 1)
@@ -902,6 +906,10 @@ std::int64_t check_membership(
         refuse(EG_BAD_REQUEST,
             bad + "max_size " + std::to_string(g.max_size)
                 + " (>= 1, or -1: not stated)");
+    if (g.key_bound < 1)
+        refuse(EG_BAD_REQUEST,
+            bad + "membership KEY takes key_bound >= 1, got "
+                + std::to_string(g.key_bound));
     return g.max_size;
 }
 
@@ -916,6 +924,8 @@ void read_group(const eg_unit_meta& m, eg_unit_s& unit)
     eg_unit_group absent{ };
     absent.key_slot       = -1;
     absent.max_size       = -1;
+    absent.order_slot     = -1;
+    absent.starts_slot    = -1;
     const eg_unit_group g = read_record(m.group, absent, who);
     const char* held      = !unit.stages.empty() ? "stages"
         : unit.derived.present                   ? "a derived role"
@@ -1009,7 +1019,7 @@ void read_group(const eg_unit_meta& m, eg_unit_s& unit)
         GroupScratchFacts plane{ s.name, s.dtype, s.elements, s.bytes,
             s.realisation, s.kind, -1 };
         if (s.realisation == EG_SCRATCH_PLANE)
-            plane.slot = made_scratch_slot(s, unit, named);
+            plane.slot = made_lookup_slot(s.slot, s.dtype, unit, named, "PLANE");
         else if (s.realisation != EG_SCRATCH_LOCAL)
             refuse(EG_BAD_REQUEST,
                 named + "realisation " + std::to_string(s.realisation)
@@ -1027,6 +1037,13 @@ void read_group(const eg_unit_meta& m, eg_unit_s& unit)
     f.key_slot      = g.key_slot;
     f.count         = g.count;
     f.max_size      = g.max_size;
+    f.key_bound     = g.key_bound;
+    if (g.membership == EG_GROUP_KEY) {
+        f.order_slot  = made_lookup_slot(g.order_slot, EG_DTYPE_INT32, unit, bad, "KEY order plane");
+        f.starts_slot = made_lookup_slot(g.starts_slot, EG_DTYPE_INT32, unit, bad, "KEY starts plane");
+    } else if (g.order_slot != -1 || g.starts_slot != -1) {
+        refuse(EG_BAD_REQUEST, bad + "states an order or starts slot, operands of membership KEY");
+    }
     f.scratch_bytes = g.scratch_bytes;
     if (g.membership == EG_GROUP_AXES)
         f.axes.assign(g.axes, g.axes + g.n_axes);

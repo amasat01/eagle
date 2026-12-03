@@ -173,6 +173,33 @@ inline std::uint64_t run_split(const eg_plan_s& plan, int threads) {
     return tiles;
 }
 
+/** @brief The pre-phase of a launch of a unit with a group by key: the lanes put in the stable order of their keys (``order``) with
+ *  the first place of each key's run (``starts``), by the runtime's own sort, so a key outside [0, key_bound) is refused with the
+ *  sort's message. The groups are the runs, so a run longer than the bound the group states is refused here, before any body runs. */
+inline void order_groups(const eg_plan_s& plan, int threads) {
+    const GroupFacts& g = plan.unit->group_record;
+    const DLTensor& starts = plan.key_starts->tensor->dl_tensor;
+    std::int32_t* first = static_cast<std::int32_t*>(starts.data);
+    if (plan.n_samples == 0) {    // the sort's extent 0 writes starts all zero; the order plane holds no place
+        std::fill_n(first, g.key_bound + 1, 0);
+        return;
+    }
+    eg_order_desc desc{};
+    desc.struct_size = sizeof(desc);
+    desc.keys = plan.bindings[static_cast<std::size_t>(g.key_slot)].plane;
+    desc.order = plan.key_order;
+    desc.starts = plan.key_starts;
+    desc.bound = g.key_bound;
+    order_exec(order_check(*plan.ctx, desc), threads);
+    if (g.max_size < 1) return;
+    for (std::int64_t key = 0; key < g.key_bound; ++key) {
+        const std::int64_t run = first[key + 1] - first[key];
+        if (run > g.max_size)
+            refuse(EG_BAD_REQUEST, "unit '" + plan.unit->name + "': the group of key " + std::to_string(key) + " holds " + std::to_string(run) +
+                   " lanes, more than the max_size " + std::to_string(g.max_size) + " the group states; raise max_size");
+    }
+}
+
 /** @brief Run @p plan once over each of its partitions on at most @p threads threads
  *  (HOST_SERIAL: one serial call per partition); returns the tiles run. */
 inline std::uint64_t run_plan(const eg_plan_s& plan, int threads) {
@@ -183,6 +210,7 @@ inline std::uint64_t run_plan(const eg_plan_s& plan, int threads) {
         if (plan.bindings[static_cast<std::size_t>(f.mix)].plane == nullptr)
             std::memset(static_cast<char*>(mix->tensor->dl_tensor.data) + mix->tensor->dl_tensor.byte_offset, 0, static_cast<std::size_t>(f.k) * sizeof(std::uint32_t));
     }
+    if (plan.unit->group_record.membership == EG_GROUP_KEY) order_groups(plan, threads);
     if (plan.unit->seg.present) return run_segmented(plan, threads);
     if (!plan.unit->stages.empty()) return run_split(plan, threads);
     std::uint64_t tiles = 0;

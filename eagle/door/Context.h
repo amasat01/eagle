@@ -221,6 +221,10 @@ struct GroupFacts {
     std::int64_t count    = 0;  ///< COUNT: the lanes of a group, else 0
     std::int64_t max_size
         = -1; ///< the size bound of a group in lanes, -1: not stated
+    std::int64_t key_bound
+        = 0; ///< KEY: every key lies in [0, key_bound), else 0
+    std::int32_t order_slot  = -1; ///< KEY: the slot of the made order plane, else -1
+    std::int32_t starts_slot = -1; ///< KEY: the slot of the made starts plane, else -1
     std::int64_t scratch_bytes
         = 0; ///< the bytes of all scratch entries of one group
     std::vector<std::int32_t> axes; ///< AXES: the lane axes that span a group
@@ -499,6 +503,8 @@ struct eg_plan_s {
     std::vector<eg_plane_s*> outs;            ///< a split unit: the cell plane eagle makes for each internal cell column (nullptr: the caller's)
     std::vector<eg_plane_s*> team;            ///< one eagle-made scratch plane per team plane of a split unit, one reference each
     std::vector<eg_plane_s*> group_scratch;   ///< one eagle-made plane per group scratch plane realised as a plane (``unit->group_record.scratch``, in order, the others skipped), one reference each
+    eg_plane_s* key_order = nullptr;          ///< a KEY group: the made int32 plane of the lanes in the stable order of their keys, one reference
+    eg_plane_s* key_starts = nullptr;         ///< a KEY group: the made int32 plane of the first place of each key in ``key_order``, one reference
     eg_plane_s* fault = nullptr;              ///< a checked unit: the two int64 cells (slot ordinal, index) of the generated checks, one reference
     std::vector<eg_plane_s*> work;            ///< DEVICE: the two reduction work buffers of each cell component, one reference each
     std::vector<std::vector<eg_plane_s*>> segteam;   ///< a SEGMENTED plan: the scratch planes of each member that is a split unit other than the planned unit (by member index)

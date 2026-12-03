@@ -8782,8 +8782,9 @@ static void check_plane_axes_refusals(eg_ctx* ctx) {
 /* ---- groups ----------------------------------------------------------------------- */
 
 /* A unit that states a group loads once per membership kind (COUNT with two scratch planes, AXES over a lane axis of static and of run-time
-   extent, KEY with and without a stated bound). A COUNT or AXES unit launches on the host: its entry is called over a range of GROUPS and
-   every lane is written by its own group (see check_group_launch); a KEY unit is refused at the plan, NOT_WRITTEN, naming the unit. */
+   extent, KEY with and without a stated bound). A COUNT, AXES or KEY unit launches on the host: its entry is called over a range of GROUPS and
+   every lane is written by its own group (see check_group_launch and check_group_key_launch); a KEY unit is refused on the device,
+   NOT_WRITTEN, naming the unit. */
 static void check_group_accepted(eg_ctx* ctx) {
     static const struct { const char* name; uint8_t byte; const char* what; int keyed; } rows[] = {
         { "grp_count", 0x41, "COUNT of 8 lanes with two scratch planes", 0 },
@@ -8800,9 +8801,13 @@ static void check_group_accepted(eg_ctx* ctx) {
         const int loaded = load(ctx, rows[i].name, rows[i].byte, &unit) == EG_OK && unit != NULL;
         check(loaded, name);
         if (rows[i].keyed) {
-            snprintf(name, sizeof(name), "group: a launch of the %s unit is refused NOT_WRITTEN, naming the unit and the key", rows[i].name);
-            snprintf(stem, sizeof(stem), "unit '%s': a unit with a group by key is not launched", rows[i].name);
-            check(loaded && plan(ctx, unit, EG_STRUCTURE_HOST_SERIAL, 8, 0, NULL, NULL, &p) == EG_NOT_WRITTEN && p == NULL && reason_has(ctx, stem), name);
+            snprintf(name, sizeof(name), "group: a host plan of the %s unit is made", rows[i].name);
+            check(loaded && plan(ctx, unit, EG_STRUCTURE_HOST_SERIAL, 8, 0, NULL, NULL, &p) == EG_OK && p != NULL, name);
+            eg_plan_free(ctx, p);
+            p = NULL;
+            snprintf(name, sizeof(name), "group: a device plan of the %s unit is refused NOT_WRITTEN, naming the unit and the key", rows[i].name);
+            snprintf(stem, sizeof(stem), "unit '%s': a unit with a group by key is not launched on the device", rows[i].name);
+            check(loaded && plan(ctx, unit, EG_STRUCTURE_DEVICE, 8, 0, NULL, NULL, &p) == EG_NOT_WRITTEN && p == NULL && reason_has(ctx, stem), name);
         }
         eg_unit_free(ctx, unit);
     }
@@ -8897,6 +8902,59 @@ static void check_group_launch(eg_ctx* ctx) {
     }
 }
 
+/* A KEY unit runs a group per key over the lanes of that key in lane order. Oracle (computed here from the keys alone, one pass per key in lane
+   order): lane l of a key's run gets 1000 * (the fold f = 3 * f + x over the run up to l) + the run's sum of x. A key no lane holds is an empty
+   group. A key outside [0, key_bound) is refused with the sort's message, and a run longer than max_size by name, before any body runs. */
+static int key_group_matches(const double* x, const int32_t* key, int64_t n, const double* y) {
+    double fold[8] = { 0 }, total[8] = { 0 }, want[32];
+    for (int64_t l = 0; l < n; ++l) total[key[l]] += x[l];
+    for (int64_t l = 0; l < n; ++l) {
+        fold[key[l]] = 3.0 * fold[key[l]] + x[l];
+        want[l] = 1000.0 * fold[key[l]] + total[key[l]];
+    }
+    for (int64_t l = 0; l < n; ++l)
+        if (y[l] != want[l]) return 0;
+    return 1;
+}
+
+static void check_group_key_launch(eg_ctx* ctx) {
+    eg_unit *unit = NULL, *small = NULL;
+    check(load(ctx, "grp_key", 0x44, &unit) == EG_OK && load(ctx, "grp_key_small", 0xc8, &small) == EG_OK, "group by key: the units load");
+    if (unit == NULL || small == NULL) return;
+    const eg_structure structures[2] = { EG_STRUCTURE_HOST_SERIAL, EG_STRUCTURE_HOST_TEAM };
+    const int64_t n = 21;
+    double x[32], y[32];
+    int32_t key[32];
+    for (int64_t l = 0; l < n; ++l) {
+        x[l] = (double)(l % 5 + 1);
+        key[l] = (int32_t)((l * 5) % 8 & ~1);    /* keys 0, 2, 4, 6 only: 1, 3, 5, 7 are empty groups */
+    }
+    for (int s = 0; s < 2; ++s) {
+        for (int64_t l = 0; l < n; ++l) y[l] = -1.0;
+        const int ok = group_run(ctx, unit, structures[s], n, 0, NULL, NULL, x, key, y) == EG_OK && key_group_matches(x, key, n, y);
+        char what[160];
+        snprintf(what, sizeof(what), "group by key: %lld lanes on structure %d: every lane holds the fold and the sum of its key's run in lane order", (long long)n, s);
+        check(ok, what);
+    }
+    const int64_t base[2] = { 0, 5 }, count[2] = { 5, 3 };
+    for (int64_t l = 0; l < n; ++l) y[l] = -1.0;
+    check(group_run(ctx, unit, EG_STRUCTURE_HOST_TEAM, n, 2, base, count, x, key, y) == EG_OK && key_group_matches(x, key, n, y),
+          "group by key: two partitions of the keys together write every lane");
+    key[3] = 9;
+    key[7] = -1;
+    check(group_run(ctx, unit, EG_STRUCTURE_HOST_SERIAL, n, 0, NULL, NULL, x, key, y) == EG_BAD_REQUEST && reason_has(ctx, "sort: 2 keys are outside [0, 8)"),
+          "group by key: keys outside [0, key_bound) are refused BAD_REQUEST with the sort's message");
+    for (int64_t l = 0; l < n; ++l) key[l] = 0;
+    check(group_run(ctx, small, EG_STRUCTURE_HOST_SERIAL, n, 0, NULL, NULL, x, key, y) == EG_BAD_REQUEST &&
+              reason_has(ctx, "the group of key 0 holds 21 lanes, more than the max_size 3 the group states"),
+          "group by key: a run longer than max_size is refused BAD_REQUEST by name");
+    for (int64_t l = 0; l < n; ++l) key[l] = (int32_t)(l % 8);
+    check(group_run(ctx, small, EG_STRUCTURE_HOST_SERIAL, n, 0, NULL, NULL, x, key, y) == EG_OK && key_group_matches(x, key, n, y),
+          "group by key: runs of at most max_size lanes launch");
+    eg_unit_free(ctx, unit);
+    eg_unit_free(ctx, small);
+}
+
 /* A group unit's record states the planes it assumes distinct memory (its host text reaches them through restrict pointers). A bind that
    gives two of them, one written, the same or overlapping memory is refused BAD_REQUEST naming the kernel and both parameters; disjoint
    slices of one array pass and the launch writes right values; two planes that are only read may share memory. */
@@ -8954,7 +9012,7 @@ static void check_group_distinct(eg_ctx* ctx) {
 /* Every inconsistent group record is refused at load by name: an unknown membership, a count below 1, AXES naming none or an axis the launch
    does not have or a bound that is not the spanned lanes, KEY naming a slot that is not a rank-0 integer plane of the unit, a scratch whose bytes
    are not elements x width or that is larger than the bound or has no bound or a type a scratch never holds, a scratch declared twice, a total
-   that is not the sum, a phase count below 1, an operand of another membership, and a group on a unit that has a thread box. */
+   that is not the sum, a phase count below 1, an operand of another membership (a key slot or a key bound), a KEY key bound below 1, and a group on a unit that has a thread box. */
 static void check_group_refusals(eg_ctx* ctx) {
     static const struct { const char* name; uint8_t byte; eg_status status; const char* stem; const char* what; } rows[] = {
         { "grp_unknown", 0x46, EG_NOT_WRITTEN, "unknown membership 7", "an unknown membership" },
@@ -8973,6 +9031,10 @@ static void check_group_refusals(eg_ctx* ctx) {
         { "grp_bad_dtype", 0x54, EG_NOT_WRITTEN, "a scratch plane of wire dtype 3 is not written", "a scratch of a type a scratch never holds" },
         { "grp_phases0", 0x50, EG_BAD_REQUEST, "phases 0 (>= 1)", "a phase count below 1" },
         { "grp_alien", 0x51, EG_BAD_REQUEST, "key_slot 1, an operand of membership KEY", "an operand of another membership" },
+        { "grp_key_bound0", 0x6d, EG_BAD_REQUEST, "membership KEY takes key_bound >= 1, got 0", "a KEY group whose key bound is below 1" },
+        { "grp_alien_bound", 0x6e, EG_BAD_REQUEST, "key_bound 5, an operand of membership KEY", "a key bound on another membership" },
+        { "grp_key_noorder", 0xc9, EG_BAD_REQUEST, "is a KEY order plane whose slot -1 names no slot", "a KEY group that names no order plane" },
+        { "grp_alien_order", 0xca, EG_BAD_REQUEST, "states an order or starts slot, operands of membership KEY", "an order slot on another membership" },
         { "grp_planed_out", 0x5c, EG_BAD_REQUEST, "is a PLANE whose slot 9 names no slot (the unit has 5)", "a planed scratch whose slot the unit does not have" },
         { "grp_planed_x", 0x5d, EG_BAD_REQUEST, "is a PLANE whose slot 'x' is not a LOOKUP of the plane's element type", "a planed scratch whose slot is no lookup" },
         { "grp_planed_int", 0x5e, EG_BAD_REQUEST, "is a PLANE whose slot 'scr' is not a LOOKUP of the plane's element type", "a planed scratch whose slot has another element type" },
@@ -9249,6 +9311,7 @@ int main(int argc, char** argv) {
     check_plane_axes_refusals(ctx);
     check_group_accepted(ctx);
     check_group_launch(ctx);
+    check_group_key_launch(ctx);
     check_group_distinct(ctx);
     check_group_scratch_plane(ctx);
     check_group_work_plane(ctx);

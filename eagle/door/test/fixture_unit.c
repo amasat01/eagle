@@ -127,6 +127,7 @@ EG_FIXTURE_EXPORT void grp_cols_host(void* const* params, int64_t base, int64_t 
 EG_FIXTURE_EXPORT void grp_rows_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void grp_planed_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void grp_work_host(void* const* params, int64_t base, int64_t count, int64_t n);
+EG_FIXTURE_EXPORT void grp_key_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void widemul_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void gath_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void boxed_host(void* const* params, int64_t base, int64_t count, int64_t n);
@@ -222,6 +223,26 @@ void grp_work_host(void* const* params, int64_t base, int64_t count, int64_t n) 
             wrk[first + r] = 1000.0 * (double)g + 2.0 * (double)r;
         }
         for (int64_t r = 0; r < size; ++r) y[first + r] = scr[first + r] + wrk[first + r] + 0.001 * (double)work->samples;
+    }
+}
+
+/* One group per key: the lanes of key g are order[starts[g]] up to order[starts[g + 1]] (the LOOKUP slots 4 and 5 eagle makes), in lane order. Lane r
+ * of the run gets 1000 * (the fold of x over the run's lanes up to and including it, f = 3 * f + x) + the sum of x over the whole run, so a test
+ * reads from the plane both a group-wide result and the lane order inside a key. */
+void grp_key_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+    double* y = grp_out(params);
+    const double* x = (const double*)((const struct fixture_handle*)params[0])->data;
+    const int32_t* order = (const int32_t*)((const struct fixture_handle*)params[4])->data;
+    const int32_t* starts = (const int32_t*)((const struct fixture_handle*)params[5])->data;
+    (void)n;
+    for (int64_t g = base; g < base + count; ++g) {
+        double total = 0.0;
+        for (int32_t r = starts[g]; r < starts[g + 1]; ++r) total += x[order[r]];
+        double fold = 0.0;
+        for (int32_t r = starts[g]; r < starts[g + 1]; ++r) {
+            fold = 3.0 * fold + x[order[r]];
+            y[order[r]] = 1000.0 * fold + total;
+        }
     }
 }
 
@@ -1563,10 +1584,15 @@ static const struct eg_unit_group_scratch* const grp_list_u8[] = { &grp_u8 };
 static const int32_t grp_axes_col[] = { 1 };
 static const int32_t grp_axes_row[] = { 0 };
 static const int32_t grp_axes_out[] = { 2 };
-#define GRP_RECORD(var, membership_, phases_, n_axes_, axes_, key_, count_, max_, bytes_, n_scratch_, scratch_)                                   \
+#define GRP_RECORD(var, membership_, phases_, n_axes_, axes_, key_, count_, max_, bytes_, n_scratch_, scratch_, bound_)                               \
     static const struct eg_unit_group var = { .struct_size = sizeof(struct eg_unit_group), .membership = membership_, .phases = phases_,       \
-        .n_axes = n_axes_, .key_slot = key_, .n_scratch = n_scratch_, .count = count_, .max_size = max_, .scratch_bytes = bytes_,              \
-        .axes = axes_, .scratch = scratch_ }
+        .n_axes = n_axes_, .key_slot = key_, .n_scratch = n_scratch_, .count = count_, .max_size = max_, .key_bound = bound_, .scratch_bytes = bytes_,  \
+        .axes = axes_, .scratch = scratch_, .order_slot = -1, .starts_slot = -1 }
+/* a KEY record over the unit's key slot 1 whose made planes are the LOOKUP slots 4 (order) and 5 (starts) */
+#define GRP_RECORD_KEY(var, phases_, max_, bytes_, n_scratch_, scratch_)                                                                           \
+    static const struct eg_unit_group var = { .struct_size = sizeof(struct eg_unit_group), .membership = EG_GROUP_KEY, .phases = phases_,       \
+        .key_slot = 1, .n_scratch = n_scratch_, .max_size = max_, .key_bound = 8, .scratch_bytes = bytes_, .scratch = scratch_,                 \
+        .order_slot = 4, .starts_slot = 5 }
 /* the slots the unit assumes distinct: x and y; x and key (both read); a UNIFORM slot (refused); slots out of order (refused) */
 static const int32_t grp_distinct_xy[] = { 0, 2 };
 static const int32_t grp_distinct_xk[] = { 0, 1 };
@@ -1575,42 +1601,48 @@ static const int32_t grp_distinct_unordered[] = { 2, 0 };
 #define GRP_RECORD_DISTINCT(var, slots_, n_)                                                                                                       \
     static const struct eg_unit_group var = { .struct_size = sizeof(struct eg_unit_group), .membership = EG_GROUP_COUNT, .phases = 2,            \
         .n_axes = 0, .key_slot = -1, .n_scratch = 2, .count = 8, .max_size = 8, .scratch_bytes = 160, .axes = NULL, .scratch = grp_list_t8m3,   \
-        .distinct_slots = slots_, .n_distinct = n_ }
+        .distinct_slots = slots_, .n_distinct = n_, .order_slot = -1, .starts_slot = -1 }
 GRP_RECORD_DISTINCT(grp_rec_distinct_xy, grp_distinct_xy, 2);
 GRP_RECORD_DISTINCT(grp_rec_distinct_xk, grp_distinct_xk, 2);
 GRP_RECORD_DISTINCT(grp_rec_distinct_u, grp_distinct_u, 2);
 GRP_RECORD_DISTINCT(grp_rec_distinct_unordered, grp_distinct_unordered, 2);
 /* accepted: one per membership kind */
-GRP_RECORD(grp_rec_count, EG_GROUP_COUNT, 2, 0, NULL, -1, 8, 8, 160, 2, grp_list_t8m3);
-GRP_RECORD(grp_rec_axes, EG_GROUP_AXES, 2, 1, grp_axes_col, -1, 0, 4, 32, 1, grp_list_t4);
-GRP_RECORD(grp_rec_axes_rt, EG_GROUP_AXES, 1, 1, grp_axes_row, -1, 0, -1, 0, 0, NULL);
-GRP_RECORD(grp_rec_key, EG_GROUP_KEY, 2, 0, NULL, 1, 0, 16, 128, 1, grp_list_t16);
-GRP_RECORD(grp_rec_key_open, EG_GROUP_KEY, 1, 0, NULL, 1, 0, -1, 0, 0, NULL);
+GRP_RECORD(grp_rec_count, EG_GROUP_COUNT, 2, 0, NULL, -1, 8, 8, 160, 2, grp_list_t8m3, 0);
+GRP_RECORD(grp_rec_axes, EG_GROUP_AXES, 2, 1, grp_axes_col, -1, 0, 4, 32, 1, grp_list_t4, 0);
+GRP_RECORD(grp_rec_axes_rt, EG_GROUP_AXES, 1, 1, grp_axes_row, -1, 0, -1, 0, 0, NULL, 0);
+GRP_RECORD_KEY(grp_rec_key, 2, 16, 128, 1, grp_list_t16);
+GRP_RECORD_KEY(grp_rec_key_open, 1, -1, 0, 0, NULL);
+GRP_RECORD_KEY(grp_rec_key_small, 1, 3, 0, 0, NULL);
 /* refused */
-GRP_RECORD(grp_rec_unknown, 7, 1, 0, NULL, -1, 0, -1, 0, 0, NULL);
-GRP_RECORD(grp_rec_count0, EG_GROUP_COUNT, 1, 0, NULL, -1, 0, 0, 0, 0, NULL);
-GRP_RECORD(grp_rec_no_axis, EG_GROUP_AXES, 1, 0, NULL, -1, 0, 4, 0, 0, NULL);
-GRP_RECORD(grp_rec_axis_out, EG_GROUP_AXES, 1, 1, grp_axes_out, -1, 0, 4, 0, 0, NULL);
-GRP_RECORD(grp_rec_key_range, EG_GROUP_KEY, 1, 0, NULL, 9, 0, -1, 0, 0, NULL);
-GRP_RECORD(grp_rec_key_uniform, EG_GROUP_KEY, 1, 0, NULL, 3, 0, -1, 0, 0, NULL);
-GRP_RECORD(grp_rec_key_real, EG_GROUP_KEY, 1, 0, NULL, 0, 0, -1, 0, 0, NULL);
-GRP_RECORD(grp_rec_bytes, EG_GROUP_COUNT, 1, 0, NULL, -1, 8, 8, 63, 1, grp_list_t8_short);
-GRP_RECORD(grp_rec_total, EG_GROUP_COUNT, 1, 0, NULL, -1, 8, 8, 100, 1, grp_list_t8);
-GRP_RECORD(grp_rec_larger, EG_GROUP_COUNT, 1, 0, NULL, -1, 8, 8, 72, 1, grp_list_t9);
-GRP_RECORD(grp_rec_phases0, EG_GROUP_COUNT, 0, 0, NULL, -1, 8, 8, 0, 0, NULL);
-GRP_RECORD(grp_rec_alien, EG_GROUP_COUNT, 1, 0, NULL, 1, 8, 8, 0, 0, NULL);
-GRP_RECORD(grp_rec_unbounded, EG_GROUP_KEY, 1, 0, NULL, 1, 0, -1, 64, 1, grp_list_t8);
-GRP_RECORD(grp_rec_twice, EG_GROUP_COUNT, 1, 0, NULL, -1, 8, 8, 128, 2, grp_list_twice);
-GRP_RECORD(grp_rec_bad_dtype, EG_GROUP_COUNT, 1, 0, NULL, -1, 8, 8, 32, 1, grp_list_u8);
-GRP_RECORD(grp_rec_bound, EG_GROUP_AXES, 1, 1, grp_axes_col, -1, 0, 5, 0, 0, NULL);
-GRP_RECORD(grp_rec_planed, EG_GROUP_COUNT, 2, 0, NULL, -1, 8, 8, 64, 1, grp_list_plane);
-GRP_RECORD(grp_rec_planed_out, EG_GROUP_COUNT, 2, 0, NULL, -1, 8, 8, 64, 1, grp_list_plane_out);
-GRP_RECORD(grp_rec_planed_x, EG_GROUP_COUNT, 2, 0, NULL, -1, 8, 8, 64, 1, grp_list_plane_x);
-GRP_RECORD(grp_rec_planed_int, EG_GROUP_COUNT, 2, 0, NULL, -1, 8, 8, 32, 1, grp_list_plane_int);
-GRP_RECORD(grp_rec_work, EG_GROUP_COUNT, 2, 0, NULL, -1, 8, 8, 128, 2, grp_list_work);
-GRP_RECORD(grp_rec_work_local, EG_GROUP_COUNT, 2, 0, NULL, -1, 8, 8, 64, 1, grp_list_work_local);
-GRP_RECORD(grp_rec_work_rank1, EG_GROUP_COUNT, 2, 0, NULL, -1, 8, 8, 192, 1, grp_list_work_rank1);
-GRP_RECORD(grp_rec_work_kind, EG_GROUP_COUNT, 2, 0, NULL, -1, 8, 8, 64, 1, grp_list_work_kind);
+GRP_RECORD(grp_rec_unknown, 7, 1, 0, NULL, -1, 0, -1, 0, 0, NULL, 0);
+GRP_RECORD(grp_rec_count0, EG_GROUP_COUNT, 1, 0, NULL, -1, 0, 0, 0, 0, NULL, 0);
+GRP_RECORD(grp_rec_no_axis, EG_GROUP_AXES, 1, 0, NULL, -1, 0, 4, 0, 0, NULL, 0);
+GRP_RECORD(grp_rec_axis_out, EG_GROUP_AXES, 1, 1, grp_axes_out, -1, 0, 4, 0, 0, NULL, 0);
+GRP_RECORD(grp_rec_key_range, EG_GROUP_KEY, 1, 0, NULL, 9, 0, -1, 0, 0, NULL, 8);
+GRP_RECORD(grp_rec_key_uniform, EG_GROUP_KEY, 1, 0, NULL, 3, 0, -1, 0, 0, NULL, 8);
+GRP_RECORD(grp_rec_key_real, EG_GROUP_KEY, 1, 0, NULL, 0, 0, -1, 0, 0, NULL, 8);
+GRP_RECORD(grp_rec_bytes, EG_GROUP_COUNT, 1, 0, NULL, -1, 8, 8, 63, 1, grp_list_t8_short, 0);
+GRP_RECORD(grp_rec_total, EG_GROUP_COUNT, 1, 0, NULL, -1, 8, 8, 100, 1, grp_list_t8, 0);
+GRP_RECORD(grp_rec_larger, EG_GROUP_COUNT, 1, 0, NULL, -1, 8, 8, 72, 1, grp_list_t9, 0);
+GRP_RECORD(grp_rec_phases0, EG_GROUP_COUNT, 0, 0, NULL, -1, 8, 8, 0, 0, NULL, 0);
+GRP_RECORD(grp_rec_alien, EG_GROUP_COUNT, 1, 0, NULL, 1, 8, 8, 0, 0, NULL, 0);
+GRP_RECORD(grp_rec_key_noorder, EG_GROUP_KEY, 1, 0, NULL, 1, 0, -1, 0, 0, NULL, 8);
+GRP_RECORD(grp_rec_key_bound0, EG_GROUP_KEY, 1, 0, NULL, 1, 0, -1, 0, 0, NULL, 0);
+GRP_RECORD(grp_rec_alien_bound, EG_GROUP_COUNT, 1, 0, NULL, -1, 8, 8, 0, 0, NULL, 5);
+static const struct eg_unit_group grp_rec_alien_order = { .struct_size = sizeof(struct eg_unit_group), .membership = EG_GROUP_COUNT, .phases = 1,
+    .key_slot = -1, .count = 8, .max_size = 8, .order_slot = 4, .starts_slot = -1 };
+GRP_RECORD(grp_rec_unbounded, EG_GROUP_KEY, 1, 0, NULL, 1, 0, -1, 64, 1, grp_list_t8, 8);
+GRP_RECORD(grp_rec_twice, EG_GROUP_COUNT, 1, 0, NULL, -1, 8, 8, 128, 2, grp_list_twice, 0);
+GRP_RECORD(grp_rec_bad_dtype, EG_GROUP_COUNT, 1, 0, NULL, -1, 8, 8, 32, 1, grp_list_u8, 0);
+GRP_RECORD(grp_rec_bound, EG_GROUP_AXES, 1, 1, grp_axes_col, -1, 0, 5, 0, 0, NULL, 0);
+GRP_RECORD(grp_rec_planed, EG_GROUP_COUNT, 2, 0, NULL, -1, 8, 8, 64, 1, grp_list_plane, 0);
+GRP_RECORD(grp_rec_planed_out, EG_GROUP_COUNT, 2, 0, NULL, -1, 8, 8, 64, 1, grp_list_plane_out, 0);
+GRP_RECORD(grp_rec_planed_x, EG_GROUP_COUNT, 2, 0, NULL, -1, 8, 8, 64, 1, grp_list_plane_x, 0);
+GRP_RECORD(grp_rec_planed_int, EG_GROUP_COUNT, 2, 0, NULL, -1, 8, 8, 32, 1, grp_list_plane_int, 0);
+GRP_RECORD(grp_rec_work, EG_GROUP_COUNT, 2, 0, NULL, -1, 8, 8, 128, 2, grp_list_work, 0);
+GRP_RECORD(grp_rec_work_local, EG_GROUP_COUNT, 2, 0, NULL, -1, 8, 8, 64, 1, grp_list_work_local, 0);
+GRP_RECORD(grp_rec_work_rank1, EG_GROUP_COUNT, 2, 0, NULL, -1, 8, 8, 192, 1, grp_list_work_rank1, 0);
+GRP_RECORD(grp_rec_work_kind, EG_GROUP_COUNT, 2, 0, NULL, -1, 8, 8, 64, 1, grp_list_work_kind, 0);
 /* the slots of a unit with a planed scratch: x, key, y, u, and the plane eagle makes */
 SLOT(slot_grp_scr, EG_ROLE_LOOKUP, "scr");
 static const struct eg_unit_slot* const grp_planed_slots[] = { &slot_grp_x, &slot_grp_key, &slot_grp_y, &slot_grp_u, &slot_grp_scr };
@@ -1635,6 +1667,15 @@ GRP_WORK_UNIT(unit_grp_work, "grp_work", 0x5f, grp_rec_work);
 GRP_WORK_UNIT(unit_grp_work_local, "grp_work_local", 0x60, grp_rec_work_local);
 GRP_WORK_UNIT(unit_grp_work_rank1, "grp_work_rank1", 0x6b, grp_rec_work_rank1);
 GRP_WORK_UNIT(unit_grp_work_kind, "grp_work_kind", 0x6c, grp_rec_work_kind);
+/* the slots of a KEY unit: x, key, y, u, and the order and starts planes eagle makes */
+SLOT_OF(slot_grp_ord, EG_ROLE_LOOKUP, EG_DTYPE_INT32, "ord");
+SLOT_OF(slot_grp_sta, EG_ROLE_LOOKUP, EG_DTYPE_INT32, "sta");
+static const struct eg_unit_slot* const grp_key_slots[] = { &slot_grp_x, &slot_grp_key, &slot_grp_y, &slot_grp_u, &slot_grp_ord, &slot_grp_sta };
+static const struct eg_unit_body grp_key_body = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 6, .slots = grp_key_slots };
+#define GRP_KEY_UNIT(var, name_, byte, group_)                                                                                                    \
+    static const struct eg_unit_meta var = { .struct_size = sizeof(struct eg_unit_meta), .name = name_, .digest = DIGEST(byte),                  \
+        .pattern = EG_PATTERN_PURE, .scalar_type = EG_SCALAR_FLOAT64, .host_entry = "grp_key_host", .device_image_format = EG_IMAGE_NONE,         \
+        .body = &grp_key_body, .launch = &grp_launch_flat, .group = &group_ }
 #define GRP_UNIT_RUN(var, name_, byte, entry_, launch_, group_)                                                                                   \
     static const struct eg_unit_meta var = { .struct_size = sizeof(struct eg_unit_meta), .name = name_, .digest = DIGEST(byte),                  \
         .pattern = EG_PATTERN_PURE, .scalar_type = EG_SCALAR_FLOAT64, .host_entry = entry_, .device_image_format = EG_IMAGE_NONE,                \
@@ -1643,8 +1684,11 @@ GRP_WORK_UNIT(unit_grp_work_kind, "grp_work_kind", 0x6c, grp_rec_work_kind);
 GRP_UNIT_RUN(unit_grp_count, "grp_count", 0x41, "grp_count_host", grp_launch_flat, grp_rec_count);
 GRP_UNIT_RUN(unit_grp_axes, "grp_axes", 0x42, "grp_cols_host", grp_launch_grid, grp_rec_axes);
 GRP_UNIT_RUN(unit_grp_axes_rt, "grp_axes_rt", 0x43, "grp_rows_host", grp_launch_grid, grp_rec_axes_rt);
-GRP_UNIT(unit_grp_key, "grp_key", 0x44, grp_launch_flat, grp_rec_key);
-GRP_UNIT(unit_grp_key_open, "grp_key_open", 0x45, grp_launch_flat, grp_rec_key_open);
+GRP_KEY_UNIT(unit_grp_key, "grp_key", 0x44, grp_rec_key);
+GRP_KEY_UNIT(unit_grp_key_open, "grp_key_open", 0x45, grp_rec_key_open);
+GRP_KEY_UNIT(unit_grp_key_small, "grp_key_small", 0xc8, grp_rec_key_small);
+GRP_KEY_UNIT(unit_grp_key_noorder, "grp_key_noorder", 0xc9, grp_rec_key_noorder);
+GRP_UNIT(unit_grp_alien_order, "grp_alien_order", 0xca, grp_launch_flat, grp_rec_alien_order);
 GRP_UNIT(unit_grp_unknown, "grp_unknown", 0x46, grp_launch_flat, grp_rec_unknown);
 GRP_UNIT(unit_grp_count0, "grp_count0", 0x47, grp_launch_flat, grp_rec_count0);
 GRP_UNIT(unit_grp_no_axis, "grp_no_axis", 0x48, grp_launch_grid, grp_rec_no_axis);
@@ -1657,6 +1701,8 @@ GRP_UNIT(unit_grp_total, "grp_total", 0x4e, grp_launch_flat, grp_rec_total);
 GRP_UNIT(unit_grp_larger, "grp_larger", 0x4f, grp_launch_flat, grp_rec_larger);
 GRP_UNIT(unit_grp_phases0, "grp_phases0", 0x50, grp_launch_flat, grp_rec_phases0);
 GRP_UNIT(unit_grp_alien, "grp_alien", 0x51, grp_launch_flat, grp_rec_alien);
+GRP_UNIT(unit_grp_key_bound0, "grp_key_bound0", 0x6d, grp_launch_flat, grp_rec_key_bound0);
+GRP_UNIT(unit_grp_alien_bound, "grp_alien_bound", 0x6e, grp_launch_flat, grp_rec_alien_bound);
 GRP_UNIT(unit_grp_unbounded, "grp_unbounded", 0x52, grp_launch_flat, grp_rec_unbounded);
 GRP_UNIT(unit_grp_twice, "grp_twice", 0x53, grp_launch_flat, grp_rec_twice);
 GRP_UNIT(unit_grp_bad_dtype, "grp_bad_dtype", 0x54, grp_launch_flat, grp_rec_bad_dtype);
@@ -1685,7 +1731,7 @@ static const struct eg_unit_meta* const units[] = { &unit_axpb, &unit_wait, &uni
                                                     &unit_grp_unbounded, &unit_grp_twice, &unit_grp_bad_dtype, &unit_grp_bound, &unit_grp_boxed, &unit_grp_distinct, &unit_grp_distinct_reads,
                                                     &unit_grp_distinct_uniform, &unit_grp_distinct_unordered, &unit_grp_planed, &unit_grp_planed_out,
                                                     &unit_grp_planed_x, &unit_grp_planed_int, &unit_grp_work, &unit_grp_work_local, &unit_grp_work_rank1,
-                                                    &unit_grp_work_kind };
+                                                    &unit_grp_work_kind, &unit_grp_key_bound0, &unit_grp_alien_bound, &unit_grp_key_small, &unit_grp_key_noorder, &unit_grp_alien_order };
 
 static const struct eg_library_meta library = {
     .struct_size = sizeof(struct eg_library_meta),
