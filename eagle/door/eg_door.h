@@ -819,7 +819,9 @@ eg_status eg_unit_free(eg_ctx* ctx, eg_unit* unit);
  * inside eg_plane_free, eg_bind (a replaced slot), eg_plan_free,
  * eg_runner_free or eg_ctx_free, on the calling thread. On any other status
  * the caller still owns it and no deleter runs. Writable unless the tensor's
- * READ_ONLY flag is set.
+ * READ_ONLY flag is set. The tensor stays valid until its deleter runs; with a
+ * NULL deleter, until every handle that can hold the plane (plan, graph,
+ * runner) or the context is freed.
  * Replaces: ``interop.py`` array-interface reads, ``arrays.py``,
  * ``marshal.py`` address packing, ``_plan_planes`` shape checks.
  * Calls today: ``plugin/dlpack_bridge.h`` (``fromDLPack``-style checks).
