@@ -15,8 +15,8 @@
 # THE ENVIRONMENT. Each run builds its venv under $(GATE_DIR) (default build/gate, git-ignored), fresh, with
 # `pip install -e python[test] -c ci/constraints.txt`. GATE_REUSE=1 keeps it (inner loop only).
 # SIBLINGS are explicit inputs: RAPTOR_SRC, AETHER_SRC (the repository root), HAWK_SRC, SITE_SRC (the landing
-# site, which holds raptor_docs), OSPREY_WHEELS (the folder holding the OSPREY library wheels hawk builds with:
-# raptor-osprey, raptor-osprey-cpu, raptor-osprey-cuda; installed before HAWK_SRC, replacing an installed copy: their version
+# site, which holds raptor_docs), AERIE_WHEELS (the folder holding the AERIE library wheels hawk builds with:
+# raptor-aerie, raptor-aerie-cpu, raptor-aerie-cuda; installed before HAWK_SRC, replacing an installed copy: their version
 # does not change between builds, so a reused venv would otherwise keep the older library). Unset means the declared dependency
 # from PyPI; AETHER_SRC has no PyPI form for the C++ legs and is required there. Nothing else outside this repository is read.
 # TOOLCHAINS come from the environment and the gate fails loudly when one is missing: CXX (g++), CUDACXX (nvcc),
@@ -42,7 +42,7 @@ PYTEST_ARGS ?=
 RAPTOR_SRC  ?=
 AETHER_SRC  ?=
 HAWK_SRC    ?=
-OSPREY_WHEELS ?=
+AERIE_WHEELS ?=
 SITE_SRC    ?=
 # raptor's committed wing cards: aether's configure takes the facts header from them (cpu/ in CPU mode, cuda/ in CUDA mode), the CMake door its rows header
 CARDS       := $(RAPTOR_SRC)/rs/wings/cards
@@ -167,7 +167,7 @@ define ENV_RECIPE
 	$(if $(RAPTOR_SRC),$$PIP install --quiet -c "$(CONSTRAINTS)" "$(RAPTOR_SRC)";,) \
 	$(if $(SITE_SRC),$$PIP install --quiet --no-deps -c "$(CONSTRAINTS)" "$(SITE_SRC)";,) \
 	SKBUILD_BUILD_DIR="$(GD)/sb_dsc_$(1)" $$PIP install --quiet -c "$(CONSTRAINTS)" "$(AETHER_SRC)/dsc"; \
-	$(if $(OSPREY_WHEELS),$$PIP install --quiet --no-index --no-deps --force-reinstall "$(OSPREY_WHEELS)"/*.whl;,) \
+	$(if $(AERIE_WHEELS),$$PIP install --quiet --no-index --no-deps --force-reinstall "$(AERIE_WHEELS)"/*.whl;,) \
 	$(if $(HAWK_SRC),HAWK_AETHER_INCLUDE="$(AETHER_SRC)" HAWK_EAGLE_INCLUDE="$(CURDIR)" SKBUILD_BUILD_DIR="$(GD)/sb_hawk_$(1)" $$PIP install --quiet -c "$(CONSTRAINTS)" "$(HAWK_SRC)";,) \
 	CMAKE_PREFIX_PATH="$(GD)/prefix_$(1):$${CMAKE_PREFIX_PATH:-}" \
 	SKBUILD_BUILD_DIR="$(GD)/sb_eagle_$(1)" \

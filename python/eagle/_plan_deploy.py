@@ -515,7 +515,7 @@ _HOST, _DEVICE = "host", "device"
 
 
 def _targets_of(entry: str) -> tuple:
-    """The ids of the targets the found OSPREYs serve that eagle enters as ``entry`` (a host symbol or a device kernel)."""
+    """The ids of the targets the found AERIEs serve that eagle enters as ``entry`` (a host symbol or a device kernel)."""
     from hawk.targets import TARGETS
 
     return tuple(t.id for t in TARGETS.values() if t.host_entry == (entry == _HOST))
@@ -527,7 +527,7 @@ def _has_entry(targets, entry: str) -> bool:
 
 
 def _default_targets() -> tuple:
-    """Every host target, plus the device targets when a device is present and their OSPREY says its tools are."""
+    """Every host target, plus the device targets when a device is present and their AERIE says its tools are."""
     host = _targets_of(_HOST)
     try:
         from . import _core
@@ -550,7 +550,7 @@ def _eager_targets() -> tuple:
 
 
 def _bundle_key(kernels, targets, fast_entries=False, mode="float64") -> str:
-    """The cache directory name of one :func:`auto` request: hawk's build key (everything hawk and the OSPREYs put into the
+    """The cache directory name of one :func:`auto` request: hawk's build key (everything hawk and the AERIEs put into the
     build) with eagle's own choice ``fast_entries`` (:func:`_wants_fast_entries`), so two requests that build different
     bytes never share one folder; hawk's own stamp still decides whether the bytes there are the unit's."""
     from hawk.artifact import build_key

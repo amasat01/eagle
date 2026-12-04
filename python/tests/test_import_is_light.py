@@ -6,7 +6,7 @@
 import subprocess
 import sys
 
-_BLOCK = ("hawk", "ospreys", "raptor.wings", "aether.wings")
+_BLOCK = ("hawk", "backends", "raptor.wings", "aether.wings")
 
 _PROGRAM = """
 import importlib.abc, sys
