@@ -143,6 +143,7 @@ EG_FIXTURE_EXPORT void sgf_host(void* const* params, int64_t base, int64_t count
 EG_FIXTURE_EXPORT void dg_k0_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void dg_k1_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void dg_sweep_host(void* const* params, int64_t base, int64_t count, int64_t n);
+EG_FIXTURE_EXPORT void dgs_sweep_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void dgf_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void sga_cls_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void sga_k0_host(void* const* params, int64_t base, int64_t count, int64_t n);
@@ -720,6 +721,21 @@ void dg_sweep_host(void* const* params, int64_t base, int64_t count, int64_t n) 
     }
 }
 
+/* dgs: the group "dg" whose sweep keeps each sample's step in a scratch plane the library makes (slot 6, "scr"); its branches are dg's. */
+void dgs_sweep_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+    const double* k = (const double*)((const struct fixture_handle*)params[0])->data;
+    const int32_t* map = (const int32_t*)((const struct fixture_handle*)params[4])->data;
+    const int64_t live = ((const uint32_t*)((const struct fixture_handle*)params[5])->data)[0];
+    double* scr = (double*)((const struct fixture_handle*)params[6])->data;
+    const int64_t stop = base + count < live ? base + count : live;
+    (void)n;
+    for (int64_t t = base; t < stop; ++t) {
+        const int64_t i = map[t];
+        scr[i] = 0.125 * (dg_class(k, i) + 1);
+        if (!is_dead(params, i)) seg_step(params, 0, i, scr[i]);
+    }
+}
+
 void dgf_host(void* const* params, int64_t base, int64_t count, int64_t n) {
     const double* k = (const double*)((const struct fixture_handle*)params[0])->data;
     (void)n;
@@ -1268,6 +1284,12 @@ SEG_REF(ref_dg_sweep, "dg__sweep", 0xE7);
 static const struct eg_unit_ref* const sg_branches[] = { &ref_sg_k0, &ref_sg_k1 };
 static const struct eg_unit_ref* const dg_branches[] = { &ref_dg_k0, &ref_dg_k1 };
 
+/* "dgs": the dynamic group again, its sweep a unit that is one stage of itself over a scratch plane of its own ("scr", slot 6). */
+SEG_REF(ref_dgs_k0, "dgs__k0", 0x77);
+SEG_REF(ref_dgs_k1, "dgs__k1", 0x78);
+SEG_REF(ref_dgs_sweep, "dgs__sweep", 0x79);
+static const struct eg_unit_ref* const dgs_branches[] = { &ref_dgs_k0, &ref_dgs_k1 };
+
 #define DISPATCH(var, strategy_, class_, stale_, offsets_, classify_, name_, branches_, sweep_)                     \
     static const struct eg_unit_dispatch var = { .struct_size = sizeof(struct eg_unit_dispatch), .strategy = strategy_, \
         .mix_slot = -1, .class_slot = class_, .stale_slot = stale_, .offsets_slot = offsets_, .classify = classify_,   \
@@ -1276,10 +1298,14 @@ DISPATCH(disp_sg_cls, EG_DISPATCH_SEGMENTED, 1, -1, -1, NULL, "sg", NULL, NULL);
 DISPATCH(disp_sg_branch, EG_DISPATCH_SEGMENTED, -1, -1, 4, &ref_sg_cls, "sg", sg_branches, NULL);
 DISPATCH(disp_dg_branch, EG_DISPATCH_SEGMENTED, 5, 6, 4, NULL, "dg", dg_branches, &ref_dg_sweep);
 DISPATCH(disp_dg_sweep, EG_DISPATCH_SWITCH, -1, -1, -1, NULL, "dg", NULL, NULL);
+DISPATCH(disp_dgs_branch, EG_DISPATCH_SEGMENTED, 5, 6, 4, NULL, "dgs", dgs_branches, &ref_dgs_sweep);
+DISPATCH(disp_dgs_sweep, EG_DISPATCH_SWITCH, -1, -1, -1, NULL, "dgs", NULL, NULL);
 static const struct eg_unit_dispatch* const sg_cls_list[] = { &disp_sg_cls };
 static const struct eg_unit_dispatch* const sg_branch_list[] = { &disp_sg_branch };
 static const struct eg_unit_dispatch* const dg_branch_list[] = { &disp_dg_branch };
 static const struct eg_unit_dispatch* const dg_sweep_list[] = { &disp_dg_sweep };
+static const struct eg_unit_dispatch* const dgs_branch_list[] = { &disp_dgs_branch };
+static const struct eg_unit_dispatch* const dgs_sweep_list[] = { &disp_dgs_sweep };
 
 #define SEG_BODY(var, slots_, n_, list_) static const struct eg_unit_body var = { .struct_size = sizeof(struct eg_unit_body), \
     .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = n_, .slots = slots_, .n_dispatches = 1, .dispatches = list_ }
@@ -1287,6 +1313,17 @@ SEG_BODY(sg_cls_body, sg_cls_slots, 2, sg_cls_list);
 SEG_BODY(sg_branch_body, sg_k_slots, 5, sg_branch_list);
 SEG_BODY(dg_branch_body, dg_k_slots, 8, dg_branch_list);
 SEG_BODY(dg_sweep_body, dg_sweep_slots, 6, dg_sweep_list);
+SEG_BODY(dgs_branch_body, dg_k_slots, 8, dgs_branch_list);
+SLOT(slot_scr, EG_ROLE_MUTABLE, "scr");
+static const struct eg_unit_slot* const dgs_sweep_slots[] = { &slot_k, &slot_limit, &slot_mask, &slot_finished, &slot_map, &slot_live, &slot_scr };
+static const struct eg_unit_team_plane scr_plane = {
+    .struct_size = sizeof(struct eg_unit_team_plane), .dtype = EG_DTYPE_REAL, .unit = EG_UNIT_LANE, .layout = EG_LAYOUT_PLANE_MAJOR,
+    .wide = EG_WIDE_NONE, .keyed = -1, .target_slot = -1, .per_lane = 1, .name = "scr", .target_stage = -1 };
+static const struct eg_unit_team_plane* const scr_planes[] = { &scr_plane };
+static const struct eg_unit_stage dgs_self_stage = { .struct_size = sizeof(struct eg_unit_stage), .unit = &ref_dgs_sweep };
+static const struct eg_unit_stage* const dgs_stages[] = { &dgs_self_stage };
+static const struct eg_unit_body dgs_sweep_body = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 7,
+    .slots = dgs_sweep_slots, .n_team_planes = 1, .team_planes = scr_planes, .n_dispatches = 1, .dispatches = dgs_sweep_list };
 static const struct eg_unit_launch launch_sweep = {
     .struct_size = sizeof(struct eg_unit_launch), .n_lane_axes = 0, .block = 0, .active_map_slot = 4, .active_count_slot = 5,
     .index_map_slot = -1, .index_count_slot = -1, .n_plane_axes = 0, .group = 1 };
@@ -1303,6 +1340,11 @@ SEG_UNIT(unit_dg_k0, "dg__k0", 0xE5, "dg_k0_host", dg_branch_body, launch, &fini
 SEG_UNIT(unit_dg_k1, "dg__k1", 0xE6, "dg_k1_host", dg_branch_body, launch, &finish1);
 SEG_UNIT(unit_dg_sweep, "dg__sweep", 0xE7, "dg_sweep_host", dg_sweep_body, launch_sweep, &finish1);
 COUNT_UNIT(unit_dgf, "dgf", 0xE8, "dgf_host", finish1);
+SEG_UNIT(unit_dgs_k0, "dgs__k0", 0x77, "dg_k0_host", dgs_branch_body, launch, &finish1);
+SEG_UNIT(unit_dgs_k1, "dgs__k1", 0x78, "dg_k1_host", dgs_branch_body, launch, &finish1);
+static const struct eg_unit_meta unit_dgs_sweep = { .struct_size = sizeof(struct eg_unit_meta), .name = "dgs__sweep", .digest = DIGEST(0x79),
+    .pattern = EG_PATTERN_PURE, .scalar_type = EG_SCALAR_FLOAT64, .host_entry = "dgs_sweep_host", .device_image_format = EG_IMAGE_NONE,
+    .n_stages = 1, .stages = dgs_stages, .body = &dgs_sweep_body, .launch = &launch_sweep, .finish = &finish1 };
 
 
 /* ---- the AUTO group "sga" ---- */
@@ -1748,6 +1790,7 @@ static const struct eg_unit_meta* const units[] = { &unit_axpb, &unit_wait, &uni
                                                     &unit_gathb, &unit_gatha, &unit_gathn, &unit_gath18, &unit_boxed, &unit_boxbad, &unit_shr, &unit_cells, &unit_keyed, &unit_cellpos,
                                                     &unit_keyedbad, &unit_cellsum, &unit_axpb_cards, &unit_axpb_badflag,
                                                     &unit_sg_cls, &unit_sg_k0, &unit_sg_k1, &unit_sgf, &unit_dg_k0, &unit_dg_k1, &unit_dg_sweep, &unit_dgf,
+                                                    &unit_dgs_k0, &unit_dgs_k1, &unit_dgs_sweep,
                                                     &unit_sga_cls, &unit_sga_k0, &unit_sga_k1, &unit_sga_rare, &unit_sga_even, &unit_sga_scalar, &unit_sga_heavy,
                                                     &unit_auto_nocls, &unit_auto_nobr, &unit_auto_sweep, &unit_auto_nocost, &unit_auto_group, &unit_auto_steps, &unit_auto_k3,
                                                     &unit_vecw, &unit_vecr, &unit_vecsplit, &unit_actrow, &unit_gathl, &unit_gathls, &unit_scat, &unit_scatp,

@@ -808,6 +808,20 @@ eg_status eg_unit_load(eg_ctx* ctx, const struct eg_unit_load_desc* desc, eg_uni
 eg_status eg_unit_made_slots(
     eg_ctx* ctx, const eg_unit* unit, int32_t cap, int32_t* slots, int32_t* n);
 
+/**
+ * The slot table of ``unit``: the names of its slots in slot order, the index
+ * a slot has in ``eg_bind`` and ``eg_unit_made_slots``. For the branch unit of
+ * a SEGMENTED group it is the group's table: the planes a member makes for
+ * itself (a member's scratch) have no slot in it. Two-call protocol as
+ * ``eg_unit_made_slots``: ``*n`` always gets the slot count; with ``cap`` 0
+ * nothing is written; with ``0 < cap < *n`` the call is refused. ``names``
+ * receives NUL-terminated strings owned by the unit, valid until it is freed.
+ * Status: OK; BAD_REQUEST (``n`` NULL, ``names`` NULL with ``cap`` > 0,
+ * ``cap`` negative or too small, a handle of another context).
+ */
+eg_status eg_unit_slot_names(eg_ctx* ctx, const eg_unit* unit, int32_t cap,
+    const char** names, int32_t* n);
+
 /** Release a unit (its library stays open while a plan uses it). NULL-safe. */
 eg_status eg_unit_free(eg_ctx* ctx, eg_unit* unit);
 

@@ -927,6 +927,10 @@ const char* made_reason(const eg_unit_s& unit, std::int32_t slot);
 std::vector<std::int32_t> made_slots(const eg_unit_s& unit);
 void unit_made_slots(eg_ctx& ctx, const eg_unit_s* unit, std::int32_t cap,
     std::int32_t* slots, std::int32_t* n);
+/** @brief eg_unit_slot_names: the names of the slots of @p unit, in slot order,
+ * counted then filled. */
+void unit_slot_names(eg_ctx& ctx, const eg_unit_s* unit, std::int32_t cap,
+    const char** names, std::int32_t* n);
 /** @brief Drop one load of a unit library; the last one unloads it and closes the file it was read from. */
 void close_library(void* library);
 void plane_wrap(eg_ctx& ctx, DLManagedTensorVersioned* tensor, eg_plane** out);

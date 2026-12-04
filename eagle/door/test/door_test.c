@@ -9279,6 +9279,72 @@ static void check_made_slots(eg_ctx* ctx)
     eg_unit_free(ctx, planed);
 }
 
+/* The slot table a unit states (eg_unit_slot_names), and a SEGMENTED group whose sweep is one stage of itself over a scratch plane of its own ("dgs"):
+ * the plane is no slot of the group, the slots the library makes are the dynamic group "dg"'s, and the run equals "dg"'s and the model's bitwise. */
+static int slot_names_are(eg_ctx* ctx, eg_unit* unit, int32_t want_n, const char* const* want) {
+    int32_t n = -1;
+    const char* names[16] = { NULL };
+    int ok = eg_unit_slot_names(ctx, unit, 0, NULL, &n) == EG_OK && n == want_n && n <= 16 && eg_unit_slot_names(ctx, unit, n, names, &n) == EG_OK;
+    for (int32_t i = 0; ok && i < want_n; ++i) ok = names[i] != NULL && strcmp(names[i], want[i]) == 0;
+    return ok;
+}
+
+static int made_slots_are(eg_ctx* ctx, eg_unit* unit, int32_t want_n, const int32_t* want) {
+    int32_t n = -1, list[16] = { 0 };
+    int ok = eg_unit_made_slots(ctx, unit, 0, NULL, &n) == EG_OK && n == want_n && n <= 16 && eg_unit_made_slots(ctx, unit, n, list, &n) == EG_OK;
+    for (int32_t i = 0; ok && i < want_n; ++i) ok = list[i] == want[i];
+    return ok;
+}
+
+static void check_slot_names(eg_ctx* ctx) {
+    static const char* const count_names[4] = { "k", "limit", "mask", "finished" };
+    eg_unit* plain = NULL;
+    check(load(ctx, "count1", 0xD1, &plain) == EG_OK && slot_names_are(ctx, plain, 4, count_names),
+          "unit slot names: a plain unit states its slots by name, in slot order");
+    int32_t n = 0;
+    const char* one[1];
+    check(eg_unit_slot_names(ctx, plain, 0, NULL, NULL) == EG_BAD_REQUEST && reason_has(ctx, "n is NULL"), "unit slot names: a NULL count is refused");
+    check(eg_unit_slot_names(ctx, plain, 1, NULL, &n) == EG_BAD_REQUEST && n == 4 && reason_has(ctx, "names is NULL"),
+          "unit slot names: NULL names with a capacity is refused, the count still reported");
+    check(eg_unit_slot_names(ctx, plain, -1, one, &n) == EG_BAD_REQUEST, "unit slot names: a negative capacity is refused");
+    check(eg_unit_slot_names(ctx, plain, 1, one, &n) == EG_BAD_REQUEST && reason_has(ctx, "below the 4 slots"), "unit slot names: a capacity below the count is refused");
+    eg_ctx* other = make_ctx();
+    check(eg_unit_slot_names(other, plain, 0, NULL, &n) == EG_BAD_REQUEST, "unit slot names: a unit of another context is refused");
+    eg_ctx_free(other);
+
+    eg_unit *dk1 = NULL, *dsw = NULL, *dk0 = NULL, *sk1 = NULL, *ssw = NULL, *sk0 = NULL;
+    check(load(ctx, "dg__k1", 0xE6, &dk1) == EG_OK && load(ctx, "dg__sweep", 0xE7, &dsw) == EG_OK && load(ctx, "dgs__k1", 0x78, &sk1) == EG_OK &&
+              load(ctx, "dgs__sweep", 0x79, &ssw) == EG_OK,
+          "eg_unit_load of the dynamic group's members and of the group whose sweep keeps a scratch plane");
+    eg_unit* ddeps[2] = { dk1, dsw };
+    eg_unit* sdeps[2] = { sk1, ssw };
+    check(dk1 && dsw && sk1 && ssw && load_with(ctx, "dg__k0", 0xE5, ddeps, 2, &dk0) == EG_OK && load_with(ctx, "dgs__k0", 0x77, sdeps, 2, &sk0) == EG_OK,
+          "eg_unit_load of both groups' first branch units");
+    if (dk0 == NULL || sk0 == NULL) return;
+    static const char* const group_names[8] = { "k", "limit", "mask", "finished", "dg_offsets", "dg_class", "dg_stale", "pos" };
+    static const char* const sweep_names[7] = { "k", "limit", "mask", "finished", "active_map", "active_count", "scr" };
+    static const int32_t group_made[4] = { 3, 4, 5, 6 };
+    check(slot_names_are(ctx, dk0, 8, group_names) && slot_names_are(ctx, sk0, 8, group_names),
+          "unit slot names: the group whose sweep keeps a scratch plane has the slot table of the group without it: the plane has no slot");
+    check(slot_names_are(ctx, ssw, 7, sweep_names), "unit slot names: the sweep alone lists the scratch plane it makes for itself, as its last slot");
+    check(made_slots_are(ctx, dk0, 4, group_made) && made_slots_are(ctx, sk0, 4, group_made),
+          "unit made slots: the scratch plane of a segmented member adds none to the slots the library makes");
+    static struct seg_set model, a, b;
+    int64_t sorts[16];
+    int n_sorts = 0, ran = 0;
+    seg_inputs(&model, 1), seg_inputs(&a, 1), seg_inputs(&b, 1);
+    const int64_t total = dg_model(model.k, model.limit, model.mask, model.pos, 1000, sorts, &n_sorts);
+    eg_runner *ra = NULL, *rb = NULL;
+    struct eg_run_report rep_a, rep_b;
+    ran = seg_plan(ctx, sk0, &a, 1) && seg_plan(ctx, dk0, &b, 1) && seg_run(ctx, &a, 1000, &ra, &rep_a) == EG_OK && seg_run(ctx, &b, 1000, &rb, &rep_b) == EG_OK;
+    check(ran && seg_same(&a, &b, 1) && seg_same(&a, &model, 1) && rep_a.launches == total && rep_b.launches == total,
+          "a segmented group whose sweep keeps a scratch plane runs to the end bitwise as the group without it and as the model, planes and positions");
+    eg_runner_free(ctx, ra), eg_runner_free(ctx, rb);
+    eg_plan_free(ctx, a.plan), eg_plan_free(ctx, b.plan);
+    eg_unit* all[7] = { plain, dk0, dk1, dsw, sk0, sk1, ssw };
+    for (int i = 0; i < 7; ++i) eg_unit_free(ctx, all[i]);
+}
+
 int main(int argc, char** argv) {
     if (argc != 5) {
         fprintf(stderr, "usage: %s <fixture> <wrong size> <no size block> <v1 tag>\n", argv[0]);
@@ -9314,6 +9380,7 @@ int main(int argc, char** argv) {
     check_auto_look(ctx);
     check_segmented_runner(ctx);
     check_segmented_drift(ctx);
+    check_slot_names(ctx);
     check_segmented_threads();
     check_active_set(ctx);
     check_auto(ctx);

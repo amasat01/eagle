@@ -1712,6 +1712,26 @@ void unit_made_slots(eg_ctx& ctx, const eg_unit_s* unit, std::int32_t cap,
         std::copy(made.begin(), made.end(), slots);
 }
 
+/** @brief eg_unit_slot_names: the slot table of the unit, counted then filled.
+ */
+void unit_slot_names(eg_ctx& ctx, const eg_unit_s* unit, std::int32_t cap,
+    const char** names, std::int32_t* n)
+{
+    check_handle(ctx.units, unit, "unit");
+    if (n == nullptr)
+        refuse(EG_BAD_REQUEST, "eg_unit_slot_names: n is NULL");
+    *n = static_cast<std::int32_t>(unit->slots.size());
+    if (cap > 0 && names == nullptr)
+        refuse(
+            EG_BAD_REQUEST, "eg_unit_slot_names: names is NULL with cap > 0");
+    if (cap < 0 || (cap > 0 && cap < *n))
+        refuse(EG_BAD_REQUEST,
+            "eg_unit_slot_names: cap " + std::to_string(cap) + " is below the "
+                + std::to_string(*n) + " slots of the unit");
+    for (std::int32_t i = 0; cap > 0 && i < *n; ++i)
+        names[i] = unit->slots[static_cast<std::size_t>(i)].name.c_str();
+}
+
 /** @brief Drop one reference to @p unit; the last one closes its library. */
 void unit_release(eg_ctx& ctx, eg_unit_s* unit) {
     if (--unit->refs > 0) return;
