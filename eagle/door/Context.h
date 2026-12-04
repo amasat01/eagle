@@ -10,6 +10,7 @@
 #pragma once
 
 #include "eagle/door/CellElement.h"
+#include "eagle/door/Refusal.h"
 #include "eagle/door/eg_door.h"
 #include "eagle/door/eg_unit_meta.h"
 #include "eagle/cpu/DeviceProps.h"
@@ -43,17 +44,6 @@ struct eg_unit_meta;
 
 namespace eagle {
 namespace door {
-
-/** @brief A refusal of the request: the status kind and the reason text. */
-struct Refusal : std::runtime_error {
-    eg_status status;
-    Refusal(eg_status s, const std::string& reason) : std::runtime_error(reason), status(s) {}
-};
-
-/** @brief Refuse with @p status and @p reason (never returns). */
-[[noreturn]] inline void refuse(eg_status status, const std::string& reason) {
-    throw Refusal(status, reason);
-}
 
 /**
  * @brief Read a versioned INPUT struct: zero-fill, copy the bytes that fit.

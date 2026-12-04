@@ -5,6 +5,7 @@
 // the body on its own stream, the tail setter), the graph (CapturedGraph),
 // instantiated once and launched per run, as the old path's band loop
 // (``repeat_while`` under ``GraphPipeline.build``).
+#include "eagle/door/Refusal.h"
 #include "eagle/door/device/Loop.h"
 #include "eagle/cuda/KeyedSort.cuh"
 #include "eagle/cuda/ScanKernels.cuh"
@@ -616,7 +617,13 @@ void cell_fold(std::uint64_t stream, CellElement element, const void* in, const 
 }
 
 void stream_wait(std::uint64_t stream) {
-    EAGLE_CHECK_ALWAYS(cudaStreamSynchronize(reinterpret_cast<cudaStream_t>(stream)));
+    const auto s = reinterpret_cast<cudaStream_t>(stream);
+    cudaStreamCaptureStatus capturing = cudaStreamCaptureStatusNone;
+    EAGLE_CHECK_ALWAYS(cudaStreamIsCapturing(s, &capturing));
+    if (capturing != cudaStreamCaptureStatusNone)    // a stream under capture cannot be waited for: name it before the driver does
+        refuse(EG_BAD_REQUEST, "the call waits for the stream in scope, which a CUDA stream capture is recording: a captured call "
+                               "cannot read back to the host; end the capture before the call");
+    EAGLE_CHECK_ALWAYS(cudaStreamSynchronize(s));
 }
 
 struct DeviceCapture {

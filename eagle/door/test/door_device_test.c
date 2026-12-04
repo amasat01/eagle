@@ -1538,6 +1538,18 @@ static void segmented_group_rows(eg_ctx* ctx, const char* name, int dynamic, eg_
     fig.struct_size = sizeof(fig);
     snprintf(what, sizeof(what), "%s: eg_runner_figures after a SEGMENTED run: mode BAND, block, chunk and grid -1; the report's launches equal the hand count %lld", name, (long long)want);
     check(eg_runner_figures(ctx, r, &fig) == EG_OK && fig.mode == EG_MODE_BAND && fig.block == -1 && fig.chunk == -1 && fig.grid == -1 && rep.launches == want, what);
+    /* (g) a launch of the group reads its classes back: under a caller's own capture it is refused by name */
+    cudaStream_t own = NULL;
+    cudaGraph_t graph = NULL;
+    dset_upload(&hand, dynamic);
+    ok = cudaStreamCreate(&own) == cudaSuccess && eg_stream_use(ctx, (uint64_t)(uintptr_t)own) == EG_OK &&
+         cudaStreamBeginCapture(own, cudaStreamCaptureModeRelaxed) == cudaSuccess;
+    snprintf(what, sizeof(what), "%s: a launch of the group under a caller's own stream capture: BAD_REQUEST naming the capture", name);
+    check(ok && refused(eg_launch(ctx, hand.plan, NULL), EG_BAD_REQUEST, ctx, "which a CUDA stream capture is recording"), what);
+    ok = cudaStreamEndCapture(own, &graph) == cudaSuccess && cudaGraphDestroy(graph) == cudaSuccess && eg_stream_use(ctx, 0) == EG_OK &&
+         cudaStreamDestroy(own) == cudaSuccess && dset_launch_loop(ctx, &hand, 1000) == want;
+    snprintf(what, sizeof(what), "%s: after that capture ends the group launches until done as before", name);
+    check(ok, what);
     eg_runner_free(ctx, r), eg_runner_free(ctx, rf), eg_runner_free(ctx, rn), eg_runner_free(ctx, rc);
     dset_free(ctx, &hand), dset_free(ctx, &run), dset_free(ctx, &fus), dset_free(ctx, &fresh), dset_free(ctx, &cut_hand), dset_free(ctx, &cut_run);
 }
