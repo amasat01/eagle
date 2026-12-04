@@ -1864,6 +1864,11 @@ eg_status eg_device_count(eg_ctx* ctx, int32_t* count);
  *  without the device group); FAULT (a driver that failed after it opened). */
 eg_status eg_device_props(eg_ctx* ctx, int32_t device, struct eg_device_props* out);
 
+/** The raw stream that is the device driver's default stream (CUDA's legacy default stream, ``CU_STREAM_LEGACY``): the
+ *  queue a caller means when its framework names none. Passed to ``eg_stream_use`` like any raw stream; 0 stays the
+ *  library's own queue. */
+#define EG_STREAM_DRIVER_DEFAULT 1
+
 /** Make ``stream`` (a raw stream of the context's device, 0: eagle's own) the
  *  context's stream scope (seam ``stream_create`` over an external stream).
  *  Device memory eagle makes while a stream is in scope is released on that

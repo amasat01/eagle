@@ -3148,6 +3148,27 @@ static void* use_then_copy(void* arg) {
     return NULL;
 }
 
+/* A copy launched with the driver's default stream in scope stands in that queue, behind what the caller put there. */
+static void driver_default_stream_row(eg_ctx* ctx) {
+    double init[SN], zero[SN];
+    for (int i = 0; i < SN; ++i) init[i] = 3.0 + 0.25 * i, zero[i] = 0.0;
+    struct splane a = { 0 }, b = { 0 };
+    cudaStream_t reader = NULL; /* non-blocking: it does not wait for the legacy stream */
+    static double got[SN];
+    int ok = splane_make(ctx, &a, init) && splane_make(ctx, &b, NULL) && cudaStreamCreateWithFlags(&reader, cudaStreamNonBlocking) == cudaSuccess &&
+             eg_stream_use(ctx, EG_STREAM_DRIVER_DEFAULT) == EG_OK && stream_in_scope(ctx) == (int64_t)(intptr_t)cudaStreamLegacy;
+    gate_open = 0;
+    ok = ok && cudaLaunchHostFunc(cudaStreamLegacy, wait_for_gate, (void*)&gate_open) == cudaSuccess && eg_copy(ctx, a.plane, b.plane) == EG_OK;
+    const int held = ok && cudaMemcpyAsync(got, b.data, sizeof(got), cudaMemcpyDeviceToHost, reader) == cudaSuccess &&
+                     cudaStreamSynchronize(reader) == cudaSuccess && memcmp(got, zero, sizeof(got)) == 0;
+    gate_open = 1;
+    ok = ok && cudaStreamSynchronize(cudaStreamLegacy) == cudaSuccess && splane_equals(&b, init) && eg_stream_use(ctx, 0) == EG_OK;
+    check(ok && held, "EG_STREAM_DRIVER_DEFAULT: a copy on the driver's default stream waits for the caller's work queued there, then reads and writes");
+    splane_free(ctx, &a);
+    splane_free(ctx, &b);
+    if (reader) cudaStreamDestroy(reader);
+}
+
 /* eg_stream_new / eg_stream_use / eg_stream_free / eg_stream_sync and eg_sync on a device context. */
 static void device_streams(eg_ctx* ctx, eg_ctx* host) {
     uint64_t ha = 0, hb = 0;
@@ -4435,6 +4456,7 @@ int main(int argc, char** argv) {
           "a device plane in a host plan refused BAD_REQUEST");
     eg_plan_free(ctx, hp);
     copy_across(ctx);
+    driver_default_stream_row(ctx);
     device_streams(ctx, host);
     device_events(ctx, host);
     device_scans(ctx);
