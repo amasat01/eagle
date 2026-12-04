@@ -146,6 +146,51 @@ static eg_status bind_planes(eg_ctx* ctx, eg_plan* p, int n, const int32_t* slot
     return eg_bind(ctx, p, &b);
 }
 
+/* A device context has one member, whose id it states: a plane asked on that id is made and one asked on another is
+ * refused (a wrap of another device's plane is refused too, so no node can be given planes of two devices), and so is a
+ * stream of another device. The stream rows need a second visible device; with one they print SKIP. */
+static void one_member(eg_ctx* ctx) {
+    const int64_t four = 4;
+    struct eg_plane_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.kind = EG_MEM_DEVICE;
+    d.ndim = 1;
+    d.dtype_code = kDLFloat;
+    d.dtype_bits = 64;
+    d.shape = &four;
+    struct eg_ctx_info info;
+    memset(&info, 0, sizeof(info));
+    info.struct_size = sizeof(info);
+    info.member = 77;
+    check(eg_ctx_info(ctx, &info) == EG_OK && info.device == 0 && info.member == info.device,
+          "eg_ctx_info: a device context states its one member, the id of its device");
+    d.device = info.member;
+    eg_plane* on_member = NULL;
+    check(eg_plane_new(ctx, &d, &on_member) == EG_OK && on_member != NULL, "eg_plane_new: a plane asked on the member id the context states is made");
+    check(eg_plane_free(ctx, on_member) == EG_OK, "eg_plane_free of that plane");
+    d.device = 1;
+    eg_plane* p = NULL;
+    check(refused(eg_plane_new(ctx, &d, &p), EG_BAD_REQUEST, ctx, "this context's only member is device 0"),
+          "eg_plane_new on another device than the context's: BAD_REQUEST naming the only member");
+    int devices = 0;
+    if (cudaGetDeviceCount(&devices) != cudaSuccess || devices < 2) {
+        printf("SKIP  the two stream refusals need two visible devices (%d here)\n", devices);
+        return;
+    }
+    uint64_t made = 0;
+    check(refused(eg_stream_new(ctx, "cuda:1", &made), EG_NOT_WRITTEN, ctx,
+                  "a stream of another device needs a context of that device (several devices are not written)"),
+          "eg_stream_new for another device: NOT_WRITTEN by name");
+    cudaStream_t foreign = NULL;
+    int ok = cudaSetDevice(1) == cudaSuccess && cudaStreamCreate(&foreign) == cudaSuccess && cudaSetDevice(0) == cudaSuccess;
+    check(ok && refused(eg_stream_use(ctx, (uint64_t)(uintptr_t)foreign), EG_BAD_REQUEST, ctx,
+                        "the stream belongs to another context than device 0's primary context"),
+          "eg_stream_use of a raw stream of another device: BAD_REQUEST by name");
+    ok = ok && cudaSetDevice(1) == cudaSuccess && cudaStreamDestroy(foreign) == cudaSuccess && cudaSetDevice(0) == cudaSuccess;
+    check(ok, "the other device's stream is destroyed and device 0 current again");
+}
+
 /* MIN and MAX cells over rows of 4 samples, and a companion folded after each of two launches, on the device,
  * against plain-C oracles (bitwise); the refusals of the made planes' units. */
 static void made_planes(eg_ctx* ctx, const char* dev_lib) {
@@ -4407,6 +4452,7 @@ int main(int argc, char** argv) {
         eg_unit_free(ctx, unit);
     }
 
+    one_member(ctx);
     made_planes(ctx, dev_lib);
     set_count_device(ctx, dev_lib);
     lookup_device(ctx, dev_lib);
