@@ -2011,8 +2011,8 @@ void device_runner_new(eg_ctx& ctx, const eg_runner_desc* desc, eg_runner** out)
     if (out == nullptr) refuse(EG_BAD_REQUEST, "eg_runner_new: out is NULL");
     *out = nullptr;
     eg_runner_desc d = read_input(desc, "eg_runner_desc");
-    for (std::int32_t i = 0; i < d.n_plans; ++i)
-        if (ctx.plans.count(d.plans[i]) != 0) {
+    for (std::int32_t i = 0; i < d.n_plans; ++i)    // a SEGMENTED group is stepped from the host: no unit of it enters a captured loop
+        if (ctx.plans.count(d.plans[i]) != 0 && !d.plans[i]->unit->seg.present) {
             const eg_unit_s& u = *d.plans[i]->unit;
             const char* inside = !u.companions.empty() || !u.cells.empty() ? "companion or cell folding"
                                  : u.index_count_slot >= 0                  ? "an index set"
