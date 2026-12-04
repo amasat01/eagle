@@ -767,18 +767,30 @@ void device_unit_free(eg_unit_s& unit) noexcept {
  *  @p out, by the canonical tree; with no row the cell takes the op's identity. */
 void fold_cell(const eg_plan_s& plan, std::size_t i, const DLTensor& rows, const eg_plane_s* comp, std::int32_t op, void* out, std::uint64_t stream,
                std::int64_t first, std::int64_t end) {
+    const CellElement element = plan.row_elements[i];
     const std::size_t bytes = rows.dtype.bits / 8;
     if (end <= first) {
         const double low = -std::numeric_limits<double>::infinity(), high = std::numeric_limits<double>::infinity();
         const double value = op == EG_REDUCE_SUM ? 0.0 : op == EG_REDUCE_MAX ? low : high;
-        const float value32 = static_cast<float>(value);
-        write_bytes(stream, out, bytes == sizeof(float) ? static_cast<const void*>(&value32) : static_cast<const void*>(&value), bytes);
+        if (element == CellElement::Float32) {
+            const float value32 = static_cast<float>(value);
+            write_bytes(stream, out, &value32, sizeof(value32));
+        } else if (element == CellElement::Float64) {
+            write_bytes(stream, out, &value, sizeof(value));
+        } else {
+            std::uint64_t cell = 0;
+            banded_pack_scalar(*plan.ctx, value, &cell);
+            write_bytes(stream, out, &cell, sizeof(cell));
+        }
         return;
     }
     const auto at = [&](const void* data) { return const_cast<char*>(static_cast<const char*>(data)) + static_cast<std::size_t>(first) * bytes; };
-    cell_fold(stream, at(rows.data), comp != nullptr ? at(comp->tensor->dl_tensor.data) : nullptr, end - first, rows.dtype.bits,
-              op == EG_REDUCE_SUM ? 0 : op == EG_REDUCE_MAX ? 1 : 2, out, plan.work[2 * i]->tensor->dl_tensor.data,
-              plan.work[2 * i + 1]->tensor->dl_tensor.data);
+    // the compensation rows are of float rows only: a banded partial carries its own, in rows of another width
+    const void* residuals = comp != nullptr && element != CellElement::BandedSum
+                                ? static_cast<const char*>(comp->tensor->dl_tensor.data) + static_cast<std::size_t>(first) * bytes
+                                : nullptr;
+    cell_fold(stream, element, at(rows.data), residuals, end - first, op == EG_REDUCE_SUM ? 0 : op == EG_REDUCE_MAX ? 1 : 2, out,
+              plan.work[2 * i]->tensor->dl_tensor.data, plan.work[2 * i + 1]->tensor->dl_tensor.data);
 }
 
 /** @brief Queue on the context's stream, ahead of the bodies of @p plan, whose unit groups by key, the sort of its lanes into
@@ -1819,9 +1831,10 @@ void device_fft_free(eg_ctx& ctx, eg_fft_s& plan) noexcept {
 
 /** @brief The two reduction work buffers of each cell component of @p plan (made after its rows). */
 void device_cell_work(eg_plan_s& plan) {
-    for (const eg_plane_s* r : plan.rows) {
-        const DLTensor& t = r->tensor->dl_tensor;
-        for (int k = 0; k < 2; ++k) plan.work.push_back(make_plane(*plan.ctx, t.dtype, { cell_work_elems(t.shape[0]) }, true));
+    for (std::size_t i = 0; i < plan.rows.size(); ++i) {
+        const DLTensor& t = plan.rows[i]->tensor->dl_tensor;
+        const std::int64_t elems = cell_work_elems(plan.row_elements[i], t.shape[0]);
+        for (int k = 0; k < 2; ++k) plan.work.push_back(make_plane(*plan.ctx, t.dtype, { elems }, true));
     }
 }
 

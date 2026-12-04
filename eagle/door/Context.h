@@ -9,6 +9,7 @@
 // status plus the reason text in the context. No exception leaves `call`.
 #pragma once
 
+#include "eagle/door/CellElement.h"
 #include "eagle/door/eg_door.h"
 #include "eagle/door/eg_unit_meta.h"
 #include "eagle/cpu/DeviceProps.h"
@@ -127,6 +128,12 @@ struct CompanionFacts {
     std::string device_fold_name;             ///< the fold function's name in the device image, empty: none
     std::uint64_t device_fold = 0;            ///< that function (a CUfunction) once the image is loaded, 0: none
 };
+
+/** @brief What the rows of a cell folded by @p op hold in a unit of @p scalar: the one place that decides it. */
+CellElement cell_element(std::int32_t scalar, eg_reduce_op op);
+
+/** @brief The element type of a row plane holding @p element: a banded partial sum is one unsigned 128-bit element. */
+DLDataType cell_row_dtype(CellElement element);
 
 /** @brief One component of a cell: its row slot and the fold (SUM is refused: the meta states no compensation slot). */
 struct CellFacts {
@@ -504,6 +511,7 @@ struct eg_plan_s {
     std::vector<Binding> bindings;            ///< one per slot; never resized after eg_plan_new
     std::vector<void*> params;                ///< the entry's argument list, into ``bindings``
     std::vector<eg_plane_s*> rows;            ///< one eagle-made row plane per cell component (``unit->cells``), one reference each
+    std::vector<eagle::door::CellElement> row_elements;    ///< what each row plane of ``rows`` holds
     std::vector<eg_plane_s*> comps;           ///< the compensation rows of each cell column (nullptr: none), parallel to ``rows``
     std::vector<eg_plane_s*> outs;            ///< a split unit: the cell plane eagle makes for each internal cell column (nullptr: the caller's)
     std::vector<eg_plane_s*> team;            ///< one eagle-made scratch plane per team plane of a split unit, one reference each

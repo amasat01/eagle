@@ -13,6 +13,7 @@
 #include "eagle/cuda/CaptureConditional.h"
 #include "eagle/cuda/CapturedGraph.h"
 #include "eagle/cuda/StreamCapturer.h"
+#include "eagle/cuda/WarpShuffle.h"
 #include "eagle/filtering/Compact.h"
 #include "eagle/reduce/canonical.h"
 
@@ -497,11 +498,80 @@ std::int64_t free_bytes() {
     return static_cast<std::int64_t>(free);
 }
 
-std::int64_t cell_work_elems(std::int64_t rows) {
-    return static_cast<std::int64_t>(reduce::canonical::deviceWorkElems(static_cast<idx_t>(rows)));
+namespace {
+
+/** @brief The rows of a banded sum: whole accumulators, combined in lane order so that every run takes the same tree. */
+struct BandedSumRows {
+    using Row = aether::banded::BandPartial;
+    using Value = aether::banded::BandAccum;
+    static __device__ Value empty() { return Value{}; }
+    static __device__ Value lift(const Row& r) { return Value::fromPartial(r); }
+    static __device__ void join(Value& low, const Value& high) { low.combine(high); }
+    static __device__ Row keep(const Value& v) { return v.partial(); }
+    static __device__ aether::banded::BandedReal cell(const Value& v) { return v.toBandedReal(); }
+};
+
+/** @brief The rows of a banded maximum (@p MAX) or minimum: 8-byte cells under the banded compare. */
+template <bool MAX>
+struct BandedExtremeRows {
+    using Row = aether::banded::BandedReal;
+    using Value = aether::banded::Band;
+    static __device__ Value empty() { return Value(MAX ? -__builtin_inff() : __builtin_inff(), 0.0f, 0.0f); }
+    static __device__ Value lift(const Row& r) { return Value(r); }
+    static __device__ void join(Value& low, const Value& high) {
+        low = MAX ? aether::banded::detail::fmax(low, high) : aether::banded::detail::fmin(low, high);
+    }
+    static __device__ Row keep(const Value& v) { return Row(v); }
+    static __device__ Row cell(const Value& v) { return Row(v); }
+};
+
+/** @brief The warp's value of rows [32 w, 32 w + 32) of @p in (rows past @p n are empty), the same in every lane. */
+template <class Rows>
+__device__ typename Rows::Value banded_warp(const typename Rows::Row* in, long long n, long long w) {
+    const int lane = static_cast<int>(threadIdx.x);
+    const long long i = 32 * w + lane;
+    typename Rows::Value mine = i < n ? Rows::lift(in[i]) : Rows::empty();
+    for (int m = 16; m > 0; m >>= 1) {
+        typename Rows::Value other = cuda::shflXor(0xffffffffu, mine, m);
+        if (lane & m) {
+            Rows::join(other, mine);
+            mine = other;
+        } else {
+            Rows::join(mine, other);
+        }
+    }
+    return mine;
 }
 
-namespace {
+/** @brief One level of a banded fold: block w writes the value of its 32 rows of @p in to ``out[w]``. */
+template <class Rows>
+__global__ void banded_level(const typename Rows::Row* in, long long n, typename Rows::Row* out) {
+    const auto value = banded_warp<Rows>(in, n, blockIdx.x);
+    if (threadIdx.x == 0) out[blockIdx.x] = Rows::keep(value);
+}
+
+/** @brief The last level: the value of the at most 32 rows of @p in, written as the cell. */
+template <class Rows>
+__global__ void banded_cell(const typename Rows::Row* in, long long n, aether::banded::BandedReal* out) {
+    const auto value = banded_warp<Rows>(in, n, 0);
+    if (threadIdx.x == 0) *out = Rows::cell(value);
+}
+
+template <class Rows>
+void fold_banded(cudaStream_t stream, const void* in, std::int64_t rows, void* out, void* wa, void* wb) {
+    using Row = typename Rows::Row;
+    const Row* from = static_cast<const Row*>(in);
+    Row* to = static_cast<Row*>(wa);
+    long long n = rows;
+    while (n > 32) {
+        const long long blocks = (n + 31) / 32;
+        banded_level<Rows><<<static_cast<unsigned>(blocks), 32, 0, stream>>>(from, n, to);
+        from = to;
+        to = static_cast<Row*>(to == wa ? wb : wa);
+        n = blocks;
+    }
+    banded_cell<Rows><<<1, 32, 0, stream>>>(from, n, static_cast<aether::banded::BandedReal*>(out));
+}
 
 template <class T, class OP>
 void fold_as(cudaStream_t stream, const void* in, const void* comp, std::int64_t rows, void* out, void* wa, void* wb) {
@@ -516,19 +586,31 @@ void fold_as(cudaStream_t stream, const void* in, const void* comp, std::int64_t
                                 stream);
 }
 
+template <class T>
+void fold_floats(cudaStream_t s, const void* in, const void* comp, std::int64_t rows, int op, void* out, void* wa, void* wb) {
+    if (op == 0) fold_as<T, aether::SumOp<T>>(s, in, comp, rows, out, wa, wb);
+    else if (op == 1) fold_as<T, aether::MaxOp<T>>(s, in, nullptr, rows, out, wa, wb);
+    else fold_as<T, reduce::canonical::MinOp<T>>(s, in, nullptr, rows, out, wa, wb);
+}
+
 }  // namespace
 
-void cell_fold(std::uint64_t stream, const void* in, const void* comp, std::int64_t rows, unsigned bits, int op, void* out, void* wa,
-               void* wb) {
+std::int64_t cell_work_elems(CellElement element, std::int64_t rows) {
+    if (element == CellElement::BandedSum || element == CellElement::BandedValue) return (rows + 31) / 32;
+    return static_cast<std::int64_t>(reduce::canonical::deviceWorkElems(static_cast<idx_t>(rows)));
+}
+
+void cell_fold(std::uint64_t stream, CellElement element, const void* in, const void* comp, std::int64_t rows, int op, void* out,
+               void* wa, void* wb) {
     const auto s = reinterpret_cast<cudaStream_t>(stream);
-    if (bits == 32) {
-        if (op == 0) fold_as<float, aether::SumOp<float>>(s, in, comp, rows, out, wa, wb);
-        else if (op == 1) fold_as<float, aether::MaxOp<float>>(s, in, nullptr, rows, out, wa, wb);
-        else fold_as<float, reduce::canonical::MinOp<float>>(s, in, nullptr, rows, out, wa, wb);
-    } else {
-        if (op == 0) fold_as<double, aether::SumOp<double>>(s, in, comp, rows, out, wa, wb);
-        else if (op == 1) fold_as<double, aether::MaxOp<double>>(s, in, nullptr, rows, out, wa, wb);
-        else fold_as<double, reduce::canonical::MinOp<double>>(s, in, nullptr, rows, out, wa, wb);
+    switch (element) {
+        case CellElement::Float32: fold_floats<float>(s, in, comp, rows, op, out, wa, wb); break;
+        case CellElement::Float64: fold_floats<double>(s, in, comp, rows, op, out, wa, wb); break;
+        case CellElement::BandedSum: fold_banded<BandedSumRows>(s, in, rows, out, wa, wb); break;
+        case CellElement::BandedValue:
+            if (op == 1) fold_banded<BandedExtremeRows<true>>(s, in, rows, out, wa, wb);
+            else fold_banded<BandedExtremeRows<false>>(s, in, rows, out, wa, wb);
+            break;
     }
     EAGLE_CHECK_ALWAYS(cudaGetLastError());
 }

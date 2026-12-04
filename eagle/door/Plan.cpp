@@ -509,6 +509,21 @@ void bind_handle(eg_plan_s& plan, int slot, void* data, std::uint64_t count) {
 
 }  // namespace
 
+CellElement cell_element(std::int32_t scalar, eg_reduce_op op) {
+    if (scalar == EG_SCALAR_BANDED) return op == EG_REDUCE_SUM ? CellElement::BandedSum : CellElement::BandedValue;
+    return scalar == EG_SCALAR_FLOAT32 ? CellElement::Float32 : CellElement::Float64;
+}
+
+DLDataType cell_row_dtype(CellElement element) {
+    switch (element) {
+        case CellElement::Float32: return DLDataType{ kDLFloat, 32, 1 };
+        case CellElement::Float64: return DLDataType{ kDLFloat, 64, 1 };
+        case CellElement::BandedSum: return scratch_dtype(EG_DTYPE_BAND_PARTIAL, EG_SCALAR_BANDED);
+        case CellElement::BandedValue: return real_dtype(EG_SCALAR_BANDED);
+    }
+    refuse(EG_FAULT, "a row of a cell with an element this door does not know");
+}
+
 /** @brief The scratch plane of team plane @p t: per_lane elements per unit, the units counted by the plane's unit (a TARGET plane's from @p cells, the
  *  cells of the caller's target plane); a placed wide value is one unit on the host, whole warps of 32 on the device. Full of its fill, made once. */
 static eg_plane_s* make_team_plane(eg_ctx& ctx, const eg_unit_s& unit, const TeamPlaneFacts& t, std::int64_t n, bool device, std::int64_t cells) {
@@ -663,7 +678,8 @@ void plan_new(eg_ctx& ctx, const eg_plan_desc* desc, eg_plan** out) {
             const DLDataType real = real_dtype(d.unit->scalar_type);
             const std::int64_t rows = std::max<std::int64_t>(1, (d.n_samples + d.unit->cell_row - 1) / d.unit->cell_row);
             for (const CellFacts& c : d.unit->cells) {
-                plan->rows.push_back(make_plane(ctx, real, { rows }, device));
+                plan->row_elements.push_back(cell_element(d.unit->scalar_type, c.op));
+                plan->rows.push_back(make_plane(ctx, cell_row_dtype(plan->row_elements.back()), { rows }, device));
                 plan->comps.push_back(c.comp >= 0 ? make_plane(ctx, real, { rows }, device) : nullptr);
                 bind_handle(*plan, c.slot, plan->rows.back()->tensor->dl_tensor.data, static_cast<std::uint64_t>(rows));
                 plan->bindings[c.slot].bound = false;    // bound when the caller binds the cell
@@ -780,7 +796,8 @@ void plan_new(eg_ctx& ctx, const eg_plan_desc* desc, eg_plan** out) {
             for (const SplitCell& sc : d.unit->split_cells) {
                 const StageFacts& st = d.unit->stages[static_cast<std::size_t>(sc.stage)];
                 const std::int64_t rows = std::max<std::int64_t>(1, (d.n_samples + st.cell_row - 1) / st.cell_row);
-                plan->rows.push_back(make_plane(ctx, real, { rows }, device));
+                plan->row_elements.push_back(cell_element(d.unit->scalar_type, sc.op));
+                plan->rows.push_back(make_plane(ctx, cell_row_dtype(plan->row_elements.back()), { rows }, device));
                 plan->comps.push_back(sc.comp_slot >= 0 ? make_plane(ctx, real, { rows }, device) : nullptr);
                 plan->outs.push_back(sc.source < 0 ? make_plane(ctx, real, { 1 }, device) : nullptr);
             }
