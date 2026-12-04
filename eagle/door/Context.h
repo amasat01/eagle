@@ -831,6 +831,10 @@ struct eg_ctx_s {
     }
 };
 
+/** @brief The id of the one member of @p ctx (``eg_ctx_info.member``, the value ``eg_plane_desc.device`` takes): the host
+ *  member of a host-only context is 0; a device context's member carries the ordinal of the device it was made on. */
+inline std::int32_t member_id(const eg_ctx_s& ctx) { return ctx.dev.ordinal < 0 ? 0 : ctx.dev.ordinal; }
+
 namespace eagle {
 namespace door {
 

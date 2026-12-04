@@ -40,6 +40,13 @@
  *  - Handles belong to the context that made them; a handle of another
  *    context is refused. Every ``*_free`` is NULL-safe and returns EG_OK.
  *  - Arrays cross by DLPack only (``DLManagedTensorVersioned``, DLPack >= 1.0).
+ *  - MEMBERS. A plane lives on a MEMBER of its context, named by a member id: a number the
+ *    context gives, which a caller reads from ``eg_ctx_info.member`` and passes back in
+ *    ``eg_plane_desc.device``, or leaves at EG_DEVICE_DEFAULT. A member id is not a device
+ *    number of a driver and is never computed by a caller. What a member is (host memory, or
+ *    a device of which kind and driver ordinal) is what ``eg_ctx_info`` reports. A context
+ *    has one member today: the host for a host-only context, else the device it was made
+ *    on; a plane asked on another member is refused by name.
  *  - ``eg_ctx_info``, ``eg_device_props`` and ``eg_plan_counters`` are each both a struct tag and a
  *    function name; C++ callers write ``struct eg_ctx_info`` for the struct.
  *
@@ -292,24 +299,24 @@ struct eg_unit_load_desc {
 };
 
 /** Settings flags. */
-#define EG_CTX_DEVICE (1u << 0) /**< ``device`` is a device ordinal (device group); clear: host only */
+#define EG_CTX_DEVICE (1u << 0) /**< ``device`` is the driver ordinal of the device to make the context on (device group); clear: host only */
 
 /** INPUT to ``eg_ctx_new``. Zero-filled with ``abi_major`` set, it is a host-only context. */
 struct eg_ctx_settings {
     uint32_t struct_size;
     uint32_t flags;        /**< EG_CTX_* */
     uint32_t abi_major;    /**< EG_DOOR_VERSION_MAJOR the caller was built for */
-    int32_t device; /**< the DEFAULT MEMBER: where a plane made without a device
-                       goes. With EG_CTX_DEVICE: the device ordinal, >= 0; else
-                       must be 0 (a host-only context has one member, refused by
-                       name otherwise) */
+    int32_t device; /**< With EG_CTX_DEVICE: the driver ordinal, >= 0, of the
+                       device the context is made on, which becomes its member;
+                       else must be 0 (a host-only context has one member, the
+                       host; refused by name otherwise) */
 };
 
 /** OUTPUT of ``eg_ctx_info``. */
 struct eg_ctx_info {
     uint32_t struct_size;
     uint32_t abi_major, abi_minor;
-    int32_t device;          /**< -1 host only */
+    int32_t device;          /**< the driver ordinal of the device this context was made on; -1 host only */
     uint64_t capabilities;   /**< EG_CAP_* */
     int32_t host_threads;    /**< threads a host launch of this context uses now */
     int32_t device_type;     /**< DLPack device type of ``device`` (0 when host only) */
@@ -319,6 +326,7 @@ struct eg_ctx_info {
     int32_t weight_family;   /**< host: the CPUID display family (read for any x86 vendor), 0 with no CPUID class; device: the compute capability major */
     int32_t weight_model;    /**< host: the CPUID display model, 0 with no CPUID class (vendor, family and model all 0: no class key, the built-in row); device: the compute capability minor */
     int32_t weight_row;      /**< the index of the EG_WEIGHT_ROWS row taken, -1 for the built-in row of the target (no row of that class) */
+    int32_t member;          /**< the id of this context's member: the value ``eg_plane_desc.device`` takes for a plane on it */
 };
 
 /** ``eg_plan_desc.flags``: split the range evenly into ``n_partitions`` parts (``part_base`` and ``part_count`` NULL):
@@ -864,9 +872,9 @@ typedef int32_t eg_mem;
 /** ``eg_plane_desc.flags``. */
 #define EG_PLANE_ZERO (1u << 0) /**< the bytes start at zero; without it they are unspecified */
 
-/** ``eg_plane_desc.device``: the context's default member
- * (``eg_ctx_settings.device``). A descriptor whose ``struct_size`` stops before
- * ``device`` states this. */
+/** ``eg_plane_desc.device``: the context's default member (its only one
+ * today). A descriptor whose ``struct_size`` stops before ``device`` states
+ * this. */
 #define EG_DEVICE_DEFAULT (-1)
 
 /** INPUT to ``eg_plane_new``. The dtype is the DLPack code and bit width a
@@ -884,9 +892,9 @@ struct eg_plane_desc {
     uint32_t dtype_bits;
     const int64_t* shape;    /**< ndim extents, each >= 0 (ndim 0: one element) */
     int32_t
-        device; /**< the member the plane sits on: EG_DEVICE_DEFAULT or a device
-                   ordinal >= 0 (0 is the host's only member). A host-only
-                   context has one member, 0; another is refused by name */
+        device; /**< the member the plane sits on: EG_DEVICE_DEFAULT or a
+                   member id as ``eg_ctx_info.member`` reports it. An id the
+                   context does not have is refused by name */
 };
 
 /**

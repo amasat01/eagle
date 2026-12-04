@@ -7927,6 +7927,35 @@ static void check_weight_row(eg_ctx* ctx) {
           "eg_ctx_info of a caller that predates the weights members fills none of them");
 }
 
+/* the context states the id of its member, and a plane asked on that id is made; a caller built before the id is not written past */
+static void check_member_id(eg_ctx* ctx) {
+    struct eg_ctx_info info;
+    memset(&info, 0, sizeof(info));
+    info.struct_size = sizeof(info);
+    info.member = 77;
+    check(eg_ctx_info(ctx, &info) == EG_OK && info.member == 0 && info.device == -1,
+          "eg_ctx_info: a host-only context states its one member, id 0, and no device");
+    const int64_t shape[1] = { 4 };
+    struct eg_plane_desc pd;
+    memset(&pd, 0, sizeof(pd));
+    pd.struct_size = sizeof(pd);
+    pd.kind = EG_MEM_HOST;
+    pd.ndim = 1;
+    pd.dtype_code = kDLFloat;
+    pd.dtype_bits = 64;
+    pd.shape = shape;
+    pd.device = info.member;
+    eg_plane* made = NULL;
+    check(eg_plane_new(ctx, &pd, &made) == EG_OK && made != NULL, "eg_plane_new: a plane asked on the member id the context states is made");
+    eg_plane_free(ctx, made);
+    struct eg_ctx_info old;
+    memset(&old, 0, sizeof(old));
+    old.struct_size = (uint32_t)offsetof(struct eg_ctx_info, member);
+    old.member = 77;
+    check(eg_ctx_info(ctx, &old) == EG_OK && old.struct_size == offsetof(struct eg_ctx_info, member) && old.member == 77,
+          "eg_ctx_info of a caller that predates the member id does not have it written");
+}
+
 /* ---- SEGMENTED state: a drifted sort, the class a group ran by, and the cut across threads ---------------------------- */
 
 /* Load the SEGMENTED group's branch unit of @p ctx with its members in deps: the static group "sg" (classify unit) or the dynamic "dg" (sweep unit). */
@@ -9464,6 +9493,7 @@ int main(int argc, char** argv) {
     check_step_positions(ctx, unit);
     check_reorder_threshold(ctx);
     check_weight_row(ctx);
+    check_member_id(ctx);
     check_auto_look(ctx);
     check_segmented_runner(ctx);
     check_segmented_drift(ctx);

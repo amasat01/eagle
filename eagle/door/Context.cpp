@@ -229,6 +229,7 @@ void ctx_info(eg_ctx& ctx, struct eg_ctx_info* out) {
     info.weight_family = ctx.weight_family;
     info.weight_model = ctx.weight_model;
     info.weight_row = ctx.weight_row;
+    info.member = member_id(ctx);
     const std::uint32_t n = std::min<std::uint32_t>(out->struct_size, sizeof(info));
     info.struct_size = n;
     std::memcpy(static_cast<void*>(out), static_cast<const void*>(&info), n);

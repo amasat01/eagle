@@ -169,7 +169,7 @@ void plane_new(eg_ctx& ctx, const eg_plane_desc* desc, eg_plane** out) {
     const bool states_member = desc->struct_size
         >= offsetof(eg_plane_desc, device) + sizeof(d.device);
     const std::int32_t asked  = states_member ? d.device : EG_DEVICE_DEFAULT;
-    const std::int32_t member = ctx.dev.ordinal < 0 ? 0 : ctx.dev.ordinal;
+    const std::int32_t member = member_id(ctx);
     if (asked != EG_DEVICE_DEFAULT && asked != member)
         refuse(EG_BAD_REQUEST,
             "eg_plane_desc.device " + std::to_string(asked)
