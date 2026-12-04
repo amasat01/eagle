@@ -322,7 +322,9 @@ struct eg_ctx_info {
 };
 
 /** ``eg_plan_desc.flags``: split the range evenly into ``n_partitions`` parts (``part_base`` and ``part_count`` NULL):
- *  the first ``range % n_partitions`` parts take one more, a range shorter than the parts leaves the last ones empty. */
+ *  the first ``range % n_partitions`` parts take one more, a range shorter than the parts leaves the last ones empty.
+ *  For a unit that reduces over samples in rows the parts are cut on whole rows (the range is counted in rows), so the
+ *  split is one the plan accepts and the reduced value is that of the uncut run. */
 #define EG_PLAN_SPLIT_EVENLY (1u << 0)
 
 /** INPUT to ``eg_plan_new``. The range the partitions cut is the samples [0, n_samples); for a thread-box unit it is

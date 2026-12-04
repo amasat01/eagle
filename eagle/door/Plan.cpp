@@ -10,6 +10,7 @@
 #include "eagle/door/host/Team.h"
 
 #include <algorithm>
+#include <numeric>
 #include <functional>
 
 namespace eagle {
@@ -17,18 +18,30 @@ namespace door {
 
 namespace {
 
-/** @brief @p parts contiguous partitions of [0, @p range), each over @p n samples: the first range % parts take one
- *  more, as eagle's Python plan splits. A range shorter than @p parts leaves the last partitions empty. */
-std::vector<exec::Partition> split_evenly(std::int64_t range, std::int64_t parts, std::int64_t n) {
+/** @brief @p parts contiguous partitions of [0, @p range), each over @p n samples, cut on multiples of @p grain: the
+ *  range is counted in blocks of @p grain (the last may be short), the first blocks % parts partitions take one block
+ *  more, and blocks fewer than @p parts leave the last partitions empty. A grain of 1 is the plain even split. */
+std::vector<exec::Partition> split_evenly(std::int64_t range, std::int64_t parts, std::int64_t n, std::int64_t grain) {
     std::vector<exec::Partition> out;
-    std::int64_t base = 0, remaining = range;
+    std::int64_t base = 0, blocks = (range + grain - 1) / grain;
     for (std::int64_t left = parts; left > 0; --left) {
-        const std::int64_t count = (remaining + left - 1) / left;
+        const std::int64_t taken = (blocks + left - 1) / left;
+        const std::int64_t count = std::min(taken * grain, range - base);
         out.push_back(exec::Partition{ base, count, n });
         base += count;
-        remaining -= count;
+        blocks -= taken;
     }
     return out;
+}
+
+/** @brief The sample count a partition of @p unit must start on a multiple of: the least common multiple of the rows its
+ *  cells, and the cells of its stages, reduce over; 1 for a unit that reduces nothing. A row of a cell has one writer, so
+ *  a cut inside a row is refused; the even split cuts on this grain. */
+std::int64_t row_grain(const eg_unit_s& unit) {
+    std::int64_t grain = unit.cell_row > 0 ? unit.cell_row : 1;
+    for (const StageFacts& st : unit.stages)
+        if (st.cell_row > 0 && !st.unit->cells.empty()) grain = std::lcm(grain, static_cast<std::int64_t>(st.cell_row));
+    return grain;
 }
 
 /** @brief The groups of a launch over @p n lanes of a unit with a group: the unit's entry runs a range of GROUPS, a group wholly in one
@@ -72,7 +85,7 @@ std::vector<exec::Partition> read_partitions(const eg_plan_desc& d) {
             refuse(EG_BAD_REQUEST, "eg_plan_desc: EG_PLAN_SPLIT_EVENLY takes no part_base or part_count");
         if (d.n_partitions < 1)
             refuse(EG_BAD_REQUEST, "eg_plan_desc: EG_PLAN_SPLIT_EVENLY needs n_partitions >= 1, got " + std::to_string(d.n_partitions));
-        return split_evenly(range, d.n_partitions, n);
+        return split_evenly(range, d.n_partitions, n, row_grain(*d.unit));
     }
     if (d.n_partitions == 0) return { exec::Partition{ 0, range, n } };
     if (d.n_partitions < 0 || d.part_base == nullptr || d.part_count == nullptr)
@@ -600,13 +613,13 @@ void plan_new(eg_ctx& ctx, const eg_plan_desc* desc, eg_plan** out) {
         for (const CellFacts& c : d.unit->cells)
             if (c.op != EG_REDUCE_SUM && c.comp >= 0)
                 refuse(EG_NOT_WRITTEN, "unit '" + d.unit->name + "': the cell '" + c.name + "' folds a minimum or maximum with the lane that won (a position); not written for a device plan");
-    for (const exec::Partition& p : parts)    // a row of a cell has one writer: a partition starts on a row
-        if (d.unit->cell_row > 0 && p.base % d.unit->cell_row != 0)
+    for (const exec::Partition& p : parts)    // a row of a cell has one writer: a partition that runs samples starts on a row
+        if (d.unit->cell_row > 0 && p.count > 0 && p.base % d.unit->cell_row != 0)
             refuse(EG_BAD_REQUEST, "unit '" + d.unit->name + "' reduces over samples in rows of " + std::to_string(d.unit->cell_row) +
                    ": a partition starts on a multiple of it, got base " + std::to_string(p.base));
     for (const StageFacts& st : d.unit->stages)    // a row of a stage's cell has one writer too
         for (const exec::Partition& p : parts)
-            if (st.cell_row > 0 && !st.unit->cells.empty() && p.base % st.cell_row != 0)
+            if (st.cell_row > 0 && !st.unit->cells.empty() && p.count > 0 && p.base % st.cell_row != 0)
                 refuse(EG_BAD_REQUEST, "unit '" + d.unit->name + "' stage '" + st.ref_name + "' reduces over samples in rows of " + std::to_string(st.cell_row) +
                        ": a partition starts on a multiple of it, got base " + std::to_string(p.base));
     if ((d.unit->index_count_slot >= 0 || d.unit->active_map_slot >= 0) && parts.size() != 1)

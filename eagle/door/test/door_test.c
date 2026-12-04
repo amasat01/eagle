@@ -4518,6 +4518,35 @@ static void check_made(eg_ctx* ctx) {
         eg_plan* q = NULL;
         check(plan(ctx, cells, EG_STRUCTURE_HOST_TEAM, 10, 1, base, count, &q) == EG_BAD_REQUEST && reason_has(ctx, "rows of 4"),
               "cells: a partition that starts inside a row refused BAD_REQUEST by name");
+        /* the even split counts the range in rows, so every part starts on a row and the cells are those of the uncut run */
+        int even = 1;
+        for (int parts = 2; parts <= 7 && even; parts += (parts == 3 ? 4 : 1)) {
+            double mx2[1] = { -1.0 };
+            struct tensor tm2;
+            eg_plane* pm2 = wrap(ctx, &tm2, mx2, 1, kDLFloat, 64);
+            const int32_t s3[3] = { 2, 0, 1 };
+            eg_plane* three[3] = { px, pt, pm2 };
+            struct eg_plan_desc pd;
+            eg_plan* e = NULL;
+            memset(&pd, 0, sizeof(pd));
+            pd.struct_size = sizeof(pd);
+            pd.unit = cells;
+            pd.structure = EG_STRUCTURE_HOST_TEAM;
+            pd.n_samples = 10;
+            pd.n_partitions = parts;
+            pd.flags = EG_PLAN_SPLIT_EVENLY;
+            bd.n_planes = 3;
+            bd.plane_slots = s3;
+            bd.planes = three;
+            tot[0] = -1.0;
+            for (int i = 0; i < 10; ++i) x[i] = (double)(i + 1);
+            even = pm2 && eg_plan_new(ctx, &pd, &e) == EG_OK && eg_bind(ctx, e, &bd) == EG_OK && eg_launch(ctx, e, NULL) == EG_OK &&
+                   tot[0] == 1.0 && mx2[0] == 10.0;
+            eg_plan_free(ctx, e);
+            eg_plane_free(ctx, pm2);
+        }
+        check(even, "cells: EG_PLAN_SPLIT_EVENLY into 2, 3 and 7 parts of 10 samples in rows of 4 cuts on rows, the parts past the last row empty, and "
+                    "folds the cells of the uncut run (MIN 1, MAX 10)");
         eg_plan_free(ctx, p);
         eg_plane_free(ctx, px);
         eg_plane_free(ctx, pt);
