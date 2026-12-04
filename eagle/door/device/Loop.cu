@@ -111,7 +111,13 @@ void host_pinned_free(void* data) noexcept {
 void* alloc_async(std::uint64_t stream, std::size_t bytes, bool zero) {
     const auto s = reinterpret_cast<cudaStream_t>(stream);
     void* p = nullptr;
-    EAGLE_CHECK_ALWAYS(cudaMallocAsync(&p, bytes, s));
+    const cudaError_t made = cudaMallocAsync(&p, bytes, s);
+    if (made == cudaErrorStreamCaptureUnsupported) {    // a capture of this thread records another stream: the driver gives it up
+        (void)cudaGetLastError();
+        refuse(EG_BAD_REQUEST, "the call allocates device memory while a CUDA stream capture is open on this thread; the driver "
+                               "refused it and that capture cannot be finished: make the arrays and bind the kernel before the capture");
+    }
+    EAGLE_CHECK_ALWAYS(made);
     if (!zero) return p;
     const cudaError_t z = cudaMemsetAsync(p, 0, bytes, s);
     if (z != cudaSuccess) (void)cudaFreeAsync(p, s);
@@ -616,14 +622,17 @@ void cell_fold(std::uint64_t stream, CellElement element, const void* in, const 
     EAGLE_CHECK_ALWAYS(cudaGetLastError());
 }
 
-void stream_wait(std::uint64_t stream) {
-    const auto s = reinterpret_cast<cudaStream_t>(stream);
+void refuse_recorded_stream(std::uint64_t stream, const char* why) {
     cudaStreamCaptureStatus capturing = cudaStreamCaptureStatusNone;
-    EAGLE_CHECK_ALWAYS(cudaStreamIsCapturing(s, &capturing));
-    if (capturing != cudaStreamCaptureStatusNone)    // a stream under capture cannot be waited for: name it before the driver does
-        refuse(EG_BAD_REQUEST, "the call waits for the stream in scope, which a CUDA stream capture is recording: a captured call "
-                               "cannot read back to the host; end the capture before the call");
-    EAGLE_CHECK_ALWAYS(cudaStreamSynchronize(s));
+    EAGLE_CHECK_ALWAYS(cudaStreamIsCapturing(reinterpret_cast<cudaStream_t>(stream), &capturing));
+    if (capturing != cudaStreamCaptureStatusNone) refuse(EG_BAD_REQUEST, why);
+}
+
+void stream_wait(std::uint64_t stream) {
+    // a stream under capture cannot be waited for: name it before the driver does
+    refuse_recorded_stream(stream, "the call waits for the stream in scope, which a CUDA stream capture is recording: a captured "
+                                   "call cannot read back to the host; end the capture before the call");
+    EAGLE_CHECK_ALWAYS(cudaStreamSynchronize(reinterpret_cast<cudaStream_t>(stream)));
 }
 
 struct DeviceCapture {

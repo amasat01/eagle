@@ -1295,6 +1295,9 @@ void device_plan_free(eg_plan_s& plan) noexcept {
  *  stream; the block remembers that stream so its free is ordered after the work queued there. */
 void* device_alloc(eg_ctx& ctx, std::size_t bytes, bool zero) {
     Current current(ctx.dev);
+    // a block allocated into a caller's capture would exist only while its graph runs
+    refuse_recorded_stream(ctx.dev.stream, "the call allocates device memory while a CUDA stream capture is recording the stream "
+                                           "in scope: make the arrays and bind the kernel before the capture");
     void* data = alloc_async(ctx.dev.stream, bytes, zero);
     if (data != nullptr) ctx.dev.alloc_stream[data] = ctx.dev.stream;
     return data;

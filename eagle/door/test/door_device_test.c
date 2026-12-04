@@ -1554,6 +1554,38 @@ static void segmented_group_rows(eg_ctx* ctx, const char* name, int dynamic, eg_
     dset_free(ctx, &hand), dset_free(ctx, &run), dset_free(ctx, &fus), dset_free(ctx, &fresh), dset_free(ctx, &cut_hand), dset_free(ctx, &cut_run);
 }
 
+/* A device plane asked while the caller captures: on the stream in scope it is refused before the driver is asked and the
+ * capture lives on; with the capture on another stream the driver gives that capture up and the door says so by name. */
+static void alloc_under_capture_rows(eg_ctx* ctx) {
+    cudaStream_t own = NULL;
+    cudaGraph_t graph = NULL;
+    eg_plane* q = NULL;
+    const int64_t four = 4;
+    struct eg_plane_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.kind = EG_MEM_DEVICE;
+    d.ndim = 1;
+    d.dtype_code = kDLFloat;
+    d.dtype_bits = 64;
+    d.shape = &four;
+    int ok = cudaStreamCreate(&own) == cudaSuccess && eg_stream_use(ctx, (uint64_t)(uintptr_t)own) == EG_OK &&
+             cudaStreamBeginCapture(own, cudaStreamCaptureModeThreadLocal) == cudaSuccess;
+    check(ok && refused(eg_plane_new(ctx, &d, &q), EG_BAD_REQUEST, ctx, "is recording the stream in scope") && q == NULL,
+          "eg_plane_new while a caller's capture records the stream in scope: BAD_REQUEST naming the capture");
+    ok = cudaStreamEndCapture(own, &graph) == cudaSuccess && cudaGraphDestroy(graph) == cudaSuccess && eg_stream_use(ctx, 0) == EG_OK;
+    check(ok, "that capture ends as usual after the refusal");
+    graph = NULL;
+    ok = cudaStreamBeginCapture(own, cudaStreamCaptureModeThreadLocal) == cudaSuccess;
+    check(ok && refused(eg_plane_new(ctx, &d, &q), EG_BAD_REQUEST, ctx, "capture is open on this thread") && q == NULL,
+          "eg_plane_new while a caller's capture records another stream: BAD_REQUEST naming the capture");
+    (void)cudaStreamEndCapture(own, &graph); /* the driver gave the capture up: ending it reports that */
+    (void)cudaGetLastError();
+    ok = eg_plane_new(ctx, &d, &q) == EG_OK && eg_stream_sync(ctx, 0) == EG_OK && cudaStreamDestroy(own) == cudaSuccess;
+    check(ok, "after the capture ends a plane is made as before");
+    eg_plane_free(ctx, q);
+}
+
 static void check_segmented_device(eg_ctx* ctx, const char* dev_lib) {
     eg_unit *cls = NULL, *k1 = NULL, *k0 = NULL, *fused = NULL, *dk1 = NULL, *dsw = NULL, *dk0 = NULL, *dgf = NULL;
     check(load(ctx, dev_lib, "dsg__cls", 0xF1, &cls) == EG_OK && load(ctx, dev_lib, "dsg__k1", 0xF3, &k1) == EG_OK &&
@@ -4482,6 +4514,7 @@ int main(int argc, char** argv) {
     while_control_device(ctx, dev_lib);
     report_device(ctx, dev_lib);
     check_segmented_device(ctx, dev_lib);
+    alloc_under_capture_rows(ctx);
     check_auto_device(ctx, dev_lib);
     fast_entries(ctx, dev_lib);
     graph_builder_device(dev_lib);

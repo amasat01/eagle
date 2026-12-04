@@ -208,6 +208,9 @@ void event_op(std::uint64_t stream, unsigned bytes, unsigned op, const void* pla
 /** @brief The free bytes of the current device. */
 std::int64_t free_bytes();
 
+/** @brief Refuse (EG_BAD_REQUEST, with @p why) when a CUDA stream capture is recording @p stream. */
+void refuse_recorded_stream(std::uint64_t stream, const char* why);
+
 /** @brief Wait until @p stream is idle. */
 void stream_wait(std::uint64_t stream);
 
