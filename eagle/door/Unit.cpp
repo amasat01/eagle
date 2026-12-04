@@ -92,8 +92,8 @@ SlotFacts read_slot(const eg_unit_slot* in, const std::string& unit, int index) 
     if (s.role == EG_ROLE_TERMINATED && (s.dtype == EG_DTYPE_REAL || s.dtype == EG_DTYPE_BAND_PARTIAL))
         refuse(EG_NOT_WRITTEN, named + ": a TERMINATED mask of a floating dtype is not written (BOOL, INT32, UINT32 "
                "and INT64 are)");
-    if (s.dtype == EG_DTYPE_BAND_PARTIAL)
-        refuse(EG_NOT_WRITTEN, named + ": a BAND_PARTIAL slot is not written");
+    if (s.dtype == EG_DTYPE_BAND_PARTIAL && s.role != EG_ROLE_MUTABLE && s.role != EG_ROLE_PLANE_IN && s.role != EG_ROLE_PLANE_OUT)
+        refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + named + " states BAND_PARTIAL, which only a plane holds");
     SlotFacts facts;
     facts.role = s.role;
     facts.dtype = s.dtype;
@@ -400,8 +400,10 @@ void read_team_planes(const eg_unit_body& body, eg_unit_s& unit) {
         if (t.name == nullptr) refuse(EG_BAD_REQUEST, who + "has a team plane without a name");
         const std::string name = t.name;
         const std::string at = "unit '" + unit.name + "': team plane '" + name + "'";
-        if (t.dtype == EG_DTYPE_BAND_PARTIAL) refuse(EG_NOT_WRITTEN, at + " holds BAND_PARTIAL elements, which are not written");
-        if (t.dtype != EG_DTYPE_REAL && t.dtype != EG_DTYPE_INT32) refuse(EG_BAD_REQUEST, who + "team plane '" + name + "' has dtype " + std::to_string(t.dtype));
+        if (t.dtype != EG_DTYPE_REAL && t.dtype != EG_DTYPE_INT32 && t.dtype != EG_DTYPE_BAND_PARTIAL)
+            refuse(EG_BAD_REQUEST, who + "team plane '" + name + "' has dtype " + std::to_string(t.dtype));
+        if (t.dtype == EG_DTYPE_BAND_PARTIAL && (unit.scalar_type != EG_SCALAR_BANDED || (t.fill_promised != 0 && t.fill != 0)))
+            refuse(EG_BAD_REQUEST, who + "team plane '" + name + "' holds BAND_PARTIAL elements, which only a banded unit has, with no fill but zero");
         if (t.unit < EG_UNIT_LANE || t.unit > EG_UNIT_ONCE || t.layout < EG_LAYOUT_FLAT || t.layout > EG_LAYOUT_PLANE_MAJOR)
             refuse(EG_NOT_WRITTEN, at + " has an unknown unit or layout");
         if (t.wide == 1) refuse(EG_BAD_REQUEST, who + "team plane '" + name + "' is wide value 1, which is retired (a placed wide value is WARP_TILED)");

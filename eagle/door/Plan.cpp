@@ -114,12 +114,14 @@ DLDataType real_dtype(std::int32_t scalar) {
     return DLDataType{ kDLFloat, static_cast<std::uint8_t>(scalar == EG_SCALAR_FLOAT32 ? 32 : 64), 1 };
 }
 
-/** @brief The element type of a group scratch plane of wire type @p dtype in a unit of @p scalar. */
+/** @brief The element type of a scratch plane eagle makes (a group's, or a team plane) of wire type @p dtype in a unit of @p scalar;
+ *  the 16-byte partial sum of a banded unit is one unsigned 128-bit element. */
 DLDataType scratch_dtype(std::int32_t dtype, std::int32_t scalar) {
     switch (dtype) {
         case EG_DTYPE_INT64: return DLDataType{ kDLInt, 64, 1 };
         case EG_DTYPE_INT32: return DLDataType{ kDLInt, 32, 1 };
         case EG_DTYPE_BOOL: return DLDataType{ kDLBool, 8, 1 };
+        case EG_DTYPE_BAND_PARTIAL: return DLDataType{ kDLUInt, 128, 1 };
         default: return real_dtype(scalar);    // REAL: the record check lets no other type through
     }
 }
@@ -138,6 +140,7 @@ bool dtype_ok(const DLDataType& t, const SlotFacts& s, std::int32_t scalar) {
         case EG_DTYPE_INT64: return t.code == kDLInt && t.bits == 64;
         case EG_DTYPE_INT32: return t.code == kDLInt && t.bits == 32;
         case EG_DTYPE_UINT32: return t.code == kDLUInt && t.bits == 32;
+        case EG_DTYPE_BAND_PARTIAL: return t.code == kDLUInt && t.bits == 128;
         default: return (t.code == kDLBool || t.code == kDLUInt) && t.bits == 8;  // EG_DTYPE_BOOL (a mask too)
     }
 }
@@ -513,8 +516,7 @@ static eg_plane_s* make_team_plane(eg_ctx& ctx, const eg_unit_s& unit, const Tea
                              : t.unit == EG_UNIT_TARGET ? chunks_of(n, cells, unit.scatter_chunks) * cells : n;
     const std::int64_t units = t.wide != EG_WIDE_WARP_TILED ? count : device ? (count + 31) / 32 * 32 : 1;
     const std::int64_t size = std::max<std::int64_t>(1, t.per_lane * units);
-    const DLDataType elem = t.dtype == EG_DTYPE_INT32 ? DLDataType{ kDLInt, 32, 1 }
-                                                      : real_dtype(unit.scalar_type);
+    const DLDataType elem = scratch_dtype(t.dtype, unit.scalar_type);
     std::vector<std::int64_t> shape{ size };
     if (t.layout == EG_LAYOUT_PLANE_MAJOR && t.per_lane != 1) shape = { t.per_lane, size / t.per_lane };
     return make_plane(ctx, elem, shape, device);
@@ -677,15 +679,11 @@ void plan_new(eg_ctx& ctx, const eg_plan_desc* desc, eg_plan** out) {
             if (device && t.fill_promised && t.wide == EG_WIDE_NONE && t.dtype == EG_DTYPE_REAL && d.unit->scalar_type != EG_SCALAR_FLOAT32 && t.fill != 0)
                 refuse(EG_NOT_WRITTEN, "unit '" + d.unit->name + "': team plane '" + t.name + "' is refilled with a nonzero double on the device, which is not written");
         }
-        const auto elem_of = [&](const TeamPlaneFacts& t) {
-            return t.dtype == EG_DTYPE_INT32 ? DLDataType{ kDLInt, 32, 1 }
-                                             : real_dtype(d.unit->scalar_type);
-        };
         if (device && !sizes.empty()) {    // the planes together must fit the device (the old bind's refusal, naming the stage that needs most)
             std::vector<std::int64_t> bytes;
             std::int64_t total = 0;
             for (std::size_t k = 0; k < sizes.size(); ++k) {
-                bytes.push_back(sizes[k] * elem_of(d.unit->team_planes[k]).bits / 8);
+                bytes.push_back(sizes[k] * scratch_dtype(d.unit->team_planes[k].dtype, d.unit->scalar_type).bits / 8);
                 total += bytes.back();
             }
             const std::int64_t free_bytes = device_free_bytes(ctx);
@@ -745,8 +743,7 @@ void plan_new(eg_ctx& ctx, const eg_plan_desc* desc, eg_plan** out) {
                     const std::int64_t size = std::max<std::int64_t>(1, t.per_lane * units);
                     std::vector<std::int64_t> shape{ size };
                     if (t.layout == EG_LAYOUT_PLANE_MAJOR && t.per_lane != 1) shape = { t.per_lane, size / t.per_lane };
-                    const DLDataType elem = t.dtype == EG_DTYPE_INT32 ? DLDataType{ kDLInt, 32, 1 }
-                                                                      : real_dtype(d.unit->scalar_type);
+                    const DLDataType elem = scratch_dtype(t.dtype, d.unit->scalar_type);
                     plan->segteam.back().push_back(make_plane(ctx, elem, shape, device));
                 }
             }

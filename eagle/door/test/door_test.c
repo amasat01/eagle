@@ -327,6 +327,36 @@ static void check_fresh_load(eg_ctx* ctx) {
     rmdir(dir);
 }
 
+/* ---- a banded partial sum passed between stages through a team plane ------- */
+
+/* "bsplit" passes a 16-byte partial sum between two stages. A banded unit runs on a device alone, so the values are proven there;
+ * here the load: the unit and its stages are taken, the same split stated by a float64 unit is not. */
+static void check_stage_partial(eg_ctx* ctx) {
+    eg_unit *stages[2] = { NULL, NULL }, *split = NULL, *wrong = NULL;
+    struct eg_unit_ref ref;
+    memset(&ref, 0, sizeof(ref));
+    ref.struct_size = sizeof(ref);
+    ref.name = "bsplit";
+    memset(ref.digest, 0x53, EG_DIGEST_BYTES);
+    struct eg_unit_load_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.path = library_path;
+    d.unit = &ref;
+    d.deps = stages;
+    d.n_deps = 2;
+    check(load(ctx, "partw", 0x51, &stages[0]) == EG_OK && load(ctx, "partr", 0x52, &stages[1]) == EG_OK &&
+              eg_unit_load(ctx, &d, &split) == EG_OK && split != NULL,
+          "stage partial: a banded split unit with a partial-sum team plane loads, as do its stages with their partial-sum slots");
+    ref.name = "bsplit64";
+    memset(ref.digest, 0x54, EG_DIGEST_BYTES);
+    check(eg_unit_load(ctx, &d, &wrong) == EG_BAD_REQUEST && wrong == NULL && reason_has(ctx, "which only a banded unit has"),
+          "stage partial: a partial-sum team plane in a unit that is not banded is refused by name");
+    eg_unit_free(ctx, split);
+    eg_unit_free(ctx, stages[0]);
+    eg_unit_free(ctx, stages[1]);
+}
+
 /* ---- a vector passed between stages through a team plane ------------------ */
 
 /* "vecsplit": stage 1 writes a width-4 plane, stage 2 reads it; y[i] = sum_j (j + 1) ((j + 1) x[i] + j), summed in that order. */
@@ -8386,19 +8416,47 @@ static void* reason_b(void* arg) {
     return NULL;
 }
 
-/* Planes of a context's own export are refused: their release would wait on the call that holds the context. */
-static void check_own_export(eg_ctx* ctx) {
-    double v[2] = { 0, 0 };
+/* The data pointer an export of @p pl states, or NULL; the export is released again. */
+static void* exported_data(eg_ctx* ctx, eg_plane* pl) {
+    struct DLManagedTensorVersioned* e = NULL;
+    if (eg_plane_dlpack(ctx, pl, &e) != EG_OK) return NULL;
+    void* data = e->dl_tensor.data;
+    e->deleter(e);
+    return data;
+}
+
+/* A context wraps its own export as a new handle on the exported plane. The oracle of the references is the deleter of the
+ * wrapped tensor under the plane, which runs once and only when the last handle is gone (valgrind covers the records). */
+static void check_own_export(eg_ctx* ctx, eg_ctx* other) {
+    double v[2] = { 3, 4 };
     struct tensor t;
     eg_plane* pl = wrap(ctx, &t, v, 2, kDLFloat, 64);
     struct DLManagedTensorVersioned* exported = NULL;
     eg_plane* again = NULL;
-    const int made = pl != NULL && eg_plane_dlpack(ctx, pl, &exported) == EG_OK;
-    check(made && eg_plane_wrap(ctx, exported, &again) == EG_BAD_REQUEST && again == NULL &&
-              reason_has(ctx, "an export of this context"),
-          "wrapping a context's own export is refused BAD_REQUEST (its release would wait on itself)");
-    if (made) exported->deleter(exported);
-    eg_plane_free(ctx, pl);
+    int ok = pl != NULL && eg_plane_dlpack(ctx, pl, &exported) == EG_OK && eg_plane_wrap(ctx, exported, &again) == EG_OK;
+    check(ok && again != NULL && again != pl && exported_data(ctx, again) == v,
+          "wrapping a context's own export gives a new handle on the same memory");
+    ok = ok && eg_plane_free(ctx, again) == EG_OK && t.deleted == 0 && exported_data(ctx, pl) == v;
+    check(ok, "freeing the new handle leaves the plane and its first handle");
+    ok = ok && eg_plane_dlpack(ctx, pl, &exported) == EG_OK && eg_plane_wrap(ctx, exported, &again) == EG_OK &&
+         eg_plane_free(ctx, pl) == EG_OK && t.deleted == 0 && exported_data(ctx, again) == v;
+    check(ok, "the first handle freed, the new handle still reads the same bytes");
+    ok = ok && eg_plane_free(ctx, again) == EG_OK && t.deleted == 1;
+    check(ok, "both handles freed: the wrapped tensor's deleter has run once");
+
+    pl = wrap(ctx, &t, v, 2, kDLFloat, 64);
+    eg_plane* abroad = NULL;
+    ok = pl != NULL && eg_plane_dlpack(ctx, pl, &exported) == EG_OK && eg_plane_wrap(other, exported, &abroad) == EG_OK &&
+         eg_plane_free(ctx, pl) == EG_OK && t.deleted == 0 && eg_plane_free(other, abroad) == EG_OK && t.deleted == 1;
+    check(ok, "an export of another context is a foreign tensor there: that plane's release runs the export's");
+
+    eg_ctx* own = make_ctx();
+    pl = own ? wrap(own, &t, v, 2, kDLFloat, 64) : NULL;
+    eg_plane* second = NULL;
+    ok = pl != NULL && eg_plane_dlpack(own, pl, &exported) == EG_OK && eg_plane_wrap(own, exported, &again) == EG_OK &&
+         eg_plane_dlpack(own, again, &exported) == EG_OK && eg_plane_wrap(own, exported, &second) == EG_OK &&
+         eg_ctx_free(own) == EG_OK && t.deleted == 1;
+    check(ok, "eg_ctx_free with handles wrapped from own exports left over runs the wrapped tensor's deleter once");
 }
 
 static void check_queued_calls(eg_ctx* ctx, eg_ctx* other) {
@@ -8436,7 +8494,7 @@ static void check_queued_calls(eg_ctx* ctx, eg_ctx* other) {
     pthread_join(ta, NULL);
     pthread_join(tb, NULL);
     check(strstr(r.text, "tensor is NULL") != NULL, "a thread's reason survives another thread's failing call with another reason");
-    check_own_export(ctx);
+    check_own_export(ctx, other);
     eg_plan_free(ctx, p);
     eg_plan_free(other, p_other);
     eg_unit_free(ctx, tick);
@@ -9413,6 +9471,7 @@ int main(int argc, char** argv) {
     check_even_split(ctx);
     check_fresh_load(ctx);
     check_stage_vector(ctx);
+    check_stage_partial(ctx);
     check_made(ctx);
     check_alloc(ctx, unit);
     check_clear(ctx, unit);

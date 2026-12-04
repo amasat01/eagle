@@ -977,6 +977,23 @@ static void alloc_planes(eg_ctx* ctx, eg_ctx* host, eg_unit* axpy, const double*
     for (int i = 0; ok && i < 20; ++i) ok = ((const double*)epin->dl_tensor.data)[i] == 0.0;
     check(ok, "eg_plane_new PINNED with EG_PLANE_ZERO: the export is kDLCUDAHost with shape (4, 5), float64, zeroed, and the driver reports page-locked host memory");
 
+    const int32_t kinds[2] = { EG_MEM_DEVICE, EG_MEM_PINNED };
+    const DLDeviceType place[2] = { kDLCUDA, kDLCUDAHost };
+    ok = 1;
+    for (int k = 0; k < 2; ++k) {    /* the first handle is freed while the one wrapped from its export still reads */
+        eg_plane *owner = NULL, *again = NULL;
+        struct DLManagedTensorVersioned *first = NULL, *out = NULL, *kept = NULL;
+        d.kind = kinds[k];
+        ok = ok && eg_plane_new(ctx, &d, &owner) == EG_OK && eg_plane_dlpack(ctx, owner, &first) == EG_OK;
+        void* data = ok ? first->dl_tensor.data : NULL;
+        ok = ok && eg_plane_wrap(ctx, first, &again) == EG_OK && eg_plane_dlpack(ctx, again, &out) == EG_OK &&
+             out->dl_tensor.data == data && out->dl_tensor.device.device_type == place[k] && eg_plane_free(ctx, owner) == EG_OK &&
+             eg_plane_dlpack(ctx, again, &kept) == EG_OK && kept->dl_tensor.data == data && eg_plane_free(ctx, again) == EG_OK;
+        if (out != NULL) out->deleter(out);
+        if (kept != NULL) kept->deleter(kept);
+    }
+    check(ok, "a device context wraps its own export of a DEVICE and of a PINNED plane: a new handle on the same memory, in the same place, that outlives the first");
+
     eg_plane *pm_y = NULL, *pm_x = NULL, *pm_v = NULL;
     struct DLManagedTensorVersioned *ey = NULL, *ex = NULL, *ev = NULL;
     d.kind = EG_MEM_DEVICE;

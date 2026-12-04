@@ -419,13 +419,15 @@ inline std::int64_t chunks_of(std::int64_t n, std::int64_t cells, std::int64_t c
 }  // namespace door
 }  // namespace eagle
 
-/** @brief One DLPack tensor taken by eagle: reference-counted, deleter called once. */
+/** @brief A handle on one DLPack tensor eagle holds: reference-counted, the tensor's deleter called once. */
 struct eg_plane_s {
     eg_ctx* ctx = nullptr;
     DLManagedTensorVersioned* tensor = nullptr;
     int refs = 1;                             ///< the caller's reference plus one per binding and one per unreleased export
     bool caller_ref = true;
     bool pinned = false;                      ///< eagle-made page-locked host memory: the tensor says kDLCPU, an export kDLCUDAHost
+    eg_plane_s* source = nullptr;             ///< a handle wrapped from this context's own export: the plane it holds a reference
+                                              ///< of and whose tensor it shares; the deleter is that plane's to call
 };
 
 namespace eagle {

@@ -25,7 +25,7 @@ bool known_dtype(const DLDataType& t) {
     switch (t.code) {
         case kDLFloat: return t.bits == 64 || t.bits == 32;
         case kDLInt: return t.bits == 64 || t.bits == 32 || t.bits == 16 || t.bits == 8;
-        case kDLUInt: return t.bits == 64 || t.bits == 32 || t.bits == 16 || t.bits == 8;
+        case kDLUInt: return t.bits == 128 || t.bits == 64 || t.bits == 32 || t.bits == 16 || t.bits == 8;    // 128: a banded partial sum
         case kDLBool: return t.bits == 8;
         default: return false;
     }
@@ -44,6 +44,7 @@ std::uint64_t banded_cell(double x, const std::string& what) {
 
 namespace {
 bool exported_by(const eg_ctx& ctx, const DLManagedTensorVersioned* tensor);
+void wrap_own_export(eg_ctx& ctx, DLManagedTensorVersioned* tensor, eg_plane** out);
 }  // namespace
 
 /** @brief eg_plane_wrap: check the tensor, then take ownership of it. */
@@ -54,9 +55,10 @@ void plane_wrap(eg_ctx& ctx, DLManagedTensorVersioned* tensor, eg_plane** out) {
     if (tensor->version.major != DLPACK_MAJOR_VERSION)
         refuse(EG_NOT_WRITTEN, "eg_plane_wrap: DLPack major " + std::to_string(tensor->version.major) +
                " (this eagle reads major " + std::to_string(DLPACK_MAJOR_VERSION) + ")");
-    if (exported_by(ctx, tensor))
-        refuse(EG_BAD_REQUEST, "eg_plane_wrap: the tensor is an export of this context (its release would need the "
-                               "context a call is holding); wrap the plane's handle instead");
+    if (exported_by(ctx, tensor)) {
+        wrap_own_export(ctx, tensor, out);
+        return;
+    }
     const DLTensor& t = tensor->dl_tensor;
     if (t.device.device_type == kDLCUDA && ctx.dev.ordinal >= 0) {
         if (t.device.device_id != ctx.dev.ordinal)
@@ -230,6 +232,21 @@ void export_release(DLManagedTensorVersioned* tensor) {
 bool exported_by(const eg_ctx& ctx, const DLManagedTensorVersioned* tensor) {
     return tensor->deleter == export_release && static_cast<const Export*>(tensor->manager_ctx)->ctx == &ctx;
 }
+
+/** @brief A new handle on the plane @p tensor exports: the export's reference passes to the handle and the export is released
+ *  here, inside the call that holds @p ctx. Held as a foreign tensor, its release would wait on that very context. */
+void wrap_own_export(eg_ctx& ctx, DLManagedTensorVersioned* tensor, eg_plane** out) {
+    auto* e = static_cast<Export*>(tensor->manager_ctx);
+    auto plane = std::make_unique<eg_plane_s>();
+    plane->ctx = &ctx;
+    plane->tensor = e->plane->tensor;
+    plane->pinned = e->plane->pinned;
+    plane->source = e->plane;
+    ctx.planes.insert(plane.get());
+    --ctx.exports;
+    delete e;
+    *out = plane.release();
+}
 }  // namespace
 
 /** @brief eg_plane_dlpack: a DLPack tensor over the plane's memory that keeps the plane alive until the consumer releases it. */
@@ -299,8 +316,10 @@ void plane_release(eg_ctx& ctx, eg_plane_s* plane) {
     if (--plane->refs > 0) return;
     ctx.planes.erase(plane);
     DLManagedTensorVersioned* tensor = plane->tensor;
+    eg_plane_s* source = plane->source;
     delete plane;
-    if (tensor->deleter != nullptr) tensor->deleter(tensor);
+    if (source != nullptr) plane_release(ctx, source);
+    else if (tensor->deleter != nullptr) tensor->deleter(tensor);
 }
 
 /** @brief eg_banded_pack: stops at the first value outside the band; @p out is then undefined. */

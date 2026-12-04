@@ -835,7 +835,10 @@ eg_status eg_unit_free(eg_ctx* ctx, eg_unit* unit);
  * the caller still owns it and no deleter runs. Writable unless the tensor's
  * READ_ONLY flag is set. The tensor stays valid until its deleter runs; with a
  * NULL deleter, until every handle that can hold the plane (plan, graph,
- * runner) or the context is freed.
+ * runner) or the context is freed. An export of this context
+ * (``eg_plane_dlpack``) gives a new handle on the exported plane, with a
+ * reference of its own and freed like any other; the export is released by
+ * the call.
  * Replaces: ``interop.py`` array-interface reads, ``arrays.py``,
  * ``marshal.py`` address packing, ``_plan_planes`` shape checks.
  * Calls today: ``plugin/dlpack_bridge.h`` (``fromDLPack``-style checks).
@@ -866,7 +869,7 @@ typedef int32_t eg_mem;
 
 /** INPUT to ``eg_plane_new``. The dtype is the DLPack code and bit width a
  *  plane may carry (as ``eg_plane_wrap`` accepts): float 64/32, int 64/32/16/8,
- *  uint 64/32/16/8, bool 8, one lane. A node runs on the device of its planes: a plane
+ *  uint 128/64/32/16/8 (128 holds a banded partial sum), bool 8, one lane. A node runs on the device of its planes: a plane
  *  states its member by ``device`` when made and by its DLPack device (type and
  *  id) when wrapped, and a node whose planes sit on two members is refused by
  *  name with ``eg_copy`` as the way. */

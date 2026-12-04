@@ -1476,6 +1476,47 @@ static const struct eg_unit_meta unit_vecsplit = {
     .scalar_type = EG_SCALAR_FLOAT64, .host_entry = NULL, .device_image_format = EG_IMAGE_NONE,
     .n_stages = 2, .stages = vec_stages, .body = &vecsplit_body, .launch = &launch };
 
+/* "bsplit": a banded split unit; stage "partw" writes the partial-sum plane "part", stage "partr" reads it. "bsplit64" is the same
+ * split stated by a float64 unit, which has no partial sums. A banded unit has no host structure, so no entry of theirs ever runs. */
+static const struct eg_unit_slot slot_part_out = {
+    .struct_size = sizeof(struct eg_unit_slot), .role = EG_ROLE_PLANE_OUT, .dtype = EG_DTYPE_BAND_PARTIAL, .like_slot = -1, .name = "part" };
+static const struct eg_unit_slot slot_part_in = {
+    .struct_size = sizeof(struct eg_unit_slot), .role = EG_ROLE_PLANE_IN, .dtype = EG_DTYPE_BAND_PARTIAL, .like_slot = -1, .name = "part" };
+static const struct eg_unit_slot* const partw_slots[] = { &slot_part_out, &slot_x };
+static const struct eg_unit_slot* const partr_slots[] = { &slot_y, &slot_part_in };
+static const struct eg_unit_body partw_body = {
+    .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 2, .slots = partw_slots };
+static const struct eg_unit_body partr_body = {
+    .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 2, .slots = partr_slots };
+static const struct eg_unit_meta unit_partw = {
+    .struct_size = sizeof(struct eg_unit_meta), .name = "partw", .digest = DIGEST(0x51), .pattern = EG_PATTERN_PURE,
+    .scalar_type = EG_SCALAR_BANDED, .host_entry = "vecw_host", .device_image_format = EG_IMAGE_NONE,
+    .body = &partw_body, .launch = &launch };
+static const struct eg_unit_meta unit_partr = {
+    .struct_size = sizeof(struct eg_unit_meta), .name = "partr", .digest = DIGEST(0x52), .pattern = EG_PATTERN_PURE,
+    .scalar_type = EG_SCALAR_BANDED, .host_entry = "vecr_host", .device_image_format = EG_IMAGE_NONE,
+    .body = &partr_body, .launch = &launch };
+static const struct eg_unit_ref partw_ref = { .struct_size = sizeof(struct eg_unit_ref), .name = "partw", .digest = DIGEST(0x51) };
+static const struct eg_unit_ref partr_ref = { .struct_size = sizeof(struct eg_unit_ref), .name = "partr", .digest = DIGEST(0x52) };
+static const struct eg_unit_stage part_stage0 = { .struct_size = sizeof(struct eg_unit_stage), .unit = &partw_ref };
+static const struct eg_unit_stage part_stage1 = { .struct_size = sizeof(struct eg_unit_stage), .unit = &partr_ref };
+static const struct eg_unit_stage* const part_stages[] = { &part_stage0, &part_stage1 };
+static const struct eg_unit_team_plane part_plane = {
+    .struct_size = sizeof(struct eg_unit_team_plane), .dtype = EG_DTYPE_BAND_PARTIAL, .unit = EG_UNIT_LANE,
+    .layout = EG_LAYOUT_FLAT, .wide = EG_WIDE_NONE, .keyed = -1, .target_slot = -1, .per_lane = 1, .name = "part", .target_stage = -1 };
+static const struct eg_unit_team_plane* const part_planes[] = { &part_plane };
+static const struct eg_unit_body bsplit_body = {
+    .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 2, .n_team_planes = 1,
+    .slots = vecsplit_slots, .team_planes = part_planes };
+static const struct eg_unit_meta unit_bsplit = {
+    .struct_size = sizeof(struct eg_unit_meta), .name = "bsplit", .digest = DIGEST(0x53), .pattern = EG_PATTERN_PURE,
+    .scalar_type = EG_SCALAR_BANDED, .host_entry = NULL, .device_image_format = EG_IMAGE_NONE,
+    .n_stages = 2, .stages = part_stages, .body = &bsplit_body, .launch = &launch };
+static const struct eg_unit_meta unit_bsplit64 = {
+    .struct_size = sizeof(struct eg_unit_meta), .name = "bsplit64", .digest = DIGEST(0x54), .pattern = EG_PATTERN_PURE,
+    .scalar_type = EG_SCALAR_FLOAT64, .host_entry = NULL, .device_image_format = EG_IMAGE_NONE,
+    .n_stages = 2, .stages = part_stages, .body = &bsplit_body, .launch = &launch };
+
 static const struct eg_unit_slot* const actrow_slots[] = { &slot_k, &slot_map, &slot_live };
 static const struct eg_unit_body actrow_body = {
     .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 3, .slots = actrow_slots };
@@ -1793,7 +1834,7 @@ static const struct eg_unit_meta* const units[] = { &unit_axpb, &unit_wait, &uni
                                                     &unit_dgs_k0, &unit_dgs_k1, &unit_dgs_sweep,
                                                     &unit_sga_cls, &unit_sga_k0, &unit_sga_k1, &unit_sga_rare, &unit_sga_even, &unit_sga_scalar, &unit_sga_heavy,
                                                     &unit_auto_nocls, &unit_auto_nobr, &unit_auto_sweep, &unit_auto_nocost, &unit_auto_group, &unit_auto_steps, &unit_auto_k3,
-                                                    &unit_vecw, &unit_vecr, &unit_vecsplit, &unit_actrow, &unit_gathl, &unit_gathls, &unit_scat, &unit_scatp,
+                                                    &unit_vecw, &unit_vecr, &unit_vecsplit, &unit_partw, &unit_partr, &unit_bsplit, &unit_bsplit64, &unit_actrow, &unit_gathl, &unit_gathls, &unit_scat, &unit_scatp,
                                                     &unit_scat_badshape, &unit_scat_badrole, &unit_scat_badslot, &unit_scat_badindex,
                                                     &unit_ax_all, &unit_ax_uniform, &unit_ax_badslot, &unit_ax_noaxis, &unit_ax_nolabels,
                                                     &unit_ax_noextents, &unit_ax_twice,
