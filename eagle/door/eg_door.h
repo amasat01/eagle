@@ -925,6 +925,9 @@ eg_status eg_plane_new(eg_ctx* ctx, const struct eg_plane_desc* desc, eg_plane**
  * when the last reference drops. eg_ctx_free with an export unreleased closes
  * the context (see eg_ctx_free); the last export's release frees it, and the
  * exported memory stays valid until then.
+ * The export itself orders nothing; a consumer waits for the writer: eg_sync
+ * covers the context's own stream, the library's streams and a caller's stream
+ * in scope; a caller's stream out of scope is the caller's to wait for.
  * Replaces: ``export_dlpack`` (array_binding.h) over eagle's own allocations.
  * Calls today: ``export_dlpack`` (array_binding.h).
  * Status: OK; BAD_REQUEST (``out`` NULL, a plane not of this context or already
