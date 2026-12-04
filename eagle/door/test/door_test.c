@@ -8220,6 +8220,34 @@ static void check_auto_look(eg_ctx* ctx) {
     eg_unit_free(ctx, k0), eg_unit_free(ctx, k1), eg_unit_free(ctx, cls), eg_unit_free(ctx, fused);
 }
 
+/* A group is refused at load for a member no segmented launch serves. */
+static void check_segmented_members(eg_ctx* ctx) {
+    eg_unit *k1 = NULL, *sweep = NULL, *badsweep = NULL, *sk1 = NULL, *cls = NULL, *split = NULL, *boxed = NULL;
+    check(load(ctx, "dgs__k1", 0x78, &k1) == EG_OK && load(ctx, "dgs__sweep", 0x79, &sweep) == EG_OK && load(ctx, "badgrid__sweep", 0xA4, &badsweep) == EG_OK &&
+              load(ctx, "sg__k1", 0xE3, &sk1) == EG_OK && load(ctx, "sg__cls", 0xE1, &cls) == EG_OK && load(ctx, "badsplit__cls", 0xA6, &split) == EG_OK &&
+              load(ctx, "badbox__cls", 0xA8, &boxed) == EG_OK,
+          "eg_unit_load of the members of the groups that are refused");
+    const struct {
+        const char* head;
+        uint8_t byte;
+        eg_unit* deps[2];
+        const char* reason;
+    } bad[] = {
+        { "badbranch__k0", 0xA2, { k1, sweep }, "the branch 'badbranch__k0' of dispatch group 'dgs' is a team stage" },
+        { "badgrid__k0", 0xA3, { k1, badsweep }, "the sweep unit 'badgrid__sweep' of dispatch group 'dgs' is a team stage over a grid that is not the lanes'" },
+        { "badsplit__k0", 0xA5, { sk1, split }, "the classify unit 'badsplit__cls' of dispatch group 'sg' is split" },
+        { "badbox__k0", 0xA7, { sk1, boxed }, "the classify unit 'badbox__cls' of dispatch group 'sg' has a thread box" },
+    };
+    for (int b = 0; b < 4; ++b) {
+        eg_unit* out = NULL;
+        char what[240];
+        snprintf(what, sizeof(what), "eg_unit_load of a SEGMENTED group refused NOT_WRITTEN: %s", bad[b].reason);
+        check(load_with(ctx, bad[b].head, bad[b].byte, bad[b].deps, 2, &out) == EG_NOT_WRITTEN && out == NULL && reason_has(ctx, bad[b].reason), what);
+    }
+    eg_unit_free(ctx, k1), eg_unit_free(ctx, sweep), eg_unit_free(ctx, badsweep), eg_unit_free(ctx, sk1);
+    eg_unit_free(ctx, cls), eg_unit_free(ctx, split), eg_unit_free(ctx, boxed);
+}
+
 static void check_segmented_runner(eg_ctx* ctx) {
     eg_unit *cls = NULL, *k1 = NULL, *k0 = NULL, *fused = NULL;
     check(load(ctx, "sg__cls", 0xE1, &cls) == EG_OK && load(ctx, "sg__k1", 0xE3, &k1) == EG_OK && load(ctx, "sgf", 0xE4, &fused) == EG_OK,
@@ -9495,6 +9523,7 @@ int main(int argc, char** argv) {
     check_weight_row(ctx);
     check_member_id(ctx);
     check_auto_look(ctx);
+    check_segmented_members(ctx);
     check_segmented_runner(ctx);
     check_segmented_drift(ctx);
     check_slot_names(ctx);

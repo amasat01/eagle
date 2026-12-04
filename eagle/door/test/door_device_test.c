@@ -3148,6 +3148,24 @@ static void* use_then_copy(void* arg) {
     return NULL;
 }
 
+/* A SEGMENTED group whose branch is a team stage is refused at load on a device context too. */
+static void segmented_team_branch_row(eg_ctx* ctx, const char* host_lib) {
+    eg_unit *k1 = NULL, *sweep = NULL, *out = NULL;
+    const int members = load(ctx, host_lib, "dgs__k1", 0x78, &k1) == EG_OK && load(ctx, host_lib, "dgs__sweep", 0x79, &sweep) == EG_OK;
+    eg_unit* deps[2] = { k1, sweep };
+    struct eg_unit_ref ref;
+    memset(&ref, 0, sizeof(ref));
+    ref.struct_size = sizeof(ref);
+    ref.name = "badbranch__k0";
+    memset(ref.digest, 0xA2, EG_DIGEST_BYTES);
+    struct eg_unit_load_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d), d.path = host_lib, d.unit = &ref, d.deps = deps, d.n_deps = 2;
+    check(members && refused(eg_unit_load(ctx, &d, &out), EG_NOT_WRITTEN, ctx, "the branch 'badbranch__k0' of dispatch group 'dgs' is a team stage") && out == NULL,
+          "eg_unit_load of a SEGMENTED group with a team-stage branch on a device context refused NOT_WRITTEN");
+    eg_unit_free(ctx, k1), eg_unit_free(ctx, sweep);
+}
+
 /* A copy launched with the driver's default stream in scope stands in that queue, behind what the caller put there. */
 static void driver_default_stream_row(eg_ctx* ctx) {
     double init[SN], zero[SN];
@@ -4455,6 +4473,7 @@ int main(int argc, char** argv) {
               refused(bind(ctx, hp, py, px, NULL, a), EG_BAD_REQUEST, ctx, "a device plane in a host plan"),
           "a device plane in a host plan refused BAD_REQUEST");
     eg_plan_free(ctx, hp);
+    segmented_team_branch_row(ctx, host_lib);
     copy_across(ctx);
     driver_default_stream_row(ctx);
     device_streams(ctx, host);

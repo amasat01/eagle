@@ -1430,6 +1430,9 @@ void resolve_segmented(eg_ctx& ctx, const eg_unit_load_desc& d, eg_unit_s& unit)
             if (!m->companions.empty() || !m->cells.empty() || m->derived.present || m->index_count_slot >= 0 || m->finish.steps_slot >= 0)
                 refuse(EG_NOT_WRITTEN, "unit '" + unit.name + "': the " + what + " '" + m->name + "' of dispatch group '" + group->name +
                        "' has cells, companions, a derived role, an index set or a steps word: not written in a SEGMENTED group");
+            if (m != &unit && (m->box_t > 0 || m->dev_box_t > 0))    // the group's own box is refused with its plan; a member's is read by no launcher
+                refuse(EG_NOT_WRITTEN, "unit '" + unit.name + "': the " + what + " '" + m->name + "' of dispatch group '" + group->name +
+                       "' has a thread box: not written in a SEGMENTED group");
             if (!m->stages.empty() && (m->stages.size() != 1 || !m->stages[0].self))    // a member that is one stage of itself, over its own scratch planes
                 refuse(EG_NOT_WRITTEN, "unit '" + unit.name + "': the " + what + " '" + m->name + "' of dispatch group '" + group->name +
                        "' is split in stages that are not itself alone (a group whose branches are stages of one unit sharing its scratch planes): "
@@ -1481,6 +1484,11 @@ void resolve_segmented(eg_ctx& ctx, const eg_unit_load_desc& d, eg_unit_s& unit)
                 refuse(EG_BAD_REQUEST, who + "names classify unit '" + other->name + "', which carries no classify record of that name and k");
         }
         member(other, S.dynamic ? "sweep unit" : "classify unit");
+        if (!S.dynamic && !other->stages.empty())    // the classify unit is launched over its own slots alone
+            refuse(EG_NOT_WRITTEN, "unit '" + unit.name + "': the classify unit '" + other->name + "' of dispatch group '" + group->name + "' is split, which is not written in a SEGMENTED group");
+        if (S.dynamic && !other->stages.empty() && other->stages[0].team && other->stages[0].grid != EG_GRID_LANES)
+            refuse(EG_NOT_WRITTEN, "unit '" + unit.name + "': the sweep unit '" + other->name + "' of dispatch group '" + group->name +
+                   "' is a team stage over a grid that is not the lanes', which is not written in a SEGMENTED group");
         S.access = std::max(S.access, other->access);
         std::int32_t mask = -1;
         for (std::size_t i = 0; i < unit.slots.size() && mask < 0; ++i)
