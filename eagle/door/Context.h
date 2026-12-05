@@ -99,14 +99,14 @@ struct SlotFacts {
                             ///< payload extents (empty: any compact plane)
     bool made = false;                        ///< eagle's own plane (a companion): never bound by the caller
     bool cell = false;                        ///< a cell's slot: the caller binds the finished (1,) cell, the kernel reads eagle's rows
-    bool zeroed = false;                      ///< a PLANE_OUT slot the runtime zeroes before the run: an accumulate target
+    bool zeroed = false;                      ///< a PLANE_OUT slot whose writes only accumulate (EG_SLOT_ZEROED)
     std::int32_t keys_of = -1;                ///< a kept PLANE_OUT slot a KEYS stage writes (a block sum's output): the keyed record whose keys it holds, else -1
     std::int32_t like = -1;                   ///< a plane sized like the bound plane of this LOOKUP slot (its ndim and extents), else -1
     bool optional_made = false;               ///< eagle makes the plane unless the caller binds one (the AUTO mix counters)
     std::int64_t min_elements = 0;            ///< a caller's plane of an optional_made slot holds at least this many elements
 };
 
-/** @brief A written plane the runtime zeroes before the run (an accumulate target). */
+/** @brief A written plane whose writes only accumulate: made zeroed when the runtime makes it, folded into when bound. */
 inline bool zeroed_out(const SlotFacts& s) { return s.role == EG_ROLE_PLANE_OUT && s.zeroed; }
 /** @brief A written plane the caller's own values stay in (a store target). */
 inline bool kept_out(const SlotFacts& s) { return s.role == EG_ROLE_PLANE_OUT && !s.zeroed; }

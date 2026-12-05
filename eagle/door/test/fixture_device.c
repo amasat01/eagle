@@ -33,7 +33,7 @@
                                              .dtype = dtype_, .rank = rank_, .like_slot = -1,             \
                                              .shape = shape_, .name = name_ }
 
-/* a written plane the runtime zeroes before the run */
+/* a written plane whose writes only accumulate */
 #define ZSLOT(var, dtype_, rank_, shape_, name_)                                                            \
     static const struct eg_unit_slot var = { .struct_size = sizeof(struct eg_unit_slot), .flags = EG_SLOT_ZEROED, \
                                              .role = EG_ROLE_PLANE_OUT, .dtype = dtype_, .rank = rank_,    \

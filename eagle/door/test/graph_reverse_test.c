@@ -3684,6 +3684,35 @@ static void add_row(struct rig* r, const struct units* u,
     release(r);
 }
 
+/* A bound plane under an EG_SLOT_ZEROED slot keeps what it holds: the launch's
+ * writes fold into it. */
+static void add_kept_row(struct rig* r, eg_unit* add)
+{
+    double x[N], acc[N], want[N];
+    int32_t key[N] = { 0, 1, 1, 2, 6, 2, 1 };
+    for (int i = 0; i < N; ++i) {
+        x[i]   = 0.5 + 0.3 * i;
+        acc[i] = want[i] = 100.0;
+    }
+    for (int i = 0; i < N; ++i)
+        want[key[i]] += x[i];
+    struct tensor tn[3];
+    eg_plane* planes[] = { mk(r, &tn[0], N, x), mk_i32(r, &tn[1], N, key),
+        mk(r, &tn[2], N, acc) };
+    eg_plan* plan      = plan_with(r, add, 3, planes, NULL);
+    up(r);
+    int ok = plan != NULL && eg_launch(r->ctx, plan, NULL) == EG_OK;
+    down(r);
+    for (int i = 0; ok && i < N; ++i)
+        ok = fabs(acc[i] - want[i]) <= 1e-12 * want[i];
+    verdict(r, ok,
+        "adding writes, a bound plane preset to 100: the launch folds its sums "
+        "into what the plane holds");
+    if (plan)
+        eg_plan_free(r->ctx, plan);
+    release(r);
+}
+
 static void add_rows(struct rig* r, const struct units* u)
 {
     const struct add_units au
@@ -3691,6 +3720,7 @@ static void add_rows(struct rig* r, const struct units* u)
               load(r, "kadd_two", 0x29), load(r, "kadd_two_vjp", 0x2a) };
     verdict(r, au.add && au.add_vjp && au.two && au.two_vjp,
         "the graph fixture's adding units load");
+    add_kept_row(r, au.add);
     for (size_t i = 0; i < sizeof(add_cases) / sizeof(add_cases[0]); ++i)
         add_row(r, u, &au, &add_cases[i]);
 }

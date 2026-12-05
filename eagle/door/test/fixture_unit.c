@@ -764,7 +764,7 @@ const uint64_t eagle_layout_sizes[5] = {
         .dtype = dtype_, .rank = 0, .like_slot = -1, .n_gather = 0,            \
         .shape = NULL, .gather = NULL, .name = name_ }
 #define SLOT(var, role_, name_) SLOT_OF(var, role_, EG_DTYPE_REAL, name_)
-/* a written plane the runtime zeroes before the run */
+/* a written plane whose writes only accumulate */
 #define ZSLOT_OF(var, dtype_, name_)                                           \
     static const struct eg_unit_slot var = {                                   \
         .struct_size = sizeof(struct eg_unit_slot), .flags = EG_SLOT_ZEROED,   \

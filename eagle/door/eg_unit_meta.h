@@ -167,7 +167,10 @@ typedef int32_t eg_steps_regime;
                                           a rank-2 PLANE_IN is bound as (rows, cols, m); a LOOKUP, read flat by the kernel's
                                           index over the kept axes, holds product(shape) x m elements */
 #define EG_SLOT_SHARED (1u << 3)      /**< a parameter plane with NO lane axis: one value for every lane, bound flat (eg_bind sizes it by its shape, not by lanes) */
-#define EG_SLOT_ZEROED (1u << 4)     /**< a PLANE_OUT slot the runtime zeroes before the run and folds nothing else into: an accumulate target, addressed by key, so its handle counts the plane's own elements, whatever the lane count; refused on any other role */
+#define EG_SLOT_ZEROED (1u << 4)     /**< a PLANE_OUT slot whose writes only accumulate: a plane the runtime makes for an output
+                                          the caller leaves out is made zeroed, a plane the caller binds keeps its content and the
+                                          writes fold into it; addressed by key, so its handle counts the plane's own elements,
+                                          whatever the lane count; refused on any other role */
 
 #define EG_FINISH_ENTRY_COUNTS (1u << 0) /**< the fast entries count samples finished on entry: the runner zeroes the counter, it does not count the mask */
 

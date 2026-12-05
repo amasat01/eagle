@@ -87,7 +87,7 @@ REFERENCE(float, reference_f32)
 #define SLOT_OF(var, role_, dtype_, name_)                                                                     \
     static const struct eg_unit_slot var = { .struct_size = sizeof(struct eg_unit_slot), .role = role_,        \
                                              .dtype = dtype_, .like_slot = -1, .name = name_ }
-/* a written plane the runtime zeroes before the run */
+/* a written plane whose writes only accumulate */
 #define ZSLOT_OF(var, dtype_, name_)                                                                           \
     static const struct eg_unit_slot var = { .struct_size = sizeof(struct eg_unit_slot), .flags = EG_SLOT_ZEROED, \
                                              .role = EG_ROLE_PLANE_OUT, .dtype = dtype_, .like_slot = -1,      \
