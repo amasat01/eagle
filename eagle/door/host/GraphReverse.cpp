@@ -708,7 +708,9 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
         if (written[static_cast<std::size_t>(p)] == 0)
             refuse(EG_BAD_REQUEST, "eg_graph_reverse_desc.outputs[" + std::to_string(k) + "] is not written by the graph");
         if (!pending[static_cast<std::size_t>(p)].empty()) refuse(EG_BAD_REQUEST, "eg_graph_reverse_desc.outputs[" + std::to_string(k) + "] is given twice");
-        same_shape(*d.planes[static_cast<std::size_t>(p)], *r.seeds[k], "eg_graph_reverse_desc.seeds[" + std::to_string(k) + "]");
+        const std::string at = "eg_graph_reverse_desc.seeds[" + std::to_string(k) + "]";
+        host::check_access(*r.seeds[k], false, at.c_str());    // read below in memory order
+        same_shape(*d.planes[static_cast<std::size_t>(p)], *r.seeds[k], at);
         Contribution seed;
         seed.bytes = Bytes(byte_count(*r.seeds[k]), dev_of(*d.planes[static_cast<std::size_t>(p)]));
         cross(dev_of(*d.planes[static_cast<std::size_t>(p)]), dev_of(*r.seeds[k]), seed.bytes.data(), live(*r.seeds[k]), byte_count(*r.seeds[k]));

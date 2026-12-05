@@ -351,6 +351,28 @@ static void shared_read_row(struct rig* r, const struct units* u) {
     release(r);
 }
 
+/* A seed of N elements at stride 2 in memory of the row's side. A seed is read in memory order, so the call takes contiguous ones alone. */
+static void strided_seed_row(struct rig* r, eg_graph* graph, eg_plane* out, eg_plane* const* in, eg_plane* const* grads) {
+    double wide[2 * N] = { 0.0 };
+    const int64_t shape[1] = { 2 * N };
+    int64_t stride = 2;
+    struct tensor tw, ts;
+    eg_plane* backing = mk(r, &tw, shape[0], wide);
+    struct DLManagedTensorVersioned* memory = NULL;
+    eg_plane* seed = NULL;
+    int ok = backing != NULL && eg_plane_dlpack(r->ctx, backing, &memory) == EG_OK;
+    if (ok) {
+        tensor_fill(&ts, N, memory->dl_tensor.data, kDLFloat, 64);
+        ts.managed.dl_tensor.device = memory->dl_tensor.device;
+        ts.managed.dl_tensor.strides = &stride;
+        ok = eg_plane_wrap(r->ctx, &ts.managed, &seed) == EG_OK;
+    }
+    verdict(r, ok && refused(reverse(r->ctx, graph, out, seed, 1, in, grads), EG_BAD_REQUEST, r->ctx, "seeds[0]: the plane is not contiguous"),
+            "eg_graph_reverse with a strided seed: refused BAD_REQUEST by name");
+    eg_plane_free(r->ctx, seed);
+    if (memory != NULL) memory->deleter(memory);
+}
+
 /* v = fan(x) = (x, 2x, 3x), o = |v|^2, J = sum o: dJ/dx = 28 x. With @p overwrite, a third launch rewrites v from z = 5x after
  * the norm read it, so the norm's vjp needs the snapshot of v. */
 static void vector_row(struct rig* r, const struct units* u, int overwrite) {
@@ -388,6 +410,7 @@ static void vector_row(struct rig* r, const struct units* u, int overwrite) {
     verdict(r, ok && close_to(gx, want, N),
           overwrite ? "eg_graph_reverse through a width-3 vector plane that a later launch overwrites: the snapshot keeps the plane's shape and the gradient is right"
                     : "eg_graph_reverse through a width-3 vector plane between two launches: dJ/dx matches the closed form");
+    if (!overwrite) strided_seed_row(r, graph, po, in, gr);
     eg_graph_free(ctx, graph);
     eg_plan_free(ctx, f);
     eg_plan_free(ctx, g);

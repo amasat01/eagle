@@ -1778,7 +1778,7 @@ struct eg_graph_reverse_desc {
  *  changed since that launch, except through the graph's own plans (which the door checks: see below). Status: OK;
  *  BAD_REQUEST (graph not ended with EG_RECORD_DIFF, never launched, a call while recording, a plan of the graph rebound
  *  (eg_bind, eg_clear) or launched outside the graph since its last launch, a launch with a gradient flowing through it and
- *  no vjp, a seed or gradient plane that does not match); NOT_WRITTEN (a device context or graph). */
+ *  no vjp, a seed or gradient plane that does not match or is not contiguous); NOT_WRITTEN (a device context or graph). */
 eg_status eg_graph_reverse(eg_ctx* ctx, eg_graph* graph, const struct eg_graph_reverse_desc* desc);
 
 /** What a node of a graph description is. */
