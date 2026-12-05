@@ -1652,8 +1652,6 @@ void free_key_runs(KeyRuns* runs) {
     delete runs;
 }
 
-/** @brief Keep, in the recording on @p ctx, the check of the run lengths of @p unit that each replay copies from @p starts: a run
- *  longer than the group states fails the replay by name (its block ran no body). */
 /** @brief What the host step of a recorded ordered scatter reads after the replay's copy: the drop flags, in page-locked memory. */
 struct ScatterFlags {
     std::int32_t* flags;
@@ -1688,6 +1686,8 @@ void record_scatter_check(eg_ctx& ctx, const eg_plan_s& plan, const StageFacts& 
     }
 }
 
+/** @brief Keep, in the recording on @p ctx, the check of the run lengths of @p unit that each replay copies from @p starts: a run
+ *  longer than the group states fails the replay by name (its block ran no body). */
 void record_run_check(eg_ctx& ctx, const eg_unit_s& unit, const void* starts, std::size_t bytes) {
     auto* runs = new KeyRuns{ nullptr, &unit };
     try {
@@ -2985,9 +2985,11 @@ void device_record_end(eg_ctx& ctx, const eg_record_end_desc* desc, eg_graph** o
         diff_wanted = (d.flags & EG_RECORD_DIFF) != 0;
         if (!diff_wanted && d.n_vjps != 0) refuse(EG_BAD_REQUEST, "eg_record_end_desc.n_vjps: vjps without EG_RECORD_DIFF");
         if (diff_wanted) {                       // a refusal leaves the recording open, as the host's does
-            for (const eg_plan_s* p : ctx.dev_rec->plans)
-                if (!p->unit->companions.empty())
-                    refuse(EG_NOT_WRITTEN, "eg_record_end: unit '" + p->unit->name + "': a companion unit is not written in EG_RECORD_DIFF on a device");
+            for (const eg_plan_s* p : ctx.dev_rec->plans) {
+                const std::string at = "eg_record_end: unit '" + p->unit->name + "': ";
+                if (!p->unit->companions.empty()) refuse(EG_NOT_WRITTEN, at + "a companion unit is not written in EG_RECORD_DIFF on a device");
+                if (!p->unit->stages.empty() || !p->unit->cells.empty()) refuse(EG_NOT_WRITTEN, at + "a split or cell unit is not written in EG_RECORD_DIFF");
+            }
             reverse = ctx.dev_rec->shape.reverse_plan();
             if (ctx.dev_rec->shape.leaves() != static_cast<int>(ctx.dev_rec->plans.size() + ctx.dev_rec->others))
                 refuse(EG_NOT_WRITTEN, "eg_record_end: a call that runs on the host in a device recording (a host plan, the copy or reduce of host planes) is not written in EG_RECORD_DIFF");
