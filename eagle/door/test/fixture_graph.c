@@ -24,6 +24,9 @@
  * bound by a VALUE link) 16 iscale  y = n * x        (n an int32 per-sample
  * plane read by the kernel)          17 iscale_vjp (n bound by a VALUE link: no
  * adjoint)
+ * 23 kadd_plain  kadd without a companion (a WHILE body takes it) 24
+ * kadd_plain_vjp 25 kadd_two  acc[key[i]] += x[i] and acc2[key[i]] += 2 x[i],
+ * two accumulate slots a caller may bind to one plane 26 kadd_two_vjp
  *
  * Slots of scale: x, w, y. vjp of scale: x, w, bar_y, bar_x, bar_w.
  */
@@ -77,6 +80,12 @@ EXPORT void kadd_host(
 EXPORT void kadd_fold_host(
     void* const* params, int64_t base, int64_t count, int64_t n);
 EXPORT void kadd_vjp_host(
+    void* const* params, int64_t base, int64_t count, int64_t n);
+EXPORT void kadd_plain_host(
+    void* const* params, int64_t base, int64_t count, int64_t n);
+EXPORT void kadd_two_host(
+    void* const* params, int64_t base, int64_t count, int64_t n);
+EXPORT void kadd_two_vjp_host(
     void* const* params, int64_t base, int64_t count, int64_t n);
 EXPORT const struct eg_library_meta* eg_unit_library_meta(void);
 
@@ -134,6 +143,33 @@ void kadd_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n)
         H(2)
         [i] = H(
             1)[((const int32_t*)((const struct handle*)params[0])->data)[i]];
+}
+#define KEY(i, at)                                                             \
+    (((const int32_t*)((const struct handle*)params[i])->data)[at])
+/* slots: x, key (int32), acc. One call adds its samples in order. */
+void kadd_plain_host(
+    void* const* params, int64_t base, int64_t count, int64_t n)
+{
+    (void)n;
+    for (int64_t i = base; i < base + count; ++i)
+        H(2)[KEY(1, i)] += H(0)[i];
+}
+/* slots: x, key (int32), acc, acc2 */
+void kadd_two_host(void* const* params, int64_t base, int64_t count, int64_t n)
+{
+    (void)n;
+    for (int64_t i = base; i < base + count; ++i) {
+        H(2)[KEY(1, i)] += H(0)[i];
+        H(3)[KEY(1, i)] += 2.0 * H(0)[i];
+    }
+}
+/* slots: key (int32), bar_acc, bar_acc2, bar_x */
+void kadd_two_vjp_host(
+    void* const* params, int64_t base, int64_t count, int64_t n)
+{
+    (void)n;
+    for (int64_t i = base; i < base + count; ++i)
+        H(3)[i] = H(1)[KEY(0, i)] + 2.0 * H(2)[KEY(0, i)];
 }
 /* slots: x, c (uint32 cell), y */
 void cscale_host(void* const* params, int64_t base, int64_t count, int64_t n) {
@@ -288,6 +324,8 @@ static const struct eg_unit_slot s_key
 SLOT_F(s_acc, EG_ROLE_PLANE_OUT, "acc", EG_SLOT_ZEROED);
 SLOT_F(s_acc_c, EG_ROLE_PLANE_OUT, "acc_c", EG_SLOT_ZEROED);
 SLOT_F(s_bar_acc, EG_ROLE_LOOKUP, "bar_acc", EG_SLOT_SHARED);
+SLOT_F(s_acc2, EG_ROLE_PLANE_OUT, "acc2", EG_SLOT_ZEROED);
+SLOT_F(s_bar_acc2, EG_ROLE_LOOKUP, "bar_acc2", EG_SLOT_SHARED);
 static const int64_t width_shape[] = { 3 };
 #define SLOT_V(var, role_, name_)                                                                                 \
     static const struct eg_unit_slot var = { .struct_size = sizeof(struct eg_unit_slot), .flags = 0,             \
@@ -349,6 +387,19 @@ static const struct eg_unit_body kadd_body
 static const struct eg_unit_slot* const kadd_vjp_slots[]
     = { &s_key, &s_bar_acc, &s_bar_x };
 BODY(kadd_vjp_body, kadd_vjp_slots, 3);
+static const struct eg_unit_slot* const kadd_two_slots[]
+    = { &s_x, &s_key, &s_acc, &s_acc2 };
+static const struct eg_unit_slot* const kadd_two_vjp_slots[]
+    = { &s_key, &s_bar_acc, &s_bar_acc2, &s_bar_x };
+#define KEYED_BODY(var, slots_, n_)                                            \
+    static const struct eg_unit_body var                                       \
+        = { .struct_size = sizeof(struct eg_unit_body),                        \
+              .access    = EG_ACCESS_CROSS_SAMPLE_WRITE,                       \
+              .n_slots   = n_,                                                 \
+              .slots     = slots_ }
+KEYED_BODY(kadd_plain_body, kadd_slots, 3);
+KEYED_BODY(kadd_two_body, kadd_two_slots, 4);
+BODY(kadd_two_vjp_body, kadd_two_vjp_slots, 4);
 BODY(scale_body, scale_slots, 3);
 BODY(scale_vjp_body, scale_vjp_slots, 5);
 BODY(square_body, square_slots, 2);
@@ -372,6 +423,13 @@ static const struct eg_unit_launch launch = { .struct_size = sizeof(struct eg_un
 #define LINK(var, slot_, what_, form_, of_, reduced_) \
     static const struct eg_unit_link var = { .struct_size = sizeof(struct eg_unit_link), .slot = slot_, .what = EG_WHAT_##what_, \
                                              .of_slot = of_, .reduced = reduced_, .form = EG_FORM_##form_ }
+/* kadd_two_vjp: key, bar_acc, bar_acc2, bar_x */
+LINK(tv_key, 0, PRIMAL_SLOT, VALUE, 1, 0);
+LINK(tv_ba, 1, PRIMAL_SLOT, ADJOINT_IN, 2, 0);
+LINK(tv_ba2, 2, PRIMAL_SLOT, ADJOINT_IN, 3, 0);
+LINK(tv_bx, 3, PRIMAL_SLOT, GRAD, 0, 0);
+static const struct eg_unit_link* const kadd_two_vjp_links[]
+    = { &tv_key, &tv_ba, &tv_ba2, &tv_bx };
 /* scale_vjp: x, w, bar_y, bar_x, bar_w */
 LINK(sv_x, 0, PRIMAL_SLOT, VALUE, 0, 0);
 LINK(sv_w, 1, PRIMAL_SLOT, VALUE, 1, 0);
@@ -435,6 +493,8 @@ VJP_OF(d_iscale_vjp, 16, 3, iscale_vjp_links);
 VJP_OF(d_cscale_vjp, 19, 3, cscale_vjp_links);
 VJP_OF(d_scale_vjp_comp, 0, 5, scale_vjp_comp_links);
 VJP_OF(d_kadd_vjp, 21, 3, kadd_vjp_links);
+VJP_OF(d_kadd_plain_vjp, 23, 3, kadd_vjp_links);
+VJP_OF(d_kadd_two_vjp, 25, 4, kadd_two_vjp_links);
 VJP_OF(d_square_vjp, 2, 3, square_vjp_links);
 VJP_OF(d_mul2_vjp, 4, 5, mul2_vjp_links);
 VJP_OF(d_uscale_vjp, 6, 5, uscale_vjp_links);
@@ -483,6 +543,14 @@ UNIT(u_cscale_vjp, "cscale_vjp", 0x24, "cscale_vjp_host", cscale_vjp_body, &d_cs
 UNIT(u_kadd, "kadd", 0x25, "kadd_host", kadd_body, NULL, IMAGE("kadd"));
 UNIT(u_kadd_vjp, "kadd_vjp", 0x26, "kadd_vjp_host", kadd_vjp_body, &d_kadd_vjp,
     IMAGE("kadd_vjp"));
+UNIT(u_kadd_plain, "kadd_plain", 0x27, "kadd_plain_host", kadd_plain_body, NULL,
+    IMAGE("kadd_plain"));
+UNIT(u_kadd_plain_vjp, "kadd_plain_vjp", 0x28, "kadd_vjp_host", kadd_vjp_body,
+    &d_kadd_plain_vjp, IMAGE("kadd_vjp"));
+UNIT(u_kadd_two, "kadd_two", 0x29, "kadd_two_host", kadd_two_body, NULL,
+    IMAGE("kadd_two"));
+UNIT(u_kadd_two_vjp, "kadd_two_vjp", 0x2a, "kadd_two_vjp_host",
+    kadd_two_vjp_body, &d_kadd_two_vjp, IMAGE("kadd_two_vjp"));
 
 static const struct eg_unit_meta u_scale_vjp_comp = { .struct_size = sizeof(struct eg_unit_meta), .name = "scale_vjp_comp", .digest = DIGEST(0x22), .pattern = EG_PATTERN_PURE,
                                                       .scalar_type = EG_SCALAR_FLOAT64, .host_entry = "scale_vjp_comp_host", IMAGE("scale_vjp_comp"),
@@ -492,11 +560,12 @@ static const struct eg_unit_meta* const units[] = { &u_scale, &u_scale_vjp,
     &u_square, &u_square_vjp, &u_mul2, &u_mul2_vjp, &u_uscale, &u_uscale_vjp,
     &u_scale_tape_vjp, &u_scale_open_vjp, &u_fan, &u_fan_vjp, &u_norm2,
     &u_norm2_vjp, &u_tick, &u_scale_scatter_vjp, &u_iscale, &u_iscale_vjp,
-    &u_scale_vjp_comp, &u_cscale, &u_cscale_vjp, &u_kadd, &u_kadd_vjp };
+    &u_scale_vjp_comp, &u_cscale, &u_cscale_vjp, &u_kadd, &u_kadd_vjp,
+    &u_kadd_plain, &u_kadd_plain_vjp, &u_kadd_two, &u_kadd_two_vjp };
 static const struct eg_library_meta library
     = { .struct_size    = sizeof(struct eg_library_meta),
           .schema_major = EG_META_SCHEMA_MAJOR,
           .schema_minor = 0,
-          .n_units      = 23,
+          .n_units      = 27,
           .units        = units };
 const struct eg_library_meta* eg_unit_library_meta(void) { return &library; }

@@ -86,6 +86,36 @@ __global__ void kadd_vjp(
     SAMPLE(i);
     at(bar_x)[i] = at(bar_acc)[static_cast<const int*>(key.data)[i]];
 }
+// slots: x, key (int32), acc. Thread 0 adds the partition's samples in order.
+__global__ void kadd_plain(
+    ScalarHandle x, ScalarHandle key, ScalarHandle acc, TRIPLE)
+{
+    if (blockIdx.x * blockDim.x + threadIdx.x != 0)
+        return;
+    for (long long i = base; i < base + count; ++i)
+        at(acc)[static_cast<const int*>(key.data)[i]] += at(x)[i];
+    (void)nSamples;
+}
+// slots: x, key (int32), acc, acc2 (the two may be one plane)
+__global__ void kadd_two(ScalarHandle x, ScalarHandle key, ScalarHandle acc,
+    ScalarHandle acc2, TRIPLE)
+{
+    if (blockIdx.x * blockDim.x + threadIdx.x != 0)
+        return;
+    for (long long i = base; i < base + count; ++i) {
+        const int k = static_cast<const int*>(key.data)[i];
+        at(acc)[k] += at(x)[i];
+        at(acc2)[k] += 2.0 * at(x)[i];
+    }
+    (void)nSamples;
+}
+__global__ void kadd_two_vjp(ScalarHandle key, ScalarHandle bar_acc,
+    ScalarHandle bar_acc2, ScalarHandle bar_x, TRIPLE)
+{
+    SAMPLE(i);
+    const int k  = static_cast<const int*>(key.data)[i];
+    at(bar_x)[i] = at(bar_acc)[k] + 2.0 * at(bar_acc2)[k];
+}
 // slots: x, c (uint32 cell: a WHILE's counter, 0-based), y: y = (c + 1) x
 __global__ void cscale(ScalarHandle x, ScalarHandle c, ScalarHandle y, TRIPLE) {
     SAMPLE(i);

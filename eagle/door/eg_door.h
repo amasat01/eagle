@@ -1735,7 +1735,8 @@ struct eg_record_end_desc {
  * and the gradient is the unrolled plan's. One
  *  ``eg_node_vjp`` per ``eg_launch`` ordinal serves every unrolled copy of it.
  * Status: OK; BAD_REQUEST (not recording, a conditional or fork open, a vjp
- * whose links the launch cannot satisfy, two names of one plane in a node,
+ * whose links the launch cannot satisfy, two names of one plane in a node
+ * other than two EG_SLOT_ZEROED slots of a launch,
  * overlapping planes); NOT_WRITTEN (a node or unit the reverse does not cover);
  * FAULT (capture failed; a snapshot buffer not allocated). */
 eg_status eg_record_end(eg_ctx* ctx, const struct eg_record_end_desc* desc, eg_graph** out);
@@ -1758,27 +1759,40 @@ struct eg_graph_reverse_desc {
     eg_plane* const* outputs;          /**< planes written by the graph */
     eg_plane* const* seeds;            /**< dJ/d(outputs[i]), one value per element; an output with no seed has cotangent zero */
     int32_t n_grads;
-    eg_plane* const* inputs;           /**< planes the graph reads before anything writes them */
+    eg_plane* const* inputs; /**< planes the graph reads, or only adds into,
+                                before anything stores them */
     eg_plane* const* grads;            /**< dJ/d(inputs[i]) is written into grads[i]; an input not listed gets nothing */
     /* appended: a struct_size that ends before a member leaves it unwritten */
     uint8_t* bitwise;                  /**< OUT, ``n_grads`` entries, or NULL: 1 when no cross-sample scatter-add feeds grads[i], else 0 */
     int32_t* passes;                   /**< OUT, or NULL: the memory passes the reverse ran in; 1 (a graph has no memory budget) */
 };
 
-/** Reverse the graph's LAST ``eg_graph_launch``, eagerly on the host. The sum over samples of a shared parameter's gradient (a
- *  reduced GRAD link) is always the compensated pair in sample order, on the host and on a device: the same bits on every run, every
- *  thread count and both targets, so there is no policy member and such a gradient is bitwise. A gradient is not bitwise when a
- *  cross-sample scatter-add feeds it: a vjp slot that is a zeroed PLANE_OUT taints the adjoint it writes, and the taint passes through every
- *  earlier leaf that reads a tainted adjoint, through arms and WHILE copies; ``bitwise[i]`` is then 0, and under EG_REVERSE_STRICT
- *  the call is refused by name (the input and the launch ordinal of the tainting vjp) before any gradient is written. An input
- *  that is not a float plane is refused by name. Leaves run in reverse order (see ``eg_record_end``); a
- *  leaf that did not run, an arm not taken or a WHILE iteration that did not happen, is the identity: what it would write keeps
- *  its adjoint for the earlier writer or the input plane, and it adds nothing to what it only reads. A plane read by several
- *  leaves gets its adjoints summed in leaf order, the seed first. The caller's promise: no plane the record reads live was
- *  changed since that launch, except through the graph's own plans (which the door checks: see below). Status: OK;
- *  BAD_REQUEST (graph not ended with EG_RECORD_DIFF, never launched, a call while recording, a plan of the graph rebound
- *  (eg_bind, eg_clear) or launched outside the graph since its last launch, a launch with a gradient flowing through it and
- *  no vjp, a seed or gradient plane that does not match or is not contiguous); NOT_WRITTEN (a device context or graph). */
+/** Reverse the graph's LAST ``eg_graph_launch``, eagerly on the host. The sum
+ * over samples of a shared parameter's gradient (a reduced GRAD link) is always
+ * the compensated pair in sample order, on the host and on a device: the same
+ * bits on every run, every thread count and both targets, so there is no policy
+ * member and such a gradient is bitwise. A gradient is not bitwise when a
+ *  cross-sample scatter-add feeds it: a vjp slot that is a zeroed PLANE_OUT
+ * taints the adjoint it writes, and the taint passes through every earlier leaf
+ * that reads a tainted adjoint, through arms and WHILE copies; ``bitwise[i]``
+ * is then 0, and under EG_REVERSE_STRICT the call is refused by name (the input
+ * and the launch ordinal of the tainting vjp) before any gradient is written.
+ * An input that is not a float plane is refused by name. Leaves run in reverse
+ * order (see ``eg_record_end``); a leaf that did not run, an arm not taken or a
+ * WHILE iteration that did not happen, is the identity: what it would write
+ * keeps its adjoint for the earlier writer or the input plane, and it adds
+ * nothing to what it only reads. A leaf only adds into a plane through a
+ * launch's EG_SLOT_ZEROED slot or an EG_GEMM_ACCUMULATE product: the plane's
+ * adjoint passes such a leaf to the earlier writers; every other write of a
+ * leaf ends it. A plane read by several leaves gets its adjoints summed in leaf
+ * order, the seed (or what a later adding leaf passed on) first. The caller's
+ * promise: no plane the record reads live was changed since that launch, except
+ * through the graph's own plans (which the door checks: see below). Status: OK;
+ *  BAD_REQUEST (graph not ended with EG_RECORD_DIFF, never launched, a call
+ * while recording, a plan of the graph rebound (eg_bind, eg_clear) or launched
+ * outside the graph since its last launch, a launch with a gradient flowing
+ * through it and no vjp, a seed or gradient plane that does not match or is not
+ * contiguous); NOT_WRITTEN (a device context or graph). */
 eg_status eg_graph_reverse(eg_ctx* ctx, eg_graph* graph, const struct eg_graph_reverse_desc* desc);
 
 /** What a node of a graph description is. */

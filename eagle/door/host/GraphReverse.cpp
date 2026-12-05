@@ -1,12 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// The reverse of a recorded graph (EG_RECORD_DIFF, eg_graph_reverse), on the host and the device. At eg_record_end the door keeps, per
-// leaf (a launch, copy, sum reduce, transform or product), the planes it reads and writes and what reverses it: a launch's vjp links, the
-// adjoint transform of a transform, the two gradient products of a product. It plans the copies the reverse needs (a plane a later leaf
-// overwrites is copied just before it, at each eg_graph_launch, host/Record.cpp). The leaves are the recording's in forward order with
-// WHILE bodies unrolled (host/Shape.h ReversePlan); a leaf under a conditional runs in the reverse only if the tests the replay saved say so.
-// eg_graph_reverse then reverses the leaves in reverse node order over the planes each node read, summing the adjoints of a plane
-// read by several nodes in node order, the seed first (the order of eagle::diff::transpose).
+// The reverse of a recorded graph (EG_RECORD_DIFF, eg_graph_reverse), on the
+// host and the device. At eg_record_end the door keeps, per leaf (a launch,
+// copy, sum reduce, transform or product), the planes it reads and writes and
+// what reverses it: a launch's vjp links, the adjoint transform of a transform,
+// the two gradient products of a product. It plans the copies the reverse needs
+// (a plane a later leaf overwrites is copied just before it, at each
+// eg_graph_launch, host/Record.cpp). The leaves are the recording's in forward
+// order with WHILE bodies unrolled (host/Shape.h ReversePlan); a leaf under a
+// conditional runs in the reverse only if the tests the replay saved say so.
+// eg_graph_reverse then reverses the leaves in reverse node order over the
+// planes each node read, summing the adjoints of a plane read by several nodes
+// in node order, the seed first (the order of eagle::diff::transpose). A leaf
+// that stores a plane ends the plane's adjoint; a leaf that only adds into it
+// (out = in + f(reads)) passes it on to the earlier writers.
 #include "eagle/diff/Transpose.h"
 #include "eagle/door/Context.h"
 #include "eagle/door/host/Graph.h"
@@ -29,7 +36,9 @@ namespace door {
 
 namespace {
 
-/** @brief One adjoint of a plane: the seed (node -1) or what the vjp of node ``node`` produced. */
+/** @brief One adjoint of a plane: what the vjp of node ``node`` produced, or
+ * (node -1, summed first) the seed or what a later leaf that only adds into the
+ * plane passed on. */
 struct Contribution {
     int node = -1;
     int taint = -1;                             ///< the launch ordinal of the scatter-add vjp that fed it (or fed what it came from); -1: none
@@ -182,6 +191,24 @@ private:
     DLManagedTensorVersioned managed_;
     eg_plane_s plane_;
 };
+
+/** @brief Per plane of @p d: whether its value from before the graph reaches
+ * it, because the first node that touches the plane reads it or only adds into
+ * it. */
+std::vector<char> graph_inputs(const GraphDiff& d)
+{
+    std::vector<char> input(d.planes.size(), 0), seen(d.planes.size(), 0);
+    for (const DiffNode& n : d.nodes) {
+        for (const std::vector<int>* uses : { &n.reads, &n.adds })
+            for (int p : *uses)
+                if (seen[static_cast<std::size_t>(p)] == 0)
+                    input[static_cast<std::size_t>(p)] = 1;
+        for (const std::vector<int>* touched : { &n.reads, &n.writes })
+            for (int p : *touched)
+                seen[static_cast<std::size_t>(p)] = 1;
+    }
+    return input;
+}
 
 /** @brief How a leaf that is not a launch registers its planes: ``(plane, writes, who, at)`` returns its index in GraphDiff::planes. */
 using Track = std::function<int(eg_plane_s*, bool, const std::string&, const std::string&)>;
@@ -348,8 +375,9 @@ void other_leaf(const Node& n, DiffNode& dn, std::size_t ordinal,
             read(n.src, "a");
             read(n.rhs, "b");
             dn.valued = dn.reads;
-            if ((n.gemm->call.flags & EG_GEMM_ACCUMULATE) != 0) read(n.dst, "c");
             write(n.dst, "c");
+            if ((n.gemm->call.flags & EG_GEMM_ACCUMULATE) != 0)
+                dn.adds.push_back(dn.writes.back());
             dn.gemm = *n.gemm;
             std::tie(dn.gemm_a, dn.gemm_b) = gemm_adjoints(dn.gemm);
             return;
@@ -444,7 +472,8 @@ std::unique_ptr<GraphDiff> diff_plan(eg_ctx& ctx, const std::vector<eg_plan_s*>&
             check_plain_unit(*plan.unit, at);
             if ((plan.structure == EG_STRUCTURE_DEVICE) != device)
                 refuse(EG_NOT_WRITTEN, at + ": host and DEVICE plans in one EG_RECORD_DIFF graph are not written");
-            std::map<int, std::string> named;       // plane -> the slot of this node that names it
+            std::map<int, std::size_t>
+                named; // plane -> the first slot of this node that names it
             for (std::size_t s = 0; s < plan.bindings.size(); ++s) {
                 const SlotFacts& sf = plan.unit->slots[s];
                 eg_plane_s* p = plan.bindings[s].plane;
@@ -457,9 +486,19 @@ std::unique_ptr<GraphDiff> diff_plan(eg_ctx& ctx, const std::vector<eg_plan_s*>&
                 }
                 if (p == nullptr || sf.made || sf.dtype != EG_DTYPE_REAL || (!reads && !writes)) continue;
                 const int idx = track(p, writes, "launch " + std::to_string(i) + " slot '" + sf.name + "'", at + " slot '" + sf.name + "'");
-                if (!named.emplace(idx, sf.name).second)
-                    refuse(EG_BAD_REQUEST, at + ": slots '" + named[idx] + "' and '" + sf.name + "' name one plane");
+                const auto [first, fresh] = named.emplace(idx, s);
+                if (!fresh) { // a launch may add into one plane through several
+                              // slots: each gets the plane's one adjoint
+                    const SlotFacts& other = plan.unit->slots[first->second];
+                    if (!zeroed_out(sf) || !zeroed_out(other))
+                        refuse(EG_BAD_REQUEST,
+                            at + ": slots '" + other.name + "' and '" + sf.name
+                                + "' name one plane");
+                    continue;
+                }
                 (writes ? diff->nodes[i].writes : diff->nodes[i].reads).push_back(idx);
+                if (zeroed_out(sf))
+                    diff->nodes[i].adds.push_back(idx);
             }
             diff->nodes[i].valued = diff->nodes[i].reads;
             diff->nodes[i].valued.insert(diff->nodes[i].valued.end(), diff->nodes[i].kept_reads.begin(), diff->nodes[i].kept_reads.end());
@@ -716,14 +755,7 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
         cross(dev_of(*d.planes[static_cast<std::size_t>(p)]), dev_of(*r.seeds[k]), seed.bytes.data(), live(*r.seeds[k]), byte_count(*r.seeds[k]));
         pending[static_cast<std::size_t>(p)].push_back(std::move(seed));
     }
-    std::vector<char> input(d.planes.size(), 0), seen(d.planes.size(), 0);
-    for (const DiffNode& n : d.nodes) {
-        for (int p : n.reads) {
-            if (seen[static_cast<std::size_t>(p)] == 0) input[static_cast<std::size_t>(p)] = 1;
-            seen[static_cast<std::size_t>(p)] = 1;
-        }
-        for (int p : n.writes) seen[static_cast<std::size_t>(p)] = 1;
-    }
+    const std::vector<char> input = graph_inputs(d);
     std::vector<int> wanted;
     for (std::int32_t k = 0; k < r.n_grads; ++k) {
         if (!from_step) check_handle(ctx.planes, r.grads[k], "eg_graph_reverse_desc.grads");
@@ -1104,11 +1136,6 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
                 View va(plane_of(a), value_of(a, i)), vb(plane_of(b), value_of(b, i));
                 run_gemm(node.gemm_a, dc, vb, ga);
                 run_gemm(node.gemm_b, va, dc, gb);
-                if ((node.gemm.call.flags & EG_GEMM_ACCUMULATE) != 0) {     // C was summed into: its earlier value passes the adjoint through
-                    Bytes through(byte_count(plane_of(out)), D);
-                    copy_bytes(D, through.data(), dy.data(), byte_count(plane_of(out)));
-                    give(out, std::move(through));
-                }
                 give(a, std::move(grad_a));
                 give(b, std::move(grad_b));
             }
@@ -1139,6 +1166,18 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
             bool any = false;
             int origin = -1;
             adjoint.push_back(collect(w, any, origin));
+            if (any
+                && std::find(node.adds.begin(), node.adds.end(), w)
+                    != node.adds.end()) { // the earlier writers get it too
+                const eg_plane_s& plane = plane_of(w);
+                Contribution passed;
+                passed.taint = origin;
+                passed.bytes = Bytes(byte_count(plane), dev_of(plane));
+                cross(dev_of(plane), dev_of(plane), passed.bytes.data(),
+                    adjoint.back().data(), byte_count(plane));
+                pending[static_cast<std::size_t>(w)].push_back(
+                    std::move(passed));
+            }
             flows = flows || any;
             if (incoming < 0) incoming = origin;
         }
@@ -1277,18 +1316,14 @@ void step_tape_restore(eg_ctx& ctx, eg_graph_s* graph, const StepTape& tape) {
 std::vector<StepPlane> step_graph_planes(eg_ctx& ctx, eg_graph_s* graph) {
     GraphDiff& d = step_tape_of(ctx, graph);
     std::vector<StepPlane> out(d.planes.size());
-    std::vector<char> seen(d.planes.size(), 0);
-    for (std::size_t i = 0; i < out.size(); ++i) out[i].plane = d.planes[i];
-    for (const DiffNode& n : d.nodes) {    // the order eg_graph_reverse decides which planes are inputs in
-        for (int p : n.reads) {
-            if (seen[static_cast<std::size_t>(p)] == 0) out[static_cast<std::size_t>(p)].input = true;
-            seen[static_cast<std::size_t>(p)] = 1;
-        }
-        for (int p : n.writes) {
-            out[static_cast<std::size_t>(p)].written = true;
-            seen[static_cast<std::size_t>(p)] = 1;
-        }
+    const std::vector<char> input = graph_inputs(d);
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        out[i].plane = d.planes[i];
+        out[i].input = input[i] != 0;
     }
+    for (const DiffNode& n : d.nodes)
+        for (int p : n.writes)
+            out[static_cast<std::size_t>(p)].written = true;
     return out;
 }
 

@@ -3448,6 +3448,253 @@ static void device_tape_refusal_rows(struct rig* r, const struct units* u)
 }
 #endif
 
+/* ---- adding writes: a launch that only adds into a plane passes its adjoint
+ * on ----------------------------------------------------- */
+
+/* One program over a plane acc, the units adding into it by key. @p ops, in
+ * order: '1' / '2' add x1 / x2 into acc, 'D' one launch that adds x2 once and
+ * twice into acc under two slots, 'S' stores acc = w z, 'R' reads y = w acc,
+ * '(' ... ')' an IF on a flag. With @p passes the program is the body of a
+ * WHILE of cap @p cap that makes that many passes. J = <t, acc> + <s, y> (s
+ * only with an 'R'), and the gradients are dJ/dx1 = (x1_t t + x1_s w s)[key],
+ * dJ/dx2 the same with x2 (zero when its IF is skipped), dJ/dacc0 = a_t t + a_s
+ * w s for the value acc held before the graph, and dJ/dz = w (z_t t + z_s w s).
+ */
+struct add_case {
+    const char* what;
+    const char* ops;
+    int passes, cap;
+    double x1_t, x1_s, x2_t, x2_s, a_t, a_s, z_t, z_s;
+};
+
+static const struct add_case add_cases[] = {
+    { "two launches add by key into one plane", "12", 0, 0, 1, 0, 1, 0, 1, 0, 0,
+        0 },
+    { "add, add, then a read of the sum", "12R", 0, 0, 1, 1, 1, 1, 1, 1, 0, 0 },
+    { "a read, then an add into the plane read", "R1", 0, 0, 1, 0, 0, 0, 1, 1,
+        0, 0 },
+    { "add, read, add", "1R2", 0, 0, 1, 1, 1, 0, 1, 1, 0, 0 },
+    { "a store, then an add", "S1", 0, 0, 1, 0, 0, 0, 0, 0, 1, 0 },
+    { "a store, a read, then an add", "SR1", 0, 0, 1, 0, 0, 0, 0, 0, 1, 1 },
+    { "an add, then one launch adding into the plane under two slots", "1D", 0,
+        0, 1, 0, 3, 0, 1, 0, 0, 0 },
+    { "a WHILE body that adds, one pass", "1", 1, 4, 1, 0, 0, 0, 1, 0, 0, 0 },
+    { "a WHILE body that adds, three passes", "1", 3, 4, 3, 0, 0, 0, 1, 0, 0,
+        0 },
+    { "a WHILE body that adds, 37 passes in windows of 16", "1", 37, 40, 37, 0,
+        0, 0, 1, 0, 0, 0 },
+    { "a WHILE body that adds twice, one pass", "12", 1, 4, 1, 0, 1, 0, 1, 0, 0,
+        0 },
+    { "a WHILE body that adds twice, three passes", "12", 3, 4, 3, 0, 3, 0, 1,
+        0, 0, 0 },
+    { "a WHILE body that adds and reads, three passes", "1R", 3, 4, 3, 3, 0, 0,
+        1, 1, 0, 0 },
+    { "a WHILE body that stores, then adds, three passes", "S1", 3, 4, 1, 0, 0,
+        0, 0, 0, 1, 0 },
+    { "an add, then an add under an IF that runs or is skipped", "1(2)", 0, 0,
+        1, 0, 1, 0, 1, 0, 0, 0 },
+    { "a store, then an add under an IF that runs or is skipped", "S(2)", 0, 0,
+        0, 0, 1, 0, 0, 0, 1, 0 },
+};
+
+struct add_units {
+    eg_unit *add, *add_vjp, *two, *two_vjp;
+};
+
+/* The values of one case: the forward's inputs, the seeds t (of acc) and s (of
+ * y), and the planes' host arrays. */
+struct add_values {
+    double x1[N], x2[N], a0[N], z[N], w[1], t[N], s[N], acc[N], y[N],
+        grad[4][N];
+    int32_t key[N], counter[N], flags[4];
+};
+
+/* J of one launch of @p g from the initial values of @p v. */
+static int add_forward(struct rig* r, eg_graph* g, const struct add_case* c,
+    struct add_values* v, double* j)
+{
+    memcpy(v->acc, v->a0, sizeof(v->acc));
+    for (int i = 0; i < N; ++i)
+        v->counter[i] = c->passes;
+    up(r);
+    const int ok = eg_graph_launch(r->ctx, g) == EG_OK;
+    down(r);
+    *j = 0.0;
+    for (int i = 0; i < N; ++i)
+        *j += v->t[i] * v->acc[i]
+            + (strchr(c->ops, 'R') != NULL ? v->s[i] * v->y[i] : 0.0);
+    return ok;
+}
+
+static void add_row(struct rig* r, const struct units* u,
+    const struct add_units* au, const struct add_case* c)
+{
+    eg_ctx* ctx         = r->ctx;
+    struct add_values v = {
+        .w = { 1.7 }, .key = { 0, 1, 1, 2, 6, 2, 1 }, .flags = { 7, 7, 1, 7 }
+    };
+    for (int i = 0; i < N; ++i) {
+        v.x1[i] = 0.5 + 0.3 * i;
+        v.x2[i] = -1.25 + 0.2 * i;
+        v.a0[i] = 0.1 * i;
+        v.z[i]  = 0.7 - 0.15 * i;
+        v.t[i]  = 1.0 + 0.5 * i;
+        v.s[i]  = 2.0 - 0.25 * i * i;
+    }
+    struct tensor tn[15];
+    eg_plane *px1 = mk(r, &tn[0], N, v.x1), *px2 = mk(r, &tn[1], N, v.x2),
+             *pz = mk(r, &tn[2], N, v.z), *pacc = mk(r, &tn[3], N, v.acc);
+    eg_plane *py = mk(r, &tn[4], N, v.y), *pt = mk(r, &tn[5], N, v.t),
+             *ps = mk(r, &tn[6], N, v.s), *pw = mk(r, &tn[7], 1, v.w);
+    eg_plane* pg[4];
+    for (int k = 0; k < 4; ++k)
+        pg[k] = mk(r, &tn[8 + k], N, v.grad[k]);
+    eg_plane *pk     = mk_i32(r, &tn[12], N, v.key),
+             *pc     = mk_i32(r, &tn[13], N, v.counter),
+             *pf     = mk_i32(r, &tn[14], 4, v.flags);
+    eg_plane *add1[] = { px1, pk, pacc }, *add2[] = { px2, pk, pacc },
+             *two[]   = { px2, pk, pacc, pacc };
+    eg_plane *store[] = { pz, pw, pacc }, *read[] = { pacc, pw, py },
+             *tick[]  = { pc };
+    eg_plan* plans[5] = { NULL };
+    struct eg_node_vjp vjps[4];
+    int32_t n   = 0;
+    eg_graph* g = NULL;
+    for (const char* op = c->ops; *op != '\0';
+        ++op) { /* the plans, bound before the recording */
+        if (*op == '(' || *op == ')')
+            continue;
+        plans[n]       = *op == '1' ? plan_with(r, au->add, 3, add1, NULL)
+                  : *op == '2'      ? plan_with(r, au->add, 3, add2, NULL)
+                  : *op == 'D'      ? plan_with(r, au->two, 4, two, NULL)
+                  : *op == 'S'      ? plan_with(r, u->scale, 3, store, NULL)
+                                    : plan_with(r, u->scale, 3, read, NULL);
+        vjps[n].launch = n;
+        vjps[n].vjp    = *op == 'D'       ? au->two_vjp
+               : *op == '1' || *op == '2' ? au->add_vjp
+                                          : u->scale_vjp;
+        ++n;
+    }
+    if (c->passes > 0)
+        plans[4] = plan_with(r, u->tick, 1, tick, NULL);
+    up(r);
+    int ok = eg_record_begin(ctx) == EG_OK;
+    if (c->passes > 0)
+        ok = ok && cond_open(ctx, EG_COND_WHILE, 0, pc, 0, c->cap) == EG_OK;
+    int32_t at = 0;
+    for (const char* op = c->ops; ok && *op != '\0'; ++op) {
+        if (*op == '(')
+            ok = cond_open(ctx, EG_COND_IF, 0, pf, 2, 0) == EG_OK;
+        else if (*op == ')')
+            ok = eg_record_cond_end(ctx) == EG_OK;
+        else
+            ok = plans[at] != NULL
+                && eg_launch(ctx, plans[at++], NULL) == EG_OK;
+    }
+    if (c->passes > 0)
+        ok = ok && plans[4] != NULL && eg_launch(ctx, plans[4], NULL) == EG_OK
+            && eg_record_cond_end(ctx) == EG_OK;
+    ok = ok && end_diff(ctx, n, vjps, &g) == EG_OK;
+    if (!ok) {
+        reason_has(ctx, "\x01");
+        eg_record_abort(ctx);
+    }
+    /* the gradients asked for: x1, x2, acc as it was before the graph (unless a
+     * store comes first), z */
+    double* const value[4]   = { v.x1, v.x2, v.a0, v.z };
+    eg_plane* const plane[4] = { px1, px2, pacc, pz };
+    const int has[4]         = { strchr(c->ops, '1') != NULL,
+                strpbrk(c->ops, "2D") != NULL, c->ops[strcspn(c->ops, "12DSR")] != 'S',
+                strchr(c->ops, 'S') != NULL };
+    for (int lane = 1; ok && lane >= (strchr(c->ops, '(') != NULL ? 0 : 1);
+        --lane) {
+        v.flags[2] = lane;
+        double j = 0.0, side[2], fd[4][N] = { { 0 } };
+        for (int k = 0; ok && k < 4; ++k)
+            for (int i = 0; ok && has[k] && i < N; ++i) {
+                const double at = value[k][i], h = 1e-3;
+                for (int d = 0; d < 2; ++d) {
+                    value[k][i] = d == 0 ? at + h : at - h;
+                    ok          = ok && add_forward(r, g, c, &v, &side[d]);
+                }
+                value[k][i] = at;
+                fd[k][i]    = (side[0] - side[1]) / (2.0 * h);
+            }
+        ok                   = ok && add_forward(r, g, c, &v, &j);
+        eg_plane *outputs[2] = { pacc, py }, *seeds[2] = { pt, ps }, *in[4],
+                 *grads[4];
+        struct eg_graph_reverse_desc d;
+        memset(&d, 0, sizeof(d));
+        d.struct_size = sizeof(d);
+        d.n_seeds     = strchr(c->ops, 'R') != NULL ? 2 : 1;
+        d.outputs     = outputs;
+        d.seeds       = seeds;
+        for (int k = 0; k < 4; ++k)
+            if (has[k]) {
+                in[d.n_grads]      = plane[k];
+                grads[d.n_grads++] = pg[k];
+            }
+        d.inputs = in;
+        d.grads  = grads;
+        up(r);
+        ok = ok && eg_graph_reverse(ctx, g, &d) == EG_OK;
+        down(r);
+        if (!ok)
+            reason_has(ctx, "\x01");
+        for (int k = 0; ok && k < 4; ++k)
+            for (int i = 0; ok && has[k] && i < N; ++i) {
+                const double ws = strchr(c->ops, 'R') != NULL ? v.w[0] : 0.0;
+                double want     = 0.0;
+                if (k < 2) {
+                    const int key = v.key[i];
+                    want          = (k == 0 ? c->x1_t : c->x2_t) * v.t[key]
+                        + (k == 0 ? c->x1_s : c->x2_s) * ws * v.s[key];
+                    if (k == 1 && lane == 0)
+                        want = 0.0;
+                } else {
+                    want = (k == 2 ? c->a_t : c->z_t) * v.t[i]
+                        + (k == 2 ? c->a_s : c->z_s) * ws * v.s[i];
+                    if (k == 3)
+                        want *= v.w[0];
+                }
+                ok = fabs(v.grad[k][i] - want) <= 1e-12 * (1.0 + fabs(want))
+                    && fabs(fd[k][i] - v.grad[k][i])
+                        <= 1e-8 * (1.0 + fabs(want));
+                if (!ok)
+                    printf("      %s [%d], flag %d: reverse %.12g, closed form "
+                           "%.12g, central %.12g\n",
+                        k == 0       ? "x1"
+                            : k == 1 ? "x2"
+                            : k == 2 ? "acc0"
+                                     : "z",
+                        i, lane, v.grad[k][i], want, fd[k][i]);
+            }
+    }
+    char what[256];
+    snprintf(what, sizeof(what),
+        "adding writes, %s: every gradient equals its closed form and central "
+        "differences of the graph",
+        c->what);
+    verdict(r, ok, what);
+    if (g)
+        eg_graph_free(ctx, g);
+    for (int k = 0; k < 5; ++k)
+        if (plans[k])
+            eg_plan_free(ctx, plans[k]);
+    release(r);
+}
+
+static void add_rows(struct rig* r, const struct units* u)
+{
+    const struct add_units au
+        = { load(r, "kadd_plain", 0x27), load(r, "kadd_plain_vjp", 0x28),
+              load(r, "kadd_two", 0x29), load(r, "kadd_two_vjp", 0x2a) };
+    verdict(r, au.add && au.add_vjp && au.two && au.two_vjp,
+        "the graph fixture's adding units load");
+    for (size_t i = 0; i < sizeof(add_cases) / sizeof(add_cases[0]); ++i)
+        add_row(r, u, &au, &add_cases[i]);
+}
+
 static struct units load_units(struct rig* r) {
     const struct units u = { load(r, "scale", 0x10), load(r, "scale_vjp", 0x11),
         load(r, "square", 0x12), load(r, "square_vjp", 0x13),
@@ -3500,6 +3747,7 @@ int main(int argc, char** argv) {
     option_rows(&host, &u);
     leaf_rows(&host, &u);
     int_read_rows(&host, &u);
+    add_rows(&host, &u);
     run_rows(&host, &u);
     host_node_rows(&host, &u);
     host_while_refusal_row(&host, &u);
@@ -3520,6 +3768,7 @@ int main(int argc, char** argv) {
         option_rows(&dev, &du);
         leaf_rows(&dev, &du);
         int_read_rows(&dev, &du);
+        add_rows(&dev, &du);
         run_rows(&dev, &du);
         host_node_rows(&dev, &du);
 #ifdef EG_TEST_CUDA
