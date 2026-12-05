@@ -489,7 +489,20 @@ std::vector<unsigned char> binding_bytes(const eg_plan_s& plan) {
         bytes.insert(bytes.end(), m, m + sizeof(b.mirror));
         bytes.insert(bytes.end(), b.value, b.value + sizeof(b.value));
     }
+    for (const CellFacts& c : plan.unit->cells) {    // a cell's handle names the plan's rows: the plane the fold writes is the binding's
+        const eg_plane_s* out = plan.bindings[c.slot].plane;
+        const void* data = out != nullptr ? static_cast<const char*>(out->tensor->dl_tensor.data) + out->tensor->dl_tensor.byte_offset : nullptr;
+        const auto* d = reinterpret_cast<const unsigned char*>(&data);
+        bytes.insert(bytes.end(), d, d + sizeof(data));
+    }
     return bytes;
+}
+
+/** @brief Whether a cell of @p plan is bound elsewhere than in @p bound, the ``binding_bytes`` a recording kept. */
+bool cell_rebound(const eg_plan_s& plan, const std::vector<unsigned char>& bound) {
+    const std::vector<unsigned char> now = binding_bytes(plan);
+    const auto cells = static_cast<std::ptrdiff_t>(plan.unit->cells.size() * sizeof(const void*));    // the tail of binding_bytes
+    return !std::equal(now.end() - cells, now.end(), bound.end() - cells);
 }
 
 /** @brief Run the frees a capture held back, under the context's device. */
@@ -797,12 +810,18 @@ void fold_cell(const eg_plan_s& plan, std::size_t i, const DLTensor& rows, const
  *  runs and the check that no run is longer than the group states. */
 void queue_key_runs(const eg_plan_s& plan);
 
+/** @brief The kernels of a plain launch of @p plan that take its arguments: one per partition with lanes, then one per companion fold. */
+unsigned parameter_kernels(const eg_plan_s& plan) {
+    const auto parts = std::count_if(plan.parts.begin(), plan.parts.end(), [](const exec::Partition& p) { return p.count > 0; });
+    return static_cast<unsigned>(parts) + static_cast<unsigned>(plan.unit->companions.size());
+}
+
 /** @brief Queue one launch per partition of @p plan on @p stream: grid from the partition's count and the
  *  meta's block (else the resolved one), the bound views and uniforms by value, then the triple; then each
  *  companion's fold function over its target and each cell's rows folded into the cell the caller bound
  *  (as the host's ``fold_plan``). A gemm unit the door routes queues its cuBLAS products instead, unless @p products is false
  *  (a runner's loop launches the kernel). */
-void launch_on(const eg_plan_s& plan, std::uint64_t stream, bool products = true, std::int64_t live = -1) {
+void launch_on(const eg_plan_s& plan, std::uint64_t stream, bool products = true, std::int64_t live = -1, std::vector<std::uint64_t>* nodes = nullptr) {
     const DeviceState& d = plan.ctx->dev;
     const eg_unit_s& u = *plan.unit;
     if (products && gemm_routed(plan)) {    // the stated products instead of the kernel
@@ -826,6 +845,7 @@ void launch_on(const eg_plan_s& plan, std::uint64_t stream, bool products = true
         const std::int64_t size = elements(plan.bindings[c.target].plane->tensor->dl_tensor);
         exec::DeviceKernel::run(reinterpret_cast<CUfunction>(c.device_fold), plan.params, exec::Partition{ 0, size, size }, s);
     }
+    if (nodes != nullptr) *nodes = capture_kernels(stream, parameter_kernels(plan));    // before the cell folds, whose nodes hold none of the plan's arguments
     std::int64_t lo = plan.n_samples, hi = 0;    // the span of the partitions, cut at an index set's live count: the rows a launch wrote lie in it
     for (const exec::Partition& p : plan.parts)
         if (p.count > 0) lo = std::min(lo, p.base), hi = std::max(hi, p.base + p.count);
@@ -912,6 +932,14 @@ void device_gemm_run(eg_ctx& ctx, const eg_gemm_s& gemm, eg_plane_s* a, eg_plane
     Current current(ctx.dev);
     gemm_product(ctx, ctx.dev.stream, gemm.call, gemm.f32, at(a), stride(a), at(b), stride(b), at(c), stride(c));
 }
+
+namespace {
+
+/** @brief Keep, in the recording on @p ctx, the check of the drop flags of the ordered scatter @p st of @p plan that each replay copies
+ *  from @p flags: a dropped add fails the replay by name. */
+void record_scatter_check(eg_ctx& ctx, const eg_plan_s& plan, const StageFacts& st, const DLTensor& flags);
+
+}  // namespace
 
 /** @brief A split unit on the device: the stages in order on the context's stream, each with its argument list (the source slot or team
  *  plane each stage slot joined at load). A team stage is `grid` blocks of `threads * warps` threads with the tail (0, grid, n); a plain
@@ -1013,6 +1041,10 @@ void launch_split(const eg_plan_s& plan) {
     for (const StageFacts& st : u.stages) {    // an ordered scatter that dropped adds fails the launch by name: its flags are read back (a stream sync)
         if (st.grid != EG_GRID_CHUNKS || st.status_plane < 0) continue;
         const DLTensor& flags = plan.team[static_cast<std::size_t>(st.status_plane)]->tensor->dl_tensor;
+        if (plan.ctx->dev_rec != nullptr) {    // a capture cannot read back: the replay checks
+            record_scatter_check(*plan.ctx, plan, st, flags);
+            continue;
+        }
         std::vector<std::int32_t> held(static_cast<std::size_t>(elements(flags)));
         device_read(*plan.ctx, flags.data, held.data(), held.size() * sizeof(std::int32_t));
         const std::string why = host::dropped_adds(plan, st, held.data(), elements(flags));
@@ -1622,6 +1654,40 @@ void free_key_runs(KeyRuns* runs) {
 
 /** @brief Keep, in the recording on @p ctx, the check of the run lengths of @p unit that each replay copies from @p starts: a run
  *  longer than the group states fails the replay by name (its block ran no body). */
+/** @brief What the host step of a recorded ordered scatter reads after the replay's copy: the drop flags, in page-locked memory. */
+struct ScatterFlags {
+    std::int32_t* flags;
+    std::int64_t count;
+    const eg_plan_s* plan;    // held by the graph
+    const StageFacts* stage;
+};
+
+/** @brief Release @p held: its page-locked flags and itself. */
+void free_scatter_flags(ScatterFlags* held) {
+    host_pinned_free(held->flags);
+    delete held;
+}
+
+void record_scatter_check(eg_ctx& ctx, const eg_plan_s& plan, const StageFacts& st, const DLTensor& flags) {
+    auto* held = new ScatterFlags{ nullptr, elements(flags), &plan, &st };
+    try {
+        const std::size_t bytes = static_cast<std::size_t>(held->count) * sizeof(std::int32_t);
+        held->flags = static_cast<std::int32_t*>(host_pinned_new(bytes));
+        queue_read_bytes(ctx.dev.stream, held->flags, flags.data, bytes);
+        device_record_host_step(
+            ctx,
+            [](void* user, StepFailure& failure) noexcept {
+                const auto* f = static_cast<const ScatterFlags*>(user);
+                const std::string why = host::dropped_adds(*f->plan, *f->stage, f->flags, f->count);
+                if (!why.empty()) failure.set(why);
+            },
+            held, [](eg_ctx&, void* user) { free_scatter_flags(static_cast<ScatterFlags*>(user)); });
+    } catch (...) {
+        free_scatter_flags(held);
+        throw;
+    }
+}
+
 void record_run_check(eg_ctx& ctx, const eg_unit_s& unit, const void* starts, std::size_t bytes) {
     auto* runs = new KeyRuns{ nullptr, &unit };
     try {
@@ -2407,6 +2473,40 @@ void diff_checkpoints(eg_ctx& ctx, const DeviceRecording& rec, int node) {
     for (const LeafCopy& c : it->second) table_copy_step(ctx.dev.stream, c.plane, c.bytes, c.table, loop->iteration, c.capacity, c.window);
 }
 
+/** @brief Queue on @p stream the op's identity into every cell row of @p plan (and zero into its compensation rows): a replay over a
+ *  prefix set writes only the rows with a live lane, and the capture folds them all. */
+void identity_rows(const eg_plan_s& plan, std::uint64_t stream) {
+    EG_DRIVER(cuMemsetD2D32Async);
+    for (std::size_t i = 0; i < plan.unit->cells.size(); ++i) {
+        const DLTensor& rows = plan.rows[i]->tensor->dl_tensor;
+        const std::size_t count = static_cast<std::size_t>(elements(rows)), width = rows.dtype.bits / 8;
+        if (plan.comps[i] != nullptr) {
+            const DLTensor& c = plan.comps[i]->tensor->dl_tensor;
+            zero_bytes(stream, c.data, static_cast<std::size_t>(elements(c)) * (c.dtype.bits / 8));
+        }
+        const std::int32_t op = plan.unit->cells[i].op;
+        if (op == EG_REDUCE_SUM) {
+            zero_bytes(stream, rows.data, count * width);
+            continue;
+        }
+        const double value = op == EG_REDUCE_MAX ? -std::numeric_limits<double>::infinity() : std::numeric_limits<double>::infinity();
+        std::uint32_t words[2] = { 0, 0 };
+        if (plan.row_elements[i] == CellElement::Float32) {
+            const float value32 = static_cast<float>(value);
+            std::memcpy(words, &value32, sizeof(value32));
+        } else if (plan.row_elements[i] == CellElement::Float64) {
+            std::memcpy(words, &value, sizeof(value));
+        } else {
+            std::uint64_t cell = 0;
+            banded_pack_scalar(*plan.ctx, value, &cell);
+            std::memcpy(words, &cell, sizeof(cell));
+        }
+        for (std::size_t w = 0; w < width / 4; ++w)
+            check(cuMemsetD2D32Async_(reinterpret_cast<CUdeviceptr>(rows.data) + 4 * w, width, words[w], 1, count, reinterpret_cast<CUstream>(stream)),
+                  "unit '" + plan.unit->name + "': filling the cell rows with the identity");
+    }
+}
+
 }  // namespace
 
 /** @brief eg_launch of a DEVICE plan while recording: its launches captured on the recording's stream. An index set's grid is
@@ -2415,11 +2515,14 @@ void diff_checkpoints(eg_ctx& ctx, const DeviceRecording& rec, int node) {
 void device_record_launch(eg_ctx& ctx, eg_plan_s& plan) {
     const eg_unit_s& u = *plan.unit;
     const std::string who = "recording a DEVICE launch of unit '" + u.name + "': ";
-    if (!u.stages.empty()) refuse(EG_NOT_WRITTEN, who + "a split unit is not recorded");
     if (u.seg.present) refuse(EG_NOT_WRITTEN, who + "a SEGMENTED group reads its classes back to the host at each launch and is not recorded");
-    if (!u.companions.empty() || !u.cells.empty())
-        refuse(EG_NOT_WRITTEN, who + "companion and cell folds are not written in this build of the door");
+    if (!u.cells.empty() && set_map_slot(plan) >= 0)
+        refuse(EG_NOT_WRITTEN, who + "cells over an index set or an active set with a map are not recorded (a row is 32 consecutive samples)");
+    if (!u.cells.empty() && plan.n_samples == 0) refuse(EG_NOT_WRITTEN, who + "a cell over no lanes is not recorded");
     DeviceRecording& rec = *ctx.dev_rec;
+    const bool in_conditional = std::any_of(rec.frames.begin(), rec.frames.end(), [](const Frame& f) { return f.weave != nullptr; });
+    if (in_conditional && std::any_of(u.stages.begin(), u.stages.end(), [](const StageFacts& st) { return st.grid == EG_GRID_CHUNKS && st.status_plane >= 0; }))
+        refuse(EG_NOT_WRITTEN, who + "an ordered scatter inside a conditional of a device recording is not written: its check is a host step");
     std::vector<PlaneUse> uses;
     for (std::size_t i = 0; i < plan.bindings.size(); ++i)
         uses.push_back({ plan.bindings[i].plane, slot_access(u.slots[i].role), static_cast<int>(i), u.slots[i].name });
@@ -2431,10 +2534,14 @@ void device_record_launch(eg_ctx& ctx, eg_plan_s& plan) {
     rec.plans.push_back(&plan);
     ++plan.refs;
     finished_zero(plan, ctx.dev.stream);    // each replay counts from zero, as eg_launch does
-    launch_on(plan, ctx.dev.stream);
-    // The kernel node of each partition, kept to re-apply the arguments of a plan rebound after the recording.
-    const unsigned kernels = gemm_routed(plan) ? 0u : static_cast<unsigned>(std::count_if(plan.parts.begin(), plan.parts.end(), [](const exec::Partition& p) { return p.count > 0; }));
-    rec.kernels.push_back(capture_kernels(ctx.dev.stream, kernels));
+    std::vector<std::uint64_t> kernels;    // the nodes that hold the plan's arguments, kept to re-apply them after a rebind
+    if (!u.stages.empty()) {
+        launch_split(plan);
+    } else {
+        if (!u.cells.empty() && set_count_slot(plan) >= 0) identity_rows(plan, ctx.dev.stream);
+        launch_on(plan, ctx.dev.stream, true, -1, gemm_routed(plan) ? nullptr : &kernels);
+    }
+    rec.kernels.push_back(std::move(kernels));
     rec.plan_piece.push_back(rec.pieces.size());
 }
 
@@ -2878,6 +2985,9 @@ void device_record_end(eg_ctx& ctx, const eg_record_end_desc* desc, eg_graph** o
         diff_wanted = (d.flags & EG_RECORD_DIFF) != 0;
         if (!diff_wanted && d.n_vjps != 0) refuse(EG_BAD_REQUEST, "eg_record_end_desc.n_vjps: vjps without EG_RECORD_DIFF");
         if (diff_wanted) {                       // a refusal leaves the recording open, as the host's does
+            for (const eg_plan_s* p : ctx.dev_rec->plans)
+                if (!p->unit->companions.empty())
+                    refuse(EG_NOT_WRITTEN, "eg_record_end: unit '" + p->unit->name + "': a companion unit is not written in EG_RECORD_DIFF on a device");
             reverse = ctx.dev_rec->shape.reverse_plan();
             if (ctx.dev_rec->shape.leaves() != static_cast<int>(ctx.dev_rec->plans.size() + ctx.dev_rec->others))
                 refuse(EG_NOT_WRITTEN, "eg_record_end: a call that runs on the host in a device recording (a host plan, the copy or reduce of host planes) is not written in EG_RECORD_DIFF");
@@ -3050,6 +3160,8 @@ void reapply_bindings(DeviceGraph& graph) {
         const char* fixed = graph.diff != nullptr                            ? "a graph recorded with EG_RECORD_DIFF replays the planes it recorded"
                             : gemm_routed(plan)                               ? "a product plan's bindings are fixed in the recording"
                             : plan.unit->group_record.membership == EG_GROUP_KEY ? "the keys a group by key sorts are fixed in the recording"
+                            : !plan.unit->stages.empty()                      ? "the bindings of a split unit are fixed in the recording"
+                            : cell_rebound(plan, graph.bound[i])              ? "the cell a fold writes is fixed in the recording"
                                                                               : nullptr;
         if (fixed != nullptr)
             refuse(EG_BAD_REQUEST, "eg_graph_launch: a plan of unit '" + plan.unit->name + "' was rebound since the recording; " + fixed + ": record it again");
@@ -3057,6 +3169,10 @@ void reapply_bindings(DeviceGraph& graph) {
         for (const exec::Partition& p : plan.parts) {
             if (p.count <= 0) continue;
             if (!set_kernel_args(graph.pieces[graph.plan_piece[i]].loop, graph.kernels[i][k++], plan.params, p.base, p.count, p.nSamples)) stale.insert(graph.plan_piece[i]);
+        }
+        for (const CompanionFacts& c : plan.unit->companions) {
+            const std::int64_t size = elements(plan.bindings[c.target].plane->tensor->dl_tensor);
+            if (!set_kernel_args(graph.pieces[graph.plan_piece[i]].loop, graph.kernels[i][k++], plan.params, 0, size, size)) stale.insert(graph.plan_piece[i]);
         }
         graph.bound[i] = binding_bytes(plan);
     }

@@ -985,6 +985,174 @@ static void cell_rows_device(eg_ctx* ctx, const char* dev_lib) {
     cudaFree(dx), cudaFree(dt), cudaFree(dc);
 }
 
+/* x[i] of replay r: exactly representable, so every sum below is exact in any order. */
+static void replay_values(double* dx, double* x, int n, int r) {
+    for (int i = 0; i < n; ++i) x[i] = (double)((i + 5 * r) % n) - 2.25;
+    cudaMemcpy(dx, x, (size_t)n * sizeof(double), cudaMemcpyHostToDevice);
+}
+
+/* Record one eg_launch of p. */
+static eg_graph* recorded_launch(eg_ctx* ctx, eg_plan* p) {
+    eg_graph* g = NULL;
+    eg_status s = eg_record_begin(ctx);
+    if (s == EG_OK) s = eg_launch(ctx, p, NULL);
+    if (s == EG_OK) s = eg_record_end(ctx, NULL, &g);
+    if (s != EG_OK) reason_has(ctx, "(the recording was refused)"), eg_record_abort(ctx);
+    return g;
+}
+
+static int replayed(eg_ctx* ctx, eg_graph* g) { return g != NULL && eg_graph_launch(ctx, g) == EG_OK && eg_sync(ctx) == EG_OK; }
+
+/* A recorded companion unit: three replays with x rewritten, then the inputs and the target rebound. The oracle is the serial sum
+ * of fixture_device.cu's dkeyed and its fold: per key acc += the four x, comp += 0.5, acc += comp, comp = 0.125. */
+static void recorded_companion_device(eg_ctx* ctx, const char* dev_lib) {
+    eg_unit* unit = NULL;
+    double x[12], got[3], want[3] = { 0, 0, 0 }, comp[3] = { 0, 0, 0 };
+    double *dx = dev_doubles(NULL, 12), *dx2 = dev_doubles(NULL, 12), *da = dev_doubles(NULL, 3), *db = dev_doubles(NULL, 3);
+    struct tensor tx, tx2, ta, tb;
+    eg_plane *px = wrap(ctx, &tx, dx, 1, 12, 0, 1, 0), *px2 = wrap(ctx, &tx2, dx2, 1, 12, 0, 1, 0);
+    eg_plane *pa = wrap(ctx, &ta, da, 1, 3, 0, 1, 0), *pb = wrap(ctx, &tb, db, 1, 3, 0, 1, 0);
+    const int32_t slots[2] = { 0, 2 };
+    eg_plane *first[2] = { pa, px }, *input[2] = { pa, px2 }, *target[2] = { pb, px2 };
+    eg_plan* p = NULL;
+    int ok = load(ctx, dev_lib, "dkeyed", 0xD3, &unit) == EG_OK && plan_n(ctx, unit, EG_STRUCTURE_DEVICE, 12, 0, NULL, NULL, &p) == EG_OK &&
+             bind_planes(ctx, p, 2, slots, first) == EG_OK;
+    eg_graph* g = ok ? recorded_launch(ctx, p) : NULL;
+    for (int r = 0; r < 5 && ok; ++r) {
+        double* at = r < 3 ? dx : dx2;
+        if (r == 3) ok = bind_planes(ctx, p, 1, &slots[1], &input[1]) == EG_OK;    /* the input alone: the companion stays */
+        if (r == 4) {    /* a new target: its companion starts at zero */
+            ok = bind_planes(ctx, p, 2, slots, target) == EG_OK;
+            for (int k = 0; k < 3; ++k) want[k] = comp[k] = 0;
+        }
+        replay_values(at, x, 12, r);
+        for (int k = 0; k < 3; ++k) {
+            want[k] += x[4 * k] + x[4 * k + 1] + x[4 * k + 2] + x[4 * k + 3];
+            comp[k] += 2.0;    /* 0.5 per sample of the key */
+            want[k] += comp[k];
+            comp[k] = 0.125;
+        }
+        ok = ok && replayed(ctx, g);
+        cudaMemcpy(got, r < 4 ? da : db, sizeof(got), cudaMemcpyDeviceToHost);
+        ok = ok && memcmp(got, want, sizeof(got)) == 0;
+        if (!ok) printf("      replay %d: acc %.17g %.17g %.17g, want %.17g %.17g %.17g\n", r, got[0], got[1], got[2], want[0], want[1], want[2]);
+    }
+    check(ok, "a recorded DEVICE companion unit: every replay folds into the plan's companion, and a rebound input and target replay without a new recording");
+    if (g) eg_graph_free(ctx, g);
+    check(p != NULL && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, p, NULL) == EG_OK &&
+              refused(eg_record_end(ctx, &(struct eg_record_end_desc){ .struct_size = sizeof(struct eg_record_end_desc), .flags = EG_RECORD_DIFF }, &g), EG_NOT_WRITTEN, ctx,
+                      "a companion unit is not written in EG_RECORD_DIFF on a device") &&
+              eg_record_abort(ctx) == EG_OK,
+          "EG_RECORD_DIFF over a recorded DEVICE companion unit is refused NOT_WRITTEN by name, the recording left open");
+    if (p) eg_plan_free(ctx, p);
+    eg_unit_free(ctx, unit);
+    eg_plane_free(ctx, px), eg_plane_free(ctx, px2), eg_plane_free(ctx, pa), eg_plane_free(ctx, pb);
+    cudaFree(dx), cudaFree(dx2), cudaFree(da), cudaFree(db);
+}
+
+/* Recorded cell units: dcells (MIN and MAX over 10 lanes) replayed with x rewritten and its input rebound, and dprefixsum (a SUM
+ * cell over a prefix set) replayed at live counts 8, 3, 0, 5. The oracle is the serial fold in the test. */
+static void recorded_cells_device(eg_ctx* ctx, const char* dev_lib) {
+    eg_unit *cells = NULL, *prefix = NULL;
+    double x[12], lo, hi, got[2];
+    double *dx = dev_doubles(NULL, 12), *dx2 = dev_doubles(NULL, 12), *dt = dev_doubles(NULL, 1), *dm = dev_doubles(NULL, 1);
+    struct tensor tx, tx2, tt, tm, tm2, tc;
+    eg_plane *px = wrap(ctx, &tx, dx, 1, 10, 0, 1, 0), *px2 = wrap(ctx, &tx2, dx2, 1, 10, 0, 1, 0);
+    eg_plane *pt = wrap(ctx, &tt, dt, 1, 1, 0, 1, 0), *pm = wrap(ctx, &tm, dm, 1, 1, 0, 1, 0), *pm2 = wrap(ctx, &tm2, dx2 + 11, 1, 1, 0, 1, 0);
+    const int32_t slots[3] = { 0, 1, 2 };
+    eg_plane *first[3] = { pt, pm, px }, *input[3] = { pt, pm, px2 }, *cell[3] = { pt, pm2, px2 };
+    eg_plan *p = NULL, *q = NULL;
+    int ok = load(ctx, dev_lib, "dcells", 0xD2, &cells) == EG_OK && plan_n(ctx, cells, EG_STRUCTURE_DEVICE, 10, 0, NULL, NULL, &p) == EG_OK &&
+             bind_planes(ctx, p, 3, slots, first) == EG_OK;
+    eg_graph* g = ok ? recorded_launch(ctx, p) : NULL;
+    for (int r = 0; r < 4 && ok; ++r) {
+        if (r == 3) ok = bind_planes(ctx, p, 3, slots, input) == EG_OK;
+        replay_values(r < 3 ? dx : dx2, x, 10, r);
+        lo = hi = x[0];
+        for (int i = 1; i < 10; ++i) lo = x[i] < lo ? x[i] : lo, hi = x[i] > hi ? x[i] : hi;
+        ok = ok && replayed(ctx, g);
+        cudaMemcpy(&got[0], dt, sizeof(double), cudaMemcpyDeviceToHost);
+        cudaMemcpy(&got[1], dm, sizeof(double), cudaMemcpyDeviceToHost);
+        ok = ok && got[0] == lo && got[1] == hi;
+    }
+    check(ok, "a recorded DEVICE unit with MIN and MAX cells: the folds are captured, and a rebound input replays");
+    check(ok && bind_planes(ctx, p, 3, slots, cell) == EG_OK && refused(eg_graph_launch(ctx, g), EG_BAD_REQUEST, ctx, "the cell a fold writes is fixed in the recording"),
+          "eg_graph_launch after a recorded cell was rebound is refused BAD_REQUEST by name");
+    if (g) eg_graph_free(ctx, g);
+    g = NULL;
+    struct tensor t0;
+    eg_plane* px0 = wrap(ctx, &t0, dx, 1, 0, 0, 1, 0);
+    eg_plane* none[3] = { pt, pm, px0 };
+    int empty = plan_n(ctx, cells, EG_STRUCTURE_DEVICE, 0, 0, NULL, NULL, &q) == EG_OK && bind_planes(ctx, q, 3, slots, none) == EG_OK &&
+                eg_record_begin(ctx) == EG_OK;
+    if (empty) {
+        empty = refused(eg_launch(ctx, q, NULL), EG_NOT_WRITTEN, ctx, "a cell over no lanes is not recorded");
+        empty = eg_record_abort(ctx) == EG_OK && empty;
+    }
+    check(empty, "recording a DEVICE cell unit over no lanes is refused NOT_WRITTEN by name");
+    if (q) eg_plan_free(ctx, q);
+    q = NULL;
+
+    uint32_t* dc = NULL;
+    cudaMalloc((void**)&dc, sizeof(uint32_t));
+    eg_plane* pc = wrap_typed(ctx, &tc, dc, kDLUInt, 32, 1, 1);
+    eg_plane* px8 = wrap(ctx, &tx2, dx, 1, 8, 0, 1, 0);
+    const int32_t psum_slots_[3] = { 0, 2, 3 };
+    eg_plane* psum[3] = { pt, px8, pc };
+    ok = load(ctx, dev_lib, "dprefixsum", 0xDB, &prefix) == EG_OK && plan_n(ctx, prefix, EG_STRUCTURE_DEVICE, 8, 0, NULL, NULL, &q) == EG_OK &&
+         bind_planes(ctx, q, 3, psum_slots_, psum) == EG_OK;
+    g = ok ? recorded_launch(ctx, q) : NULL;
+    const uint32_t counts[4] = { 8, 3, 0, 5 };
+    for (int r = 0; r < 4 && ok; ++r) {
+        replay_values(dx, x, 8, r);
+        double want = 0.0;
+        for (uint32_t i = 0; i < counts[r]; ++i) want += x[i];
+        cudaMemcpy(dc, &counts[r], sizeof(uint32_t), cudaMemcpyHostToDevice);
+        ok = replayed(ctx, g);
+        cudaMemcpy(&got[0], dt, sizeof(double), cudaMemcpyDeviceToHost);
+        ok = ok && got[0] == want;
+        if (!ok) printf("      count %u: cell %.17g, want %.17g\n", counts[r], got[0], want);
+    }
+    check(ok, "a recorded DEVICE SUM cell over a prefix set replayed at live counts 8, 3, 0, 5: the sum of the lanes that ran at each replay");
+    if (g) eg_graph_free(ctx, g);
+    if (p) eg_plan_free(ctx, p);
+    if (q) eg_plan_free(ctx, q);
+    eg_plane_free(ctx, px0);
+    eg_unit_free(ctx, cells), eg_unit_free(ctx, prefix);
+    eg_plane_free(ctx, px), eg_plane_free(ctx, px2), eg_plane_free(ctx, px8), eg_plane_free(ctx, pt), eg_plane_free(ctx, pm), eg_plane_free(ctx, pm2), eg_plane_free(ctx, pc);
+    cudaFree(dx), cudaFree(dx2), cudaFree(dt), cudaFree(dm), cudaFree(dc);
+}
+
+/* A recorded split unit (one plain stage over the axpy kernel): three replays with x rewritten against the host's fma; a rebound
+ * plan is refused at the replay. */
+static void recorded_split_device(eg_ctx* ctx, const char* dev_lib) {
+    eg_unit* unit = NULL;
+    double x[8], y[8], got[8], v[16];
+    for (int i = 0; i < 16; ++i) v[i] = 0.5 * i;
+    double *dx = dev_doubles(NULL, 8), *dy = dev_doubles(NULL, 8), *dv = dev_doubles(v, 16);
+    struct tensor ty, tx, tv;
+    eg_plane *py = wrap(ctx, &ty, dy, 1, 8, 0, 1, 0), *px = wrap(ctx, &tx, dx, 1, 8, 0, 1, 0), *pv = wrap(ctx, &tv, dv, 2, 2, 8, 1, 0);
+    eg_plan* p = NULL;
+    int ok = load(ctx, dev_lib, "dsplit", 0xF1, &unit) == EG_OK && plan_n(ctx, unit, EG_STRUCTURE_DEVICE, 8, 0, NULL, NULL, &p) == EG_OK &&
+             bind(ctx, p, py, px, pv, 1.5) == EG_OK;
+    eg_graph* g = ok ? recorded_launch(ctx, p) : NULL;
+    for (int r = 0; r < 3 && ok; ++r) {
+        replay_values(dx, x, 8, r);
+        for (int i = 0; i < 8; ++i) y[i] = fma(1.5, x[i], v[i]) + 8.0 * v[8 + i];
+        ok = replayed(ctx, g);
+        cudaMemcpy(got, dy, sizeof(got), cudaMemcpyDeviceToHost);
+        ok = ok && memcmp(got, y, sizeof(got)) == 0;
+    }
+    check(ok, "a recorded DEVICE split unit replays its stage over the planes as they are at each replay");
+    check(ok && bind(ctx, p, py, px, pv, 2.5) == EG_OK && refused(eg_graph_launch(ctx, g), EG_BAD_REQUEST, ctx, "the bindings of a split unit are fixed in the recording"),
+          "eg_graph_launch after a recorded split plan was rebound by value is refused BAD_REQUEST by name");
+    if (g) eg_graph_free(ctx, g);
+    if (p) eg_plan_free(ctx, p);
+    eg_unit_free(ctx, unit);
+    eg_plane_free(ctx, py), eg_plane_free(ctx, px), eg_plane_free(ctx, pv);
+    cudaFree(dx), cudaFree(dy), cudaFree(dv);
+}
+
 /* eg_plane_new / eg_plane_dlpack on a device context: a DEVICE plane (kDLCUDA) and a PINNED plane (kDLCUDAHost) by their export fields and
  * the driver's own reading of the pointers; a DEVICE launch on made planes against the plain-C oracle (bitwise); the refusals of the
  * device kinds. */
@@ -4549,6 +4717,9 @@ int main(int argc, char** argv) {
     checked_run_device(ctx, dev_lib);
     checked_refusal_device(ctx, dev_lib);
     cell_rows_device(ctx, dev_lib);
+    recorded_companion_device(ctx, dev_lib);
+    recorded_cells_device(ctx, dev_lib);
+    recorded_split_device(ctx, dev_lib);
     reset_device(ctx, dev_lib);
     step_graph_device(ctx, dev_lib);
     step_graph_positions_device(ctx, dev_lib);

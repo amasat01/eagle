@@ -1554,6 +1554,11 @@ eg_status eg_host_call(eg_ctx* ctx, eg_host_node* node, int32_t n_planes, eg_pla
  * the step, and clears it. ``eg_reverse`` is not recorded on a device context (NOT_WRITTEN).
  * A recorded ``eg_run`` replays as a restart: at every ``eg_graph_launch``, plain or EG_RECORD_DIFF, ``eg_runner_reset`` and then the
  * run, so each launch runs the batch from its start and, for an EG_RUN_RECORD runner, keeps its own record.
+ * A DEVICE plan of a split unit, or of a unit with companions or cells, is captured with its stages and folds; each replay adds
+ * into the companion the plan holds, and an ordered scatter's dropped adds fail the replay as a host node's failure does.
+ * NOT_WRITTEN by name: cells over a set with a map or over no lanes; an ordered scatter inside a conditional; at
+ * ``eg_record_end`` a companion unit with EG_RECORD_DIFF. At ``eg_graph_launch`` a rebound split plan or a rebound cell is
+ * BAD_REQUEST: record again.
  * The ``eg_run`` of a DEVICE runner on a device context is not a host node: the capture ends there, and ``eg_graph_launch`` replays the graph as
  * its captures and those runs in the order recorded, each run eagerly on the context's stream (it reads back and synchronizes, which a captured
  * graph cannot). A graph with no such run is one capture. The description and the rebinding of a plan's arguments cover every capture.
