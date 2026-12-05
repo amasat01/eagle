@@ -1651,9 +1651,18 @@ eg_status eg_record_wait(eg_ctx* ctx, int32_t n_planes, eg_plane* const* planes)
 /** One recorded launch a gradient flows through, and the vjp unit that reverses it. ``launch`` is the 0-based ordinal of the
  *  ``eg_launch`` inside the recording (a plan launched twice is two ordinals). The vjp is a unit of the launch's library whose
  *  derived record (``eg_unit_derived``, ``of_unit`` the launch's unit) links each of its slots to a slot of the launch:
- *  (PRIMAL_SLOT, VALUE) the primal value, (PRIMAL_SLOT, ADJOINT_IN) the cotangent of a written plane, (PRIMAL_SLOT, GRAD) the
- *  gradient of a read (``reduced`` 1: a one-cell shared parameter plane, summed over samples). The links decide; no other link
- *  (a tape row, a step plane, a time start copy, ADJOINT_OUT) and no by-value uniform gradient is written. ``vjp`` is a unit of
+ *  (PRIMAL_SLOT, VALUE) the primal value, (PRIMAL_SLOT, ADJOINT_IN) the cotangent of a written plane, (PRIMAL_SLOT, ADJOINT_OUT)
+ *  what is left of that cotangent before the launch, (PRIMAL_SLOT, GRAD) the gradient of a read (``reduced`` 1: a one-cell shared
+ *  parameter plane, summed over samples). The links decide; no other link (a tape row, a step plane, a time start copy) and no
+ *  by-value uniform gradient is written.
+ *
+ *  A store ends the adjoint of its plane, unless the vjp links ADJOINT_OUT of it: eagle binds that slot (a store target, not
+ *  zeroed) to a copy of the adjoint, the vjp stores zero at exactly the elements the launch stored and nothing else, and what is
+ *  left passes to the earlier writers and to the value before the graph, which is then an input. A launch may leave elements
+ *  unstored when its unit has a TERMINATED slot or stores through a PLANE_OUT slot that is not zeroed (a gemm unit stores
+ *  whole): without ADJOINT_OUT such a store is refused by ``eg_graph_reverse`` where the value before it matters.
+ *
+ *  ``vjp`` is a unit of
  *  the SAME library as the launch: the derived record names its primal by index in its own library's table, so a vjp of another
  *  library has no identity to check and is refused. Put a kernel and its vjp in one library bundle. */
 struct eg_node_vjp {

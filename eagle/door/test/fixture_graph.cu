@@ -10,6 +10,8 @@ using eagle::plugin::ScalarHandle;
 namespace {
 
 __device__ double* at(const ScalarHandle& h) { return static_cast<double*>(h.data); }
+__device__ int* i32(const ScalarHandle& h) { return static_cast<int*>(h.data); }
+__device__ unsigned char* mask(const ScalarHandle& h) { return static_cast<unsigned char*>(h.data); }
 __device__ double& cell(const GRefMirror& m, int c, long long i) { return m.data_[c * static_cast<long long>(m.compStride_) + i]; }
 
 }  // namespace
@@ -127,6 +129,33 @@ __global__ void cscale_vjp(ScalarHandle c, ScalarHandle bar_y, ScalarHandle bar_
     at(bar_x)[i] = static_cast<double>(*static_cast<unsigned*>(c.data) + 1u) * at(bar_y)[i];
 }
 // slots: x, n (int32), y
+__global__ void mscale(ScalarHandle x, ScalarHandle t, ScalarHandle y, TRIPLE) {
+    SAMPLE(i);
+    if (!mask(t)[i]) at(y)[i] = 2.0 * at(x)[i];
+}
+__global__ void mscale_vjp(ScalarHandle t, ScalarHandle bar_y, ScalarHandle bar_x, ScalarHandle kept, TRIPLE) {
+    SAMPLE(i);
+    at(bar_x)[i] = mask(t)[i] ? 0.0 : 2.0 * at(bar_y)[i];
+    if (!mask(t)[i]) at(kept)[i] = 0.0;
+}
+__global__ void mscale_open_vjp(ScalarHandle t, ScalarHandle bar_y, ScalarHandle bar_x, TRIPLE) {
+    SAMPLE(i);
+    at(bar_x)[i] = mask(t)[i] ? 0.0 : 2.0 * at(bar_y)[i];
+}
+__global__ void kset(ScalarHandle x, ScalarHandle key, ScalarHandle y, TRIPLE) {
+    SAMPLE(i);
+    if (i32(key)[i] >= 0) at(y)[i32(key)[i]] = 2.0 * at(x)[i];
+}
+__global__ void kset_vjp(ScalarHandle key, ScalarHandle bar_y, ScalarHandle bar_x, ScalarHandle kept, TRIPLE) {
+    SAMPLE(i);
+    const int k = i32(key)[i];
+    at(bar_x)[i] = k >= 0 ? 2.0 * at(bar_y)[k] : 0.0;
+    if (k >= 0) at(kept)[k] = 0.0;
+}
+__global__ void retire(ScalarHandle left, ScalarHandle t, TRIPLE) {
+    SAMPLE(i);
+    if (!mask(t)[i] && (at(left)[i] -= 1.0) <= 0.0) mask(t)[i] = 1;
+}
 __global__ void iscale(ScalarHandle x, ScalarHandle n, ScalarHandle y, TRIPLE) {
     SAMPLE(i);
     at(y)[i] = static_cast<double>(static_cast<int*>(n.data)[i]) * at(x)[i];

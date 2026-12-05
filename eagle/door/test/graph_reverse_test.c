@@ -3748,6 +3748,94 @@ static struct units load_units(struct rig* r) {
     return u;
 }
 
+/* Stores that may leave elements as they were. y = a^2 (square), then a second leaf stores part of y; J = <s, y>. The second
+ * leaf is mscale (y = 2 x where the mask t is clear) or kset (y[key[i]] = 2 x[i] for key[i] >= 0). Closed forms: dJ/da = 2 a s at
+ * the elements the second leaf did not store, else 0; dJ/dx = 2 s of the element the sample stored, else 0. */
+enum partial_case { MASKED, KEYED, MASK_REWRITTEN, MASK_RETIRED_IN_WHILE, NO_EARLIER_WRITER, UNSTATED, UNSTATED_ALONE };
+
+static void partial_store_row(struct rig* r, enum partial_case which, const char* what) {
+    eg_ctx* ctx = r->ctx;
+    double a[N], x[N], y[N], s[N], ga[N], gx[N], gy[N], want_a[N], want_x[N], want_y[N];
+    uint8_t t[N];
+    int32_t key[N] = { 4, -1, 1, 2, -1, -1, -1 }, count[N];
+    double left[N] = { 1, 9, 2, 9, 3, 1, 9 };
+    struct tensor ta, tx, ty, ts, tga, tgx, tgy, tt, tk, tl, tc;
+    const int keyed = which == KEYED, loop = which == MASK_RETIRED_IN_WHILE;
+    const int alone = which == NO_EARLIER_WRITER || which == UNSTATED_ALONE;
+    const int unstated = which == UNSTATED || which == UNSTATED_ALONE;
+    for (int i = 0; i < N; ++i) {
+        a[i] = 0.5 + 0.2 * i;
+        x[i] = 1.0 - 0.3 * i;
+        s[i] = 1.25 - 0.5 * i + 0.1 * i * i;
+        t[i] = i == 1 || i == 3 || i == 6;
+        count[i] = 3;
+        if (which == MASK_REWRITTEN) left[i] = 0;
+        y[i] = 0.3 + i;
+        ga[i] = gx[i] = gy[i] = -7.0;
+    }
+    for (int i = 0; i < N; ++i) {
+        const int stored = keyed ? (i == 4 || i == 1 || i == 2) : !t[i];
+        want_a[i] = stored ? 0.0 : 2.0 * a[i] * s[i];
+        want_y[i] = stored ? 0.0 : s[i];
+        want_x[i] = keyed ? (key[i] >= 0 ? 2.0 * s[key[i]] : 0.0) : (t[i] ? 0.0 : 2.0 * s[i]);
+    }
+    eg_plane *pa = mk(r, &ta, N, a), *px = mk(r, &tx, N, x), *py = mk(r, &ty, N, y), *ps = mk(r, &ts, N, s);
+    eg_plane *pga = mk(r, &tga, N, ga), *pgx = mk(r, &tgx, N, gx), *pgy = mk(r, &tgy, N, gy);
+    eg_plane *pt = mk_typed(r, &tt, N, t, kDLBool, 8), *pk = mk_i32(r, &tk, N, key), *pl = mk(r, &tl, N, left),
+             *pc = mk_i32(r, &tc, N, count);
+    eg_unit *square = load(r, "square", 0x12), *square_vjp = load(r, "square_vjp", 0x13), *tick = load(r, "tick", 0x1e);
+    eg_unit *second = load(r, keyed ? "kset" : "mscale", keyed ? 0x2e : 0x2b);
+    eg_unit *vjp = load(r, keyed ? "kset_vjp" : unstated ? "mscale_open_vjp" : "mscale_vjp", keyed ? 0x2f : unstated ? 0x2d : 0x2c);
+    eg_unit* retire = load(r, "retire", 0x30);
+    eg_plane *a1[] = { pa, py }, *a2[] = { px, keyed ? pk : pt, py }, *a3[] = { pl, pt }, *a4[] = { pc };
+    eg_plan *f1 = plan_with(r, square, 2, a1, NULL), *f2 = plan_with(r, second, 3, a2, NULL);
+    eg_plan *f3 = plan_with(r, retire, 2, a3, NULL), *f4 = plan_with(r, tick, 1, a4, NULL);
+    const struct eg_node_vjp vjps[] = { { 0, square_vjp }, { 1, vjp } }, only[] = { { 0, vjp } };
+    eg_graph* g = NULL;
+    up(r);
+    int ok = f1 && f2 && f3 && f4 && eg_record_begin(ctx) == EG_OK && (alone || eg_launch(ctx, f1, NULL) == EG_OK);
+    if (loop) ok = ok && cond_open(ctx, EG_COND_WHILE, 0, pc, 0, 3) == EG_OK;
+    ok = ok && eg_launch(ctx, f2, NULL) == EG_OK;
+    if (loop || which == MASK_REWRITTEN) ok = ok && eg_launch(ctx, f3, NULL) == EG_OK;
+    if (loop) ok = ok && eg_launch(ctx, f4, NULL) == EG_OK && eg_record_cond_end(ctx) == EG_OK;
+    ok = ok && end_diff(ctx, alone ? 1 : 2, alone ? only : vjps, &g) == EG_OK && eg_graph_launch(ctx, g) == EG_OK;
+    eg_plane *in[] = { px, alone ? py : pa }, *gr[] = { pgx, alone ? pgy : pga };
+    if (which == UNSTATED) {
+        ok = ok && refused(reverse(ctx, g, py, ps, 2, in, gr), EG_NOT_WRITTEN, ctx, "states no ADJOINT_OUT");
+        down(r);
+        ok = ok && gx[0] == -7.0 && ga[0] == -7.0;
+    } else if (which == UNSTATED_ALONE) {
+        ok = ok && reverse(ctx, g, py, ps, 1, in, gr) == EG_OK;
+        down(r);
+        ok = ok && close_to(gx, want_x, N);
+    } else if (which == NO_EARLIER_WRITER) {
+        ok = ok && reverse(ctx, g, py, ps, 2, in, gr) == EG_OK;
+        down(r);
+        ok = ok && close_to(gx, want_x, N) && close_to(gy, want_y, N);
+    } else {
+        ok = ok && reverse(ctx, g, py, ps, 2, in, gr) == EG_OK;
+        down(r);
+        ok = ok && close_to(gx, want_x, N) && close_to(ga, want_a, N);
+    }
+    verdict(r, ok, what);
+    if (g) eg_graph_free(ctx, g);
+    eg_plan_free(ctx, f1);
+    eg_plan_free(ctx, f2);
+    eg_plan_free(ctx, f3);
+    eg_plan_free(ctx, f4);
+    release(r);
+}
+
+static void partial_store_rows(struct rig* r) {
+    partial_store_row(r, MASKED, "a store that skips masked samples passes the adjoint of the elements it left to the earlier writer");
+    partial_store_row(r, KEYED, "a keyed store passes the adjoint of the elements no key names to the earlier writer");
+    partial_store_row(r, MASK_REWRITTEN, "a mask a later launch rewrites is read by the vjp as the store read it");
+    partial_store_row(r, MASK_RETIRED_IN_WHILE, "samples that retire between the passes of a WHILE: every pass's vjp reads that pass's mask");
+    partial_store_row(r, NO_EARLIER_WRITER, "a partial store with no earlier writer makes the value before the graph an input of the elements it left");
+    partial_store_row(r, UNSTATED, "a vjp that states no ADJOINT_OUT of a store that may leave elements over an earlier writer is refused by name, and no gradient is written");
+    partial_store_row(r, UNSTATED_ALONE, "the same vjp reverses where nothing before the store made the plane's value");
+}
+
 static void gradient_rows(struct rig* r, const struct units* u) {
     chain_row(r, u);
     overwrite_row(r, u);
@@ -3777,6 +3865,7 @@ int main(int argc, char** argv) {
     option_rows(&host, &u);
     leaf_rows(&host, &u);
     int_read_rows(&host, &u);
+    partial_store_rows(&host);
     add_rows(&host, &u);
     run_rows(&host, &u);
     host_node_rows(&host, &u);
@@ -3798,6 +3887,7 @@ int main(int argc, char** argv) {
         option_rows(&dev, &du);
         leaf_rows(&dev, &du);
         int_read_rows(&dev, &du);
+        partial_store_rows(&dev);
         add_rows(&dev, &du);
         run_rows(&dev, &du);
         host_node_rows(&dev, &du);

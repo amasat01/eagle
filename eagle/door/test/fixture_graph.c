@@ -27,6 +27,13 @@
  * 23 kadd_plain  kadd without a companion (a WHILE body takes it) 24
  * kadd_plain_vjp 25 kadd_two  acc[key[i]] += x[i] and acc2[key[i]] += 2 x[i],
  * two accumulate slots a caller may bind to one plane 26 kadd_two_vjp
+ * 27 mscale  y = 2 x for the samples whose mask t is clear, else y untouched
+ * 28 mscale_vjp  bar_x = 2 bar_y (0 for a masked sample), kept (ADJOINT_OUT of
+ * y) zeroed where mscale stored 29 mscale_open_vjp  mscale_vjp without kept
+ * 30 kset  y[key[i]] = 2 x[i] for key[i] >= 0, y a PLANE_OUT slot that is not
+ * zeroed 31 kset_vjp  bar_x[i] = 2 bar_y[key[i]], kept zeroed at the keys
+ * 32 retire  for a sample whose mask is clear: left -= 1, and the mask is set
+ * once left <= 0
  *
  * Slots of scale: x, w, y. vjp of scale: x, w, bar_y, bar_x, bar_w.
  */
@@ -72,6 +79,12 @@ EXPORT void tick_host(void* const* params, int64_t base, int64_t count, int64_t 
 EXPORT void cscale_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EXPORT void cscale_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EXPORT void iscale_host(void* const* params, int64_t base, int64_t count, int64_t n);
+EXPORT void mscale_host(void* const* params, int64_t base, int64_t count, int64_t n);
+EXPORT void mscale_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n);
+EXPORT void mscale_open_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n);
+EXPORT void kset_host(void* const* params, int64_t base, int64_t count, int64_t n);
+EXPORT void kset_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n);
+EXPORT void retire_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EXPORT void iscale_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EXPORT void scale_vjp_comp_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EXPORT void scale_vjp_comp_fold_host(void* const* params, int64_t base, int64_t count, int64_t n);
@@ -190,6 +203,48 @@ void iscale_host(void* const* params, int64_t base, int64_t count, int64_t n) {
 void iscale_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n) {
     (void)n;
     for (int64_t i = base; i < base + count; ++i) H(2)[i] = (double)((const int32_t*)((const struct handle*)params[0])->data)[i] * H(1)[i];
+}
+#define I32(i) ((int32_t*)((const struct handle*)params[i])->data)
+#define MASK(i) ((uint8_t*)((const struct handle*)params[i])->data)
+/* slots: x, t, y */
+void mscale_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+    (void)n;
+    for (int64_t i = base; i < base + count; ++i)
+        if (!MASK(1)[i]) H(2)[i] = 2.0 * H(0)[i];
+}
+/* slots: t, bar_y, bar_x, kept */
+void mscale_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+    (void)n;
+    for (int64_t i = base; i < base + count; ++i) {
+        H(2)[i] = MASK(0)[i] ? 0.0 : 2.0 * H(1)[i];
+        if (!MASK(0)[i]) H(3)[i] = 0.0;
+    }
+}
+/* slots: t, bar_y, bar_x */
+void mscale_open_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+    (void)n;
+    for (int64_t i = base; i < base + count; ++i) H(2)[i] = MASK(0)[i] ? 0.0 : 2.0 * H(1)[i];
+}
+/* slots: x, key, y */
+void kset_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+    (void)n;
+    for (int64_t i = base; i < base + count; ++i)
+        if (I32(1)[i] >= 0) H(2)[I32(1)[i]] = 2.0 * H(0)[i];
+}
+/* slots: key, bar_y, bar_x, kept */
+void kset_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+    (void)n;
+    for (int64_t i = base; i < base + count; ++i) {
+        const int32_t k = I32(0)[i];
+        H(2)[i] = k >= 0 ? 2.0 * H(1)[k] : 0.0;
+        if (k >= 0) H(3)[k] = 0.0;
+    }
+}
+/* slots: left, t */
+void retire_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+    (void)n;
+    for (int64_t i = base; i < base + count; ++i)
+        if (!MASK(1)[i] && (H(0)[i] -= 1.0) <= 0.0) MASK(1)[i] = 1;
 }
 /* slots: x, w, bar_y, bar_x, bar_w */
 void scale_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n) {
@@ -356,11 +411,35 @@ static const struct eg_unit_slot* const scale_scatter_vjp_slots[] = { &s_x, &s_w
     static const struct eg_unit_body var = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = n_, .slots = slots_ }
 static const struct eg_unit_slot* const iscale_slots[] = { &s_x, &s_n, &s_y };
 static const struct eg_unit_slot* const iscale_vjp_slots[] = { &s_n, &s_bar_y, &s_bar_x };
+#define SLOT_T(var, role_, dtype_, name_)                                                                        \
+    static const struct eg_unit_slot var = { .struct_size = sizeof(struct eg_unit_slot), .flags = 0, .role = role_, \
+                                             .dtype = dtype_, .rank = 0, .like_slot = -1, .n_gather = 0,         \
+                                             .shape = NULL, .gather = NULL, .name = name_ }
+SLOT_T(s_t, EG_ROLE_TERMINATED, EG_DTYPE_BOOL, "t");
+SLOT(s_left, EG_ROLE_MUTABLE, "left");
+SLOT_T(s_at, EG_ROLE_PLANE_IN, EG_DTYPE_INT32, "key");
+SLOT(s_kept, EG_ROLE_OUT, "kept");
+SLOT(s_ky, EG_ROLE_PLANE_OUT, "y");
+SLOT(s_kbar, EG_ROLE_LOOKUP, "bar_y");
+SLOT(s_kkept, EG_ROLE_PLANE_OUT, "kept");
+static const struct eg_unit_slot* const mscale_slots[] = { &s_x, &s_t, &s_y };
+static const struct eg_unit_slot* const mscale_vjp_slots[] = { &s_t, &s_bar_y, &s_bar_x, &s_kept };
+static const struct eg_unit_slot* const kset_slots[] = { &s_x, &s_at, &s_ky };
+static const struct eg_unit_slot* const kset_vjp_slots[] = { &s_at, &s_kbar, &s_bar_x, &s_kkept };
+static const struct eg_unit_slot* const retire_slots[] = { &s_left, &s_t };
 static const struct eg_unit_slot* const cscale_slots[] = { &s_x, &s_cnt, &s_y };
 static const struct eg_unit_slot* const cscale_vjp_slots[] = { &s_cnt, &s_bar_y, &s_bar_x };
 BODY(cscale_body, cscale_slots, 3);
 BODY(cscale_vjp_body, cscale_vjp_slots, 3);
 BODY(iscale_body, iscale_slots, 3);
+BODY(mscale_body, mscale_slots, 3);
+BODY(mscale_vjp_body, mscale_vjp_slots, 4);
+BODY(mscale_open_vjp_body, mscale_vjp_slots, 3);
+BODY(retire_body, retire_slots, 2);
+#define CROSS_BODY(var, slots_, n_) \
+    static const struct eg_unit_body var = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_CROSS_SAMPLE_WRITE, .n_slots = n_, .slots = slots_ }
+CROSS_BODY(kset_body, kset_slots, 3);
+CROSS_BODY(kset_vjp_body, kset_vjp_slots, 4);
 BODY(iscale_vjp_body, iscale_vjp_slots, 3);
 static const struct eg_unit_slot* const scale_vjp_comp_slots[] = { &s_x, &s_w, &s_bar_y, &s_bar_x, &s_bar_w_acc, &s_bar_w_c };
 static const struct eg_unit_companion comp_bar_w = { .struct_size = sizeof(struct eg_unit_companion), .slot = 5, .target_slot = 4,
@@ -437,6 +516,12 @@ LINK(sv_by, 2, PRIMAL_SLOT, ADJOINT_IN, 2, 0);
 LINK(sv_bx, 3, PRIMAL_SLOT, GRAD, 0, 0);
 LINK(sv_bw, 4, PRIMAL_SLOT, GRAD, 1, 1);
 LINK(sv_x_tape, 0, TAPE_ROW, VALUE, 0, 0);
+/* mscale_vjp: t, bar_y, bar_x, kept; kset_vjp: key, bar_y, bar_x, kept (one table: the same slots in the same forms) */
+LINK(xv_t, 0, PRIMAL_SLOT, VALUE, 1, 0);
+LINK(xv_by, 1, PRIMAL_SLOT, ADJOINT_IN, 2, 0);
+LINK(xv_bx, 2, PRIMAL_SLOT, GRAD, 0, 0);
+LINK(xv_kept, 3, PRIMAL_SLOT, ADJOINT_OUT, 2, 0);
+static const struct eg_unit_link* const partial_vjp_links[] = { &xv_t, &xv_by, &xv_bx, &xv_kept };
 /* iscale_vjp: n, bar_y, bar_x */
 LINK(iv_n, 0, PRIMAL_SLOT, VALUE, 1, 0);
 LINK(iv_by, 1, PRIMAL_SLOT, ADJOINT_IN, 2, 0);
@@ -490,6 +575,9 @@ static const struct eg_unit_link* const norm2_vjp_links[] = { &nv_v, &nv_bo, &nv
                                                 .fused_steps_slot = -1, .n_links = n_, .taped = NULL, .links = links_ }
 VJP_OF(d_scale_vjp, 0, 5, scale_vjp_links);
 VJP_OF(d_iscale_vjp, 16, 3, iscale_vjp_links);
+VJP_OF(d_mscale_vjp, 27, 4, partial_vjp_links);
+VJP_OF(d_mscale_open_vjp, 27, 3, partial_vjp_links);
+VJP_OF(d_kset_vjp, 30, 4, partial_vjp_links);
 VJP_OF(d_cscale_vjp, 19, 3, cscale_vjp_links);
 VJP_OF(d_scale_vjp_comp, 0, 5, scale_vjp_comp_links);
 VJP_OF(d_kadd_vjp, 21, 3, kadd_vjp_links);
@@ -552,6 +640,14 @@ UNIT(u_kadd_two, "kadd_two", 0x29, "kadd_two_host", kadd_two_body, NULL,
 UNIT(u_kadd_two_vjp, "kadd_two_vjp", 0x2a, "kadd_two_vjp_host",
     kadd_two_vjp_body, &d_kadd_two_vjp, IMAGE("kadd_two_vjp"));
 
+UNIT(u_mscale, "mscale", 0x2b, "mscale_host", mscale_body, NULL, IMAGE("mscale"));
+UNIT(u_mscale_vjp, "mscale_vjp", 0x2c, "mscale_vjp_host", mscale_vjp_body, &d_mscale_vjp, IMAGE("mscale_vjp"));
+UNIT(u_mscale_open_vjp, "mscale_open_vjp", 0x2d, "mscale_open_vjp_host", mscale_open_vjp_body, &d_mscale_open_vjp,
+    IMAGE("mscale_open_vjp"));
+UNIT(u_kset, "kset", 0x2e, "kset_host", kset_body, NULL, IMAGE("kset"));
+UNIT(u_kset_vjp, "kset_vjp", 0x2f, "kset_vjp_host", kset_vjp_body, &d_kset_vjp, IMAGE("kset_vjp"));
+UNIT(u_retire, "retire", 0x30, "retire_host", retire_body, NULL, IMAGE("retire"));
+
 static const struct eg_unit_meta u_scale_vjp_comp = { .struct_size = sizeof(struct eg_unit_meta), .name = "scale_vjp_comp", .digest = DIGEST(0x22), .pattern = EG_PATTERN_PURE,
                                                       .scalar_type = EG_SCALAR_FLOAT64, .host_entry = "scale_vjp_comp_host", IMAGE("scale_vjp_comp"),
                                                       .body = &scale_vjp_comp_body, .launch = &launch, .derived = &d_scale_vjp_comp };
@@ -561,11 +657,13 @@ static const struct eg_unit_meta* const units[] = { &u_scale, &u_scale_vjp,
     &u_scale_tape_vjp, &u_scale_open_vjp, &u_fan, &u_fan_vjp, &u_norm2,
     &u_norm2_vjp, &u_tick, &u_scale_scatter_vjp, &u_iscale, &u_iscale_vjp,
     &u_scale_vjp_comp, &u_cscale, &u_cscale_vjp, &u_kadd, &u_kadd_vjp,
-    &u_kadd_plain, &u_kadd_plain_vjp, &u_kadd_two, &u_kadd_two_vjp };
+    &u_kadd_plain, &u_kadd_plain_vjp, &u_kadd_two, &u_kadd_two_vjp,
+    &u_mscale, &u_mscale_vjp, &u_mscale_open_vjp, &u_kset, &u_kset_vjp,
+    &u_retire };
 static const struct eg_library_meta library
     = { .struct_size    = sizeof(struct eg_library_meta),
           .schema_major = EG_META_SCHEMA_MAJOR,
           .schema_minor = 0,
-          .n_units      = 27,
+          .n_units      = 33,
           .units        = units };
 const struct eg_library_meta* eg_unit_library_meta(void) { return &library; }

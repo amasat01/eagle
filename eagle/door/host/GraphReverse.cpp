@@ -13,7 +13,10 @@
 // planes each node read, summing the adjoints of a plane read by several nodes
 // in node order, the seed first (the order of eagle::diff::transpose). A leaf
 // that stores a plane ends the plane's adjoint; a leaf that only adds into it
-// (out = in + f(reads)) passes it on to the earlier writers.
+// (out = in + f(reads)) passes it on to the earlier writers. A launch that may
+// leave elements of a plane unstored (a keyed store, a finished sample) has a
+// vjp that states which: through an ADJOINT_OUT link it zeroes, in a copy of the
+// adjoint, the elements the launch stored, and the rest passes on.
 #include "eagle/diff/Transpose.h"
 #include "eagle/door/Context.h"
 #include "eagle/door/host/Graph.h"
@@ -77,8 +80,8 @@ std::vector<VjpLink> link_vjp(const GraphDiff& d, const DiffNode& node, const eg
         if (linked[static_cast<std::size_t>(l.slot)]++ != 0) refuse(EG_BAD_REQUEST, where + ": slot " + std::to_string(l.slot) + " has a second link");
         if (l.what != EG_WHAT_PRIMAL_SLOT)
             refuse(EG_BAD_REQUEST, where + ": a graph vjp has no tape slot, step plane or time start copy (what " + std::to_string(l.what) + ")");
-        if (l.form != EG_FORM_VALUE && l.form != EG_FORM_ADJOINT_IN && l.form != EG_FORM_GRAD)
-            refuse(EG_NOT_WRITTEN, where + ": form " + std::to_string(l.form) + " is not written in a graph vjp (VALUE, ADJOINT_IN and GRAD are)");
+        if (l.form != EG_FORM_VALUE && l.form != EG_FORM_ADJOINT_IN && l.form != EG_FORM_ADJOINT_OUT && l.form != EG_FORM_GRAD)
+            refuse(EG_NOT_WRITTEN, where + ": form " + std::to_string(l.form) + " is not written in a graph vjp (VALUE, ADJOINT_IN, ADJOINT_OUT and GRAD are)");
         if (l.of_slot < 0 || l.of_slot >= static_cast<std::int32_t>(pu.slots.size())) refuse(EG_BAD_REQUEST, where + ".of_slot is out of range");
         const SlotFacts& ps = pu.slots[static_cast<std::size_t>(l.of_slot)];
         VjpLink k;
@@ -98,6 +101,15 @@ std::vector<VjpLink> link_vjp(const GraphDiff& d, const DiffNode& node, const eg
             } else if (l.form == EG_FORM_ADJOINT_IN) {
                 if (!is(node.writes)) refuse(EG_BAD_REQUEST, where + ": ADJOINT_IN of '" + ps.name + "', which the launch does not write");
                 k.kind = VjpLink::ADJOINT_IN;
+            } else if (l.form == EG_FORM_ADJOINT_OUT) {
+                if (!is(node.writes) || std::find(node.adds.begin(), node.adds.end(), k.plane) != node.adds.end())
+                    refuse(EG_BAD_REQUEST, where + ": ADJOINT_OUT of '" + ps.name + "', which the launch does not store (an accumulated plane passes its adjoint whole)");
+                const SlotFacts& vs = vjp.slots[static_cast<std::size_t>(l.slot)];
+                if (!writes_role(vs.role) || zeroed_out(vs))
+                    refuse(EG_BAD_REQUEST, where + ": ADJOINT_OUT is stored into the copy eagle gives; slot '" + vs.name + "' is no store target");
+                if (std::any_of(out.begin(), out.end(), [&](const VjpLink& o) { return o.kind == VjpLink::ADJOINT_OUT && o.plane == k.plane; }))
+                    refuse(EG_BAD_REQUEST, where + ": a second ADJOINT_OUT of '" + ps.name + "'");
+                k.kind = VjpLink::ADJOINT_OUT;
             } else {
                 if (!is(node.reads)) refuse(EG_BAD_REQUEST, where + ": GRAD of '" + ps.name + "', which the launch does not read");
                 k.kind = VjpLink::GRAD;
@@ -192,9 +204,26 @@ private:
     eg_plane_s plane_;
 };
 
+/** @brief Whether the vjp of @p n states the adjoint plane @p p had before the launch (an ADJOINT_OUT link). */
+bool states_prior_adjoint(const DiffNode& n, int p) {
+    return std::any_of(n.links.begin(), n.links.end(), [&](const VjpLink& l) { return l.kind == VjpLink::ADJOINT_OUT && l.plane == p; });
+}
+
+/** @brief Whether the record of the launch @p primal allows it to leave elements of plane @p p unstored: a unit with a TERMINATED
+ * mask skips finished samples, and a PLANE_OUT slot that is not zeroed is addressed by the unit. A gemm unit stores its product
+ * whole. */
+bool may_leave_unstored(const eg_plan_s& primal, const eg_plane_s* p) {
+    const eg_unit_s& u = *primal.unit;
+    if (u.gemm.present) return false;
+    const bool masked = std::any_of(u.slots.begin(), u.slots.end(), [](const SlotFacts& s) { return s.role == EG_ROLE_TERMINATED; });
+    for (std::size_t s = 0; s < u.slots.size(); ++s)
+        if (primal.bindings[s].plane == p && writes_role(u.slots[s].role) && (masked || kept_out(u.slots[s]))) return true;
+    return false;
+}
+
 /** @brief Per plane of @p d: whether its value from before the graph reaches
- * it, because the first node that touches the plane reads it or only adds into
- * it. */
+ * it, because the first node that touches the plane reads it, only adds into
+ * it or may keep elements of it (its vjp states ADJOINT_OUT). */
 std::vector<char> graph_inputs(const GraphDiff& d)
 {
     std::vector<char> input(d.planes.size(), 0), seen(d.planes.size(), 0);
@@ -203,6 +232,9 @@ std::vector<char> graph_inputs(const GraphDiff& d)
             for (int p : *uses)
                 if (seen[static_cast<std::size_t>(p)] == 0)
                     input[static_cast<std::size_t>(p)] = 1;
+        for (int p : n.writes)
+            if (seen[static_cast<std::size_t>(p)] == 0 && states_prior_adjoint(n, p))
+                input[static_cast<std::size_t>(p)] = 1;
         for (const std::vector<int>* touched : { &n.reads, &n.writes })
             for (int p : *touched)
                 seen[static_cast<std::size_t>(p)] = 1;
@@ -480,8 +512,9 @@ std::unique_ptr<GraphDiff> diff_plan(eg_ctx& ctx, const std::vector<eg_plan_s*>&
                 const bool reads = reads_role(sf.role), writes = writes_role(sf.role);
                 if (p != nullptr && !sf.made && sf.dtype != EG_DTYPE_REAL && kept.count(p) != 0) {    // no adjoint: its value is kept, a write of it is noted
                     const int kept_idx = track(p, writes, "launch " + std::to_string(i) + " slot '" + sf.name + "'", at + " slot '" + sf.name + "'");
-                    if (reads) diff->nodes[i].kept_reads.push_back(kept_idx);
-                    if (writes) diff->nodes[i].overwrites.push_back(kept_idx);
+                    const bool mask = sf.role == EG_ROLE_TERMINATED;    // read at entry, and marked in place by a finishing unit
+                    if (reads || mask) diff->nodes[i].kept_reads.push_back(kept_idx);
+                    if (writes || mask) diff->nodes[i].overwrites.push_back(kept_idx);
                     continue;
                 }
                 if (p == nullptr || sf.made || sf.dtype != EG_DTYPE_REAL || (!reads && !writes)) continue;
@@ -1141,6 +1174,14 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
             }
         }
     };
+    // Whether a leaf before leaf @p i that ran stored or added into plane @p p.
+    const auto written_before = [&](int p, std::size_t i) {
+        for (std::size_t m = 0; m < i; ++m) {
+            const std::vector<int>& w = d.nodes[static_cast<std::size_t>(d.plan.leaves[m].node)].writes;
+            if (std::find(w.begin(), w.end(), p) != w.end() && leaf_ran(d, m)) return true;
+        }
+        return false;
+    };
     for (LoopTape& tape : d.loops) {
         tape.built = -1;
         tape.shown = -1;
@@ -1160,12 +1201,16 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
         }
         const DiffNode& node = d.nodes[static_cast<std::size_t>(d.plan.leaves[i].node)];
         std::vector<Bytes> adjoint;
+        std::vector<char> arrived;              // per write: an adjoint reached it
+        std::vector<int> origins;               // per write: its taint
         bool flows = false;
         int incoming = -1;                      // a scatter-add behind any adjoint this leaf reverses
         for (int w : node.writes) {
             bool any = false;
             int origin = -1;
             adjoint.push_back(collect(w, any, origin));
+            arrived.push_back(any);
+            origins.push_back(origin);
             if (any
                 && std::find(node.adds.begin(), node.adds.end(), w)
                     != node.adds.end()) { // the earlier writers get it too
@@ -1190,7 +1235,20 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
             if (flows) refuse(EG_BAD_REQUEST, "eg_graph_reverse: a gradient flows through launch " + std::to_string(d.plan.leaves[i].node) + " (unit '" + primal.unit->name + "'), which has no vjp");
             continue;
         }
+        // A store the vjp states nothing about ends the adjoint whole: refused where the launch may have kept elements of a value
+        // something before it made, or the caller asks the gradient of.
+        for (std::size_t at = 0; at < node.writes.size(); ++at) {
+            const int w = node.writes[at];
+            if (arrived[at] == 0 || std::find(node.adds.begin(), node.adds.end(), w) != node.adds.end() || states_prior_adjoint(node, w) ||
+                !may_leave_unstored(primal, d.planes[static_cast<std::size_t>(w)]))
+                continue;
+            if (from_step || std::find(wanted.begin(), wanted.end(), w) != wanted.end() || written_before(w, i))
+                refuse(EG_NOT_WRITTEN, "eg_graph_reverse: launch " + std::to_string(d.plan.leaves[i].node) + " (unit '" + primal.unit->name +
+                       "') may leave elements of a plane it stores as they were, and vjp '" + node.vjp->name +
+                       "' states no ADJOINT_OUT of it: the gradient of the value before the launch cannot be made");
+        }
         const std::size_t n = static_cast<std::size_t>(primal.n_samples);
+        const auto write_at = [&](int plane) { return static_cast<std::size_t>(std::find(node.writes.begin(), node.writes.end(), plane) - node.writes.begin()); };
         eg_plan_s* vp = inner_plan(ctx, node.vjp, primal.structure, primal.n_samples);
         std::vector<Bytes> grads(node.links.size());
         std::vector<Bytes> compensation;                        // the companion planes of a compensated vjp: zeroed, eagle's own, and what they fold into
@@ -1207,8 +1265,11 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
                 if (l.kind == VjpLink::VALUE_PLANE) {
                     data = value_of(l.plane, i);
                 } else if (l.kind == VjpLink::ADJOINT_IN) {
-                    const std::vector<int>& w = node.writes;
-                    data = adjoint[static_cast<std::size_t>(std::find(w.begin(), w.end(), l.plane) - w.begin())].data();
+                    data = adjoint[write_at(l.plane)].data();
+                } else if (l.kind == VjpLink::ADJOINT_OUT) {
+                    grads[k] = Bytes(byte_count(plane), D);
+                    copy_bytes(D, grads[k].data(), adjoint[write_at(l.plane)].data(), byte_count(plane));
+                    data = grads[k].data();
                 } else {
                     grads[k] = Bytes(l.reduced ? n * element_bytes(plane) : byte_count(plane), D);
                     data = grads[k].data();
@@ -1234,6 +1295,12 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
         inner_free(ctx, vp);
         for (std::size_t k = 0; k < node.links.size(); ++k) {
             const VjpLink& l = node.links[k];
+            if (l.kind == VjpLink::ADJOINT_OUT && arrived[write_at(l.plane)] != 0) {    // the elements the launch kept: earlier writers get them
+                Contribution kept;
+                kept.taint = origins[write_at(l.plane)];
+                kept.bytes = std::move(grads[k]);
+                pending[static_cast<std::size_t>(l.plane)].push_back(std::move(kept));
+            }
             if (l.kind != VjpLink::GRAD) continue;
             const eg_plane_s& plane = *d.planes[static_cast<std::size_t>(l.plane)];
             Contribution c;
