@@ -1166,6 +1166,19 @@ static int load_split(eg_ctx* ctx, const char* dev_lib, const char* name, uint8_
     return eg_unit_load(ctx, &d, out) == EG_OK;
 }
 
+/* eg_library_info of a library built with the device group, without a context: DLPack's CUDA device type, the name "cuda" and the door
+ * version a context of it states. */
+static void library_info_device(eg_ctx* ctx) {
+    struct eg_library_info info;
+    struct eg_ctx_info from_ctx;
+    memset(&info, 0, sizeof(info));
+    memset(&from_ctx, 0, sizeof(from_ctx));
+    info.struct_size = sizeof(info), from_ctx.struct_size = sizeof(from_ctx);
+    check(eg_library_info(&info) == EG_OK && eg_ctx_info(ctx, &from_ctx) == EG_OK && info.device_type == kDLCUDA && info.name != NULL &&
+              strcmp(info.name, "cuda") == 0 && info.abi_major == from_ctx.abi_major && info.abi_minor == from_ctx.abi_minor,
+          "eg_library_info of a device library: DLPack type kDLCUDA, name cuda and the door version of its context");
+}
+
 /* "dbadteamcell" is "dts" with the cell's stage run by a team: the load is refused. */
 static void team_stage_cell_device(eg_ctx* ctx, const char* dev_lib) {
     static const char* const names[3] = { "dteam", "dsum", "dtread" };
@@ -4976,6 +4989,7 @@ int main(int argc, char** argv) {
     recorded_companion_device(ctx, dev_lib);
     recorded_cells_device(ctx, dev_lib);
     recorded_split_device(ctx, dev_lib);
+    library_info_device(ctx);
     team_stage_cell_device(ctx, dev_lib);
     recorded_team_split_device(ctx, dev_lib);
     recorded_scatter_device(ctx, dev_lib);
