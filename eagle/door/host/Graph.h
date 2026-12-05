@@ -215,8 +215,17 @@ struct StepReverseInfo {
  *  the graph not listed have no adjoint: neither seeded nor written. */
 void graph_reverse_step(eg_ctx& ctx, eg_graph_s* graph, const std::vector<StepAdjoint>& states, StepReverseInfo& info);
 
-/** @brief The tape of a graph ended with EG_RECORD_DIFF (host/GraphReverse.cpp): @p plan from GraphShape::reverse_plan, @p launches by launch ordinal and @p others (copies, reduces, transforms and products) by their ordinal; refuses what the reverse does not cover. */
+/** @brief The tape of a graph ended with EG_RECORD_DIFF
+ * (host/GraphReverse.cpp): @p plan from GraphShape::reverse_plan, @p launches
+ * by launch ordinal and @p others (copies, reduces, transforms and products) by
+ * their ordinal; refuses what the reverse does not cover. It allocates no plane
+ * memory and makes no device call, so a device recording runs it while its
+ * capture is open; diff_allocate makes the tape's memory. */
 std::unique_ptr<GraphDiff> diff_plan(eg_ctx& ctx, const std::vector<eg_plan_s*>& launches, const std::vector<const Node*>& others, const ReversePlan& plan, const eg_record_end_desc& desc);
+/** @brief The memory of the tape @p diff that diff_plan laid out: the window
+ * checkpoints, the plane copies and the adjoint transforms. Refuses only with
+ * FAULT; the caller frees the tape with diff_free, after a refusal too. */
+void diff_allocate(eg_ctx& ctx, GraphDiff& diff);
 /** @brief Refuse what has no gradient to pull back among @p others (the copies, reduces, transforms, products and runs of the recording, in order): a reduce
  *  with an op other than sum (BAD_REQUEST), a 2-D or companion float sum, a run of a runner that is not EG_RUN_RECORD (NOT_WRITTEN), a runner run twice (BAD_REQUEST). */
 void leaf_checks(const std::vector<const Node*>& others);

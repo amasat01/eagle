@@ -486,35 +486,64 @@ static void refusal_rows(struct rig* r, const struct units* u) {
     drop(ctx, 6, all);
 }
 
-/* The refusal a DEVICE recording adds: a tape plan that is refused ends the recording. */
+/* A tape plan a DEVICE recording refuses leaves the recording open, as a host
+ * one does (refusal_rows): y = w x and z = y^2 are recorded, then v = w y after
+ * the refusal, and the plain end replays all three. */
 static void device_refusal_rows(struct rig* r, const struct units* u) {
     eg_ctx* ctx = r->ctx;
-    double x[N], y[N], z[N], w[1];
-    struct tensor tx, ty, tz, tw;
+    double x[N], y[N], z[N], v[N], w[1], want_z[N], want_v[N];
+    struct tensor tx, ty, tz, tv, tw;
     fill(x, w, 0.5);
-    memset(y, 0, sizeof(y));
-    memset(z, 0, sizeof(z));
+    for (int i = 0; i < N; ++i) {
+        y[i] = z[i] = v[i] = 0.0;
+        want_z[i]          = (1.7 * x[i]) * (1.7 * x[i]);
+        want_v[i]          = 1.7 * (1.7 * x[i]);
+    }
     eg_plane* px = mk(r, &tx, N, x);
     eg_plane* py = mk(r, &ty, N, y);
     eg_plane* pz = mk(r, &tz, N, z);
+    eg_plane* pv = mk(r, &tv, N, v);
     eg_plane* pw = mk(r, &tw, 1, w);
     up(r);
     eg_plane* a[] = { px, pw, py };
     eg_plane* b[] = { py, pz };
+    eg_plane* c[]                    = { py, pw, pv };
     eg_plan* f = plan_with(r, u->scale, 3, a, NULL);
     eg_plan* g = plan_with(r, u->square, 2, b, NULL);
+    eg_plan* h                       = plan_with(r, u->scale, 3, c, NULL);
     const struct eg_node_vjp wrong[] = { { 0, u->square_vjp } };
     eg_graph *none = NULL, *plain = NULL;
 
-    int ok = f && g && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, f, NULL) == EG_OK && eg_launch(ctx, g, NULL) == EG_OK;
-    verdict(r, ok && refused(end_diff(ctx, 1, wrong, &none), EG_BAD_REQUEST, ctx, "not a derived unit") &&
-                   refused(eg_record_end(ctx, NULL, &none), EG_BAD_REQUEST, ctx, "not recording"),
-            "eg_record_end with a vjp of another unit: refused BAD_REQUEST by name, and the refusal ends the device recording");
-    ok = eg_record_begin(ctx) == EG_OK && eg_launch(ctx, f, NULL) == EG_OK && eg_record_end(ctx, NULL, &plain) == EG_OK;
-    verdict(r, ok, "a new eg_record_begin after the refused device tape plan records and ends");
-    eg_graph_free(ctx, plain);
+    int ok = f && g && h && eg_record_begin(ctx) == EG_OK
+        && eg_launch(ctx, f, NULL) == EG_OK && eg_launch(ctx, g, NULL) == EG_OK;
+    ok = ok
+        && refused(end_diff(ctx, 1, wrong, &none), EG_BAD_REQUEST, ctx,
+            "not a derived unit")
+        && none == NULL && eg_launch(ctx, h, NULL) == EG_OK
+        && eg_record_end(ctx, NULL, &plain) == EG_OK
+        && eg_graph_launch(ctx, plain) == EG_OK;
+    down(r);
+    verdict(r, ok && close_to(z, want_z, N) && close_to(v, want_v, N),
+        "eg_record_end with a vjp of another unit: refused BAD_REQUEST by "
+        "name, the recording stays open: one more launch is recorded and the "
+        "plain end replays all three");
+    if (plain)
+        eg_graph_free(ctx, plain);
+    plain = NULL;
+    ok    = eg_record_begin(ctx) == EG_OK && eg_launch(ctx, f, NULL) == EG_OK
+        && refused(end_diff(ctx, 1, wrong, &none), EG_BAD_REQUEST, ctx,
+            "not a derived unit")
+        && eg_record_abort(ctx) == EG_OK && eg_record_begin(ctx) == EG_OK
+        && eg_launch(ctx, f, NULL) == EG_OK
+        && eg_record_end(ctx, NULL, &plain) == EG_OK;
+    verdict(r, ok,
+        "eg_record_abort after the refused device tape plan discards the "
+        "recording, and a new one records and ends");
+    if (plain)
+        eg_graph_free(ctx, plain);
     eg_plan_free(ctx, f);
     eg_plan_free(ctx, g);
+    eg_plan_free(ctx, h);
     release(r);
 }
 
@@ -1782,42 +1811,59 @@ static void keyed_companion_row(struct rig* r, const struct units* u)
 }
 
 /* A launch with a companion plane in a windowed WHILE is refused by
- * EG_RECORD_DIFF by name, when the tape is planned: the host leaves the
- * recording open (it ends plain), a DEVICE context has ended it by then, as for
- * every refusal of its tape plan. */
+ * EG_RECORD_DIFF by name, when the tape is planned, and the recording stays
+ * open: v = w x is recorded after the refusal and the plain end replays the
+ * loop (4 passes, so acc[k] = 4 sum of x over key k) and v. */
 static void while_companion_refusal_row(struct rig* r, const struct units* u)
 {
     eg_ctx* ctx    = r->ctx;
     int32_t key[N] = { 0, 2, 1, 0, 2, 2, 1 }, c[N];
-    double x[N], a[1], acc[3] = { 0 };
-    struct tensor tx, tk, ta, tc;
-    fill(x, a, 0.5);
-    for (int i = 0; i < N; ++i)
-        c[i] = 1;
+    double x[N], w[1], v[N], acc[3] = { 0 }, want_v[N], want_acc[3] = { 0 };
+    struct tensor tx, tk, tw, tv, ta, tc;
+    fill(x, w, 0.5);
+    for (int i = 0; i < N; ++i) {
+        c[i]      = 1;
+        v[i]      = 0.0;
+        want_v[i] = 1.7 * x[i];
+        want_acc[key[i]] += 4.0 * x[i];
+    }
     eg_plane *px = mk(r, &tx, N, x), *pk = mk_i32(r, &tk, N, key),
+             *pw = mk(r, &tw, 1, w), *pv = mk(r, &tv, N, v),
              *pa = mk(r, &ta, 3, acc), *pc = mk_i32(r, &tc, N, c);
-    eg_plane* a1[]                  = { px, pk, pa };
-    eg_plan* f                      = plan_with(r, u->kadd, 3, a1, NULL);
+    eg_plane *a1[] = { px, pk, pa }, *a2[] = { px, pw, pv };
+    eg_plan *f                      = plan_with(r, u->kadd, 3, a1, NULL),
+            *h                      = plan_with(r, u->scale, 3, a2, NULL);
     const struct eg_node_vjp vjps[] = { { 0, u->kadd_vjp } };
     eg_graph *g = NULL, *plain = NULL;
-    int ok = f && pc && eg_record_begin(ctx) == EG_OK
+    up(r);
+    int ok = f && h && pc && eg_record_begin(ctx) == EG_OK
         && cond_open(ctx, EG_COND_WHILE, 0, pc, 0, 4) == EG_OK
         && eg_launch(ctx, f, NULL) == EG_OK && eg_record_cond_end(ctx) == EG_OK;
     ok = ok
         && refused(end_diff(ctx, 1, vjps, &g), EG_NOT_WRITTEN, ctx,
             "in a WHILE body has a companion plane")
-        && g == NULL;
-    ok = ok
-        && (r->device ? refused(eg_record_end(ctx, NULL, &plain),
-                            EG_BAD_REQUEST, ctx, "not recording")
-                      : eg_record_end(ctx, NULL, &plain) == EG_OK);
-    verdict(r, ok,
+        && g == NULL && eg_launch(ctx, h, NULL) == EG_OK
+        && eg_record_end(ctx, NULL, &plain) == EG_OK
+        && eg_graph_launch(ctx, plain) == EG_OK;
+    down(r);
+    verdict(r,
+        ok && close_rel(acc, want_acc, 3, 1e-14) && close_to(v, want_v, N),
         "EG_RECORD_DIFF over a launch with a companion plane in a WHILE body "
-        "is refused NOT_WRITTEN by name");
+        "is refused NOT_WRITTEN by name; the recording stays open, takes one "
+        "more launch and the plain end replays both");
+    ok = eg_record_begin(ctx) == EG_OK
+        && cond_open(ctx, EG_COND_WHILE, 0, pc, 0, 4) == EG_OK
+        && eg_launch(ctx, f, NULL) == EG_OK && eg_record_cond_end(ctx) == EG_OK
+        && refused(end_diff(ctx, 1, vjps, &g), EG_NOT_WRITTEN, ctx,
+            "in a WHILE body has a companion plane")
+        && eg_record_abort(ctx) == EG_OK;
+    verdict(r, ok, "eg_record_abort after that refusal discards the recording");
     if (plain)
         eg_graph_free(ctx, plain);
     if (f)
         eg_plan_free(ctx, f);
+    if (h)
+        eg_plan_free(ctx, h);
     release(r);
 }
 
@@ -3116,6 +3162,269 @@ static void host_copy_row(struct rig* r, const struct units* u) {
 }
 #endif
 
+/* ---- every other refusal of a tape plan leaves the recording open
+ * ------------------------------------------------------------ */
+
+/* The planes and plans of those rows. y = w x (f) is recorded first and v = w y
+ * (h) after the refusal, so v = w^2 x shows both replayed, in order. */
+struct opened {
+    double x[N], w[1], y[N], z[N], v[N], t[N], k;
+    double* pinned; /* the host plane of the host-call row (device contexts) */
+    int32_t ni[N], nj[N], order[N], on[N];
+    struct tensor tx, tw, ty, tz, tv, tt, tni, tnj, torder, ton, tpinned;
+    eg_plane *px, *pw, *py, *pz, *pv, *pt, *pni, *pnj, *porder, *pon, *phost;
+    eg_plan *f, *g, *h, *uni, *twice, *ints;
+    eg_host_node* node;
+};
+
+/* One refused tape plan: what is recorded after f, the description, and the
+ * refusal it gets. */
+struct tape_refusal {
+    int (*record)(eg_ctx* ctx, struct opened* s);
+    int32_t n_vjps;
+    const struct eg_node_vjp* vjps;
+    eg_status want;
+    const char *part, *what;
+};
+
+static int record_square(eg_ctx* ctx, struct opened* s)
+{
+    return eg_launch(ctx, s->g, NULL) == EG_OK;
+}
+static int record_uniform(eg_ctx* ctx, struct opened* s)
+{
+    return eg_launch(ctx, s->uni, NULL) == EG_OK;
+}
+static int record_one_plane_twice(eg_ctx* ctx, struct opened* s)
+{
+    return eg_launch(ctx, s->twice, NULL) == EG_OK;
+}
+
+/* @p body inside a WHILE of cap 2 over a condition that stays set. */
+static int in_while(
+    eg_ctx* ctx, struct opened* s, int (*body)(eg_ctx*, struct opened*))
+{
+    return cond_open(ctx, EG_COND_WHILE, 0, s->pon, 0, 2) == EG_OK
+        && body(ctx, s) && eg_record_cond_end(ctx) == EG_OK;
+}
+static int record_ints(eg_ctx* ctx, struct opened* s)
+{
+    return eg_launch(ctx, s->ints, NULL) == EG_OK;
+}
+static int record_ints_copy(eg_ctx* ctx, struct opened* s)
+{
+    return record_ints(ctx, s) && eg_copy(ctx, s->pnj, s->pni) == EG_OK;
+}
+static int record_winners(eg_ctx* ctx, struct opened* s)
+{
+    const struct eg_scan_desc d
+        = { sizeof(d), 0, s->px, s->pt, EG_SCAN_MAX, s->pni };
+    return eg_scan(ctx, &d) == EG_OK;
+}
+static int record_int_reorder(eg_ctx* ctx, struct opened* s)
+{
+    eg_plane* const moved[]        = { s->pt, s->pnj };
+    const struct eg_reorder_desc d = { sizeof(d), 0, 2, moved, s->porder };
+    return eg_reorder(ctx, &d) == EG_OK;
+}
+static int record_untracked_int(eg_ctx* ctx, struct opened* s)
+{
+    return in_while(ctx, s, record_ints);
+}
+static int record_while_copy(eg_ctx* ctx, struct opened* s)
+{
+    return in_while(ctx, s, record_ints_copy);
+}
+static int record_while_winners(eg_ctx* ctx, struct opened* s)
+{
+    return in_while(ctx, s, record_winners);
+}
+static int record_while_reorder(eg_ctx* ctx, struct opened* s)
+{
+    return in_while(ctx, s, record_int_reorder);
+}
+
+static void opened_case(
+    struct rig* r, struct opened* s, const struct tape_refusal* c)
+{
+    eg_ctx* ctx = r->ctx;
+    double want[N];
+    for (int i = 0; i < N; ++i) {
+        s->y[i] = s->v[i] = 0.0;
+        want[i]           = 1.7 * (1.7 * s->x[i]);
+    }
+    up(r);
+    eg_graph *none = NULL, *plain = NULL;
+    int ok = eg_record_begin(ctx) == EG_OK
+        && eg_launch(ctx, s->f, NULL) == EG_OK && c->record(ctx, s)
+        && refused(
+            end_diff(ctx, c->n_vjps, c->vjps, &none), c->want, ctx, c->part)
+        && none == NULL;
+    ok = ok && eg_launch(ctx, s->h, NULL) == EG_OK
+        && eg_record_end(ctx, NULL, &plain) == EG_OK
+        && eg_graph_launch(ctx, plain) == EG_OK;
+    down(r);
+    ok = ok && close_to(s->v, want, N);
+    ok = ok && eg_record_begin(ctx) == EG_OK
+        && eg_launch(ctx, s->f, NULL) == EG_OK && c->record(ctx, s)
+        && refused(
+            end_diff(ctx, c->n_vjps, c->vjps, &none), c->want, ctx, c->part)
+        && eg_record_abort(ctx) == EG_OK;
+    char what[400];
+    snprintf(what, sizeof(what),
+        "EG_RECORD_DIFF over %s: refused by name; the recording stays open, "
+        "takes one more launch, replays plain, and aborts",
+        c->what);
+    verdict(r, ok, what);
+    if (!ok)
+        (void)eg_record_abort(
+            ctx); /* a failed case leaves no recording for the next */
+    if (plain)
+        eg_graph_free(ctx, plain);
+}
+
+static void opened_up(struct rig* r, const struct units* u, struct opened* s)
+{
+    memset(s, 0, sizeof(*s));
+    fill(s->x, s->w, 0.5);
+    s->k = 2.0;
+    for (int i = 0; i < N; ++i) {
+        s->on[i]    = 1;
+        s->order[i] = i;
+    }
+    s->px = mk(r, &s->tx, N, s->x), s->pw = mk(r, &s->tw, 1, s->w),
+    s->py = mk(r, &s->ty, N, s->y), s->pz = mk(r, &s->tz, N, s->z);
+    s->pv = mk(r, &s->tv, N, s->v), s->pt = mk(r, &s->tt, N, s->t);
+    s->pni        = mk_i32(r, &s->tni, N, s->ni),
+    s->pnj        = mk_i32(r, &s->tnj, N, s->nj);
+    s->porder     = mk_i32(r, &s->torder, N, s->order),
+    s->pon        = mk_i32(r, &s->ton, N, s->on);
+    eg_plane *a[] = { s->px, s->pw, s->py }, *b[] = { s->py, s->pz },
+             *c[] = { s->py, s->pw, s->pv };
+    eg_plane *d[] = { s->px, NULL, s->pz }, *e[] = { s->pz, s->pw, s->pz },
+             *f[] = { s->px, s->pni, s->pt };
+    s->f          = plan_with(r, u->scale, 3, a, NULL);
+    s->g          = plan_with(r, u->square, 2, b, NULL);
+    s->h          = plan_with(r, u->scale, 3, c, NULL);
+    if (!r->device)
+        s->uni = plan_with(
+            r, u->uscale, 3, d, &s->k); /* the unit has no device image */
+    s->twice = plan_with(r, u->scale, 3, e, NULL);
+    s->ints  = plan_with(r, u->iscale, 3, f, NULL);
+}
+
+static void opened_down(struct rig* r, struct opened* s)
+{
+    eg_plan* const all[] = { s->f, s->g, s->h, s->uni, s->twice, s->ints };
+    for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); ++i)
+        if (all[i])
+            eg_plan_free(r->ctx, all[i]);
+    release(r);
+}
+
+static void tape_refusal_rows(struct rig* r, const struct units* u)
+{
+    struct opened s;
+    opened_up(r, u, &s);
+    verdict(r, s.f && s.g && s.h && (r->device || s.uni) && s.twice && s.ints,
+        "the plans of the refused tape plan rows are made");
+    const struct eg_node_vjp past[]
+        = { { 0, u->scale_vjp }, { 7, u->square_vjp } };
+    const struct eg_node_vjp doubled[]
+        = { { 0, u->scale_vjp }, { 0, u->scale_vjp } };
+    const struct eg_node_vjp tape[]      = { { 0, u->tape_vjp } },
+                             unlinked[]  = { { 0, u->open_vjp } };
+    const struct eg_node_vjp by_value[]  = { { 1, u->uscale_vjp } },
+                             reads_int[] = { { 1, u->iscale_vjp } };
+    const struct tape_refusal cases[]    = {
+        { record_square, 1, NULL, EG_BAD_REQUEST, "without vjps",
+               "a count of vjps with no vjps" },
+        { record_square, 2, past, EG_BAD_REQUEST, "out of range",
+               "a vjp of a launch ordinal out of range" },
+        { record_square, 2, doubled, EG_BAD_REQUEST, "given twice",
+               "a launch ordinal given twice" },
+        { record_square, 1, tape, EG_BAD_REQUEST, "no tape slot",
+               "a vjp that links a tape row" },
+        { record_square, 1, unlinked, EG_BAD_REQUEST, "has no link",
+               "a vjp with an unlinked slot" },
+        { record_one_plane_twice, 0, NULL, EG_BAD_REQUEST, "name one plane",
+               "a launch whose two slots name one plane" },
+        { record_untracked_int, 0, NULL, EG_NOT_WRITTEN,
+               "not a real plane the tape tracks",
+               "a WHILE whose launch binds an int plane the tape does not track" },
+        { record_while_copy, 1, reads_int, EG_NOT_WRITTEN,
+               "overwrites an int plane a vjp reads",
+               "a WHILE whose copy overwrites an int plane a vjp reads" },
+        /* the rest are recorded on a host context only: the uniform unit has no
+         * device image, a device context refuses a scan's winner plane at the
+         * call, and a device capture of a reorder inside a WHILE fails with or
+         * without the tape */
+        { record_while_winners, 0, NULL, EG_NOT_WRITTEN,
+               "writes a winner plane",
+               "a WHILE holding a scan that writes its winners" },
+        { record_while_reorder, 0, NULL, EG_NOT_WRITTEN,
+               "moves an integer plane",
+               "a WHILE holding a reorder of an int plane" },
+        { record_uniform, 1, by_value, EG_NOT_WRITTEN, "by-value uniform",
+               "a vjp that takes the gradient of a by-value uniform" }, /* host
+                                                                     only:
+                                                                     last */
+    };
+    for (size_t i = 0;
+        i + (r->device ? 3 : 0) < sizeof(cases) / sizeof(cases[0]); ++i)
+        opened_case(r, &s, &cases[i]);
+    opened_down(r, &s);
+}
+
+#ifdef EG_TEST_CUDA
+static int record_inner_while(eg_ctx* ctx, struct opened* s)
+{
+    return in_while(ctx, s, record_square);
+}
+static int record_two_whiles(eg_ctx* ctx, struct opened* s)
+{
+    return in_while(ctx, s, record_inner_while);
+}
+static int record_host_square(eg_ctx* ctx, struct opened* s)
+{
+    const uint32_t access[] = { RW_ };
+    return host_call(ctx, s->node, 1, &s->phost, access) == EG_OK;
+}
+
+/* What only a DEVICE recording refuses when its tape is planned. */
+static void device_tape_refusal_rows(struct rig* r, const struct units* u)
+{
+    struct opened s;
+    opened_up(r, u, &s);
+    struct host_state st = { 0 };
+    s.node = host_node(r->ctx, "square_in_place", hn_square_in_place,
+        hn_square_in_place_vjp, &st);
+    int ok
+        = cudaMallocHost((void**)&s.pinned, N * sizeof(double)) == cudaSuccess;
+    if (ok)
+        memset(s.pinned, 0, N * sizeof(double));
+    s.phost = ok ? host_plane(r->ctx, &s.tpinned, N, s.pinned) : NULL;
+    verdict(r, s.f && s.g && s.h && s.node && s.phost,
+        "the plans, host node and host plane of the device tape refusal rows "
+        "are made");
+    const struct tape_refusal cases[] = {
+        { record_two_whiles, 0, NULL, EG_NOT_WRITTEN, "two nested WHILE loops",
+            "a launch inside two nested WHILE loops" },
+        { record_host_square, 0, NULL, EG_NOT_WRITTEN,
+            "the tape's copy of a host plane",
+            "a host node that overwrites the host plane it reads" },
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
+        opened_case(r, &s, &cases[i]);
+    if (s.phost)
+        eg_plane_free(r->ctx, s.phost);
+    if (s.node)
+        eg_host_node_free(r->ctx, s.node);
+    opened_down(r, &s);
+    cudaFreeHost(s.pinned);
+}
+#endif
+
 static struct units load_units(struct rig* r) {
     const struct units u = { load(r, "scale", 0x10), load(r, "scale_vjp", 0x11),
         load(r, "square", 0x12), load(r, "square_vjp", 0x13),
@@ -3171,6 +3480,7 @@ int main(int argc, char** argv) {
     run_rows(&host, &u);
     host_node_rows(&host, &u);
     host_while_refusal_row(&host, &u);
+    tape_refusal_rows(&host, &u);
 
     int32_t devices = 0;
     if (eg_device_count(ctx, &devices) != EG_OK || devices < 1) {
@@ -3193,6 +3503,10 @@ int main(int argc, char** argv) {
         host_copy_row(&dev, &du);
 #endif
         device_host_scope_row(&dev, &du);
+        tape_refusal_rows(&dev, &du);
+#ifdef EG_TEST_CUDA
+        device_tape_refusal_rows(&dev, &du);
+#endif
         policy_row(&host, &u, &dev, &du);
         eg_ctx_free(dctx);
     }

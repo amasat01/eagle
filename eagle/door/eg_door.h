@@ -1586,6 +1586,8 @@ eg_status eg_host_call(eg_ctx* ctx, eg_host_node* node, int32_t n_planes, eg_pla
  * A run inside a conditional arm, a fork branch or a WHILE is refused NOT_WRITTEN, the recording left open: record it outside them.
  * One rule for every refusal between ``eg_record_begin`` and ``eg_record_end``: a refused recording call changes nothing, the recording is as it was
  * before the call (a race refused at ``eg_record_fork_end`` leaves the fork open). The caller may go on, or end the recording with ``eg_record_abort``.
+ * One failure is no refusal: a device ``eg_record_end`` that returns FAULT (the capture failed, or the device gave no memory or graph for it) has ended
+ * the recording, and no graph results.
  * Replaces: ``graph.Graph.build`` / ``pipeline.GraphPipeline`` and the
  * node-by-node host arms. Status: OK; BAD_REQUEST (already recording).
  */

@@ -2907,6 +2907,30 @@ void release_recording(eg_ctx& ctx, DeviceRecording& rec) {
     rec.loop_cells = nullptr;
 }
 
+/** @brief Refuse what the second capture of a EG_RECORD_DIFF recording does not
+ * write, from the tape @p diff alone: run while the first capture is open. */
+void check_diff_pass(const GraphDiff& diff)
+{
+    for (const RTest& t : diff.plan.tests)
+        if (t.key.size() > 2)
+            refuse(EG_NOT_WRITTEN,
+                "eg_record_end: a test inside two nested WHILE loops is not "
+                "written on a device");
+    for (const RLeaf& l : diff.plan.leaves)
+        if (l.key.size() > 2)
+            refuse(EG_NOT_WRITTEN,
+                "eg_record_end: a launch inside two nested WHILE loops is not "
+                "written on a device");
+    for (const Snapshot& snap : diff.snapshots)
+        if (diff.planes[static_cast<std::size_t>(snap.plane)]
+                ->tensor->dl_tensor.device.device_type
+            == kDLCPU)
+            refuse(EG_NOT_WRITTEN,
+                "eg_record_end: a later leaf overwrites a host plane an "
+                "earlier leaf of the EG_RECORD_DIFF recording reads; the "
+                "tape's copy of a host plane is not written on a device");
+}
+
 /** @brief What the second capture of a EG_RECORD_DIFF recording adds, built from the tape @p diff (device memory made here, in @p owned, outside any
  *  capture): a save slot for every conditional with tests, and the copies the tape keeps in front of each launch (one table per plane of a WHILE body). */
 void plan_diff_pass(eg_ctx& ctx, const GraphDiff& diff, std::size_t n_launches, DiffPass& pass, std::vector<void*>& owned) {
@@ -2917,23 +2941,18 @@ void plan_diff_pass(eg_ctx& ctx, const GraphDiff& diff, std::size_t n_launches, 
         return data;
     };
     std::map<int, unsigned> entries;                                            // per conditional node: its tests (one per iteration inside a loop)
-    for (const RTest& t : plan.tests) {
-        if (t.key.size() > 2) refuse(EG_NOT_WRITTEN, "eg_record_end: a test inside two nested WHILE loops is not written on a device");
+    for (const RTest& t : plan.tests)
         ++entries[t.key.front()];
-    }
     for (const auto& e : entries) pass.slots.push_back({ e.first, e.second, static_cast<unsigned*>(grab(static_cast<std::size_t>(e.second) * 3 * sizeof(unsigned))) });
     pass.launches = n_launches;
     pass.before.assign(diff.nodes.size(), {});
     std::map<std::pair<int, int>, std::vector<void*>> tables;                   // (launch, plane) in a loop: the copy of each iteration
     std::map<int, unsigned> iterations;                                         // per launch in a loop: its iteration count
     for (const RLeaf& l : plan.leaves) {
-        if (l.key.size() > 2) refuse(EG_NOT_WRITTEN, "eg_record_end: a launch inside two nested WHILE loops is not written on a device");
         if (l.key.size() == 2) iterations[l.node] = std::max<unsigned>(iterations[l.node], static_cast<unsigned>(l.key[1]) + 1);
     }
     for (const Snapshot& snap : diff.snapshots) {
         const RLeaf& leaf = plan.leaves[snap.node];
-        if (diff.planes[static_cast<std::size_t>(snap.plane)]->tensor->dl_tensor.device.device_type == kDLCPU)
-            refuse(EG_NOT_WRITTEN, "eg_record_end: a later leaf overwrites a host plane an earlier leaf of the EG_RECORD_DIFF recording reads; the tape's copy of a host plane is not written on a device");
         if (leaf.loop >= 0) continue;                                           // a windowed WHILE's states are rebuilt by the reverse from its checkpoints
         const DLTensor& t = diff.planes[static_cast<std::size_t>(snap.plane)]->tensor->dl_tensor;
         const char* plane = static_cast<const char*>(t.data) + t.byte_offset;
@@ -3011,14 +3030,17 @@ void capture_again(eg_ctx& ctx, const DeviceRecording& first, DeviceRecording& s
 
 }  // namespace
 
-/** @brief eg_record_end on a device context: end the capture and instantiate it (FAULT when the capture failed). With EG_RECORD_DIFF the shape's
- *  reverse plan and the tape are made first, and the recording is captured again with the tape's copies and the tests' saves in it. */
+/** @brief eg_record_end on a device context: end the capture and instantiate it
+ * (FAULT when the capture failed). With EG_RECORD_DIFF the tape is planned, and
+ * everything it refuses is refused, while the capture is open; then its memory
+ * is made and the recording is captured again with the tape's copies and the
+ * tests' saves in it. */
 void device_record_end(eg_ctx& ctx, const eg_record_end_desc* desc, eg_graph** out) {
     if (out == nullptr) refuse(EG_BAD_REQUEST, "eg_record_end: out is NULL");
     *out = nullptr;
     if (ctx.dev_rec->shape.open()) refuse(EG_BAD_REQUEST, "eg_record_end: a conditional or fork is still open");
     bool diff_wanted = false;
-    ReversePlan reverse;
+    std::unique_ptr<GraphDiff> tape;
     if (desc != nullptr) {
         const eg_record_end_desc d = read_input(desc, "eg_record_end_desc");
         if ((d.flags & ~EG_RECORD_DIFF) != 0) refuse(EG_BAD_REQUEST, "eg_record_end_desc.flags: unknown bits " + std::to_string(d.flags & ~EG_RECORD_DIFF));
@@ -3029,13 +3051,26 @@ void device_record_end(eg_ctx& ctx, const eg_record_end_desc* desc, eg_graph** o
                 const std::string at = "eg_record_end: unit '" + p->unit->name + "': ";
                 if (!p->unit->stages.empty() || !p->unit->cells.empty()) refuse(EG_NOT_WRITTEN, at + "a split or cell unit is not written in EG_RECORD_DIFF");
             }
-            reverse = ctx.dev_rec->shape.reverse_plan();
+            const ReversePlan reverse = ctx.dev_rec->shape.reverse_plan();
             if (ctx.dev_rec->shape.leaves() != static_cast<int>(ctx.dev_rec->plans.size() + ctx.dev_rec->others))
                 refuse(EG_NOT_WRITTEN, "eg_record_end: a call that runs on the host in a device recording (a host plan, the copy or reduce of host planes) is not written in EG_RECORD_DIFF");
-            std::vector<const Node*> leaves;
-            for (const Op& op : ctx.dev_rec->log)
-                if (op.kind == Op::Leaf) leaves.push_back(&op.leaf);
-            leaf_checks(leaves);
+            std::vector<const Node*> others;
+            for (Op& op : ctx.dev_rec->log)
+                if (op.kind == Op::Leaf) {
+                    if (op.leaf.kind == Node::Gemm)
+                        op.leaf.gemm
+                            = &op.product; // set here: until the log is
+                                           // complete its entries move
+                    others.push_back(&op.leaf);
+                }
+            leaf_checks(others);
+            tape = diff_plan(ctx, ctx.dev_rec->plans, others, reverse, d);
+            try {
+                check_diff_pass(*tape);
+            } catch (...) {
+                diff_free(ctx, *tape);
+                throw;
+            }
         }
     }
     std::unique_ptr<DeviceRecording> rec(ctx.dev_rec);
@@ -3057,6 +3092,8 @@ void device_record_end(eg_ctx& ctx, const eg_record_end_desc* desc, eg_graph** o
     rec->pool = nullptr;
     run_later(ctx, *rec);
     if (loop == nullptr) {
+        if (tape != nullptr)
+            diff_free(ctx, *tape);
         release_recording(ctx, *rec);
         refuse(EG_FAULT, "eg_record_end: the device capture failed: " + failed);
     }
@@ -3064,17 +3101,13 @@ void device_record_end(eg_ctx& ctx, const eg_record_end_desc* desc, eg_graph** o
     loop = nullptr;
     auto graph = std::make_unique<DeviceGraph>();
     if (diff_wanted) {
-        // The tape allocates (not allowed inside a capture), so it is planned now, and the calls are captured again with its copies and saves in them.
+        // The tape's memory cannot be made inside a capture, so it is made now,
+        // and the calls are captured again with its copies and saves in them.
+        graph->diff = std::move(tape);
         DiffPass pass;
         std::unique_ptr<DeviceRecording> second;
         try {
-            std::vector<const Node*> others;
-            for (Op& op : rec->log)
-                if (op.kind == Op::Leaf) {
-                    if (op.leaf.kind == Node::Gemm) op.leaf.gemm = &op.product;
-                    others.push_back(&op.leaf);
-                }
-            graph->diff = diff_plan(ctx, rec->plans, others, reverse, *desc);
+            diff_allocate(ctx, *graph->diff);
             drop_pieces(ctx, rec->pieces, false);    // the first capture served the plan; the second is the graph
             plan_diff_pass(ctx, *graph->diff, rec->plans.size(), pass, graph->buffers);
             second = std::make_unique<DeviceRecording>();

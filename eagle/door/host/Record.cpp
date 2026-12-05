@@ -692,6 +692,12 @@ void record_end(eg_ctx& ctx, const eg_record_end_desc* desc, eg_graph** out) {
             };
             collect(rec.top);
             diff = diff_plan(ctx, launches, others, rec.shape.reverse_plan(), d);
+            try {
+                diff_allocate(ctx, *diff);
+            } catch (...) {
+                diff_free(ctx, *diff);
+                throw;
+            }
         }
         else if (d.n_vjps != 0) refuse(EG_BAD_REQUEST, "eg_record_end_desc.n_vjps: vjps without EG_RECORD_DIFF");
     }

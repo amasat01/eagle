@@ -203,7 +203,9 @@ std::string leaf_name(const Node& n, std::size_t ordinal) {
 
 /** @brief What the non-launch leaf @p n reads and writes, and what reverses it, into @p dn. @p ordinal is its place among those leaves.
  *  Only a float plane has an adjoint: a call with none is left with no accesses; a reduce that is not a 1-D sum has no gradient to pull back. */
-void other_leaf(eg_ctx& ctx, const Node& n, DiffNode& dn, std::size_t ordinal, const Track& track, const std::set<const eg_plane_s*>& kept) {
+void other_leaf(const Node& n, DiffNode& dn, std::size_t ordinal,
+    const Track& track, const std::set<const eg_plane_s*>& kept)
+{
     const std::string at = leaf_name(n, ordinal);
     const auto floats = [](const eg_plane_s* p) { return tensor(*p).dtype.code == kDLFloat; };
     const auto read = [&](eg_plane_s* p, const char* name) { dn.reads.push_back(track(p, false, at + " " + name, at + " " + name)); };
@@ -341,7 +343,6 @@ void other_leaf(eg_ctx& ctx, const Node& n, DiffNode& dn, std::size_t ordinal, c
             write(n.dst, "out");
             dn.fft = n.fft;
             ++dn.fft->refs;
-            dn.adjoint = fft_adjoint(ctx, *n.fft);
             return;
         default:
             read(n.src, "a");
@@ -463,7 +464,9 @@ std::unique_ptr<GraphDiff> diff_plan(eg_ctx& ctx, const std::vector<eg_plan_s*>&
             diff->nodes[i].valued = diff->nodes[i].reads;
             diff->nodes[i].valued.insert(diff->nodes[i].valued.end(), diff->nodes[i].kept_reads.begin(), diff->nodes[i].kept_reads.end());
         }
-        for (std::size_t j = 0; j < others.size(); ++j) other_leaf(ctx, *others[j], diff->nodes[launches.size() + j], j, track, kept);
+        for (std::size_t j = 0; j < others.size(); ++j)
+            other_leaf(
+                *others[j], diff->nodes[launches.size() + j], j, track, kept);
         for (std::size_t a = 0; a < diff->planes.size(); ++a)
             for (std::size_t b = a + 1; b < diff->planes.size(); ++b)
                 if (host::overlaps(tensor(*diff->planes[a]), tensor(*diff->planes[b])))
@@ -479,7 +482,8 @@ std::unique_ptr<GraphDiff> diff_plan(eg_ctx& ctx, const std::vector<eg_plan_s*>&
             node.vjp = v.vjp;
             ++v.vjp->refs;
         }
-        // The planes the body of each windowed WHILE writes, and the copies of them its forward keeps at the start of every w-th iteration.
+        // The planes the body of each windowed WHILE writes: its forward keeps
+        // copies of them at the start of every w-th iteration.
         diff->loops.resize(plan.loops.size());
         for (std::size_t L = 0; L < plan.loops.size(); ++L) {
             const RLoop& loop = plan.loops[L];
@@ -530,15 +534,6 @@ std::unique_ptr<GraphDiff> diff_plan(eg_ctx& ctx, const std::vector<eg_plan_s*>&
                     for (int p : *written)
                         if (std::find(tape.planes.begin(), tape.planes.end(), p) == tape.planes.end()) tape.planes.push_back(p);
             }
-            tape.ckpt.resize(static_cast<std::size_t>(loop.groups));
-            for (std::vector<Bytes>& group : tape.ckpt)
-                for (int p : tape.planes) {
-                    try {
-                        group.emplace_back(byte_count(*diff->planes[static_cast<std::size_t>(p)]), diff->dev);
-                    } catch (const std::exception&) {
-                        refuse(EG_FAULT, "eg_record_end: no memory for the window checkpoints of the WHILE of node " + std::to_string(loop.cond));
-                    }
-                }
         }
         // A run's reverse reads the planes it only reads as they are live (its record keeps its states, not those): no later leaf may overwrite one.
         for (std::size_t i = 0; i < plan.leaves.size(); ++i) {
@@ -572,12 +567,6 @@ std::unique_ptr<GraphDiff> diff_plan(eg_ctx& ctx, const std::vector<eg_plan_s*>&
                 const RLoop& loop = plan.loops[static_cast<std::size_t>(lm.loop)];
                 const std::size_t local = (m - static_cast<std::size_t>(loop.first_leaf)) % static_cast<std::size_t>(loop.per_iter);
                 snap.alias = snapshot_of(static_cast<std::size_t>(loop.first_leaf) + static_cast<std::size_t>(lm.iter % loop.w) * static_cast<std::size_t>(loop.per_iter) + local, p);
-            } else {
-                try {
-                    snap.bytes = Bytes(snap.size, diff->dev);
-                } catch (const std::exception&) {
-                    refuse(EG_FAULT, "eg_record_end: no memory for the copy of a plane before leaf " + std::to_string(m) + " of the tape");
-                }
             }
             diff->snapshots.push_back(std::move(snap));
             return static_cast<int>(diff->snapshots.size()) - 1;
@@ -598,6 +587,42 @@ std::unique_ptr<GraphDiff> diff_plan(eg_ctx& ctx, const std::vector<eg_plan_s*>&
         throw;
     }
     return diff;
+}
+
+void diff_allocate(eg_ctx& ctx, GraphDiff& diff)
+{
+    for (DiffNode& n : diff.nodes)
+        if (n.fft != nullptr)
+            n.adjoint = fft_adjoint(ctx, *n.fft);
+    for (std::size_t L = 0; L < diff.plan.loops.size(); ++L) {
+        const RLoop& loop = diff.plan.loops[L];
+        LoopTape& tape    = diff.loops[L];
+        tape.ckpt.resize(static_cast<std::size_t>(loop.groups));
+        for (std::vector<Bytes>& group : tape.ckpt)
+            for (int p : tape.planes) {
+                try {
+                    group.emplace_back(
+                        byte_count(*diff.planes[static_cast<std::size_t>(p)]),
+                        diff.dev);
+                } catch (const std::exception&) {
+                    refuse(EG_FAULT,
+                        "eg_record_end: no memory for the window checkpoints "
+                        "of the WHILE of node "
+                            + std::to_string(loop.cond));
+                }
+            }
+    }
+    for (Snapshot& snap : diff.snapshots) {
+        if (snap.alias >= 0)
+            continue; // it shares another entry's buffer
+        try {
+            snap.bytes = Bytes(snap.size, diff.dev);
+        } catch (const std::exception&) {
+            refuse(EG_FAULT,
+                "eg_record_end: no memory for the copy of a plane before leaf "
+                    + std::to_string(snap.node) + " of the tape");
+        }
+    }
 }
 
 void diff_free(eg_ctx& ctx, GraphDiff& diff) {
