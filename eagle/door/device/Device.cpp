@@ -2328,6 +2328,11 @@ void device_run(eg_ctx& ctx, eg_runner_s* runner, eg_run_report* report) {
     for (const eg_plan_s* p : runner->plans) check_bound(*p);
     if (ctx.dev_rec != nullptr) return device_record_run(ctx, runner);    // a recorded run fills no report
     check_report(report);
+    {    // refused before the run queues anything: its work would join the caller's graph and it could not read back
+        Current current(ctx.dev);
+        refuse_recorded_stream(ctx.dev.stream, "eg_run: a CUDA stream capture is recording the stream in scope; end the capture before the "
+                                               "run, or record the run with eg_record_begin");
+    }
     if (runner->record != nullptr) {    // EG_RUN_RECORD: the recording forward (host/Reverse.cpp) over device planes
         record_forward(ctx, *runner, report);
         return;

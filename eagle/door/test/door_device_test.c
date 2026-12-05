@@ -3979,12 +3979,38 @@ static void failed_capture_row(eg_ctx* ctx, eg_unit* plain) {
     if (scope) eg_stream_free(ctx, scope);
 }
 
+/* A run on a stream the caller is capturing is refused before it queues anything, and runs once the capture has ended. */
+static void captured_caller_row(eg_ctx* ctx, eg_unit* plain) {
+    static struct dcount c;
+    struct eg_run_report rep;
+    uint64_t scope = 0;
+    cudaGraph_t theirs = NULL;
+    size_t nodes = 1;
+    int ok = eg_stream_new(ctx, NULL, &scope) == EG_OK && eg_stream_use(ctx, scope) == EG_OK && dcount_new(ctx, plain, 0, 0.0, &c) == EG_OK;
+    if (ok) dcount_inputs(&c);
+    const cudaStream_t raw = (cudaStream_t)stream_in_scope(ctx);
+    memset(&rep, 0, sizeof(rep));
+    rep.struct_size = sizeof(rep);
+    ok = ok && cudaStreamBeginCapture(raw, cudaStreamCaptureModeThreadLocal) == cudaSuccess;
+    const int named = ok && refused(eg_run(ctx, c.runner, &rep), EG_BAD_REQUEST, ctx, "a CUDA stream capture is recording the stream in scope");
+    ok = ok && cudaStreamEndCapture(raw, &theirs) == cudaSuccess && cudaGraphGetNodes(theirs, NULL, &nodes) == cudaSuccess;
+    check(ok && named && nodes == 0, "eg_run on a stream the caller is capturing is refused by name and puts no node in the caller's graph");
+    ok = ok && dcount_run(ctx, &c, &rep) == EG_OK && rep.finished == DN;
+    for (int i = 0; ok && i < DN; ++i) ok = c.k[i] == (i % 97 == 0 ? 0.0 : c.limit[i]);
+    check(ok, "the same runner runs to the closed form once the caller's capture has ended");
+    if (theirs) cudaGraphDestroy(theirs);
+    eg_stream_use(ctx, 0);
+    dcount_free(ctx, &c);
+    if (scope) eg_stream_free(ctx, scope);
+}
+
 static void default_stream_capture_rows(eg_ctx* ctx, eg_unit* plain, eg_unit* active) {
     default_stream_run_row(ctx, plain, 0, 0.0, "a runner's loop with the driver's default stream in scope sees the caller's work queued there and stops at the closed form");
     default_stream_run_row(ctx, active, 4, 0.5, "the same loop over a reordering active set on the driver's default stream");
     default_stream_replay_row(ctx, plain);
     default_stream_pieces_row(ctx, plain);
     failed_capture_row(ctx, plain);
+    captured_caller_row(ctx, plain);
 }
 
 /* ---- eg_scan on a device context ---------------------------------------------------------------------------------------- */
