@@ -1578,7 +1578,7 @@ eg_status eg_host_call(eg_ctx* ctx, eg_host_node* node, int32_t n_planes, eg_pla
  * A DEVICE plan of a split unit, or of a unit with companions or cells, is captured with its stages and folds; each replay adds
  * into the companion the plan holds, and an ordered scatter's dropped adds fail the replay as a host node's failure does.
  * NOT_WRITTEN by name: cells over a set with a map or over no lanes; an ordered scatter inside a conditional; at
- * ``eg_record_end`` a split, cell or companion unit with EG_RECORD_DIFF (the recording stays open). At ``eg_graph_launch``
+ * ``eg_record_end`` a split or cell unit with EG_RECORD_DIFF (the recording stays open). At ``eg_graph_launch``
  * a rebound split plan or a rebound cell is BAD_REQUEST: record again.
  * The ``eg_run`` of a DEVICE runner on a device context is not a host node: the capture ends there, and ``eg_graph_launch`` replays the graph as
  * its captures and those runs in the order recorded, each run eagerly on the context's stream (it reads back and synchronizes, which a captured
@@ -1669,8 +1669,9 @@ struct eg_record_end_desc {
 
 /** End recording; ``*out`` replays it. ``desc`` NULL: a plain graph. With
  * EG_RECORD_DIFF every recorded call must be an
- *  ``eg_launch`` on a plan with no split, SEGMENTED or companion unit, an
- * ``eg_copy``, ``eg_reduce``, ``eg_fft_run`` or
+ *  ``eg_launch`` on a plan with no split, SEGMENTED, cell, index-set or
+ * active-set unit (a unit with companion planes is taken, outside a WHILE
+ * body), an ``eg_copy``, ``eg_reduce``, ``eg_fft_run`` or
  *  ``eg_gemm_run``, an ``eg_run`` of an EG_RUN_RECORD runner (refine or not),
  * or a fork, an IF, IF_ELSE or SWITCH around them, or a WHILE around the
  * others; these are the leaves. The reverse runs over the leaves in reverse

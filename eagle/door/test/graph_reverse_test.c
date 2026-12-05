@@ -182,7 +182,8 @@ struct units {
     eg_unit *scale, *scale_vjp, *square, *square_vjp, *mul2, *mul2_vjp, *uscale, *uscale_vjp, *tape_vjp, *open_vjp;
     eg_unit *fan, *fan_vjp, *norm2, *norm2_vjp;
     eg_unit *tick, *scatter_vjp;
-    eg_unit *iscale, *iscale_vjp, *scale_vjp_comp, *cscale, *cscale_vjp;
+    eg_unit *iscale, *iscale_vjp, *scale_vjp_comp, *cscale, *cscale_vjp, *kadd,
+        *kadd_vjp;
 };
 
 static eg_status end_diff(eg_ctx* ctx, int32_t n, const struct eg_node_vjp* v, eg_graph** g) {
@@ -1726,8 +1727,104 @@ static void companion_row(struct rig* r, const struct units* u) {
     release(r);
 }
 
+/* acc[key[i]] += x[i] with the per-key sum compensated through a companion
+ * plane eagle makes (kadd), recorded EG_RECORD_DIFF, replayed twice and
+ * reversed: dJ/dx_i = bar[key_i]. The primal is bit for bit two eager launches
+ * of a second plan of the same unit, and twice the sum of each key. */
+static void keyed_companion_row(struct rig* r, const struct units* u)
+{
+    eg_ctx* ctx    = r->ctx;
+    int32_t key[N] = { 0, 2, 1, 0, 2, 2, 1 };
+    double x[N], bar[3] = { 1.25, -0.5, 3.5 }, acc[3] = { 0 }, eager[3] = { 0 },
+                 sum[3] = { 0 }, gx[N], want[N];
+    struct tensor tx, tk, ta, te, ts, tg;
+    for (int i = 0; i < N; ++i) {
+        x[i]    = 0.1 * (i + 1) + 1e-9 * i;
+        want[i] = bar[key[i]];
+        sum[key[i]] += 2.0 * x[i];
+        gx[i] = 0.0;
+    }
+    eg_plane *px = mk(r, &tx, N, x), *pk = mk_i32(r, &tk, N, key),
+             *pa = mk(r, &ta, 3, acc), *pe = mk(r, &te, 3, eager),
+             *ps = mk(r, &ts, 3, bar), *pg = mk(r, &tg, N, gx);
+    eg_plane *a1[] = { px, pk, pa }, *a2[] = { px, pk, pe };
+    eg_plan *f                      = plan_with(r, u->kadd, 3, a1, NULL),
+            *e                      = plan_with(r, u->kadd, 3, a2, NULL);
+    const struct eg_node_vjp vjps[] = { { 0, u->kadd_vjp } };
+    eg_graph* g                     = NULL;
+    eg_plane *in[] = { px }, *gr[] = { pg };
+    up(r);
+    int ok = f && e && eg_launch(ctx, e, NULL) == EG_OK
+        && eg_launch(ctx, e, NULL) == EG_OK && eg_record_begin(ctx) == EG_OK
+        && eg_launch(ctx, f, NULL) == EG_OK
+        && end_diff(ctx, 1, vjps, &g) == EG_OK;
+    if (!ok)
+        reason_has(ctx, "\x01"), eg_record_abort(ctx);
+    ok = ok && eg_graph_launch(ctx, g) == EG_OK
+        && eg_graph_launch(ctx, g) == EG_OK
+        && reverse(ctx, g, pa, ps, 1, in, gr) == EG_OK;
+    down(r);
+    verdict(r, ok && memcmp(gx, want, sizeof(gx)) == 0,
+        "a keyed add with a companion plane recorded EG_RECORD_DIFF, replayed "
+        "twice and reversed: dJ/dx_i = bar[key_i] exactly");
+    verdict(r,
+        ok && memcmp(acc, eager, sizeof(acc)) == 0
+            && close_rel(acc, sum, 3, 1e-14),
+        "the recorded keyed add's values after two replays are bit for bit two "
+        "eager launches, and twice the sum of each key");
+    if (g)
+        eg_graph_free(ctx, g);
+    if (f)
+        eg_plan_free(ctx, f);
+    if (e)
+        eg_plan_free(ctx, e);
+    release(r);
+}
+
+/* A launch with a companion plane in a windowed WHILE is refused by
+ * EG_RECORD_DIFF by name, when the tape is planned: the host leaves the
+ * recording open (it ends plain), a DEVICE context has ended it by then, as for
+ * every refusal of its tape plan. */
+static void while_companion_refusal_row(struct rig* r, const struct units* u)
+{
+    eg_ctx* ctx    = r->ctx;
+    int32_t key[N] = { 0, 2, 1, 0, 2, 2, 1 }, c[N];
+    double x[N], a[1], acc[3] = { 0 };
+    struct tensor tx, tk, ta, tc;
+    fill(x, a, 0.5);
+    for (int i = 0; i < N; ++i)
+        c[i] = 1;
+    eg_plane *px = mk(r, &tx, N, x), *pk = mk_i32(r, &tk, N, key),
+             *pa = mk(r, &ta, 3, acc), *pc = mk_i32(r, &tc, N, c);
+    eg_plane* a1[]                  = { px, pk, pa };
+    eg_plan* f                      = plan_with(r, u->kadd, 3, a1, NULL);
+    const struct eg_node_vjp vjps[] = { { 0, u->kadd_vjp } };
+    eg_graph *g = NULL, *plain = NULL;
+    int ok = f && pc && eg_record_begin(ctx) == EG_OK
+        && cond_open(ctx, EG_COND_WHILE, 0, pc, 0, 4) == EG_OK
+        && eg_launch(ctx, f, NULL) == EG_OK && eg_record_cond_end(ctx) == EG_OK;
+    ok = ok
+        && refused(end_diff(ctx, 1, vjps, &g), EG_NOT_WRITTEN, ctx,
+            "in a WHILE body has a companion plane")
+        && g == NULL;
+    ok = ok
+        && (r->device ? refused(eg_record_end(ctx, NULL, &plain),
+                            EG_BAD_REQUEST, ctx, "not recording")
+                      : eg_record_end(ctx, NULL, &plain) == EG_OK);
+    verdict(r, ok,
+        "EG_RECORD_DIFF over a launch with a companion plane in a WHILE body "
+        "is refused NOT_WRITTEN by name");
+    if (plain)
+        eg_graph_free(ctx, plain);
+    if (f)
+        eg_plan_free(ctx, f);
+    release(r);
+}
+
 static void int_read_rows(struct rig* r, const struct units* u) {
     companion_row(r, u);
+    keyed_companion_row(r, u);
+    while_companion_refusal_row(r, u);
     int_read_row(r, u, 0);
     int_read_row(r, u, 1);
     window_int_row(r, u);
@@ -3020,15 +3117,25 @@ static void host_copy_row(struct rig* r, const struct units* u) {
 #endif
 
 static struct units load_units(struct rig* r) {
-    const struct units u = { load(r, "scale", 0x10), load(r, "scale_vjp", 0x11), load(r, "square", 0x12), load(r, "square_vjp", 0x13),
-                             load(r, "mul2", 0x14), load(r, "mul2_vjp", 0x15), load(r, "uscale", 0x16), load(r, "uscale_vjp", 0x17),
-                             load(r, "scale_tape_vjp", 0x18), load(r, "scale_open_vjp", 0x19),
-                             load(r, "fan", 0x1a), load(r, "fan_vjp", 0x1b), load(r, "norm2", 0x1c), load(r, "norm2_vjp", 0x1d), load(r, "tick", 0x1e), load(r, "scale_scatter_vjp", 0x1f),
-                             load(r, "iscale", 0x20), load(r, "iscale_vjp", 0x21), load(r, "scale_vjp_comp", 0x22),
-                             load(r, "cscale", 0x23), load(r, "cscale_vjp", 0x24) };
-    verdict(r, u.scale && u.scale_vjp && u.square && u.square_vjp && u.mul2 && u.mul2_vjp && u.uscale && u.uscale_vjp && u.tape_vjp &&
-                   u.open_vjp && u.fan && u.fan_vjp && u.norm2 && u.norm2_vjp && u.tick && u.scatter_vjp && u.iscale && u.iscale_vjp && u.scale_vjp_comp && u.cscale && u.cscale_vjp,
-            "the graph fixture's twenty-one units load");
+    const struct units u = { load(r, "scale", 0x10), load(r, "scale_vjp", 0x11),
+        load(r, "square", 0x12), load(r, "square_vjp", 0x13),
+        load(r, "mul2", 0x14), load(r, "mul2_vjp", 0x15),
+        load(r, "uscale", 0x16), load(r, "uscale_vjp", 0x17),
+        load(r, "scale_tape_vjp", 0x18), load(r, "scale_open_vjp", 0x19),
+        load(r, "fan", 0x1a), load(r, "fan_vjp", 0x1b), load(r, "norm2", 0x1c),
+        load(r, "norm2_vjp", 0x1d), load(r, "tick", 0x1e),
+        load(r, "scale_scatter_vjp", 0x1f), load(r, "iscale", 0x20),
+        load(r, "iscale_vjp", 0x21), load(r, "scale_vjp_comp", 0x22),
+        load(r, "cscale", 0x23), load(r, "cscale_vjp", 0x24),
+        load(r, "kadd", 0x25), load(r, "kadd_vjp", 0x26) };
+    verdict(r,
+        u.scale && u.scale_vjp && u.square && u.square_vjp && u.mul2
+            && u.mul2_vjp && u.uscale && u.uscale_vjp && u.tape_vjp
+            && u.open_vjp && u.fan && u.fan_vjp && u.norm2 && u.norm2_vjp
+            && u.tick && u.scatter_vjp && u.iscale && u.iscale_vjp
+            && u.scale_vjp_comp && u.cscale && u.cscale_vjp && u.kadd
+            && u.kadd_vjp,
+        "the graph fixture's twenty-three units load");
     return u;
 }
 

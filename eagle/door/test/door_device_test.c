@@ -1039,11 +1039,20 @@ static void recorded_companion_device(eg_ctx* ctx, const char* dev_lib) {
     }
     check(ok, "a recorded DEVICE companion unit: every replay folds into the plan's companion, and a rebound input and target replay without a new recording");
     if (g) eg_graph_free(ctx, g);
-    check(p != NULL && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, p, NULL) == EG_OK &&
-              refused(eg_record_end(ctx, &(struct eg_record_end_desc){ .struct_size = sizeof(struct eg_record_end_desc), .flags = EG_RECORD_DIFF }, &g), EG_NOT_WRITTEN, ctx,
-                      "a companion unit is not written in EG_RECORD_DIFF on a device") &&
-              eg_record_abort(ctx) == EG_OK,
-          "EG_RECORD_DIFF over a recorded DEVICE companion unit is refused NOT_WRITTEN by name, the recording left open");
+    g  = NULL;
+    ok = p != NULL && eg_record_begin(ctx) == EG_OK
+        && eg_launch(ctx, p, NULL) == EG_OK
+        && eg_record_end(ctx,
+               &(struct eg_record_end_desc){
+                   .struct_size = sizeof(struct eg_record_end_desc),
+                   .flags       = EG_RECORD_DIFF },
+               &g)
+            == EG_OK;
+    check(ok && replayed(ctx, g),
+        "a recorded DEVICE companion unit ends with EG_RECORD_DIFF and "
+        "replays");
+    if (g)
+        eg_graph_free(ctx, g);
     if (p) eg_plan_free(ctx, p);
     eg_unit_free(ctx, unit);
     eg_plane_free(ctx, px), eg_plane_free(ctx, px2), eg_plane_free(ctx, pa), eg_plane_free(ctx, pb);

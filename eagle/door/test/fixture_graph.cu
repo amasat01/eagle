@@ -54,6 +54,38 @@ __global__ void scale_vjp_comp_fold(ScalarHandle x, ScalarHandle w, ScalarHandle
     (void)x, (void)w, (void)bar_y, (void)bar_x;
     at(bar_w)[i] -= at(bar_w_c)[i];
 }
+// slots: x, key (int32), acc (the running sum per key), acc_c (its
+// compensation). Thread 0 sums the partition's samples in order, as the host
+// entry does.
+__global__ void kadd(ScalarHandle x, ScalarHandle key, ScalarHandle acc,
+    ScalarHandle acc_c, TRIPLE)
+{
+    if (blockIdx.x * blockDim.x + threadIdx.x != 0)
+        return;
+    for (long long i = base; i < base + count; ++i) {
+        const int k       = static_cast<const int*>(key.data)[i];
+        const double term = at(x)[i] - at(acc_c)[k], t = at(acc)[k] + term;
+        at(acc_c)[k] = (t - at(acc)[k]) - term;
+        at(acc)[k]   = t;
+    }
+    (void)nSamples;
+}
+// the fold after the launch: the sum minus its compensation, which restarts at
+// zero
+__global__ void kadd_fold(ScalarHandle x, ScalarHandle key, ScalarHandle acc,
+    ScalarHandle acc_c, TRIPLE)
+{
+    SAMPLE(i);
+    (void)x, (void)key;
+    at(acc)[i] -= at(acc_c)[i];
+    at(acc_c)[i] = 0.0;
+}
+__global__ void kadd_vjp(
+    ScalarHandle key, ScalarHandle bar_acc, ScalarHandle bar_x, TRIPLE)
+{
+    SAMPLE(i);
+    at(bar_x)[i] = at(bar_acc)[static_cast<const int*>(key.data)[i]];
+}
 // slots: x, c (uint32 cell: a WHILE's counter, 0-based), y: y = (c + 1) x
 __global__ void cscale(ScalarHandle x, ScalarHandle c, ScalarHandle y, TRIPLE) {
     SAMPLE(i);

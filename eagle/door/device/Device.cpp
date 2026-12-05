@@ -3027,7 +3027,6 @@ void device_record_end(eg_ctx& ctx, const eg_record_end_desc* desc, eg_graph** o
         if (diff_wanted) {                       // a refusal leaves the recording open, as the host's does
             for (const eg_plan_s* p : ctx.dev_rec->plans) {
                 const std::string at = "eg_record_end: unit '" + p->unit->name + "': ";
-                if (!p->unit->companions.empty()) refuse(EG_NOT_WRITTEN, at + "a companion unit is not written in EG_RECORD_DIFF on a device");
                 if (!p->unit->stages.empty() || !p->unit->cells.empty()) refuse(EG_NOT_WRITTEN, at + "a split or cell unit is not written in EG_RECORD_DIFF");
             }
             reverse = ctx.dev_rec->shape.reverse_plan();
