@@ -1716,9 +1716,17 @@ struct dcount {
     eg_plane *pk, *pl, *pm;
 };
 
+/* The id of the one member of the device context @p ctx: the device its planes are wrapped on. */
+static int member_of(eg_ctx* ctx) {
+    struct eg_ctx_info info;
+    memset(&info, 0, sizeof(info));
+    info.struct_size = sizeof(info);
+    return eg_ctx_info(ctx, &info) == EG_OK ? info.member : -1;
+}
+
 /* A plane of @p n elements of @p code / @p bits over device memory @p data. */
 static eg_plane* wrap_device_rows(eg_ctx* ctx, struct tensor* t, void* data, int64_t rows, int64_t n, uint8_t code, uint8_t bits) {
-    eg_plane* p = wrap(ctx, t, data, rows > 1 ? 2 : 1, rows > 1 ? rows : n, rows > 1 ? n : 0, 1, 0);
+    eg_plane* p = wrap(ctx, t, data, rows > 1 ? 2 : 1, rows > 1 ? rows : n, rows > 1 ? n : 0, 1, member_of(ctx));
     if (p == NULL) return NULL;
     eg_plane_free(ctx, p);
     t->managed.dl_tensor.dtype.code = code;
@@ -1744,8 +1752,8 @@ static eg_status dcount_new_n(eg_ctx* ctx, eg_unit* unit, int64_t every, double 
     if (!(cuda_ok(cudaMalloc((void**)&c->dk, sizeof(c->k)), "cudaMalloc k") && cuda_ok(cudaMalloc((void**)&c->dl, sizeof(c->limit)), "cudaMalloc limit") &&
           cuda_ok(cudaMalloc((void**)&c->dm, sizeof(c->mask)), "cudaMalloc mask")))
         return EG_FAULT;
-    c->pk = wrap(ctx, &c->tk, c->dk, 1, n, 0, 1, 0);
-    c->pl = wrap(ctx, &c->tl, c->dl, 1, n, 0, 1, 0);
+    c->pk = wrap(ctx, &c->tk, c->dk, 1, n, 0, 1, member_of(ctx));
+    c->pl = wrap(ctx, &c->tl, c->dl, 1, n, 0, 1, member_of(ctx));
     c->pm = wrap_device_typed(ctx, &c->tm, c->dm, n, kDLBool, 8);
     if (!(c->pk && c->pl && c->pm)) return EG_FAULT;
     const int32_t slots[3] = { 0, 1, 2 };
@@ -4919,6 +4927,329 @@ static void device_orders(eg_ctx* ctx) {
     }
 }
 
+/* ---- devices: selection, a context's own device, other contexts' handles ------------------------------------------------- */
+
+/* A device context over its own device buffers for the "axpy" unit: y = fma(a, x, v0) + N v1, every value exact in double. */
+struct on_device {
+    eg_ctx* ctx;
+    eg_unit* unit;
+    eg_plan* plan;
+    double *dx, *dv, *dy;
+    struct tensor tx, tv, ty;
+    eg_plane *px, *pv, *py;
+};
+
+static const double AXPY_A = 3.0;
+
+static double axpy_want(int i) { return AXPY_A * (double)i + 0.5 * (double)i + (double)N * 0.25; }
+
+/* The device the CUDA driver says the device memory at @p p lives on; -1 when it is not device memory. */
+static int driver_device_of(const void* p) {
+    struct cudaPointerAttributes attr;
+    return cudaPointerGetAttributes(&attr, p) == cudaSuccess && attr.type == cudaMemoryTypeDevice ? attr.device : -1;
+}
+
+static int current_device(void) {
+    int device = -1;
+    return cudaGetDevice(&device) == cudaSuccess ? device : -1;
+}
+
+/* Zero the buffer on device @p at and leave device @p current current. */
+static int zero_on(void* d, size_t bytes, int at, int current) {
+    return cudaSetDevice(at) == cudaSuccess && cudaMemset(d, 0, bytes) == cudaSuccess && cudaDeviceSynchronize() == cudaSuccess &&
+           cudaSetDevice(current) == cudaSuccess;
+}
+
+/* A context on device @p at with planes there, bound to the axpy unit; device @p current is current from the context's making on. */
+static int on_device_new(struct on_device* r, const char* dev_lib, int at, int current) {
+    static double x[N], v[2 * N];
+    for (int i = 0; i < N; ++i) x[i] = (double)i, v[i] = 0.5 * (double)i, v[N + i] = 0.25;
+    memset(r, 0, sizeof(*r));
+    int ok = cudaSetDevice(at) == cudaSuccess;
+    r->dx = dev_doubles(x, N), r->dv = dev_doubles(v, 2 * N), r->dy = dev_doubles(NULL, N);
+    ok = ok && r->dx && r->dv && r->dy && cudaDeviceSynchronize() == cudaSuccess && cudaSetDevice(current) == cudaSuccess;
+    eg_status s = EG_FAULT;
+    r->ctx = context(EG_CTX_DEVICE, at, &s);
+    ok = ok && s == EG_OK && load(r->ctx, dev_lib, "axpy", 0xC1, &r->unit) == EG_OK;
+    if (!ok) return 0;
+    r->px = wrap(r->ctx, &r->tx, r->dx, 1, N, 0, 1, at);
+    r->pv = wrap(r->ctx, &r->tv, r->dv, 2, 2, N, 1, at);
+    r->py = wrap(r->ctx, &r->ty, r->dy, 1, N, 0, 1, at);
+    return r->px && r->pv && r->py && plan(r->ctx, r->unit, EG_STRUCTURE_DEVICE, 0, NULL, NULL, &r->plan) == EG_OK &&
+           bind(r->ctx, r->plan, r->py, r->px, r->pv, AXPY_A) == EG_OK;
+}
+
+static void on_device_free(struct on_device* r) {
+    check(eg_ctx_free(r->ctx) == EG_OK, "devices: eg_ctx_free of a context with its unit, plan and planes live");
+    cudaFree(r->dx);
+    cudaFree(r->dv);
+    cudaFree(r->dy);
+}
+
+/* y holds the closed form, or zeros when @p written is 0; read through the driver from whatever device is current. */
+static int on_device_holds(const struct on_device* r, int written) {
+    static double got[N];
+    if (cudaMemcpy(got, r->dy, sizeof(got), cudaMemcpyDeviceToHost) != cudaSuccess) return 0;
+    for (int i = 0; i < N; ++i)
+        if (got[i] != (written ? axpy_want(i) : 0.0)) return 0;
+    return 1;
+}
+
+/* What the callback of the host node saw. */
+struct seen_device {
+    int calls, device, plane_device;
+};
+
+static int32_t node_sees(void* user, int32_t n, struct DLManagedTensorVersioned* const* planes) {
+    struct seen_device* seen = (struct seen_device*)user;
+    ++seen->calls;
+    seen->device = current_device();
+    seen->plane_device = n == 1 ? planes[0]->dl_tensor.device.device_id : -1;
+    return 0;
+}
+
+/* Every kind of work of a context on device @p at runs there while device @p current is the caller's, and leaves it current. */
+static void follows_its_device(const char* dev_lib, int at, int current, const char* tag) {
+    char what[320];
+#define ROW(ok_, text) (snprintf(what, sizeof(what), "%s: context on device %d, device %d current: %s", tag, at, current, text), check((ok_), what))
+    struct on_device r;
+    int ok = on_device_new(&r, dev_lib, at, current);
+    ROW(ok, "a context, the axpy unit, planes of its device, a plan");
+    if (!ok) return;
+    struct eg_ctx_info info;
+    memset(&info, 0, sizeof(info));
+    info.struct_size = sizeof(info);
+    ROW(eg_ctx_info(r.ctx, &info) == EG_OK && info.device == at && info.member == at, "eg_ctx_info states that device and its member");
+
+    const int64_t one = 1;
+    struct eg_plane_desc pd;
+    memset(&pd, 0, sizeof(pd));
+    pd.struct_size = sizeof(pd);
+    pd.kind = EG_MEM_DEVICE;
+    pd.ndim = 1;
+    pd.dtype_code = kDLFloat;
+    pd.dtype_bits = 64;
+    pd.shape = &one;
+    pd.device = info.member;
+    eg_plane *total = NULL, *total_host = NULL;
+    struct DLManagedTensorVersioned* seen_total = NULL;
+    ok = eg_plane_new(r.ctx, &pd, &total) == EG_OK && eg_plane_dlpack(r.ctx, total, &seen_total) == EG_OK;
+    ROW(ok && seen_total->dl_tensor.device.device_id == at && driver_device_of(seen_total->dl_tensor.data) == at,
+        "a plane eagle makes is on that device, by its DLPack device and by the driver");
+    if (seen_total) seen_total->deleter(seen_total);
+
+    ok = eg_launch(r.ctx, r.plan, NULL) == EG_OK && eg_sync(r.ctx) == EG_OK;
+    ROW(ok && on_device_holds(&r, 1) && current_device() == current, "a launch gives the closed form and leaves the caller's device current");
+
+    eg_graph* g = NULL;
+    ok = zero_on(r.dy, N * sizeof(double), at, current) && eg_record_begin(r.ctx) == EG_OK && eg_launch(r.ctx, r.plan, NULL) == EG_OK &&
+         eg_record_end(r.ctx, NULL, &g) == EG_OK;
+    for (int k = 0; ok && k < 2; ++k)
+        ok = zero_on(r.dy, N * sizeof(double), at, current) && eg_graph_launch(r.ctx, g) == EG_OK && eg_sync(r.ctx) == EG_OK && on_device_holds(&r, 1);
+    ROW(ok && current_device() == current, "a graph recorded and replayed twice gives the closed form");
+    eg_graph_free(r.ctx, g);
+
+    double sum = -1.0, want_sum = 0.0;
+    for (int i = 0; i < N; ++i) want_sum += axpy_want(i);
+    struct tensor th;
+    total_host = wrap(r.ctx, &th, &sum, 1, 1, 0, 0, 0);
+    struct eg_reduce_desc rd;
+    memset(&rd, 0, sizeof(rd));
+    rd.struct_size = sizeof(rd);
+    rd.in = r.py;
+    rd.out = total;
+    ok = total_host != NULL && eg_reduce(r.ctx, &rd) == EG_OK && eg_copy(r.ctx, total, total_host) == EG_OK && eg_sync(r.ctx) == EG_OK;
+    ROW(ok && sum == want_sum && current_device() == current, "eg_reduce and eg_copy to the host give the exact sum");
+
+    char name[16];
+    snprintf(name, sizeof(name), "cuda:%d", at);
+    uint64_t first = 0, second = 0;
+    eg_event* mark = NULL;
+    ok = eg_stream_new(r.ctx, name, &first) == EG_OK && eg_stream_new(r.ctx, name, &second) == EG_OK && eg_event_new(r.ctx, &mark) == EG_OK;
+    ok = ok && zero_on(r.dy, N * sizeof(double), at, current) && eg_stream_use(r.ctx, first) == EG_OK && eg_launch(r.ctx, r.plan, NULL) == EG_OK &&
+         eg_event_record(r.ctx, mark) == EG_OK && eg_stream_use(r.ctx, second) == EG_OK && eg_event_wait(r.ctx, mark) == EG_OK &&
+         eg_reduce(r.ctx, &rd) == EG_OK && eg_copy(r.ctx, total, total_host) == EG_OK && eg_stream_sync(r.ctx, second) == EG_OK;
+    ROW(ok && sum == want_sum && on_device_holds(&r, 1) && current_device() == current,
+        "streams made for that device by name: a launch on one, a mark, and a reduce on the other behind it");
+    ok = eg_stream_use(r.ctx, 0) == EG_OK && eg_event_free(r.ctx, mark) == EG_OK && eg_stream_free(r.ctx, first) == EG_OK &&
+         eg_stream_free(r.ctx, second) == EG_OK;
+    cudaStream_t raw = NULL;
+    ok = ok && cudaSetDevice(at) == cudaSuccess && cudaStreamCreate(&raw) == cudaSuccess && zero_on(r.dy, N * sizeof(double), at, current);
+    ok = ok && eg_stream_use(r.ctx, (uint64_t)(uintptr_t)raw) == EG_OK && eg_launch(r.ctx, r.plan, NULL) == EG_OK && eg_sync(r.ctx) == EG_OK;
+    ROW(ok && on_device_holds(&r, 1) && current_device() == current, "a caller's raw stream of that device is adopted and runs the launch");
+    ok = eg_stream_use(r.ctx, 0) == EG_OK && cudaSetDevice(at) == cudaSuccess && cudaStreamDestroy(raw) == cudaSuccess && cudaSetDevice(current) == cudaSuccess;
+
+    struct seen_device seen = { 0, -1, -1 };
+    struct eg_host_node_desc hd;
+    memset(&hd, 0, sizeof(hd));
+    hd.struct_size = sizeof(hd);
+    hd.name = "sees";
+    hd.fn = node_sees;
+    hd.user = &seen;
+    eg_host_node* node = NULL;
+    const uint32_t reads = EG_ACCESS_READ;
+    g = NULL;
+    ok = ok && eg_host_node_new(r.ctx, &hd, &node) == EG_OK && eg_record_begin(r.ctx) == EG_OK && eg_launch(r.ctx, r.plan, NULL) == EG_OK &&
+         eg_host_call(r.ctx, node, 1, &r.py, &reads) == EG_OK && eg_record_end(r.ctx, NULL, &g) == EG_OK && eg_graph_launch(r.ctx, g) == EG_OK &&
+         eg_sync(r.ctx) == EG_OK;
+    ROW(ok && seen.calls == 1 && seen.device == at && seen.plane_device == at && current_device() == current,
+        "a host node of a replayed graph runs with that device current and sees a plane of it");
+    eg_graph_free(r.ctx, g);
+    eg_host_node_free(r.ctx, node);
+
+    double ha[6] = { 1, 2, 3, 4, 5, 6 }, hb[6] = { 7, 8, 9, 10, 11, 12 }, hc[4] = { 0 };
+    const double product[4] = { 58, 64, 139, 154 };    /* (2,3) @ (3,2), by hand */
+    double *ga = NULL, *gb = NULL, *gc = NULL;
+    ok = cudaSetDevice(at) == cudaSuccess;
+    ga = dev_doubles(ha, 6), gb = dev_doubles(hb, 6), gc = dev_doubles(NULL, 4);
+    ok = ok && ga && gb && gc && cudaDeviceSynchronize() == cudaSuccess && cudaSetDevice(current) == cudaSuccess;
+    struct tensor ta, tb, tc;
+    eg_plane *pa = wrap(r.ctx, &ta, ga, 2, 2, 3, 1, at), *pb = wrap(r.ctx, &tb, gb, 2, 3, 2, 1, at), *pc = wrap(r.ctx, &tc, gc, 2, 2, 2, 1, at);
+    struct eg_gemm_desc gd = { sizeof(gd), 0, 64, 0, 2, 3, 3, 2, 2, 2 };
+    eg_gemm* gemm = NULL;
+    ok = ok && pa && pb && pc && eg_gemm_new(r.ctx, &gd, &gemm) == EG_OK && eg_gemm_run(r.ctx, gemm, pa, pb, pc) == EG_OK && eg_sync(r.ctx) == EG_OK &&
+         cudaMemcpy(hc, gc, sizeof(hc), cudaMemcpyDeviceToHost) == cudaSuccess;
+    ROW(ok && memcmp(hc, product, sizeof(hc)) == 0 && current_device() == current, "a matrix product made and run there gives the integer product");
+    eg_gemm_free(r.ctx, gemm);
+
+    eg_unit* counting = NULL;
+    static struct dcount c;
+    struct eg_run_report first_run, again;
+    ok = load(r.ctx, dev_lib, "dcount1a", 0xDA, &counting) == EG_OK && cudaSetDevice(at) == cudaSuccess &&
+         dcount_new(r.ctx, counting, 4, 0.5, &c) == EG_OK;
+    int driven = ok && driver_device_of(c.dk) == at;
+    for (int run = 0; ok && run < 2; ++run) {
+        dcount_inputs(&c);
+        ok = cudaDeviceSynchronize() == cudaSuccess && cudaSetDevice(current) == cudaSuccess && dcount_run(r.ctx, &c, run ? &again : &first_run) == EG_OK;
+        for (int i = 0; ok && i < DN; ++i) ok = c.mask[i] == 1 && c.k[i] == (i % 97 == 0 ? 0.0 : c.limit[i]);
+        if (ok && run == 0) ok = eg_runner_reset(r.ctx, c.runner) == EG_OK && eg_sync(r.ctx) == EG_OK && cudaSetDevice(at) == cudaSuccess;
+    }
+    ROW(ok && driven && first_run.compactions > 0 && first_run.reorders > 0 && again.compactions == first_run.compactions &&
+            again.reorders == first_run.reorders && current_device() == current,
+        "a runner over a reordering active set runs, is reset and runs again: every sample at its limit, in its own place");
+    dcount_free(r.ctx, &c);
+
+    struct eg_device_props props;
+    memset(&props, 0, sizeof(props));
+    props.struct_size = sizeof(props);
+    int sms = 0, clock = 0, major = 0;
+    struct cudaDeviceProp driver;
+    ok = eg_device_props(r.ctx, at, &props) == EG_OK && cudaGetDeviceProperties(&driver, at) == cudaSuccess &&
+         cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, at) == cudaSuccess &&
+         cudaDeviceGetAttribute(&clock, cudaDevAttrClockRate, at) == cudaSuccess &&
+         cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, at) == cudaSuccess;
+    ROW(ok && props.sm_count == sms && props.clock_rate_khz == clock && props.cc_major == major && strcmp(props.name, driver.name) == 0,
+        "eg_device_props of that ordinal equals the CUDA runtime's attributes of it");
+    eg_plane_free(r.ctx, total);
+    on_device_free(&r);
+    cudaFree(ga);
+    cudaFree(gb);
+    cudaFree(gc);
+#undef ROW
+}
+
+/* Two device contexts, on @p first and @p second (one device or two): a plane or plan of one is refused by name in the other, and
+ * nothing is written. */
+static void refuses_other_contexts(const char* dev_lib, int first, int second, const char* tag) {
+    char what[320];
+#define ROW(ok_, text) (snprintf(what, sizeof(what), "%s: contexts on devices %d and %d: %s", tag, first, second, text), check((ok_), what))
+    struct on_device a, b;
+    int ok = on_device_new(&a, dev_lib, first, first) && on_device_new(&b, dev_lib, second, first);
+    ROW(ok, "both made, each with planes of its own device and a plan");
+    if (!ok) return;
+    const char* foreign = "is not a live handle of this context (freed, or made by another context)";
+    ROW(refused(bind(a.ctx, a.plan, b.py, a.px, a.pv, AXPY_A), EG_BAD_REQUEST, a.ctx, "eg_bind_desc.planes") && reason_has(a.ctx, foreign),
+        "eg_bind of the other's plane: BAD_REQUEST");
+    ROW(refused(eg_launch(a.ctx, b.plan, NULL), EG_BAD_REQUEST, a.ctx, foreign), "eg_launch of the other's plan: BAD_REQUEST");
+    eg_graph* g = NULL;
+    ok = eg_record_begin(a.ctx) == EG_OK;
+    const int inside = ok && refused(eg_launch(a.ctx, b.plan, NULL), EG_BAD_REQUEST, a.ctx, foreign);
+    ok = ok && eg_record_end(a.ctx, NULL, &g) == EG_OK && eg_graph_launch(a.ctx, g) == EG_OK && eg_sync(a.ctx) == EG_OK;
+    ROW(ok && inside, "a recording refuses the other's plan and still ends");
+    ROW(refused(eg_graph_launch(b.ctx, g), EG_BAD_REQUEST, b.ctx, foreign), "eg_graph_launch of the other's graph: BAD_REQUEST");
+    eg_graph_free(a.ctx, g);
+    ROW(refused(eg_copy(a.ctx, a.px, b.py), EG_BAD_REQUEST, a.ctx, foreign), "eg_copy into the other's plane: BAD_REQUEST (a context copies between its own planes)");
+    struct eg_reduce_desc rd;
+    memset(&rd, 0, sizeof(rd));
+    rd.struct_size = sizeof(rd);
+    rd.in = b.px;
+    rd.out = a.py;
+    ROW(refused(eg_reduce(a.ctx, &rd), EG_BAD_REQUEST, a.ctx, "eg_reduce_desc.in") && reason_has(a.ctx, foreign),
+        "eg_reduce of the other's plane: BAD_REQUEST naming it");
+    ROW(eg_sync(a.ctx) == EG_OK && eg_sync(b.ctx) == EG_OK && on_device_holds(&a, 0) && on_device_holds(&b, 0), "no refused call wrote a plane");
+    if (first != second) {
+        struct tensor t;
+        memset(&t, 0, sizeof(t));
+        eg_plane* made = NULL;
+        char text[96];
+        snprintf(text, sizeof(text), "a kDLCUDA plane of device %d on the context of device %d", second, first);
+        made = wrap(a.ctx, &t, b.dy, 1, N, 0, 1, second);
+        ROW(made == NULL && reason_has(a.ctx, text), "eg_plane_wrap of the other device's memory: refused naming both devices");
+        struct DLManagedTensorVersioned* theirs = NULL;
+        ok = eg_plane_dlpack(b.ctx, b.py, &theirs) == EG_OK;
+        ROW(ok && refused(eg_plane_wrap(a.ctx, theirs, &made), EG_BAD_REQUEST, a.ctx, text) && made == NULL,
+            "eg_plane_wrap of the other context's export: refused naming both devices");
+        if (theirs) theirs->deleter(theirs);
+        const int64_t four = 4;
+        struct eg_plane_desc d;
+        memset(&d, 0, sizeof(d));
+        d.struct_size = sizeof(d);
+        d.kind = EG_MEM_DEVICE;
+        d.ndim = 1;
+        d.dtype_code = kDLFloat;
+        d.dtype_bits = 64;
+        d.shape = &four;
+        d.device = second;
+        snprintf(text, sizeof(text), "this context's only member is device %d", first);
+        ROW(refused(eg_plane_new(a.ctx, &d, &made), EG_BAD_REQUEST, a.ctx, text) && made == NULL, "eg_plane_new on the other device: refused naming the only member");
+        char name[16];
+        snprintf(name, sizeof(name), "cuda:%d", second);
+        snprintf(text, sizeof(text), "device %d is not the context's device %d", second, first);
+        uint64_t stream = 0;
+        ROW(refused(eg_stream_new(a.ctx, name, &stream), EG_NOT_WRITTEN, a.ctx, text), "eg_stream_new for the other device: NOT_WRITTEN naming both");
+        cudaStream_t raw = NULL;
+        ok = cudaSetDevice(second) == cudaSuccess && cudaStreamCreate(&raw) == cudaSuccess && cudaSetDevice(first) == cudaSuccess;
+        snprintf(text, sizeof(text), "the stream belongs to another context than device %d's primary context", first);
+        ROW(ok && refused(eg_stream_use(a.ctx, (uint64_t)(uintptr_t)raw), EG_BAD_REQUEST, a.ctx, text),
+            "eg_stream_use of a raw stream of the other device: refused naming the context's device");
+        ok = ok && cudaSetDevice(second) == cudaSuccess && cudaStreamDestroy(raw) == cudaSuccess && cudaSetDevice(first) == cudaSuccess;
+        ROW(ok && on_device_holds(&a, 0) && on_device_holds(&b, 0), "no refused call wrote a plane");
+    }
+    on_device_free(&a);
+    on_device_free(&b);
+#undef ROW
+}
+
+/* Choosing a device, on any machine with one; then the same properties across two devices, where the driver sees two. */
+static void device_choice(const char* dev_lib) {
+    int count = 0;
+    int32_t stated = -1;
+    eg_status s = EG_FAULT;
+    eg_ctx* host = context(0, 0, &s);
+    check(s == EG_OK && cudaGetDeviceCount(&count) == cudaSuccess && eg_device_count(host, &stated) == EG_OK && stated == count,
+          "devices: eg_device_count equals the CUDA runtime's count");
+    char text[128];
+    eg_ctx* bad = context(EG_CTX_DEVICE, count, &s);
+    snprintf(text, sizeof(text), "eg_ctx_settings.device %d: the driver sees %d device(s)", count, count);
+    check(refused(s, EG_BAD_REQUEST, bad, text), "devices: a context on the first ordinal past the last is refused naming the count");
+    eg_ctx_free(bad);
+    bad = context(EG_CTX_DEVICE, -1, &s);
+    check(refused(s, EG_BAD_REQUEST, bad, "a device ordinal is >= 0"), "devices: a context on a negative ordinal is refused by name");
+    eg_ctx_free(bad);
+    eg_ctx_free(host);
+    follows_its_device(dev_lib, 0, 0, "one device");
+    refuses_other_contexts(dev_lib, 0, 0, "one device");
+    if (count < 2) {
+        printf("SKIP  two devices: the rows of work and refusals across two devices need >= 2 devices (%d visible)\n", count);
+    } else {
+        follows_its_device(dev_lib, 1, 0, "two devices");
+        follows_its_device(dev_lib, 0, 1, "two devices");
+        refuses_other_contexts(dev_lib, 0, 1, "two devices");
+        refuses_other_contexts(dev_lib, 1, 0, "two devices");
+    }
+    check(cudaSetDevice(0) == cudaSuccess, "devices: device 0 current again");
+}
+
 int main(int argc, char** argv) {
     if (argc != 3) {
         fprintf(stderr, "usage: %s <libfixture_device.so> <libfixture_unit.so>\n", argv[0]);
@@ -5162,6 +5493,7 @@ int main(int argc, char** argv) {
     recorded_scatter_device(ctx, dev_lib);
     recorded_prefix_cells_device(ctx, dev_lib);
     reset_device(ctx, dev_lib);
+    device_choice(dev_lib);
     step_graph_device(ctx, dev_lib);
     step_graph_positions_device(ctx, dev_lib);
     while_control_device(ctx, dev_lib);
