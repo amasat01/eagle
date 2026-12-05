@@ -35,6 +35,19 @@ EG_EXPORT eg_status eg_ctx_info(eg_ctx* ctx, struct eg_ctx_info* out) {
     return door::call(ctx, [out](eg_ctx& c) { door::ctx_info(c, out); });
 }
 
+EG_EXPORT eg_status eg_library_info(struct eg_library_info* out) {
+    if (out == nullptr || out->struct_size < sizeof(uint32_t))
+        return EG_BAD_REQUEST;
+    struct eg_library_info info{};
+    info.abi_major = EG_DOOR_VERSION_MAJOR;
+    info.abi_minor = EG_DOOR_VERSION_MINOR;
+    door::device_library_facts(info.name, info.device_type);
+    const uint32_t n = std::min<uint32_t>(out->struct_size, sizeof(info));
+    info.struct_size = n;
+    std::memcpy(static_cast<void*>(out), static_cast<const void*>(&info), n);
+    return EG_OK;
+}
+
 EG_EXPORT eg_status eg_host_threads(eg_ctx* ctx, int32_t threads) {
     return door::call(ctx, [threads](eg_ctx& c) {
         if (threads < 0)

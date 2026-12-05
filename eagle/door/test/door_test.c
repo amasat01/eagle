@@ -596,6 +596,63 @@ static void check_size_block(eg_ctx* ctx, char** paths) {
           "a v1 eagle_abi_tag refused BAD_REQUEST, naming both tags");
 }
 
+/* eg_library_info answers without a context: the version the door's macros
+ * state, the host's DLPack type and the library's name on a host build; a short
+ * struct_size leaves later members untouched; a NULL out and a struct_size too
+ * small to hold one are refused BAD_REQUEST. */
+static void check_library_info(void)
+{
+    struct eg_library_info info;
+    memset(&info, 0, sizeof(info));
+    info.struct_size = sizeof(info);
+    check(eg_library_info(&info) == EG_OK && info.struct_size == sizeof(info)
+            && info.abi_major == EG_DOOR_VERSION_MAJOR
+            && info.abi_minor == EG_DOOR_VERSION_MINOR
+            && info.device_type == kDLCPU && info.name != NULL
+            && strcmp(info.name, "cpu") == 0,
+        "eg_library_info: a host library states the door version, DLPack type "
+        "kDLCPU and its name cpu without a context");
+
+    struct eg_library_info ctx_free_view;
+    memset(&ctx_free_view, 0, sizeof(ctx_free_view));
+    ctx_free_view.struct_size = sizeof(ctx_free_view);
+    eg_ctx* ctx               = make_ctx();
+    struct eg_ctx_info from_ctx;
+    memset(&from_ctx, 0, sizeof(from_ctx));
+    from_ctx.struct_size = sizeof(from_ctx);
+    check(ctx != NULL && eg_library_info(&ctx_free_view) == EG_OK
+            && eg_ctx_info(ctx, &from_ctx) == EG_OK
+            && from_ctx.abi_major == ctx_free_view.abi_major
+            && from_ctx.abi_minor == ctx_free_view.abi_minor,
+        "eg_library_info and eg_ctx_info of a context state one door version");
+    eg_ctx_free(ctx);
+
+    struct eg_library_info old;
+    memset(&old, 0, sizeof(old));
+    old.struct_size = (uint32_t)offsetof(struct eg_library_info, device_type);
+    old.device_type = 77;
+    old.name        = (const char*)&old;
+    check(eg_library_info(&old) == EG_OK
+            && old.struct_size == offsetof(struct eg_library_info, device_type)
+            && old.abi_major == EG_DOOR_VERSION_MAJOR && old.device_type == 77
+            && old.name == (const char*)&old,
+        "eg_library_info of a caller whose struct ends before device_type "
+        "leaves device_type and name untouched");
+
+    struct eg_library_info tiny;
+    memset(&tiny, 0, sizeof(tiny));
+    tiny.abi_major = 77;
+    check(eg_library_info(NULL) == EG_BAD_REQUEST
+            && eg_library_info(&tiny) == EG_BAD_REQUEST && tiny.struct_size == 0
+            && tiny.abi_major == 77,
+        "eg_library_info refuses a NULL out and a zero struct_size BAD_REQUEST "
+        "and writes nothing");
+    tiny.struct_size = (uint32_t)sizeof(uint32_t) - 1;
+    check(eg_library_info(&tiny) == EG_BAD_REQUEST && tiny.abi_major == 77,
+        "eg_library_info refuses a struct_size below the size word "
+        "BAD_REQUEST");
+}
+
 /* A forked child is refused every call but eg_error and eg_ctx_free. */
 static void check_fork(eg_ctx* ctx) {
     fflush(stdout);
@@ -9632,6 +9689,7 @@ int main(int argc, char** argv) {
         eg_ctx_free(other);
     }
     check_size_block(ctx, argv + 2);
+    check_library_info();
     check_fork(ctx);
 
     check(eg_unit_free(ctx, unit) == EG_OK && eg_ctx_free(ctx) == EG_OK, "eg_unit_free and eg_ctx_free");

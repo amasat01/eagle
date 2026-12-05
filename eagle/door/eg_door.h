@@ -47,7 +47,7 @@
  *    a device of which kind and driver ordinal) is what ``eg_ctx_info`` reports. A context
  *    has one member today: the host for a host-only context, else the device it was made
  *    on; a plane asked on another member is refused by name.
- *  - ``eg_ctx_info``, ``eg_device_props`` and ``eg_plan_counters`` are each both a struct tag and a
+ *  - ``eg_ctx_info``, ``eg_library_info``, ``eg_device_props`` and ``eg_plan_counters`` are each both a struct tag and a
  *    function name; C++ callers write ``struct eg_ctx_info`` for the struct.
  *
  * GROUPS. The HOST group is complete. The DEVICE group is declared with one
@@ -327,6 +327,16 @@ struct eg_ctx_info {
     int32_t weight_model;    /**< host: the CPUID display model, 0 with no CPUID class (vendor, family and model all 0: no class key, the built-in row); device: the compute capability minor */
     int32_t weight_row;      /**< the index of the EG_WEIGHT_ROWS row taken, -1 for the built-in row of the target (no row of that class) */
     int32_t member;          /**< the id of this context's member: the value ``eg_plane_desc.device`` takes for a plane on it */
+};
+
+/** OUTPUT of ``eg_library_info``. */
+struct eg_library_info {
+    uint32_t struct_size;
+    uint32_t abi_major, abi_minor; /**< the door version this library implements (EG_DOOR_VERSION_*; the values ``eg_ctx_info`` reports) */
+    int32_t device_type;           /**< DLPack device type of the arrays the library's device member serves: kDLCUDA (2) with the device group,
+                                        kDLCPU (1) for a host-only library */
+    const char* name;              /**< what the library calls itself, a constant UTF-8 string: "cuda" with the device group, "cpu" without;
+                                        never NULL, never freed by the caller */
 };
 
 /** ``eg_plan_desc.flags``: split the range evenly into ``n_partitions`` parts (``part_base`` and ``part_count`` NULL):
@@ -754,6 +764,17 @@ eg_status eg_error(eg_ctx* ctx, char* buf, size_t cap, size_t* len);
  * and ``capabilities``. Status: OK; BAD_REQUEST.
  */
 eg_status eg_ctx_info(eg_ctx* ctx, struct eg_ctx_info* out);
+
+/**
+ * What this library is, answered without a context: the door version it implements, the DLPack device type of the
+ * arrays its device member serves, and its name. A caller that has not made a context (one choosing among several
+ * backend libraries) reads them here; ``eg_ctx_info`` reports the same version.
+ * ``out`` is an OUTPUT struct (RULES above): the caller zero-fills it and sets ``struct_size``; the library writes
+ * ``min(caller, library)`` bytes and writes that size back, so a member past a short ``struct_size`` is left untouched.
+ * There is no context to keep a reason in: a refusal is the status alone.
+ * Status: OK; BAD_REQUEST (``out`` NULL, or its ``struct_size`` below ``sizeof(uint32_t)``).
+ */
+eg_status eg_library_info(struct eg_library_info* out);
 
 /**
  * Cap this context's host launches at ``threads`` (0: the default budget:

@@ -78,6 +78,10 @@ void device_open(eg_ctx&, std::int32_t device) {
            "): the device group is not built");
 }
 void device_close(eg_ctx&) noexcept {}
+void device_library_facts(const char*& name, std::int32_t& device_type) noexcept {
+    name = "cpu";
+    device_type = kDLCPU;
+}
 std::int32_t device_count(eg_ctx&) { return 0; }
 void device_props(std::int32_t, struct eg_device_props&) { refuse(EG_NOT_WRITTEN, "eg_device_props: the device group is not built"); }
 void device_unit_load(eg_unit_s&, const eg_unit_meta&, void*) {}
@@ -567,6 +571,11 @@ std::int32_t driver_device_count(std::string& why) {
         why = e.what();
         return -1;
     }
+}
+
+void device_library_facts(const char*& name, std::int32_t& device_type) noexcept {
+    name = "cuda";
+    device_type = kDLCUDA;
 }
 
 /** @brief eg_device_count: the devices the driver sees, 0 when there is no usable driver. */

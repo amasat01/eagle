@@ -15,6 +15,10 @@ namespace door {
 // The device group (device/Device.cpp); the host-only build refuses EG_CTX_DEVICE and structure DEVICE.
 void device_open(eg_ctx& ctx, std::int32_t device);
 void device_close(eg_ctx& ctx) noexcept;
+/** @brief What this library calls itself and the DLPack device type its device
+ * member serves (eg_library_info): the device group's answer in a build with
+ * it, the host's in a host-only build. */
+void device_library_facts(const char*& name, std::int32_t& device_type) noexcept;
 /** @brief The devices the driver sees (device/Device.cpp); 0 with no driver, no device, or no device group built. */
 std::int32_t device_count(eg_ctx& ctx);
 /** @brief eg_device_props: the driver's facts of device @p device and the roofline figures derived from them. */
