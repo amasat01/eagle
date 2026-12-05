@@ -457,6 +457,15 @@ static const struct eg_unit_meta unit_dts = {
     .scalar_type = EG_SCALAR_FLOAT64, .device_image_format = EG_IMAGE_NONE, .n_stages = 3, .stages = dts_stages, .body = &dts_body,
     .launch = &launch_any };
 
+/* dbadteamcell: "dts" with its SUM cell's stage run by a team, which the loader refuses. */
+static const struct eg_unit_stage dbadteamcell_stage2 = { .struct_size = sizeof(struct eg_unit_stage), .unit = &dsum_ref, .team = &team_lanes32,
+    .n_cells_out = 1, .cells_out = tot_names };
+static const struct eg_unit_stage* const dbadteamcell_stages[] = { &dts_stage0, &dbadteamcell_stage2, &dts_stage1 };
+static const struct eg_unit_meta unit_dbadteamcell = {
+    .struct_size = sizeof(struct eg_unit_meta), .name = "dbadteamcell", .digest = DIGEST(0xFC), .pattern = EG_PATTERN_PURE,
+    .scalar_type = EG_SCALAR_FLOAT64, .device_image_format = EG_IMAGE_NONE, .n_stages = 3, .stages = dbadteamcell_stages, .body = &dts_body,
+    .launch = &launch_any };
+
 /* dsco: an ordered scatter, a team stage "dord" over chunks of the lanes; its drop flags are the team plane "status". */
 SLOT(slot_o, EG_ROLE_MUTABLE, EG_DTYPE_REAL, 0, NULL, "o");
 SLOT(slot_key, EG_ROLE_PLANE_IN, EG_DTYPE_INT32, 0, NULL, "key");
@@ -484,13 +493,13 @@ static const struct eg_unit_meta unit_dsco = {
     .launch = &launch_any };
 
 static const struct eg_unit_meta* const units[] = { &unit_dpall, &unit_dpallf, &unit_dpallb, &unit_dsetcells, &unit_dteam, &unit_dsum,
-                                                    &unit_dtread, &unit_dts, &unit_dord, &unit_dsco, &unit_axpy, &unit_axpy64, &unit_boxdev, &unit_banded, &unit_nofn,
+                                                    &unit_dtread, &unit_dts, &unit_dbadteamcell, &unit_dord, &unit_dsco, &unit_axpy, &unit_axpy64, &unit_boxdev, &unit_banded, &unit_nofn,
                                                     &unit_noimg, &unit_dcells, &unit_dkeyed, &unit_dkeyednf, &unit_dkeyedh, &unit_dsplit, &unit_fat129, &unit_ptx129, &unit_sass70, &unit_dprefix, &unit_dprefixsum, &unit_dcount, &unit_dcount1, &unit_dcount1a, &unit_dauto, &unit_dautorange, &unit_dlookup,
                                                     &unit_sg_cls, &unit_sg_k0, &unit_sg_k1, &unit_sgf, &unit_dg_k0, &unit_dg_k1, &unit_dg_sweep, &unit_dgf,
                                                     &unit_sga_cls, &unit_sga_k0, &unit_sga_k1, &unit_sga_rare, &unit_sga_even, &unit_sga_scalar, &unit_sga_heavy, &unit_dscat, &unit_dscatp, &unit_dscat_badshape, &unit_dbrkat };
 
 static const struct eg_library_meta library = {
-    .struct_size = sizeof(struct eg_library_meta), .schema_major = EG_META_SCHEMA_MAJOR, .n_units = 51, .units = units,
+    .struct_size = sizeof(struct eg_library_meta), .schema_major = EG_META_SCHEMA_MAJOR, .n_units = 52, .units = units,
 };
 
 __attribute__((visibility("default"))) const struct eg_library_meta* eg_unit_library_meta(void) { return &library; }

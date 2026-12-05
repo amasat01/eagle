@@ -1353,7 +1353,7 @@ static const struct eg_unit_team team_of_lanes = { .struct_size = sizeof(struct 
     .warps = 1, .lanes = 1, .groups = 1, .keyed = -1, .of_slot = -1, .status_plane = -1, .of_stage = -1 };
 static const struct eg_unit_team team_of_targets = { .struct_size = sizeof(struct eg_unit_team), .grid = EG_GRID_TARGETS, .threads = 1,
     .warps = 1, .lanes = 1, .groups = 1, .keyed = -1, .of_slot = 0, .status_plane = -1, .of_stage = -1 };
-#define SELF_STAGE(var, ref_, team_)                                                                                  \
+#define ONE_STAGE(var, ref_, team_)                                                                                  \
     static const struct eg_unit_stage var = { .struct_size = sizeof(struct eg_unit_stage), .unit = &ref_, .team = team_ }; \
     static const struct eg_unit_stage* const var##_list[] = { &var }
 #define STAGED_UNIT(var, name_, byte, entry, body_, launch_, finish_, stage_)                                         \
@@ -1367,7 +1367,7 @@ static const struct eg_unit_ref* const badbranch_branches[] = { &ref_badbranch_k
 DISPATCH(disp_badbranch, EG_DISPATCH_SEGMENTED, 5, 6, 4, NULL, "dgs", badbranch_branches, &ref_dgs_sweep);
 static const struct eg_unit_dispatch* const badbranch_list[] = { &disp_badbranch };
 SEG_BODY(badbranch_body, dg_k_slots, 8, badbranch_list);
-SELF_STAGE(badbranch_stage, ref_badbranch_k0, &team_of_lanes);
+ONE_STAGE(badbranch_stage, ref_badbranch_k0, &team_of_lanes);
 STAGED_UNIT(unit_badbranch_k0, "badbranch__k0", 0xA2, "dg_k0_host", badbranch_body, launch, &finish1, badbranch_stage);
 
 SEG_REF(ref_badgrid_k0, "badgrid__k0", 0xA3);
@@ -1377,7 +1377,7 @@ DISPATCH(disp_badgrid, EG_DISPATCH_SEGMENTED, 5, 6, 4, NULL, "dgs", badgrid_bran
 static const struct eg_unit_dispatch* const badgrid_list[] = { &disp_badgrid };
 SEG_BODY(badgrid_body, dg_k_slots, 8, badgrid_list);
 SEG_UNIT(unit_badgrid_k0, "badgrid__k0", 0xA3, "dg_k0_host", badgrid_body, launch, &finish1);
-SELF_STAGE(badgrid_stage, ref_badgrid_sweep, &team_of_targets);
+ONE_STAGE(badgrid_stage, ref_badgrid_sweep, &team_of_targets);
 SEG_BODY(badgrid_sweep_body, dg_sweep_slots, 6, dgs_sweep_list);
 STAGED_UNIT(unit_badgrid_sweep, "badgrid__sweep", 0xA4, "dg_sweep_host", badgrid_sweep_body, launch_sweep, &finish1, badgrid_stage);
 
@@ -1388,7 +1388,7 @@ DISPATCH(disp_badsplit, EG_DISPATCH_SEGMENTED, -1, -1, 4, &ref_badsplit_cls, "sg
 static const struct eg_unit_dispatch* const badsplit_list[] = { &disp_badsplit };
 SEG_BODY(badsplit_body, sg_k_slots, 5, badsplit_list);
 SEG_UNIT(unit_badsplit_k0, "badsplit__k0", 0xA5, "sg_k0_host", badsplit_body, launch, &finish1);
-SELF_STAGE(badsplit_stage, ref_badsplit_cls, NULL);
+ONE_STAGE(badsplit_stage, ref_badsplit_cls, NULL);
 STAGED_UNIT(unit_badsplit_cls, "badsplit__cls", 0xA6, "sg_cls_host", sg_cls_body, launch, NULL, badsplit_stage);
 
 SEG_REF(ref_badbox_k0, "badbox__k0", 0xA7);
@@ -1402,6 +1402,14 @@ static const struct eg_unit_box member_box = { .struct_size = sizeof(struct eg_u
 static const struct eg_unit_launch launch_member_box = { .struct_size = sizeof(struct eg_unit_launch), .active_map_slot = -1,
     .active_count_slot = -1, .index_map_slot = -1, .index_count_slot = -1, .group = 1, .host_box = &member_box };
 SEG_UNIT(unit_badbox_cls, "badbox__cls", 0xA8, "sg_cls_host", sg_cls_body, launch_member_box, NULL);
+
+/* "badteamcell": a split unit whose one stage, the unit "cells" with its two cells, is a team stage: no producer defines the rows of a
+ * team's cell. */
+static const struct eg_unit_body badteamcell_body = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL,
+    .n_slots = 3, .slots = cells_slots };
+SEG_REF(ref_cells_of_a_team, "cells", 0x67);
+ONE_STAGE(badteamcell_stage, ref_cells_of_a_team, &team_of_lanes);
+STAGED_UNIT(unit_badteamcell, "badteamcell", 0xA9, "cells_host", badteamcell_body, launch, NULL, badteamcell_stage);
 
 
 /* ---- the AUTO group "sga" ---- */
@@ -1889,7 +1897,7 @@ static const struct eg_unit_meta* const units[] = { &unit_axpb, &unit_wait, &uni
                                                     &unit_keyedbad, &unit_cellsum, &unit_axpb_cards, &unit_axpb_badflag,
                                                     &unit_sg_cls, &unit_sg_k0, &unit_sg_k1, &unit_sgf, &unit_dg_k0, &unit_dg_k1, &unit_dg_sweep, &unit_dgf,
                                                     &unit_dgs_k0, &unit_dgs_k1, &unit_dgs_sweep, &unit_badbranch_k0, &unit_badgrid_k0, &unit_badgrid_sweep,
-                                                    &unit_badsplit_k0, &unit_badsplit_cls, &unit_badbox_k0, &unit_badbox_cls,
+                                                    &unit_badsplit_k0, &unit_badsplit_cls, &unit_badbox_k0, &unit_badbox_cls, &unit_badteamcell,
                                                     &unit_sga_cls, &unit_sga_k0, &unit_sga_k1, &unit_sga_rare, &unit_sga_even, &unit_sga_scalar, &unit_sga_heavy,
                                                     &unit_auto_nocls, &unit_auto_nobr, &unit_auto_sweep, &unit_auto_nocost, &unit_auto_group, &unit_auto_steps, &unit_auto_k3,
                                                     &unit_vecw, &unit_vecr, &unit_vecsplit, &unit_partw, &unit_partr, &unit_bsplit, &unit_bsplit64, &unit_actrow, &unit_gathl, &unit_gathls, &unit_scat, &unit_scatp,

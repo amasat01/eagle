@@ -1184,6 +1184,8 @@ void resolve_stages(eg_ctx& ctx, const eg_unit_load_desc& d, eg_unit_s& unit) {
                 st.held = true;
             }
             const eg_unit_s& su = *st.unit;
+            if (st.team && !su.cells.empty())    // a cell's rows are lanes: a team's grid (keys, chunks, targets) defines none
+                refuse(EG_NOT_WRITTEN, at + ": the cell '" + su.slots[static_cast<std::size_t>(su.cells[0].slot)].name + "' is on a team stage, which is not written");
             st.cell_row = su.cell_row;
             for (const CellFacts& c : su.cells) {    // the cell columns this stage writes: where each folds is joined below
                 SplitCell sc;

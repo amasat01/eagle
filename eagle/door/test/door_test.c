@@ -8278,6 +8278,14 @@ static void check_auto_look(eg_ctx* ctx) {
 }
 
 /* A group is refused at load for a member no segmented launch serves. */
+static void check_team_stage_cell(eg_ctx* ctx) {
+    eg_unit *cells = NULL, *out = NULL;
+    check(load(ctx, "cells", 0x67, &cells) == EG_OK && load_with(ctx, "badteamcell", 0xA9, &cells, 1, &out) == EG_NOT_WRITTEN && out == NULL &&
+              reason_has(ctx, "is on a team stage"),
+          "eg_unit_load of a split unit with a cell on a team stage refused NOT_WRITTEN by name");
+    eg_unit_free(ctx, cells);
+}
+
 static void check_segmented_members(eg_ctx* ctx) {
     eg_unit *k1 = NULL, *sweep = NULL, *badsweep = NULL, *sk1 = NULL, *cls = NULL, *split = NULL, *boxed = NULL;
     check(load(ctx, "dgs__k1", 0x78, &k1) == EG_OK && load(ctx, "dgs__sweep", 0x79, &sweep) == EG_OK && load(ctx, "badgrid__sweep", 0xA4, &badsweep) == EG_OK &&
@@ -9581,6 +9589,7 @@ int main(int argc, char** argv) {
     check_member_id(ctx);
     check_auto_look(ctx);
     check_segmented_members(ctx);
+    check_team_stage_cell(ctx);
     check_segmented_runner(ctx);
     check_segmented_drift(ctx);
     check_slot_names(ctx);

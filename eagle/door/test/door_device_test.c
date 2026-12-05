@@ -1166,6 +1166,17 @@ static int load_split(eg_ctx* ctx, const char* dev_lib, const char* name, uint8_
     return eg_unit_load(ctx, &d, out) == EG_OK;
 }
 
+/* "dbadteamcell" is "dts" with the cell's stage run by a team: the load is refused. */
+static void team_stage_cell_device(eg_ctx* ctx, const char* dev_lib) {
+    static const char* const names[3] = { "dteam", "dsum", "dtread" };
+    static const uint8_t bytes[3] = { 0xF5, 0xFB, 0xF6 };
+    eg_unit *deps[3] = { NULL, NULL, NULL }, *unit = NULL;
+    const int ok = !load_split(ctx, dev_lib, "dbadteamcell", 0xFC, 3, names, bytes, deps, &unit) && unit == NULL && deps[2] != NULL &&
+                   reason_has(ctx, "is on a team stage");
+    check(ok, "eg_unit_load of a device split unit with a cell on a team stage refused by name");
+    for (int k = 0; k < 3; ++k) eg_unit_free(ctx, deps[k]);
+}
+
 /* The team stage, split cell and stage fold of "dts", recorded and replayed with x rewritten. The oracle is the serial reference:
  * tot = sum 2 x, y = 2 x + tot; per replay acc += x, comp += 0.5, acc += comp, comp = 0.125. */
 static void recorded_team_split_device(eg_ctx* ctx, const char* dev_lib) {
@@ -4965,6 +4976,7 @@ int main(int argc, char** argv) {
     recorded_companion_device(ctx, dev_lib);
     recorded_cells_device(ctx, dev_lib);
     recorded_split_device(ctx, dev_lib);
+    team_stage_cell_device(ctx, dev_lib);
     recorded_team_split_device(ctx, dev_lib);
     recorded_scatter_device(ctx, dev_lib);
     recorded_prefix_cells_device(ctx, dev_lib);
