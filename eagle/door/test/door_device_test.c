@@ -3669,6 +3669,18 @@ static void device_streams(eg_ctx* ctx, eg_ctx* host) {
          refused(eg_stream_free(ctx, 12345), EG_BAD_REQUEST, ctx, "not made by eg_stream_new") &&
          refused(eg_stream_sync(ctx, 12345), EG_BAD_REQUEST, ctx, "neither a handle of eg_stream_new");
     check(ok, "eg_stream_free ends a handle's life: freed twice, used, synced and a handle never made are refused BAD_REQUEST by name");
+    {   /* a handle names a stream of the context that made it, however many streams another context has made */
+        eg_status s = EG_OK;
+        eg_ctx* other = context(EG_CTX_DEVICE, 0, &s);
+        uint64_t mine = 0, theirs = 0;
+        ok = s == EG_OK && eg_stream_new(ctx, NULL, &mine) == EG_OK && eg_stream_new(other, NULL, &theirs) == EG_OK && mine != theirs &&
+             refused(eg_stream_use(other, mine), EG_BAD_REQUEST, other, "not made by eg_stream_new on this context") &&
+             refused(eg_stream_free(other, mine), EG_BAD_REQUEST, other, "not made by eg_stream_new on this context") &&
+             refused(eg_stream_use(ctx, theirs), EG_BAD_REQUEST, ctx, "not made by eg_stream_new on this context") &&
+             eg_stream_free(ctx, mine) == EG_OK && eg_stream_free(other, theirs) == EG_OK;
+        check(ok, "two contexts' library streams have distinct handles, and each context refuses the other's handle by name");
+        eg_ctx_free(other);
+    }
     {   /* eg_stream_sync waits for that stream only; eg_sync waits for every stream of the context */
         cudaStream_t own = NULL;
         void *big_a = NULL, *big_b = NULL;

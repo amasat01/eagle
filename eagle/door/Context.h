@@ -695,7 +695,6 @@ struct DeviceState {
     std::uint64_t capture_stream = 0;         ///< made on the first capture of work on the driver's default stream, destroyed with the context
     std::uint64_t own_stream = 0;             ///< eagle's own stream, destroyed with the context
     std::unordered_map<std::uint64_t, std::uint64_t> made_streams;   ///< eg_stream_new handle (bit 63 set, never a driver pointer) -> its CUstream
-    std::uint64_t next_made_stream = 0;       ///< the counter the next handle is made from
     std::unordered_set<std::uint64_t> adopted_streams;               ///< raw streams the caller passed to eg_stream_use (never destroyed here)
     std::unordered_map<const void*, std::uint64_t> events;           ///< eg_event handle -> its CUevent (device/Device.cpp)
     struct ScanState {

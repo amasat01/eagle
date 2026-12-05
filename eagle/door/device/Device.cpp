@@ -47,6 +47,7 @@ std::unordered_map<std::uint64_t, std::uint64_t>& thread_streams() {
 }
 
 std::atomic<std::uint64_t> streams_in_use_serial{ 0 };
+std::atomic<std::uint64_t> made_streams_serial{ 0 };    // one count for the process: a handle names one context's stream only
 
 }  // namespace
 
@@ -3440,7 +3441,7 @@ void device_stream_new(eg_ctx& ctx, const std::string& device, std::uint64_t* st
     Current current(ctx.dev);
     CUstream made = nullptr;
     check(cuStreamCreate_(&made, CU_STREAM_NON_BLOCKING), "eg_stream_new: cuStreamCreate");
-    const std::uint64_t handle = kMadeStreamTag | ++ctx.dev.next_made_stream;
+    const std::uint64_t handle = kMadeStreamTag | ++made_streams_serial;
     ctx.dev.made_streams[handle] = reinterpret_cast<std::uint64_t>(made);
     *stream = handle;
 }
