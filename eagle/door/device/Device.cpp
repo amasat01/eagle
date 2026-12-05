@@ -47,7 +47,6 @@ std::unordered_map<std::uint64_t, std::uint64_t>& thread_streams() {
 }
 
 std::atomic<std::uint64_t> streams_in_use_serial{ 0 };
-std::atomic<std::uint64_t> made_streams_serial{ 0 };    // one count for the process: a handle names one context's stream only
 
 }  // namespace
 
@@ -181,6 +180,9 @@ void device_quiet(const eg_ctx&, const char*, eg_status, const char*) {}
 #else
 
 namespace {
+
+/** @brief The count of streams the library made, one for the process, so a handle names one context's stream only. */
+std::atomic<std::uint64_t> made_streams_serial{ 0 };
 
 using cuda::detail::driver_entry;
 using cuda::detail::driver_error_text;
