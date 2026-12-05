@@ -11,6 +11,10 @@
  *   banded   the same as a BANDED unit (refused on DEVICE).
  *   nofn     a device function the image does not have (eg_unit_load: FAULT).
  *   noimg    a device image symbol the library does not export (eg_unit_load: FAULT).
+ *   dpall, dpallf, dpallb  SUM, MIN and MAX cells over a prefix set (float64, float32, banded).
+ *   dsetcells  a SUM cell over a set with a map.
+ *   dts      a split unit: a team stage, a stage with a SUM cell, then a stage that reads both and folds a companion.
+ *   dsco     an ordered scatter over chunks, with its drop flags.
  *   dsplit   the "axpy" body as a split unit of one stage, itself.
  *   dcells   MIN and MAX cells over rows of 4 samples (slots tot, mx, x).
  *   dkeyed   a keyed accumulate with a companion and its device fold function (slots acc, acc_c, x).
@@ -364,13 +368,129 @@ static const struct eg_unit_slot* const brkat_slots[] = { &slot_ctr, &slot_stop 
 static const struct eg_unit_body brkat_body = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 2, .slots = brkat_slots };
 MADE_UNIT(unit_dbrkat, "dbrkat", 0xDE, "dbrkat", brkat_body, launch_any);
 
-static const struct eg_unit_meta* const units[] = { &unit_axpy, &unit_axpy64, &unit_boxdev, &unit_banded, &unit_nofn,
+/* Cells of every op over a prefix set (rows of 4): slots tot, tot_comp, mn, mx, x, (ik,) index_count; float64, float32, banded. */
+ACC(slot_mn, "mn");
+static const int32_t pall_tot[] = { 0 }, pall_comp[] = { 1 }, pall_mn[] = { 2 }, pall_mx[] = { 3 };
+static const struct eg_unit_cell pall_sum = { .struct_size = sizeof(struct eg_unit_cell), .op = EG_REDUCE_SUM, .columns = 1,
+                                              .slots = pall_tot, .name = "tot", .comp_slots = pall_comp };
+static const struct eg_unit_cell pall_min = { .struct_size = sizeof(struct eg_unit_cell), .op = EG_REDUCE_MIN, .columns = 1,
+                                              .slots = pall_mn, .name = "mn" };
+static const struct eg_unit_cell pall_max = { .struct_size = sizeof(struct eg_unit_cell), .op = EG_REDUCE_MAX, .columns = 1,
+                                              .slots = pall_mx, .name = "mx" };
+static const struct eg_unit_cell* const pall_cells[] = { &pall_sum, &pall_min, &pall_max };
+SLOT(slot_ik, EG_ROLE_PLANE_IN, EG_DTYPE_INT32, 0, NULL, "ik");
+static const struct eg_unit_slot* const pall_slots[] = { &slot_tot, &slot_tot_c, &slot_mn, &slot_mx, &slot_x, &slot_icount };
+static const struct eg_unit_slot* const pallb_slots[] = { &slot_tot, &slot_tot_c, &slot_mn, &slot_mx, &slot_x, &slot_ik, &slot_icount };
+#define PALL_BODY(var, n_, slots_) static const struct eg_unit_body var = { .struct_size = sizeof(struct eg_unit_body), \
+    .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = n_, .n_cells = 3, .cell_row = 4, .slots = slots_, .cells = pall_cells }
+PALL_BODY(pall_body, 6, pall_slots);
+PALL_BODY(pallb_body, 7, pallb_slots);
+#define PREFIX_LAUNCH(var, count_) static const struct eg_unit_launch var = { .struct_size = sizeof(struct eg_unit_launch), \
+    .active_map_slot = -1, .active_count_slot = -1, .index_map_slot = -1, .index_count_slot = count_, .group = 1 }
+PREFIX_LAUNCH(launch_pall, 5);
+PREFIX_LAUNCH(launch_pallb, 6);
+#define TYPED_UNIT(var, name_, byte, scalar_, body_, launch_)                                               \
+    static const struct eg_unit_meta var = {                                                                \
+        .struct_size = sizeof(struct eg_unit_meta), .name = name_, .digest = DIGEST(byte),                 \
+        .pattern = EG_PATTERN_PURE, .scalar_type = scalar_, .device_image = "fixture__image",              \
+        .device_function = name_, .device_image_format = EG_IMAGE_FATBIN, .body = &body_, .launch = &launch_, \
+        .device_image_size = "fixture__image_size" }
+TYPED_UNIT(unit_dpall, "dpall", 0xF2, EG_SCALAR_FLOAT64, pall_body, launch_pall);
+TYPED_UNIT(unit_dpallf, "dpallf", 0xF3, EG_SCALAR_FLOAT32, pall_body, launch_pall);
+TYPED_UNIT(unit_dpallb, "dpallb", 0xF4, EG_SCALAR_BANDED, pallb_body, launch_pallb);
+
+/* dsetcells: the SUM cell over a set with a map and a count (refused in a recording before any launch). */
+static const struct eg_unit_slot* const setcells_slots[] = { &slot_tot, &slot_tot_c, &slot_x, &slot_map, &slot_live };
+static const struct eg_unit_body setcells_body = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL,
+    .n_slots = 5, .n_cells = 1, .cell_row = 4, .slots = setcells_slots, .cells = cell_psum_list };
+static const struct eg_unit_launch launch_setcells = { .struct_size = sizeof(struct eg_unit_launch), .active_map_slot = 3,
+    .active_count_slot = 4, .index_map_slot = -1, .index_count_slot = -1, .group = 1 };
+static const struct eg_unit_meta unit_dsetcells = {
+    .struct_size = sizeof(struct eg_unit_meta), .name = "dsetcells", .digest = DIGEST(0xFA), .pattern = EG_PATTERN_PURE,
+    .scalar_type = EG_SCALAR_FLOAT64, .device_image = "fixture__image", .device_function = "dprefixsum",
+    .device_image_format = EG_IMAGE_FATBIN, .body = &setcells_body, .launch = &launch_setcells,
+    .device_image_size = "fixture__image_size" };
+
+/* dts: a split unit of a team stage "dteam" that writes the plane "cross", a stage "dsum" with a SUM cell "tot" of rows of 4 over it,
+ * and a stage "dtread" that reads both and folds its companion into the caller's acc. */
+SLOT(slot_cross_w, EG_ROLE_MUTABLE, EG_DTYPE_REAL, 0, NULL, "cross");
+SLOT(slot_cross_r, EG_ROLE_PLANE_IN, EG_DTYPE_REAL, 0, NULL, "cross");
+SLOT(slot_tot_r, EG_ROLE_PLANE_IN, EG_DTYPE_REAL, 0, NULL, "tot");
+static const struct eg_unit_slot* const team_slots[] = { &slot_x, &slot_cross_w };
+static const struct eg_unit_body team_body = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL,
+    .n_slots = 2, .slots = team_slots };
+static const struct eg_unit_slot* const sum_slots[] = { &slot_tot, &slot_tot_c, &slot_cross_r };
+static const struct eg_unit_body sum_body = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL,
+    .n_slots = 3, .n_cells = 1, .cell_row = 4, .slots = sum_slots, .cells = cell_psum_list };
+static const struct eg_unit_slot* const tread_slots[] = { &slot_acc, &slot_acc_c, &slot_x, &slot_cross_r, &slot_tot_r, &slot_y };
+COMP(comp_tread, NULL, "dtread__fold");
+static const struct eg_unit_companion* const comp_tread_list[] = { &comp_tread };
+static const struct eg_unit_body tread_body = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL,
+    .n_slots = 6, .n_companions = 1, .slots = tread_slots, .companions = comp_tread_list };
+TYPED_UNIT(unit_dteam, "dteam", 0xF5, EG_SCALAR_FLOAT64, team_body, launch_any);
+TYPED_UNIT(unit_dsum, "dsum", 0xFB, EG_SCALAR_FLOAT64, sum_body, launch_any);
+TYPED_UNIT(unit_dtread, "dtread", 0xF6, EG_SCALAR_FLOAT64, tread_body, launch_any);
+static const struct eg_unit_team team_lanes32 = { .struct_size = sizeof(struct eg_unit_team), .grid = EG_GRID_LANES, .threads = 32,
+    .warps = 1, .lanes = 32, .groups = 1, .keyed = -1, .of_slot = -1, .status_plane = -1, .of_stage = -1 };
+static const struct eg_unit_ref dteam_ref = { .struct_size = sizeof(struct eg_unit_ref), .name = "dteam", .digest = DIGEST(0xF5) };
+static const struct eg_unit_ref dtread_ref = { .struct_size = sizeof(struct eg_unit_ref), .name = "dtread", .digest = DIGEST(0xF6) };
+static const char* const tot_names[] = { "tot" };
+static const struct eg_unit_ref dsum_ref = { .struct_size = sizeof(struct eg_unit_ref), .name = "dsum", .digest = DIGEST(0xFB) };
+static const struct eg_unit_stage dts_stage0 = { .struct_size = sizeof(struct eg_unit_stage), .unit = &dteam_ref, .team = &team_lanes32 };
+static const struct eg_unit_stage dts_stage2 = { .struct_size = sizeof(struct eg_unit_stage), .unit = &dsum_ref, .n_cells_out = 1,
+    .cells_out = tot_names };
+static const struct eg_unit_stage dts_stage1 = { .struct_size = sizeof(struct eg_unit_stage), .unit = &dtread_ref, .n_cells_in = 1,
+    .cells_in = tot_names };
+static const struct eg_unit_stage* const dts_stages[] = { &dts_stage0, &dts_stage2, &dts_stage1 };
+static const struct eg_unit_cell dts_cell = { .struct_size = sizeof(struct eg_unit_cell), .op = EG_REDUCE_SUM, .internal = 1,
+                                              .columns = 1, .name = "tot" };
+static const struct eg_unit_cell* const dts_cells[] = { &dts_cell };
+static const struct eg_unit_team_plane dts_cross = { .struct_size = sizeof(struct eg_unit_team_plane), .dtype = EG_DTYPE_REAL,
+    .unit = EG_UNIT_LANE, .layout = EG_LAYOUT_PLANE_MAJOR, .wide = EG_WIDE_NONE, .keyed = -1, .target_slot = -1, .per_lane = 1,
+    .name = "cross", .target_stage = -1 };
+static const struct eg_unit_team_plane* const dts_planes[] = { &dts_cross };
+static const struct eg_unit_slot* const dts_slots[] = { &slot_y, &slot_x, &slot_acc, &slot_acc_c };
+static const struct eg_unit_body dts_body = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL,
+    .n_slots = 4, .n_cells = 1, .n_team_planes = 1, .slots = dts_slots, .cells = dts_cells, .team_planes = dts_planes };
+static const struct eg_unit_meta unit_dts = {
+    .struct_size = sizeof(struct eg_unit_meta), .name = "dts", .digest = DIGEST(0xF7), .pattern = EG_PATTERN_PURE,
+    .scalar_type = EG_SCALAR_FLOAT64, .device_image_format = EG_IMAGE_NONE, .n_stages = 3, .stages = dts_stages, .body = &dts_body,
+    .launch = &launch_any };
+
+/* dsco: an ordered scatter, a team stage "dord" over chunks of the lanes; its drop flags are the team plane "status". */
+SLOT(slot_o, EG_ROLE_MUTABLE, EG_DTYPE_REAL, 0, NULL, "o");
+SLOT(slot_key, EG_ROLE_PLANE_IN, EG_DTYPE_INT32, 0, NULL, "key");
+SLOT(slot_w, EG_ROLE_PLANE_IN, EG_DTYPE_REAL, 0, NULL, "w");
+SLOT(slot_status, EG_ROLE_MUTABLE, EG_DTYPE_INT32, 0, NULL, "status");
+static const struct eg_unit_slot* const dord_slots[] = { &slot_o, &slot_key, &slot_w, &slot_status };
+static const struct eg_unit_body dord_body = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_CROSS_SAMPLE_WRITE,
+    .n_slots = 4, .slots = dord_slots };
+TYPED_UNIT(unit_dord, "dord", 0xF8, EG_SCALAR_FLOAT64, dord_body, launch_any);
+static const struct eg_unit_team team_chunks = { .struct_size = sizeof(struct eg_unit_team), .grid = EG_GRID_CHUNKS, .threads = 32,
+    .warps = 1, .lanes = 32, .groups = 1, .keyed = -1, .of_slot = 0, .status_plane = 0, .of_stage = -1 };
+static const struct eg_unit_ref dord_ref = { .struct_size = sizeof(struct eg_unit_ref), .name = "dord", .digest = DIGEST(0xF8) };
+static const struct eg_unit_stage dsco_stage = { .struct_size = sizeof(struct eg_unit_stage), .unit = &dord_ref, .team = &team_chunks };
+static const struct eg_unit_stage* const dsco_stages[] = { &dsco_stage };
+static const struct eg_unit_team_plane dsco_status = { .struct_size = sizeof(struct eg_unit_team_plane), .dtype = EG_DTYPE_INT32,
+    .unit = EG_UNIT_LANE, .layout = EG_LAYOUT_PLANE_MAJOR, .wide = EG_WIDE_NONE, .keyed = -1, .target_slot = -1, .per_lane = 1,
+    .fill_promised = 1, .name = "status", .target_stage = -1 };
+static const struct eg_unit_team_plane* const dsco_planes[] = { &dsco_status };
+static const struct eg_unit_slot* const dsco_slots[] = { &slot_o, &slot_key, &slot_w };
+static const struct eg_unit_body dsco_body = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_CROSS_SAMPLE_WRITE,
+    .n_slots = 3, .n_team_planes = 1, .scatter_chunks = 4, .slots = dsco_slots, .team_planes = dsco_planes };
+static const struct eg_unit_meta unit_dsco = {
+    .struct_size = sizeof(struct eg_unit_meta), .name = "dsco", .digest = DIGEST(0xF9), .pattern = EG_PATTERN_PURE,
+    .scalar_type = EG_SCALAR_FLOAT64, .device_image_format = EG_IMAGE_NONE, .n_stages = 1, .stages = dsco_stages, .body = &dsco_body,
+    .launch = &launch_any };
+
+static const struct eg_unit_meta* const units[] = { &unit_dpall, &unit_dpallf, &unit_dpallb, &unit_dsetcells, &unit_dteam, &unit_dsum,
+                                                    &unit_dtread, &unit_dts, &unit_dord, &unit_dsco, &unit_axpy, &unit_axpy64, &unit_boxdev, &unit_banded, &unit_nofn,
                                                     &unit_noimg, &unit_dcells, &unit_dkeyed, &unit_dkeyednf, &unit_dkeyedh, &unit_dsplit, &unit_fat129, &unit_ptx129, &unit_sass70, &unit_dprefix, &unit_dprefixsum, &unit_dcount, &unit_dcount1, &unit_dcount1a, &unit_dauto, &unit_dautorange, &unit_dlookup,
                                                     &unit_sg_cls, &unit_sg_k0, &unit_sg_k1, &unit_sgf, &unit_dg_k0, &unit_dg_k1, &unit_dg_sweep, &unit_dgf,
                                                     &unit_sga_cls, &unit_sga_k0, &unit_sga_k1, &unit_sga_rare, &unit_sga_even, &unit_sga_scalar, &unit_sga_heavy, &unit_dscat, &unit_dscatp, &unit_dscat_badshape, &unit_dbrkat };
 
 static const struct eg_library_meta library = {
-    .struct_size = sizeof(struct eg_library_meta), .schema_major = EG_META_SCHEMA_MAJOR, .n_units = 41, .units = units,
+    .struct_size = sizeof(struct eg_library_meta), .schema_major = EG_META_SCHEMA_MAJOR, .n_units = 51, .units = units,
 };
 
 __attribute__((visibility("default"))) const struct eg_library_meta* eg_unit_library_meta(void) { return &library; }

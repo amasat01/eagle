@@ -366,3 +366,126 @@ extern "C" __global__ void dscatp(ScalarHandle idx, ScalarHandle jdx, ScalarHand
     const ScalarHandle none{};
     scat_body<false>(idx, jdx, val, acc, tbl, none, base, count);
 }
+
+// dpall, dpallf: the row of 4 samples a live lane leads holds the sum (tot, no compensation), min and max of the row's live lanes.
+template <class T>
+__device__ void prefix_row(ScalarHandle tot, ScalarHandle comp, ScalarHandle mn, ScalarHandle mx, ScalarHandle x, ScalarHandle cnt,
+                           long long base, long long count, long long nSamples) {
+    const long long flat = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (flat >= count) return;
+    const long long i = base + flat;
+    const long long live = static_cast<long long>(*static_cast<const unsigned*>(cnt.data));
+    if (i % 4 != 0 || i >= live) return;
+    const T* xs = static_cast<const T*>(x.data);
+    T sum = 0, lo = xs[i], hi = xs[i];
+    for (long long j = i; j < i + 4 && j < live && j < nSamples; ++j) {
+        sum += xs[j];
+        lo = xs[j] < lo ? xs[j] : lo;
+        hi = xs[j] > hi ? xs[j] : hi;
+    }
+    static_cast<T*>(tot.data)[i / 4] = sum;
+    static_cast<T*>(comp.data)[i / 4] = 0;
+    static_cast<T*>(mn.data)[i / 4] = lo;
+    static_cast<T*>(mx.data)[i / 4] = hi;
+}
+
+extern "C" __global__ void dpall(ScalarHandle tot, ScalarHandle comp, ScalarHandle mn, ScalarHandle mx, ScalarHandle x,
+                                 ScalarHandle cnt, long long base, long long count, long long nSamples) {
+    prefix_row<double>(tot, comp, mn, mx, x, cnt, base, count, nSamples);
+}
+
+extern "C" __global__ void dpallf(ScalarHandle tot, ScalarHandle comp, ScalarHandle mn, ScalarHandle mx, ScalarHandle x,
+                                  ScalarHandle cnt, long long base, long long count, long long nSamples) {
+    prefix_row<float>(tot, comp, mn, mx, x, cnt, base, count, nSamples);
+}
+
+// dpallb: the banded twin. A sum row is a partial of four floats (hi, lo, tail, error) holding the sum of the small integers ik;
+// the min and max rows copy the 8-byte cells of the first and last live lane of the row (x rises along a row).
+extern "C" __global__ void dpallb(ScalarHandle tot, ScalarHandle comp, ScalarHandle mn, ScalarHandle mx, ScalarHandle x,
+                                  ScalarHandle ik, ScalarHandle cnt, long long base, long long count, long long nSamples) {
+    const long long flat = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (flat >= count) return;
+    const long long i = base + flat;
+    const long long live = static_cast<long long>(*static_cast<const unsigned*>(cnt.data));
+    (void)comp;
+    if (i % 4 != 0 || i >= live) return;
+    float sum = 0.0f;
+    long long last = i;
+    for (long long j = i; j < i + 4 && j < live && j < nSamples; ++j) {
+        sum += static_cast<float>(static_cast<const int*>(ik.data)[j]);
+        last = j;
+    }
+    float* partial = static_cast<float*>(tot.data) + 4 * (i / 4);
+    partial[0] = sum;
+    partial[1] = partial[2] = partial[3] = 0.0f;
+    const unsigned long long* cells = static_cast<const unsigned long long*>(x.data);
+    static_cast<unsigned long long*>(mn.data)[i / 4] = cells[i];
+    static_cast<unsigned long long*>(mx.data)[i / 4] = cells[last];
+}
+
+// dteam: a team of 32 lanes; its first thread writes cross = 2 x over the block's lanes.
+extern "C" __global__ void dteam(ScalarHandle x, ScalarHandle cross, long long base, long long count, long long nSamples) {
+    (void)base;
+    (void)count;
+    if (threadIdx.x != 0) return;
+    const long long first = 32ll * blockIdx.x;
+    for (long long j = first; j < first + 32 && j < nSamples; ++j)
+        static_cast<double*>(cross.data)[j] = 2.0 * static_cast<const double*>(x.data)[j];
+}
+
+// dsum: the row of 4 samples a lane leads holds the sum of cross over the row (tot, no compensation).
+extern "C" __global__ void dsum(ScalarHandle tot, ScalarHandle comp, ScalarHandle cross, long long base, long long count,
+                                long long nSamples) {
+    const long long flat = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (flat >= count) return;
+    const long long i = base + flat;
+    if (i % 4 != 0) return;
+    double sum = 0.0;
+    for (long long j = i; j < i + 4 && j < nSamples; ++j) sum += static_cast<const double*>(cross.data)[j];
+    static_cast<double*>(tot.data)[i / 4] = sum;
+    static_cast<double*>(comp.data)[i / 4] = 0.0;
+}
+
+// dtread: y = cross + the folded cell tot, and acc += x with 0.5 into its companion; the fold: acc += comp, comp = 0.125.
+extern "C" __global__ void dtread(ScalarHandle acc, ScalarHandle comp, ScalarHandle x, ScalarHandle cross, ScalarHandle tot,
+                                  ScalarHandle y, long long base, long long count, long long nSamples) {
+    const long long flat = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (flat >= count) return;
+    const long long i = base + flat;
+    (void)nSamples;
+    static_cast<double*>(acc.data)[i] += static_cast<const double*>(x.data)[i];
+    static_cast<double*>(comp.data)[i] += 0.5;
+    static_cast<double*>(y.data)[i] = static_cast<const double*>(cross.data)[i] + static_cast<const double*>(tot.data)[0];
+}
+
+extern "C" __global__ void dtread__fold(ScalarHandle acc, ScalarHandle comp, ScalarHandle x, ScalarHandle cross, ScalarHandle tot,
+                                        ScalarHandle y, long long base, long long count, long long nSamples) {
+    const long long flat = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (flat >= count) return;
+    const long long i = base + flat;
+    (void)x;
+    (void)cross;
+    (void)tot;
+    (void)y;
+    (void)nSamples;
+    static_cast<double*>(acc.data)[i] += static_cast<double*>(comp.data)[i];
+    static_cast<double*>(comp.data)[i] = 0.125;
+}
+
+// dord: an ordered scatter of one chunk per block: o[key] += v in lane order; key -1 is skipped, another key outside the cells of o
+// drops the add and sets flag 1.
+extern "C" __global__ void dord(ScalarHandle o, ScalarHandle key, ScalarHandle v, ScalarHandle status, long long base,
+                                long long chunks, long long nSamples) {
+    (void)base;
+    if (threadIdx.x != 0) return;
+    const long long cells = static_cast<long long>(o.samples);
+    for (long long j = nSamples * blockIdx.x / chunks; j < nSamples * (blockIdx.x + 1) / chunks; ++j) {
+        const int k = static_cast<const int*>(key.data)[j];
+        if (k == -1) continue;
+        if (k < 0 || k >= cells) {
+            static_cast<int*>(status.data)[1] = 1;
+            continue;
+        }
+        static_cast<double*>(o.data)[k] += static_cast<const double*>(v.data)[j];
+    }
+}
