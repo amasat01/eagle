@@ -1781,6 +1781,7 @@ static void dcount_free(eg_ctx* ctx, struct dcount* c) {
 }
 
 static void runner_follows_scope(eg_ctx* ctx, eg_unit* active);
+static void default_stream_capture_rows(eg_ctx* ctx, eg_unit* plain, eg_unit* active);
 
 /* Run, eg_runner_reset, write the inputs again, run again: planes and report bitwise those of a fresh runner's run. */
 static void reset_device_case(eg_ctx* ctx, eg_unit* unit, int64_t every, double theta, const char* what) {
@@ -2298,6 +2299,7 @@ static void reset_device(eg_ctx* ctx, const char* dev_lib) {
         cudaStreamDestroy(sb);
     }
     runner_follows_scope(ctx, active);
+    default_stream_capture_rows(ctx, plain, active);
     eg_unit_free(ctx, plain);
     eg_unit_free(ctx, active);
 }
@@ -3853,6 +3855,136 @@ static void runner_follows_scope(eg_ctx* ctx, eg_unit* active) {
     dcount_free(ctx, &held);
     dcount_free(ctx, &fresh);
     check(eg_stream_free(ctx, scope) == EG_OK, "the library stream of the runner row is freed");
+}
+
+/* ---- Captures of work meant for the driver's default stream, on which CUDA begins none --------------------------------- */
+
+/* A limit plane a slow producer writes on the default stream: gated there, then copied over the dcount limits. The watchdog opens
+ * the gate after a second, so a call that blocks on the stream returns. */
+static int produce_late_limits(struct dcount* c, double* late, pthread_t* watchdog) {
+    static int seconds = 1;
+    for (int i = 0; i < DN; ++i) late[i] = c->limit[i] + 3.0;
+    gate_open = 0;
+    return cudaLaunchHostFunc(cudaStreamLegacy, wait_for_gate, (void*)&gate_open) == cudaSuccess &&
+           cudaMemcpyAsync(c->dl, late, DN * sizeof(double), cudaMemcpyHostToDevice, cudaStreamLegacy) == cudaSuccess &&
+           pthread_create(watchdog, NULL, open_gate_later, &seconds) == 0;
+}
+
+/* The oracle: a sample that starts finished keeps k = 0, every other one stops at its limit. */
+static void default_stream_run_row(eg_ctx* ctx, eg_unit* unit, int64_t every, double theta, const char* what) {
+    static struct dcount c;
+    static double late[DN];
+    struct eg_run_report rep;
+    pthread_t watchdog = 0;
+    int ok = eg_stream_use(ctx, EG_STREAM_DRIVER_DEFAULT) == EG_OK && dcount_new(ctx, unit, every, theta, &c) == EG_OK;
+    if (ok) dcount_inputs(&c), ok = produce_late_limits(&c, late, &watchdog) && dcount_run(ctx, &c, &rep) == EG_OK && rep.finished == DN;
+    gate_open = 1;
+    if (watchdog != 0) pthread_join(watchdog, NULL);
+    for (int i = 0; ok && i < DN; ++i) ok = c.mask[i] == 1 && c.k[i] == (i % 97 == 0 ? 0.0 : late[i]);
+    check(ok && stream_in_scope(ctx) == (int64_t)(intptr_t)cudaStreamLegacy, what);
+    dcount_free(ctx, &c);
+    eg_stream_use(ctx, 0);
+}
+
+/* A recorded step on the default stream replays behind the work queued there, and leaves that stream in scope. */
+static void default_stream_replay_row(eg_ctx* ctx, eg_unit* plain) {
+    static struct dcount c;
+    static double late[DN], held[DN];
+    cudaStream_t reader = NULL; /* non-blocking: it does not wait for the legacy stream */
+    eg_graph* g = NULL;
+    pthread_t watchdog = 0;
+    int ok = eg_stream_use(ctx, EG_STREAM_DRIVER_DEFAULT) == EG_OK && dcount_new(ctx, plain, 0, 0.0, &c) == EG_OK &&
+             cudaStreamCreateWithFlags(&reader, cudaStreamNonBlocking) == cudaSuccess && eg_record_begin(ctx) == EG_OK &&
+             eg_launch(ctx, c.plan, NULL) == EG_OK && eg_record_end(ctx, NULL, &g) == EG_OK &&
+             stream_in_scope(ctx) == (int64_t)(intptr_t)cudaStreamLegacy;
+    if (ok) dcount_inputs(&c), ok = produce_late_limits(&c, late, &watchdog);
+    for (int r = 0; r < 3 && ok; ++r) ok = eg_graph_launch(ctx, g) == EG_OK;
+    const int waited = ok && cudaMemcpyAsync(held, c.dk, sizeof(held), cudaMemcpyDeviceToHost, reader) == cudaSuccess &&
+                       cudaStreamSynchronize(reader) == cudaSuccess && !gate_open && memcmp(held, c.k, sizeof(held)) == 0;
+    gate_open = 1;
+    if (watchdog != 0) pthread_join(watchdog, NULL);
+    ok = ok && eg_sync(ctx) == EG_OK && cudaMemcpy(c.k, c.dk, sizeof(c.k), cudaMemcpyDeviceToHost) == cudaSuccess;
+    for (int i = 0; ok && i < DN; ++i) ok = c.k[i] == (i % 97 == 0 ? 0.0 : fmin(3.0, late[i]));
+    check(ok && waited, "a launch recorded with the driver's default stream in scope replays behind the caller's work queued there: 3 replays == the closed form");
+    if (g) eg_graph_free(ctx, g);
+    if (reader) cudaStreamDestroy(reader);
+    dcount_free(ctx, &c);
+    eg_stream_use(ctx, 0);
+}
+
+static int32_t node_seen(void* user, int32_t n, struct DLManagedTensorVersioned* const* planes) {
+    (void)n, (void)planes;
+    ++*(int*)user;
+    return 0;
+}
+
+static void node_keeps(void* user) { (void)user; }
+
+/* A recording cut by a host call and by a run begins a capture again after each, and EG_RECORD_DIFF captures all once more. */
+static void default_stream_pieces_row(eg_ctx* ctx, eg_unit* plain) {
+    static struct dcount c;
+    static double copied[DN];
+    double* dcopy = dev_doubles(NULL, DN);
+    struct tensor tc;
+    eg_plane* pcopy = wrap(ctx, &tc, dcopy, 1, DN, 0, 1, 0);
+    int calls = 0;
+    struct eg_host_node_desc nd;
+    memset(&nd, 0, sizeof(nd));
+    nd.struct_size = sizeof(nd), nd.name = "seen", nd.fn = node_seen, nd.user = &calls, nd.release = node_keeps;
+    eg_host_node* node = NULL;
+    eg_graph *cut = NULL, *taped = NULL;
+    const uint32_t reads = EG_ACCESS_READ;
+    int ok = eg_stream_use(ctx, EG_STREAM_DRIVER_DEFAULT) == EG_OK && dcount_new(ctx, plain, 0, 0.0, &c) == EG_OK && pcopy != NULL &&
+             eg_host_node_new(ctx, &nd, &node) == EG_OK;
+    if (ok) dcount_inputs(&c);
+    ok = ok && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, c.plan, NULL) == EG_OK && eg_host_call(ctx, node, 1, &c.pk, &reads) == EG_OK &&
+         eg_run(ctx, c.runner, NULL) == EG_OK && eg_copy(ctx, c.pk, pcopy) == EG_OK && eg_record_end(ctx, NULL, &cut) == EG_OK &&
+         eg_graph_launch(ctx, cut) == EG_OK && eg_sync(ctx) == EG_OK && calls == 1 &&
+         cudaMemcpy(copied, dcopy, sizeof(copied), cudaMemcpyDeviceToHost) == cudaSuccess;
+    /* the launch steps every unfinished sample once; the run resets the mask and steps every sample on to its limit */
+    for (int i = 0; ok && i < DN; ++i) ok = copied[i] == (i % 97 == 0 ? c.limit[i] : fmax(2.0, c.limit[i]));
+    check(ok, "a recording on the driver's default stream cut by a host call and a run: one replay == the closed form");
+    ok = ok && cudaMemset(dcopy, 0, sizeof(copied)) == cudaSuccess && eg_record_begin(ctx) == EG_OK && eg_copy(ctx, c.pk, pcopy) == EG_OK &&
+         eg_record_end(ctx, &(struct eg_record_end_desc){ .struct_size = sizeof(struct eg_record_end_desc), .flags = EG_RECORD_DIFF }, &taped) == EG_OK &&
+         stream_in_scope(ctx) == (int64_t)(intptr_t)cudaStreamLegacy && eg_graph_launch(ctx, taped) == EG_OK && eg_sync(ctx) == EG_OK &&
+         cudaMemcpy(c.k, c.dk, sizeof(c.k), cudaMemcpyDeviceToHost) == cudaSuccess &&
+         cudaMemcpy(copied, dcopy, sizeof(copied), cudaMemcpyDeviceToHost) == cudaSuccess && memcmp(copied, c.k, sizeof(copied)) == 0;
+    check(ok, "an EG_RECORD_DIFF recording on the driver's default stream replays to the values of the eager copy");
+    if (cut) eg_graph_free(ctx, cut);
+    if (taped) eg_graph_free(ctx, taped);
+    if (node) eg_host_node_free(ctx, node);
+    dcount_free(ctx, &c);
+    eg_plane_free(ctx, pcopy);
+    cudaFree(dcopy);
+    eg_stream_use(ctx, 0);
+}
+
+/* A recording whose capture the caller breaks (a wait on the recorded stream) fails by name at its end, and the next loop, on
+ * another stream, runs: the failed capture leaves nothing behind. */
+static void failed_capture_row(eg_ctx* ctx, eg_unit* plain) {
+    static struct dcount c;
+    struct eg_run_report rep;
+    eg_graph* g = NULL;
+    uint64_t scope = 0;
+    int ok = eg_stream_use(ctx, 0) == EG_OK && dcount_new(ctx, plain, 0, 0.0, &c) == EG_OK && eg_record_begin(ctx) == EG_OK &&
+             eg_launch(ctx, c.plan, NULL) == EG_OK && cudaStreamSynchronize((cudaStream_t)stream_in_scope(ctx)) != cudaSuccess;
+    (void)cudaGetLastError(); /* the caller's own failed call */
+    ok = ok && refused(eg_record_end(ctx, NULL, &g), EG_FAULT, ctx, "the device capture failed") && eg_stream_new(ctx, NULL, &scope) == EG_OK &&
+         eg_stream_use(ctx, scope) == EG_OK;
+    if (ok) dcount_inputs(&c), ok = dcount_run(ctx, &c, &rep) == EG_OK && rep.finished == DN;
+    for (int i = 0; ok && i < DN; ++i) ok = c.k[i] == (i % 97 == 0 ? 0.0 : c.limit[i]);
+    check(ok, "after a recording whose capture failed, a runner's loop on another stream runs at once to the closed form");
+    eg_stream_use(ctx, 0);
+    dcount_free(ctx, &c);
+    if (scope) eg_stream_free(ctx, scope);
+}
+
+static void default_stream_capture_rows(eg_ctx* ctx, eg_unit* plain, eg_unit* active) {
+    default_stream_run_row(ctx, plain, 0, 0.0, "a runner's loop with the driver's default stream in scope sees the caller's work queued there and stops at the closed form");
+    default_stream_run_row(ctx, active, 4, 0.5, "the same loop over a reordering active set on the driver's default stream");
+    default_stream_replay_row(ctx, plain);
+    default_stream_pieces_row(ctx, plain);
+    failed_capture_row(ctx, plain);
 }
 
 /* ---- eg_scan on a device context ---------------------------------------------------------------------------------------- */

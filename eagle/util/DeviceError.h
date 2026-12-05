@@ -113,6 +113,8 @@
     {                                                                          \
         const cudaError_t _eagle_err = (expr);                                 \
         if (_eagle_err != cudaSuccess) {                                       \
+            /* reported by this throw, so not by the next check too */         \
+            static_cast<void>(cudaGetLastError());                             \
             ::eagle::err::detail::throwAt<::aether::Error>(                    \
                 __FILE__, __LINE__, __func__,                                  \
                 std::string(cudaGetErrorName(_eagle_err)) + " ("               \

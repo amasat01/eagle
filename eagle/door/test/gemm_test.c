@@ -731,6 +731,12 @@ static void device_rows(eg_ctx* host, eg_ctx* dev, const char* path) {
     check(on_stream >= 0 && on_stream <= 1e-5, "a gemm launch on the caller's stream == the host loop");
     eg_stream_use(dev, 0);
     cudaStreamDestroy(stream);
+    /* a recording with the driver's default stream in scope is captured on another stream, which gets its own cuBLAS handle */
+    struct variant on_default = { .record = 1 };
+    check(eg_stream_use(dev, EG_STREAM_DRIVER_DEFAULT) == EG_OK, "eg_stream_use of the driver's default stream after a gemm plan");
+    const double captured = device_against_host(host, dev, path, "f32_all", 7, 0, &on_default, NULL, NULL);
+    check(captured >= 0 && captured <= 1e-5, "a gemm recorded and replayed with the driver's default stream in scope == the host loop");
+    eg_stream_use(dev, 0);
     /* a DEVICE plan the door cannot route launches the unit's own kernel: EG_ENTRY_GEMM clear, the host plan's values */
     const int64_t base[2] = { 0, 4 }, count[2] = { 4, 3 };
     struct { const char* what; const char* unit; struct variant v; } kernels[] = {

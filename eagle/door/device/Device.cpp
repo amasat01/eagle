@@ -443,7 +443,8 @@ struct DeviceRecording {
     std::vector<std::unique_ptr<HostHook>> hooks;       ///< the host nodes captured so far
     std::shared_ptr<StepFailure> failure;               ///< shared by the hooks and, once recorded, the graph
     DeviceCapture* capture = nullptr;
-    std::uint64_t stream = 0;
+    std::uint64_t stream = 0;                           ///< the stream captured, in scope while recording
+    std::uint64_t scope = 0;                            ///< the stream in scope before and after (capture_stream)
     std::vector<eg_plan_s*> plans;
     std::vector<eg_fft_s*> ffts;    ///< the transform plans run while capturing, one reference each
     std::vector<std::vector<unsigned char>> bound;
@@ -673,7 +674,7 @@ void device_open(eg_ctx& ctx, std::int32_t device) {
     d.l2_bytes = attribute(dev, CU_DEVICE_ATTRIBUTE_L2_CACHE_SIZE, "L2 cache size");
 }
 
-/** @brief Destroy the context's stream (queued work still finishes) and release the primary context. */
+/** @brief Destroy the context's streams (queued work still finishes) and release the primary context. */
 void device_close(eg_ctx& ctx) noexcept {
     DeviceState& d = ctx.dev;
     if (d.context == 0) return;
@@ -688,6 +689,7 @@ void device_close(eg_ctx& ctx) noexcept {
         for (const auto& e : d.events) cuEventDestroy_(reinterpret_cast<CUevent>(e.second));
         for (const auto& s : d.scan_state) scan_state_free(s.second.data);
         for (const auto& m : d.made_streams) cuStreamDestroy_(reinterpret_cast<CUstream>(m.second));    // never the caller's streams
+        if (d.capture_stream != 0) cuStreamDestroy_(reinterpret_cast<CUstream>(d.capture_stream));
         if (d.own_stream != 0) cuStreamDestroy_(reinterpret_cast<CUstream>(d.own_stream));
         EG_DRIVER(cuDevicePrimaryCtxRelease);
         cuDevicePrimaryCtxRelease_(d.handle);
@@ -884,6 +886,28 @@ void device_plan_check(const eg_ctx& ctx, const eg_unit_s& unit) {
             if (c.device_fold == 0)
                 refuse(EG_NOT_WRITTEN, who + "the companion '" + st.unit->slots[c.slot].name + "' of the stage '" + st.ref_name + "' has no device fold function");
 }
+
+namespace {
+
+/** @brief The stream a capture of work meant for the stream in scope is made on: that stream, except for the driver's
+ *  default stream, on which CUDA never lets a capture begin. Its captures are made on the context's own non-blocking
+ *  capture stream (with a cuBLAS handle once the context has any); the graph is still launched on the default stream, so
+ *  it runs behind the work queued there. */
+std::uint64_t capture_stream(eg_ctx& ctx) {
+    const std::uint64_t scope = ctx.dev.stream;
+    if (scope != EG_STREAM_DRIVER_DEFAULT) return scope;
+    Current current(ctx.dev);
+    if (ctx.dev.capture_stream == 0) {
+        EG_DRIVER(cuStreamCreate);
+        CUstream made = nullptr;
+        check(cuStreamCreate_(&made, CU_STREAM_NON_BLOCKING), "cuStreamCreate");
+        ctx.dev.capture_stream = reinterpret_cast<std::uint64_t>(made);
+    }
+    if (!ctx.dev.gemm_handles.empty()) gemm_handle_make(ctx, ctx.dev.capture_stream);
+    return ctx.dev.capture_stream;
+}
+
+}  // namespace
 
 /** @brief Make the cuBLAS handle of the stream in scope (see Seam.h). */
 void device_gemm_ready(eg_ctx& ctx) {
@@ -2370,7 +2394,7 @@ void device_run(eg_ctx& ctx, eg_runner_s* runner, eg_run_report* report) {
                                   },
                                   reinterpret_cast<unsigned*>(r.rcells) + 2, reinterpret_cast<unsigned*>(r.rcells) + 4 });
         }
-        r.loop = loop_capture(stream, counter, cells + 2, cells, cap, body, gates);
+        r.loop = loop_capture(capture_stream(ctx), counter, cells + 2, cells, cap, body, gates);
         stream_wait(stream);
         r.build_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         r.bound = std::move(bound);
@@ -2411,22 +2435,24 @@ void device_quiet(const eg_ctx& ctx, const char* call, eg_status status, const c
         refuse(status, std::string(call) + " while recording on a device context: " + why);
 }
 
-/** @brief eg_record_begin on a device context: capture the stream in scope (the old device graph's capture,
- *  ``GraphPipeline.build`` over cuda/StreamCapturer.h); launches are recorded, not run, until eg_record_end. */
+/** @brief eg_record_begin on a device context: capture the stream in scope, or its stand-in (capture_stream), over
+ *  cuda/StreamCapturer.h; launches are recorded, not run, until eg_record_end. */
 void device_record_begin(eg_ctx& ctx) {
     if (ctx.dev_rec != nullptr) refuse(EG_BAD_REQUEST, "eg_record_begin: already recording");
     auto rec = std::make_unique<DeviceRecording>();
-    rec->stream = ctx.dev.stream;
+    rec->scope = ctx.dev.stream;
     Current current(ctx.dev);
     rec->loop_cells = device_alloc(ctx, kRecordedLoops * 2 * sizeof(unsigned), true);
     try {
         rec->pool = pool_new(kRecordStreams, kRecordEvents);
+        rec->stream = capture_stream(ctx);
         rec->capture = capture_begin(rec->stream);
     } catch (...) {
         pool_free(rec->pool);
         device_free(ctx, rec->loop_cells);
         throw;
     }
+    ctx.dev.stream = rec->stream;
     ctx.dev_rec = rec.release();
 }
 
@@ -2649,7 +2675,7 @@ void abort_recording(eg_ctx& ctx) noexcept {
             cond_drop(rec->frames[i].weave);
             fork_drop(rec->frames[i].fork);
         }
-        ctx.dev.stream = rec->stream;
+        ctx.dev.stream = rec->scope;
         capture_abort(rec->capture);
         pool_free(rec->pool);
         run_later(ctx, *rec);
@@ -3010,6 +3036,7 @@ void device_record_end(eg_ctx& ctx, const eg_record_end_desc* desc, eg_graph** o
     }
     std::unique_ptr<DeviceRecording> rec(ctx.dev_rec);
     ctx.dev_rec = nullptr;
+    ctx.dev.stream = rec->scope;    // what is allocated, freed or planned from here on belongs to the caller's stream
     Current current(ctx.dev);
     DeviceLoop* loop = nullptr;
     std::string failed;
@@ -3048,13 +3075,16 @@ void device_record_end(eg_ctx& ctx, const eg_record_end_desc* desc, eg_graph** o
             plan_diff_pass(ctx, *graph->diff, rec->plans.size(), pass, graph->buffers);
             second = std::make_unique<DeviceRecording>();
             second->stream = rec->stream;
+            second->scope = rec->scope;
             second->loop_cells = device_alloc(ctx, kRecordedLoops * 2 * sizeof(unsigned), true);
             second->pool = pool_new(kRecordStreams, kRecordEvents);
             second->capture = capture_begin(second->stream);
             second->dp = &pass;
             ctx.dev_rec = second.get();
+            ctx.dev.stream = second->stream;
             capture_again(ctx, *rec, *second);
             ctx.dev_rec = nullptr;
+            ctx.dev.stream = second->scope;
             DeviceCapture* ended = second->capture;
             second->capture = nullptr;
             loop = capture_end(ended);
@@ -3063,7 +3093,7 @@ void device_record_end(eg_ctx& ctx, const eg_record_end_desc* desc, eg_graph** o
         } catch (...) {
             const bool opened = second != nullptr && second->capture != nullptr;
             ctx.dev_rec = nullptr;
-            ctx.dev.stream = rec->stream;
+            ctx.dev.stream = rec->scope;
             if (second != nullptr) {
                 for (Frame& f : second->frames) {
                     cond_drop(f.weave);
@@ -3270,7 +3300,7 @@ void device_graphs_drop(eg_ctx& ctx) noexcept {
                     cond_drop(rec->frames[i].weave);
                     fork_drop(rec->frames[i].fork);
                 }
-                ctx.dev.stream = rec->stream;
+                ctx.dev.stream = rec->scope;
                 capture_abort(rec->capture);
                 pool_free(rec->pool);
                 run_later(ctx, *rec);

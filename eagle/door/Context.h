@@ -692,6 +692,7 @@ struct DeviceState {
     int handle = 0;                           ///< the driver's device (a CUdevice)
     std::uint64_t context = 0;                ///< its primary context (a CUcontext), retained while the context lives
     ThreadStream stream;                      ///< the stream in scope for the calling thread (a CUstream): eagle's own, a queue of eg_stream_new, or the caller's (eg_stream_use)
+    std::uint64_t capture_stream = 0;         ///< made on the first capture of work on the driver's default stream, destroyed with the context
     std::uint64_t own_stream = 0;             ///< eagle's own stream, destroyed with the context
     std::unordered_map<std::uint64_t, std::uint64_t> made_streams;   ///< eg_stream_new handle (bit 63 set, never a driver pointer) -> its CUstream
     std::uint64_t next_made_stream = 0;       ///< the counter the next handle is made from
