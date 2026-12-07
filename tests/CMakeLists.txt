@@ -265,6 +265,15 @@ endforeach()
 list(LENGTH TEST_FILES TEST_FILES_LEN)
 message(STATUS "> Found " ${TEST_FILES_LEN} " test sources")
 
+# Rows that restate a property of the runtime as plain C++ over the policy and execution headers: CUDA-free, compiled
+# by CXX in BOTH build modes, the test_Residency.cpp recipe.
+foreach(ROW_TEST test_EntryPolicyRows.cpp)
+  list(APPEND TEST_FILES ${CMAKE_CURRENT_SOURCE_DIR}/${ROW_TEST})
+  set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/${ROW_TEST}
+    PROPERTIES COMPILE_DEFINITIONS "EAGLE_CPU_ONLY=1")
+endforeach()
+list(REMOVE_DUPLICATES TEST_FILES)
+
 add_executable(eagle_tests ${TEST_FILES})
 target_link_libraries(eagle_tests eagle GTest::gtest_main)
 target_include_directories(eagle_tests PRIVATE includes ../)
