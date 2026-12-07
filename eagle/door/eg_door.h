@@ -883,6 +883,10 @@ eg_status eg_unit_free(eg_ctx* ctx, eg_unit* unit);
  * The tensor's DLPack device states the member the plane sits on; a host-only
  * context has one member, so a tensor on another (``device_id`` != 0, or a
  * device type) is refused by name ("host-only context: it has one member").
+ * On a device context a kDLCUDAHost tensor (device_id 0) is page-locked host
+ * memory: the plane is a host plane marked pinned, so copies to and from the
+ * device are DMA and a graph's pinned-memory check holds; a host-only context
+ * refuses it by name.
  * Status: OK; BAD_REQUEST (null data with nonzero size, device of another
  * context); NOT_WRITTEN (a dtype or device type eagle does not run).
  */

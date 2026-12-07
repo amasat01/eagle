@@ -2092,6 +2092,18 @@ static int count_edges(const struct eg_graph_description* d, eg_gedge_kind kind)
 }
 
 /* eg_graph_describe. Oracle: the nodes, parents, levels and edges of each recording written out by hand from its calls. */
+/* A kDLCUDAHost tensor is page-locked memory of a device context: a host-only context refuses it by name. */
+static void check_cuda_host_tensor_refused(eg_ctx* ctx) {
+    double v[4] = { 1, 2, 3, 4 };
+    struct tensor t;
+    tensor_init(&t, v, 4, 64);
+    t.managed.dl_tensor.device.device_type = kDLCUDAHost;
+    eg_plane* p = NULL;
+    check(eg_plane_wrap(ctx, &t.managed, &p) == EG_NOT_WRITTEN && p == NULL && reason_has(ctx, "device type 3") && reason_has(ctx, "host-only context") &&
+              t.deleted == 0,
+          "eg_plane_wrap of a kDLCUDAHost tensor on a host-only context is refused NOT_WRITTEN by name, the tensor left to its owner");
+}
+
 static void check_graph_describe(eg_ctx* ctx) {
     int32_t v[5] = { 11, 22, 0, 0, 0 }, cell = 1;
     struct tensor t[5], tc;
@@ -9918,6 +9930,7 @@ int main(int argc, char** argv) {
     check_while_control(ctx);
     check_fork_join(ctx);
     check_record_abort(ctx);
+    check_cuda_host_tensor_refused(ctx);
     check_graph_describe(ctx);
     check_graph_switch(ctx);
     check_runner_graph(ctx);

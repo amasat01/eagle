@@ -940,6 +940,50 @@ static void device_block_and_capacity(eg_ctx* ctx, const char* dev_lib) {
     cudaFree(dx), cudaFree(d1), cudaFree(dc);
 }
 
+/* ---- a kDLCUDAHost tensor from another producer, wrapped on a device context ---- */
+
+static void wrapped_cuda_host_tensor(eg_ctx* ctx) {
+    enum { HN = 64 };
+    double *hp = NULL, x[HN], got[HN];
+    for (int i = 0; i < HN; ++i) x[i] = 0.5 * i - 3.0;
+    double *dx = dev_doubles(x, HN), *dy = dev_doubles(NULL, HN);
+    int ok = cuda_ok(cudaMallocHost((void**)&hp, sizeof(x)), "cudaMallocHost for the foreign tensor");
+    struct tensor th;
+    memset(&th, 0, sizeof(th));
+    th.shape[0] = HN;
+    th.managed.version.major = DLPACK_MAJOR_VERSION;
+    th.managed.dl_tensor.data = hp;
+    th.managed.dl_tensor.device.device_type = kDLCUDAHost;    /* what another producer states for page-locked memory */
+    th.managed.dl_tensor.ndim = 1;
+    th.managed.dl_tensor.dtype.code = kDLFloat;
+    th.managed.dl_tensor.dtype.bits = 64;
+    th.managed.dl_tensor.dtype.lanes = 1;
+    th.managed.dl_tensor.shape = th.shape;
+    struct tensor tx, ty;
+    eg_plane *pin = NULL, *px = wrap(ctx, &tx, dx, 1, HN, 0, 1, 0), *py = wrap(ctx, &ty, dy, 1, HN, 0, 1, 0);
+    ok = ok && px && py && eg_plane_wrap(ctx, &th.managed, &pin) == EG_OK && pin != NULL;
+    check(ok, "eg_plane_wrap of a kDLCUDAHost tensor (device id 0) on a device context is accepted as page-locked host memory");
+    cudaDeviceSynchronize();    /* the zero fill of dy is on the default stream, which the context's stream does not wait for */
+    ok = ok && eg_copy(ctx, px, pin) == EG_OK && eg_copy(ctx, pin, py) == EG_OK && eg_sync(ctx) == EG_OK &&
+         cuda_ok(cudaMemcpy(got, dy, sizeof(got), cudaMemcpyDeviceToHost), "cudaMemcpy back");
+    ok = ok && memcmp(got, x, sizeof(x)) == 0 && memcmp(hp, x, sizeof(x)) == 0;
+    check(ok, "device -> wrapped page-locked tensor -> device copies equal the source bitwise, the host side readable in place");
+    memset(got, 0, sizeof(got));
+    cudaMemset(dy, 0, sizeof(got));
+    cudaDeviceSynchronize();
+    eg_graph* g = NULL;
+    ok = ok && eg_record_begin(ctx) == EG_OK && eg_copy(ctx, px, pin) == EG_OK && eg_copy(ctx, pin, py) == EG_OK && eg_record_end(ctx, NULL, &g) == EG_OK &&
+         eg_graph_launch(ctx, g) == EG_OK && eg_sync(ctx) == EG_OK && cuda_ok(cudaMemcpy(got, dy, sizeof(got), cudaMemcpyDeviceToHost), "cudaMemcpy replay");
+    check(ok && memcmp(got, x, sizeof(x)) == 0, "the wrapped page-locked plane passes a graph's pinned-memory check: the same two copies recorded and replayed");
+    struct DLManagedTensorVersioned* exported = NULL;
+    check(ok && eg_plane_dlpack(ctx, pin, &exported) == EG_OK && exported->dl_tensor.device.device_type == kDLCUDAHost,
+          "its export states kDLCUDAHost again, as a plane eagle made would");
+    if (exported && exported->deleter) exported->deleter(exported);
+    if (g) eg_graph_free(ctx, g);
+    eg_plane_free(ctx, pin), eg_plane_free(ctx, px), eg_plane_free(ctx, py);
+    cudaFreeHost(hp), cudaFree(dx), cudaFree(dy);
+}
+
 /* ---- host<->device copies in a device recording ---- */
 
 /* H2D copy of x -> launch (p1 = 2 x + 1) -> D2H copy of p1, recorded and replayed twice with the host input changed between the replays, against the same
@@ -6123,6 +6167,7 @@ int main(int argc, char** argv) {
     host_steps_in_graph(ctx, dev_lib, host_lib);
     host_nodes_device(ctx, dev_lib);
     host_device_copies(ctx, dev_lib);
+    wrapped_cuda_host_tensor(ctx);
     host_kernel_between_segments(ctx, dev_lib, host_lib);
     device_block_and_capacity(ctx, dev_lib);
     checked_units_device(ctx, dev_lib);

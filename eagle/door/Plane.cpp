@@ -60,16 +60,17 @@ void plane_wrap(eg_ctx& ctx, DLManagedTensorVersioned* tensor, eg_plane** out) {
         return;
     }
     const DLTensor& t = tensor->dl_tensor;
+    const bool pinned = t.device.device_type == kDLCUDAHost && ctx.dev.ordinal >= 0;    // page-locked host memory made elsewhere
     if (t.device.device_type == kDLCUDA && ctx.dev.ordinal >= 0) {
         if (t.device.device_id != ctx.dev.ordinal)
             refuse(EG_BAD_REQUEST, "eg_plane_wrap: a kDLCUDA plane of device " + std::to_string(t.device.device_id) +
                    " on the context of device " + std::to_string(ctx.dev.ordinal));
-    } else if (t.device.device_type != kDLCPU) {
+    } else if (t.device.device_type != kDLCPU && !pinned) {
         refuse(EG_NOT_WRITTEN, "eg_plane_wrap: device type " + std::to_string(t.device.device_type) +
-               (ctx.dev.ordinal >= 0 ? " (planes are kDLCPU or kDLCUDA)" : " on a host-only context (host planes are kDLCPU)"));
+               (ctx.dev.ordinal >= 0 ? " (planes are kDLCPU, kDLCUDAHost or kDLCUDA)" : " on a host-only context (host planes are kDLCPU)"));
     } else if (t.device.device_id != 0) {
         refuse(EG_BAD_REQUEST,
-            "eg_plane_wrap: a kDLCPU plane of device "
+            std::string("eg_plane_wrap: a ") + (pinned ? "kDLCUDAHost" : "kDLCPU") + " plane of device "
                 + std::to_string(t.device.device_id)
                 + ": host memory has one member, 0");
     }
@@ -90,6 +91,8 @@ void plane_wrap(eg_ctx& ctx, DLManagedTensorVersioned* tensor, eg_plane** out) {
     auto* plane = new eg_plane_s;
     plane->ctx = &ctx;
     plane->tensor = tensor;
+    plane->pinned = pinned;
+    if (pinned) tensor->dl_tensor.device.device_type = kDLCPU;    // as a plane eagle made: the tensor says kDLCPU, an export kDLCUDAHost
     try {
         ctx.planes.insert(plane);
     } catch (...) {
