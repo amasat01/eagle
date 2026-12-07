@@ -1940,6 +1940,22 @@ eg_status eg_graph_node_toggleable(eg_ctx* ctx, const eg_graph* graph, int32_t n
 eg_status eg_graph_node_enabled(eg_ctx* ctx, const eg_graph* graph, int32_t node, int32_t* on);
 eg_status eg_graph_node_enable(eg_ctx* ctx, eg_graph* graph, int32_t node, int32_t on);
 
+/**
+ * Hand a built graph to another runtime. ``eg_graph_host_table`` writes to ``*table`` the ``eagle_host_table`` of a HOST graph (the type of
+ * ``eagle/plugin/graph_handoff.h``: its first member is the entry ``eagle_host_table_run``, called from EVERY thread of the caller's OpenMP
+ * region, or from one thread outside any region). The table holds the graph's launches in recording order, one barrier after each, over the
+ * tiles of their plans. Only a graph of launches of HOST_TEAM plans of plain units (no stages, segments, groups, class dispatch, cells,
+ * checks or live count) has one: any other node is refused NOT_WRITTEN by name, as is a graph ended with EG_RECORD_DIFF. The table
+ * snapshots the plans' bindings: a ``eg_bind`` or ``eg_clear`` on one of them makes it stale, ``eagle_host_table_run`` then returns
+ * EAGLE_HOST_TABLE_STALE and runs nothing, and the next ``eg_graph_host_table`` makes a new one. The table lives as long as the graph.
+ * ``eg_graph_driver_graph`` writes to ``*handle`` the ``CUgraph`` of a DEVICE graph that is one capture (a run of a runner or a host call
+ * splits a recording into steps: refused NOT_WRITTEN by name). The handle is borrowed: valid while the graph lives, to be added to another
+ * CUDA graph as a child node (which copies it); the graph must outlive what runs the copy, whose host nodes hold the graph's references.
+ * Status of both: OK; BAD_REQUEST (a NULL, freed or foreign graph, a NULL answer pointer, the other side's graph).
+ */
+eg_status eg_graph_host_table(eg_ctx* ctx, eg_graph* graph, const void** table);
+eg_status eg_graph_driver_graph(eg_ctx* ctx, const eg_graph* graph, uint64_t* handle);
+
 /** Free a graph. NULL-safe. */
 eg_status eg_graph_free(eg_ctx* ctx, eg_graph* graph);
 

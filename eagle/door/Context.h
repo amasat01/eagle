@@ -1117,6 +1117,8 @@ class GraphShape;
 enum class NodeSwitch { Toggleable, Enabled, Set };
 /** @brief The three calls on node @p node of host graph @p graph: ``*value`` is the answer (Toggleable, Enabled) or the request (Set: 0 off, else on). Set refuses by name a node that cannot be switched. */
 void graph_node_switch(eg_ctx& ctx, eg_graph_s* graph, std::int32_t node, NodeSwitch op, std::int32_t* value);
+/** @brief ``eg_graph_host_table`` on host graph @p graph: the table of its launches, made again when the one held is stale. */
+void graph_host_table(eg_ctx& ctx, eg_graph_s* graph, const void** table);
 /** @brief The shape of host graph @p graph (the recorded nodes' tree). */
 const GraphShape& graph_shape(eg_ctx& ctx, const eg_graph_s* graph);
 void record_drop_all(eg_ctx& ctx);

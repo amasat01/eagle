@@ -18,6 +18,7 @@ This section covers what changes from 0.7.3. Host launches get their own thread 
 
 ### Added
 
+- **Door: hand a built graph to another runtime.** `eg_graph_host_table` gives a host graph of plain HOST_TEAM launches as the `eagle_host_table` of `plugin/graph_handoff.h` (stale after a rebind, anything else refused by name); `eg_graph_driver_graph` gives the driver's graph handle of a device graph that is one capture. The C++ handoff is unchanged.
 - **Door: switch the nodes of a built graph.** `eg_graph_member_nodes` lists the nodes that launch a unit, `eg_graph_node_toggleable` / `eg_graph_node_enabled` / `eg_graph_node_enable` read and set a node's enable bit: a host graph skips a switched-off node in its replay, a device graph clears the driver's node enable bit without capturing again; a node that cannot be switched is refused by name.
 - **Door: a graph description with planes and lanes.** `eg_graph_describe` nodes now carry, per plane, its name, dtype and shape, and per node the side it runs on (`EG_GSIDE_*`) and the host lanes it covers, for host and device graphs alike.
 - **Door: the slot fill of a persistent run.** `EG_RUN_SLOT_FILL` makes a device runner over an automatic unit pass its persistent entry a two-cell `util` array and report the ratio of lane-steps run to slots offered in `eg_run_report.slot_fill`; the door rows now pin the persistent entry against a fused launch, the chunk, the 64-bit budget word, the longest trip and the refusals by name.

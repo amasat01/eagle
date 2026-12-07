@@ -251,4 +251,5 @@ struct eg_graph_s {
     int refs = 1;                                   ///< the caller's reference plus one per runner that runs it as its step graph
     bool caller_ref = true;
     mutable std::unique_ptr<eagle::door::DescribeStore> described;   ///< the arrays of the last description
+    std::vector<std::shared_ptr<void>> tables;      ///< the host tables handed out (eg_graph_host_table), alive as long as the graph
 };

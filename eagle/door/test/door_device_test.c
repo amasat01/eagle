@@ -632,6 +632,37 @@ static void host_steps_in_graph(eg_ctx* ctx, const char* dev_lib, const char* ho
     check(ok && same, "a launch switched off stays off across a rebind of its plan, and when switched on writes the rebound plane the values of the eager sequence");
     eg_plane_free(ctx, p3);
     cudaFree(d3);
+    /* the raw CUDA graph: added as a child node of another graph, it runs the recorded work, host step included */
+    ok = ok && bind_planes(ctx, b, 1, slots, &p2) == EG_OK && eg_graph_launch(ctx, g) == EG_OK && eg_sync(ctx) == EG_OK;    /* the graph takes the rebind at its launch: its handle reads d2 again */
+    uint64_t raw = 0;
+    size_t graph_nodes = 0;
+    cudaGraph_t outer = NULL;
+    cudaGraphNode_t child = NULL;
+    cudaGraphExec_t exec = NULL;
+    ok = ok && eg_graph_driver_graph(ctx, g, &raw) == EG_OK && raw != 0;
+    cudaError_t cu = ok ? cudaGraphGetNodes((cudaGraph_t)raw, NULL, &graph_nodes) : cudaErrorInvalidValue;
+    if (ok && (cu != cudaSuccess || graph_nodes != 3)) printf("      driver graph: %zu nodes (want 3), %s\n", graph_nodes, cudaGetErrorString(cu));
+    ok = ok && cu == cudaSuccess && graph_nodes == 3;
+    cu = ok ? cudaGraphCreate(&outer, 0) : cudaErrorInvalidValue;
+    if (ok && cu == cudaSuccess) cu = cudaGraphAddChildGraphNode(&child, outer, NULL, 0, (cudaGraph_t)raw);
+    if (ok && cu == cudaSuccess) cu = cudaGraphInstantiate(&exec, outer, 0);
+    if (ok && cu != cudaSuccess) printf("      driver graph as a child: %s\n", cudaGetErrorString(cu));
+    ok = ok && cu == cudaSuccess;
+    cudaMemset(d2, 0, sizeof(got));
+    cudaDeviceSynchronize();
+    ticks = 0;
+    cu = ok ? cudaGraphLaunch(exec, 0) : cudaErrorInvalidValue;
+    if (ok && cu == cudaSuccess) cu = cudaDeviceSynchronize();
+    if (ok && cu != cudaSuccess) printf("      driver graph launch: %s\n", cudaGetErrorString(cu));
+    ok = ok && cu == cudaSuccess;
+    cudaMemcpy(got, d2, sizeof(got), cudaMemcpyDeviceToHost);
+    same = 1;
+    for (int i = 0; i < HN; ++i) same = same && memcmp(&got[i], &want[i], sizeof(double)) == 0;
+    if (ok && (!same || ticks != 1)) printf("      driver graph run: values equal %d, ticks %lld (want 1)\n", same, (long long)ticks);
+    check(ok && same && ticks == 1, "eg_graph_driver_graph: the handle, added as a child node of another CUDA graph, runs the recorded kernels and the host step once");
+    if (exec) cudaGraphExecDestroy(exec);
+    if (outer) cudaGraphDestroy(outer);
+    check(eg_graph_host_table(ctx, g, (const void**)&raw) == EG_BAD_REQUEST && reason_has(ctx, "device graph"), "the host table of a device graph is refused BAD_REQUEST by name");
     /* freed while replays are queued */
     ticks = 0;
     ok = ok && eg_graph_launch(ctx, g) == EG_OK && eg_graph_launch(ctx, g) == EG_OK && eg_graph_launch(ctx, g) == EG_OK &&

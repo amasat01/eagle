@@ -17,6 +17,7 @@
 #define _GNU_SOURCE
 
 #include "eagle/door/eg_door.h"
+#include "eagle/exec/HostTableAbi.h"
 #include "plugin/dlpack.h"
 #include "seg_model.h"
 
@@ -2144,6 +2145,51 @@ static void check_graph_describe(eg_ctx* ctx) {
     eg_plane_free(ctx, pb);
     for (int i = 0; i < 5; ++i) eg_plane_free(ctx, p[i]);
     eg_plane_free(ctx, pc);
+}
+
+/* The host table of a host graph: run through the handoff entry, stale after a rebind, refused by name for what it cannot hold. */
+static void check_host_table(eg_ctx* ctx, eg_unit* axpb) {
+    enum { K = RN };
+    static double y[K], z[K];
+    const double a = 0.5, b = 1.0;
+    struct tensor ty, tz;
+    for (int i = 0; i < K; ++i) y[i] = 4.0, z[i] = 4.0;
+    eg_plane *py = wrap(ctx, &ty, y, K, kDLFloat, 64), *pz = wrap(ctx, &tz, z, K, kDLFloat, 64);
+    eg_plan *team = NULL, *serial = NULL;
+    int ok = py && pz && plan(ctx, axpb, EG_STRUCTURE_HOST_TEAM, K, 0, NULL, NULL, &team) == EG_OK &&
+             plan(ctx, axpb, EG_STRUCTURE_HOST_SERIAL, K, 0, NULL, NULL, &serial) == EG_OK && bind(ctx, team, py, py, &a, &b) == EG_OK &&
+             bind(ctx, serial, pz, pz, &a, &b) == EG_OK;
+    if (!ok) {
+        check(0, "host table plans made");
+        return;
+    }
+    eg_graph *g = NULL, *gs = NULL;
+    const void* table = NULL;
+    ok = eg_record_begin(ctx) == EG_OK && eg_launch(ctx, team, NULL) == EG_OK && eg_launch(ctx, team, NULL) == EG_OK && eg_record_end(ctx, NULL, &g) == EG_OK &&
+         eg_graph_host_table(ctx, g, &table) == EG_OK && table != NULL;
+    ok = ok && eagle_host_table_run((const eagle_host_table*)table) == EAGLE_HOST_TABLE_OK && y[0] == 2.5 && y[K - 1] == 2.5;
+    check(ok, "the host table of two launches of a HOST_TEAM plan, run through eagle_host_table_run outside a region, applies a*y + b twice (4 -> 2.5)");
+    const void* again = NULL;
+    ok = ok && eg_graph_host_table(ctx, g, &again) == EG_OK && again == table;
+    check(ok, "a second eg_graph_host_table of an unchanged graph gives the same table");
+    ok = ok && bind(ctx, team, py, py, &a, &b) == EG_OK && eagle_host_table_run((const eagle_host_table*)table) == EAGLE_HOST_TABLE_STALE && y[0] == 2.5;
+    check(ok, "after a rebind of its plan the table is stale: it runs nothing and says so");
+    const void* fresh = NULL;
+    ok = ok && eg_graph_host_table(ctx, g, &fresh) == EG_OK && fresh != table && eagle_host_table_run((const eagle_host_table*)fresh) == EAGLE_HOST_TABLE_OK &&
+         y[0] == 2.125 && eg_graph_launch(ctx, g) == EG_OK && y[0] == 2.03125;
+    check(ok, "a new table is made after the rebind and runs the same two steps as the graph's own replay (2.5 -> 2.125 -> 2.03125)");
+    ok = eg_record_begin(ctx) == EG_OK && eg_launch(ctx, serial, NULL) == EG_OK && eg_record_end(ctx, NULL, &gs) == EG_OK;
+    check(ok && eg_graph_host_table(ctx, gs, &table) == EG_NOT_WRITTEN && reason_has(ctx, "node 0") && reason_has(ctx, "HOST_TEAM"),
+          "the host table of a graph with a HOST_SERIAL launch is refused NOT_WRITTEN, naming the node and the structure");
+    check(eg_graph_host_table(ctx, NULL, &table) == EG_BAD_REQUEST && eg_graph_host_table(ctx, g, NULL) == EG_BAD_REQUEST, "a NULL graph or table pointer is refused BAD_REQUEST");
+    uint64_t raw = 0;
+    check(eg_graph_driver_graph(ctx, g, &raw) == EG_BAD_REQUEST && reason_has(ctx, "host graph"), "the CUDA graph of a host graph is refused BAD_REQUEST by name");
+    eg_graph_free(ctx, gs);
+    eg_graph_free(ctx, g);
+    eg_plan_free(ctx, team);
+    eg_plan_free(ctx, serial);
+    eg_plane_free(ctx, py);
+    eg_plane_free(ctx, pz);
 }
 
 /* Launches in branches: the slots' roles give the hazards; a plain graph reads a plan's new binding at its next replay. */
@@ -9742,6 +9788,7 @@ int main(int argc, char** argv) {
             eg_host_threads(ctx, 3);
             check_recorded_list(ctx, unit, c1);
             check_fork_launches(ctx, unit);
+            check_host_table(ctx, unit);
             check_host_node_eager(ctx);
             check_host_node_recorded(ctx, unit);
             check_host_node_structure(ctx, unit);

@@ -375,6 +375,19 @@ EG_EXPORT eg_status eg_graph_node_enabled(eg_ctx* ctx, const eg_graph* graph, in
 EG_EXPORT eg_status eg_graph_node_enable(eg_ctx* ctx, eg_graph* graph, int32_t node, int32_t on) {
     return door::call(ctx, [&](eg_ctx& c) { node_switch(c, graph, node, door::NodeSwitch::Set, &on); });
 }
+EG_EXPORT eg_status eg_graph_host_table(eg_ctx* ctx, eg_graph* graph, const void** table) {
+    return door::call(ctx, [&](eg_ctx& c) {
+        if (door::device_graph(c, graph)) door::refuse(EG_BAD_REQUEST, "eg_graph_host_table: a device graph has no host table: it holds no CPU stages");
+        door::graph_host_table(c, graph, table);
+    });
+}
+EG_EXPORT eg_status eg_graph_driver_graph(eg_ctx* ctx, const eg_graph* graph, uint64_t* handle) {
+    return door::call(ctx, [&](eg_ctx& c) {
+        if (handle == nullptr) door::refuse(EG_BAD_REQUEST, "eg_graph_driver_graph: the handle pointer is NULL");
+        if (!door::device_graph(c, graph)) door::refuse(EG_BAD_REQUEST, "eg_graph_driver_graph: a host graph has no CUDA graph");
+        *handle = door::device_graph_cuda_graph(graph);
+    });
+}
 EG_EXPORT eg_status eg_graph_free(eg_ctx* ctx, eg_graph* graph) {
     if (graph == nullptr) return EG_OK;
     return door::call(ctx, [graph](eg_ctx& c) {

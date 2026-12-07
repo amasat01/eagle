@@ -158,6 +158,7 @@ GraphShape& device_shape(eg_ctx&) { refuse(EG_NOT_WRITTEN, "the device group is 
 void device_graph_describe(eg_ctx&, const eg_graph*, eg_graph_description*) {}
 void device_graph_node_switch(eg_ctx&, eg_graph*, std::int32_t, NodeSwitch, std::int32_t*) {}
 const GraphShape& device_graph_shape(const eg_graph*) { refuse(EG_NOT_WRITTEN, "the device group is not built"); }
+std::uint64_t device_graph_cuda_graph(const eg_graph*) { refuse(EG_NOT_WRITTEN, "the device group is not built"); }
 GraphDiff* device_graph_diff(eg_ctx&, eg_graph*) { return nullptr; }
 bool device_graph(const eg_ctx&, const eg_graph*) { return false; }
 void device_graph_launch(eg_ctx&, eg_graph*) {}
@@ -3295,6 +3296,14 @@ void reapply_bindings(DeviceGraph& graph) {
 }
 
 const GraphShape& device_graph_shape(const eg_graph* handle) { return reinterpret_cast<const DeviceGraph*>(handle)->shape; }
+
+std::uint64_t device_graph_cuda_graph(const eg_graph* handle) {
+    const auto* graph = reinterpret_cast<const DeviceGraph*>(handle);
+    if (graph->pieces.size() != 1 || graph->pieces[0].runner != nullptr || graph->pieces[0].host != nullptr)
+        refuse(EG_NOT_WRITTEN, "eg_graph_driver_graph: the graph is " + std::to_string(graph->pieces.size()) +
+               " steps run in turn (a run of a runner or a host call splits a recording): it is not one CUDA graph; record the device work alone");
+    return loop_graph(graph->pieces[0].loop);
+}
 
 void device_graph_node_switch(eg_ctx& ctx, eg_graph* handle, std::int32_t node, NodeSwitch op, std::int32_t* value) {
     auto* graph = reinterpret_cast<DeviceGraph*>(handle);

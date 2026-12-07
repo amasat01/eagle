@@ -13,6 +13,7 @@
 #include "eagle/door/device/Seam.h"
 #include "eagle/door/host/Team.h"
 #include "eagle/door/host/Shape.h"
+#include "eagle/exec/HostTable.h"
 
 #include <cstring>
 #include <functional>
@@ -765,6 +766,73 @@ void graph_node_switch(eg_ctx& ctx, eg_graph_s* graph, std::int32_t node, NodeSw
     if (!why.empty()) refuse(status, "eg_graph_node_enable: graph node " + std::to_string(node) + " " + why);
     if (op == NodeSwitch::Enabled) *value = n->enabled ? 1 : 0;
     else n->enabled = *value != 0;
+}
+
+namespace {
+
+/** @brief The launches of a host graph as plain data, for another runtime to run from its own OpenMP region (``eagle_host_table``). */
+struct GraphTable {
+    eagle_host_table head{ &GraphTable::run };    // first member: the handle is the table's address
+    std::vector<exec::HostBranch> stage;           // one branch of every launch in recording order: a barrier after each
+    std::vector<std::pair<const eg_plan_s*, std::uint64_t>> bound;    // each plan and its count of binds when the table was made
+
+    bool stale() const {
+        for (const auto& [plan, binds] : bound)
+            if (plan->binds != binds) return true;
+        return false;
+    }
+    static int run(const eagle_host_table* table) noexcept {
+        const auto* self = reinterpret_cast<const GraphTable*>(table);
+        if (self->stale()) return EAGLE_HOST_TABLE_STALE;
+        try {
+            exec::runHostStageShared(self->stage);
+        } catch (...) {
+            return EAGLE_HOST_TABLE_FAILED;
+        }
+        return EAGLE_HOST_TABLE_OK;
+    }
+};
+
+/** @brief Why @p plan is not a launch a table can run (empty: it is): the table runs the unit's host entry over the plan's partitions, nothing
+ *  of what a launch adds around it (counters, folds, scratch, a live count). */
+std::string table_refusal(const eg_plan_s& plan) {
+    const eg_unit_s& u = *plan.unit;
+    if (plan.structure != EG_STRUCTURE_HOST_TEAM) return "its plan is not HOST_TEAM (a table shares tiles across the caller's threads)";
+    if (!u.stages.empty()) return "its unit is split into stages";
+    if (u.seg.present) return "its unit is segmented";
+    if (u.group_record.present) return "its unit has groups";
+    if (!u.dispatches.empty()) return "its unit dispatches by class";
+    if (!u.cells.empty() || !u.companions.empty()) return "its unit folds cells";
+    if (plan.fault != nullptr) return "its unit is checked";
+    if (set_count_slot(plan) >= 0) return "its plan reads a live count";
+    if (u.host_entry == nullptr) return "its unit has no host entry";
+    return "";
+}
+
+}  // namespace
+
+void graph_host_table(eg_ctx& ctx, eg_graph_s* graph, const void** out) {
+    check_handle(ctx.graphs, graph, "graph");
+    if (out == nullptr) refuse(EG_BAD_REQUEST, "eg_graph_host_table: the table pointer is NULL");
+    if (graph->diff != nullptr)
+        refuse(EG_NOT_WRITTEN, "eg_graph_host_table: the graph was ended with EG_RECORD_DIFF, which replays what it recorded for its reverse");
+    if (!graph->tables.empty() && !static_cast<const GraphTable*>(graph->tables.back().get())->stale()) {
+        *out = &static_cast<const GraphTable*>(graph->tables.back().get())->head;
+        return;
+    }
+    auto table = std::make_shared<GraphTable>();
+    exec::HostBranch branch;
+    for (std::size_t i = 0; i < graph->nodes.size(); ++i) {
+        const Node& n = graph->nodes[i];
+        const std::string why = n.kind == Node::Launch ? table_refusal(*n.plan) : "it is not a launch of a plan";
+        if (!why.empty()) refuse(EG_NOT_WRITTEN, "eg_graph_host_table: node " + std::to_string(i) + " (" + describe(n) + ") cannot be in a table: " + why +
+                                 "; a table holds the launches of HOST_TEAM plans of plain units");
+        branch.push_back({ n.plan->unit->host_entry, n.plan->params, n.plan->parts });
+        table->bound.emplace_back(n.plan, n.plan->binds);
+    }
+    table->stage.push_back(std::move(branch));
+    graph->tables.push_back(table);
+    *out = &table->head;
 }
 
 const GraphShape& graph_shape(eg_ctx& ctx, const eg_graph_s* graph) {
