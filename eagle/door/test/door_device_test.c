@@ -806,6 +806,72 @@ static void host_nodes_device(eg_ctx* ctx, const char* dev_lib) {
     cudaFree(dx), cudaFree(d1), cudaFree(d2), cudaFree(dc);
 }
 
+/* ---- a host kernel between two captured device segments ---- */
+
+/* device launch -> D2H copy into pinned memory -> HOST launch of a plan -> H2D copy from pinned memory -> device launch, recorded as one
+ * device graph and replayed on changing device input: each of f(v) = 2 v + 1 is a launch, so the graph computes 8 x + 7 (the plain-C oracle). */
+static void host_kernel_between_segments(eg_ctx* ctx, const char* dev_lib, const char* host_lib) {
+    enum { HN = 64 };
+    eg_unit *dp = NULL, *prefix = NULL;
+    check(load(ctx, dev_lib, "dprefix", 0xD6, &dp) == EG_OK && load(ctx, host_lib, "prefix", 0x92, &prefix) == EG_OK,
+          "eg_unit_load dprefix (device) and prefix (host) for a host kernel between device segments");
+    if (dp == NULL || prefix == NULL) return;
+    double x[2][HN], got[HN], want[2][HN], *hp1 = NULL, *hp2 = NULL, *pageable = NULL;
+    for (int k = 0; k < 2; ++k)
+        for (int i = 0; i < HN; ++i) x[k][i] = 0.25 * i - 5.0 + 3.0 * k, want[k][i] = 8.0 * x[k][i] + 7.0;
+    uint32_t count = HN, hcount = HN, *dc = NULL;
+    double *dx = dev_doubles(x[0], HN), *d1 = dev_doubles(NULL, HN), *d2 = dev_doubles(NULL, HN), *d3 = dev_doubles(NULL, HN);
+    int ok = cuda_ok(cudaMallocHost((void**)&hp1, sizeof(double) * HN), "cudaMallocHost 1") && cuda_ok(cudaMallocHost((void**)&hp2, sizeof(double) * HN), "cudaMallocHost 2") &&
+             cuda_ok(cudaMalloc((void**)&dc, sizeof(count)), "cudaMalloc count") && cuda_ok(cudaMemcpy(dc, &count, sizeof(count), cudaMemcpyHostToDevice), "cudaMemcpy count");
+    pageable = (double*)malloc(sizeof(double) * HN);
+    struct tensor tx, t1, t2, t3, tc, th1, th2, thc, tpg;
+    eg_plane *px = wrap(ctx, &tx, dx, 1, HN, 0, 1, 0), *p1 = wrap(ctx, &t1, d1, 1, HN, 0, 1, 0), *p2 = wrap(ctx, &t2, d2, 1, HN, 0, 1, 0),
+             *p3 = wrap(ctx, &t3, d3, 1, HN, 0, 1, 0), *pc = wrap_typed(ctx, &tc, dc, kDLUInt, 32, 1, 1), *ph1 = ok ? wrap(ctx, &th1, hp1, 1, HN, 0, 0, 0) : NULL,
+             *ph2 = ok ? wrap(ctx, &th2, hp2, 1, HN, 0, 0, 0) : NULL, *phc = wrap_typed(ctx, &thc, &hcount, kDLUInt, 32, 1, 0), *ppg = wrap(ctx, &tpg, pageable, 1, HN, 0, 0, 0);
+    eg_plan *a = NULL, *h = NULL, *b = NULL;
+    const int32_t slots[3] = { 0, 1, 2 };
+    eg_plane *a_planes[3] = { p1, px, pc }, *h_planes[3] = { ph2, ph1, phc }, *b_planes[3] = { p3, p2, pc };
+    ok = ok && px && p1 && p2 && p3 && pc && ph1 && ph2 && phc && ppg && plan_n(ctx, dp, EG_STRUCTURE_DEVICE, HN, 0, NULL, NULL, &a) == EG_OK &&
+         plan_n(ctx, dp, EG_STRUCTURE_DEVICE, HN, 0, NULL, NULL, &b) == EG_OK && plan_n(ctx, prefix, EG_STRUCTURE_HOST_SERIAL, HN, 0, NULL, NULL, &h) == EG_OK &&
+         bind_planes(ctx, a, 3, slots, a_planes) == EG_OK && bind_planes(ctx, b, 3, slots, b_planes) == EG_OK && bind_planes(ctx, h, 3, slots, h_planes) == EG_OK;
+    check(ok, "a host kernel between device segments: two device plans, a host plan, pinned and device planes made and bound");
+    if (!ok) return;
+    ok = eg_launch(ctx, a, NULL) == EG_OK && eg_copy(ctx, p1, ph1) == EG_OK && eg_sync(ctx) == EG_OK && eg_launch(ctx, h, NULL) == EG_OK && eg_copy(ctx, ph2, p2) == EG_OK &&
+         eg_launch(ctx, b, NULL) == EG_OK && eg_sync(ctx) == EG_OK;
+    cuda_ok(cudaMemcpy(got, d3, sizeof(got), cudaMemcpyDeviceToHost), "cudaMemcpy eager result");
+    check(ok && memcmp(got, want[0], sizeof(got)) == 0, "the eager sequence device launch, D2H copy, host launch, H2D copy, device launch equals 8 x + 7 bitwise");
+    cudaMemset(d3, 0, sizeof(got));
+    cudaDeviceSynchronize();
+    eg_graph* g = NULL;
+    ok = eg_record_begin(ctx) == EG_OK;
+    const int pageable_refused = ok && refused(eg_copy(ctx, p1, ppg), EG_BAD_REQUEST, ctx, "not page-locked");
+    ok = ok && eg_launch(ctx, a, NULL) == EG_OK && eg_copy(ctx, p1, ph1) == EG_OK && eg_launch(ctx, h, NULL) == EG_OK && eg_copy(ctx, ph2, p2) == EG_OK &&
+         eg_launch(ctx, b, NULL) == EG_OK && eg_record_end(ctx, NULL, &g) == EG_OK;
+    check(ok && pageable_refused, "the same five steps recorded in one device recording; a copy to a pageable plane while recording is refused by name and the recording stays open");
+    for (int k = 0; ok && k < 2; ++k) {    /* the device input changes between the replays */
+        cudaMemcpy(dx, x[k], sizeof(x[k]), cudaMemcpyHostToDevice);
+        ok = eg_graph_launch(ctx, g) == EG_OK && eg_sync(ctx) == EG_OK;
+        cudaMemcpy(got, d3, sizeof(got), cudaMemcpyDeviceToHost);
+        ok = ok && memcmp(got, want[k], sizeof(got)) == 0;
+    }
+    check(ok, "the graph of device launch, D2H copy, host launch, H2D copy, device launch replayed on two device inputs equals 8 x + 7 bitwise, the host kernel running between the captured segments");
+    struct eg_graph_description d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    ok = ok && eg_graph_describe(ctx, g, &d) == EG_OK && d.n_nodes == 5 && d.nodes[0].side == EG_GSIDE_DEVICE && d.nodes[1].kind == EG_GNODE_COPY &&
+         d.nodes[2].kind == EG_GNODE_LAUNCH && d.nodes[2].side == EG_GSIDE_HOST && d.nodes[2].lanes == HN && d.nodes[3].kind == EG_GNODE_COPY && d.nodes[4].side == EG_GSIDE_DEVICE;
+    int32_t flag = -1;
+    ok = ok && eg_graph_node_toggleable(ctx, g, 2, &flag) == EG_OK && flag == 0;
+    check(ok, "its description: the host launch is a LAUNCH node on the host over the plan's lanes between two COPY nodes and two device launches");
+    if (g) eg_graph_free(ctx, g);
+    eg_plan_free(ctx, a), eg_plan_free(ctx, h), eg_plan_free(ctx, b);
+    eg_plane_free(ctx, px), eg_plane_free(ctx, p1), eg_plane_free(ctx, p2), eg_plane_free(ctx, p3), eg_plane_free(ctx, pc);
+    eg_plane_free(ctx, ph1), eg_plane_free(ctx, ph2), eg_plane_free(ctx, phc), eg_plane_free(ctx, ppg);
+    eg_unit_free(ctx, dp), eg_unit_free(ctx, prefix);
+    cudaFreeHost(hp1), cudaFreeHost(hp2), free(pageable);
+    cudaFree(dx), cudaFree(d1), cudaFree(d2), cudaFree(d3), cudaFree(dc);
+}
+
 /* ---- host<->device copies in a device recording ---- */
 
 /* H2D copy of x -> launch (p1 = 2 x + 1) -> D2H copy of p1, recorded and replayed twice with the host input changed between the replays, against the same
@@ -5989,6 +6055,7 @@ int main(int argc, char** argv) {
     host_steps_in_graph(ctx, dev_lib, host_lib);
     host_nodes_device(ctx, dev_lib);
     host_device_copies(ctx, dev_lib);
+    host_kernel_between_segments(ctx, dev_lib, host_lib);
     checked_units_device(ctx, dev_lib);
     checked_run_device(ctx, dev_lib);
     checked_refusal_device(ctx, dev_lib);
