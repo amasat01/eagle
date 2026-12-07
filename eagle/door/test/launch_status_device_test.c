@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
 /*
- * No silent failed launch: a device launch the driver refuses (a unit that states a block of 4096 threads)
- * is a FAULT with the driver's own words, eagerly and inside a recording, and the failure is not left behind: the next
- * launch of a good unit on the same context, eagerly or recorded, succeeds and writes what the closed form says.
+ * No silent failed launch: a device launch the driver refuses (a unit that states a block of 4096 threads, a unit whose local
+ * memory the card cannot hold) is a FAULT naming the unit with the driver's own words, eagerly and inside a recording; an out of
+ * memory one adds the kernel's local bytes per thread, the threads asked for and the device's free and total memory. The failure
+ * is not left behind: the next launch of a good unit on the same context, eagerly or recorded, succeeds and writes the closed form.
  *
  * Usage: launch_status_device_test <libfixture_launch.so>   (run through the GPU pool)
  */
@@ -66,17 +67,22 @@ int main(int argc, char** argv) {
     eg_ctx* ctx = row_context_of(EG_CTX_DEVICE);
     eg_unit* good = ctx ? row_unit(ctx, argv[1], "axpy_ok", 0xA5) : NULL;
     eg_unit* wide = ctx ? row_unit(ctx, argv[1], "axpy_wide", 0xA6) : NULL;
-    row_check(good && wide, "a device context and the axpy_ok and axpy_wide units");
-    if (!good || !wide) return 1;
+    eg_unit* hog = ctx ? row_unit(ctx, argv[1], "hog", 0xA7) : NULL;
+    row_check(good && wide && hog, "a device context and the axpy_ok, axpy_wide and hog units");
+    if (!good || !wide || !hog) return 1;
     struct rig r;
     rig_new(ctx, &r);
     eg_plan* bad_plan = plan_of(ctx, wide, &r);
     eg_plan* good_plan = plan_of(ctx, good, &r);
-    row_check(bad_plan && good_plan, "a plan of each unit over device planes");
-    if (!bad_plan || !good_plan) return 1;
+    eg_plan* hog_plan = plan_of(ctx, hog, &r);
+    row_check(bad_plan && good_plan && hog_plan, "a plan of each unit over device planes");
+    if (!bad_plan || !good_plan || !hog_plan) return 1;
 
-    row_check(eg_launch(ctx, bad_plan, NULL) == EG_FAULT && row_reason_has(ctx, "cuLaunchKernel failed: invalid argument"),
-              "eg_launch of a unit whose block the driver refuses: FAULT, with the driver's own words");
+    row_check(eg_launch(ctx, bad_plan, NULL) == EG_FAULT && row_reason_has(ctx, "unit 'axpy_wide'") && row_reason_has(ctx, "cuLaunchKernel failed: invalid argument"),
+              "eg_launch of a unit whose block the driver refuses: FAULT, naming the unit and with the driver's own words");
+    row_check(eg_launch(ctx, hog_plan, NULL) == EG_FAULT && row_reason_has(ctx, "unit 'hog'") && row_reason_has(ctx, "(out of memory)") &&
+                  row_reason_has(ctx, "kernel local memory 480000 bytes per thread") && row_reason_has(ctx, "MiB free of") && row_reason_has(ctx, "blocks of"),
+              "eg_launch of a unit whose local memory the card cannot hold: FAULT naming the unit, out of memory, its local bytes per thread, the threads asked for and the free and total memory");
     cudaMemset(r.dy, 0, sizeof(y));
     int clean = eg_launch(ctx, good_plan, NULL) == EG_OK && eg_sync(ctx) == EG_OK;
     cudaMemcpy(y, r.dy, sizeof(y), cudaMemcpyDeviceToHost);
@@ -85,9 +91,9 @@ int main(int argc, char** argv) {
     row_check(clean && exact, "the next launch on the same context succeeds, and y == fma(a, x, v0) + n * v1 bitwise: the failure was not left behind");
 
     eg_graph* graph = NULL;
-    row_check(eg_record_begin(ctx) == EG_OK && eg_launch(ctx, bad_plan, NULL) == EG_FAULT && row_reason_has(ctx, "cuLaunchKernel failed: invalid argument") &&
-                  eg_record_abort(ctx) == EG_OK,
-              "the same launch inside a recording: FAULT with the driver's words at the call, and the recording can be aborted");
+    row_check(eg_record_begin(ctx) == EG_OK && eg_launch(ctx, bad_plan, NULL) == EG_FAULT && row_reason_has(ctx, "unit 'axpy_wide'") &&
+                  row_reason_has(ctx, "cuLaunchKernel failed: invalid argument") && eg_record_abort(ctx) == EG_OK,
+              "the same launch inside a recording: FAULT naming the unit with the driver's words at the call, and the recording can be aborted");
     cudaMemset(r.dy, 0, sizeof(y));
     clean = eg_record_begin(ctx) == EG_OK && eg_launch(ctx, good_plan, NULL) == EG_OK && eg_record_end(ctx, NULL, &graph) == EG_OK &&
             eg_graph_launch(ctx, graph) == EG_OK && eg_sync(ctx) == EG_OK;
@@ -97,10 +103,10 @@ int main(int argc, char** argv) {
     row_check(exact, "a recording of the good unit made after the aborted one replays and writes the closed form");
 
     eg_graph_free(ctx, graph);
-    eg_plan_free(ctx, bad_plan), eg_plan_free(ctx, good_plan);
+    eg_plan_free(ctx, bad_plan), eg_plan_free(ctx, good_plan), eg_plan_free(ctx, hog_plan);
     eg_plane_free(ctx, r.px), eg_plane_free(ctx, r.py), eg_plane_free(ctx, r.pv);
     cudaFree(r.dx), cudaFree(r.dv), cudaFree(r.dy);
-    eg_unit_free(ctx, good), eg_unit_free(ctx, wide);
+    eg_unit_free(ctx, good), eg_unit_free(ctx, wide), eg_unit_free(ctx, hog);
     eg_ctx_free(ctx);
     return row_failures ? 1 : 0;
 }

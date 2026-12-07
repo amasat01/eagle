@@ -1,11 +1,13 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
 /*
- * The launch-status fixture's meta: two units over the axpy kernel of fixture_device.cu, whose fatbin the build embeds here
+ * The launch-status fixture's meta: three units over the kernels of fixture_device.cu, whose fatbin the build embeds here
  * as launch__image / launch__image_size.
  *
  *   axpy_ok    y = fma(a, x, v[0]) + n * v[1], no block stated (eagle's choice).
  *   axpy_wide  the same stating a block of 4096 threads, more than any device launches: the driver refuses its launch.
+ *   hog        the same over the kernel "hog", whose local memory per thread is more than the card has for its resident threads:
+ *              the launch runs out of memory.
  */
 #include "eagle/door/eg_door.h"
 #include "eagle/door/eg_unit_meta.h"
@@ -37,19 +39,20 @@ LAUNCH(launch_wide, 4096);
 
 #define DIGEST(c) { c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c }
 
-#define UNIT(var, name_, byte, launch_)                                                                      \
+#define UNIT(var, name_, byte, function_, launch_)                                                        \
     static const struct eg_unit_meta var = {                                                                \
         .struct_size = sizeof(struct eg_unit_meta), .name = name_, .digest = DIGEST(byte),                 \
         .pattern = EG_PATTERN_PURE, .scalar_type = EG_SCALAR_FLOAT64, .device_image = "launch__image",     \
-        .device_function = "axpy", .device_image_format = EG_IMAGE_FATBIN, .body = &body, .launch = &launch_, \
+        .device_function = function_, .device_image_format = EG_IMAGE_FATBIN, .body = &body, .launch = &launch_, \
         .device_image_size = "launch__image_size" }
-UNIT(unit_ok, "axpy_ok", 0xA5, launch_any);
-UNIT(unit_wide, "axpy_wide", 0xA6, launch_wide);
+UNIT(unit_hog, "hog", 0xA7, "hog", launch_any);
+UNIT(unit_ok, "axpy_ok", 0xA5, "axpy", launch_any);
+UNIT(unit_wide, "axpy_wide", 0xA6, "axpy", launch_wide);
 
-static const struct eg_unit_meta* const units[] = { &unit_ok, &unit_wide };
+static const struct eg_unit_meta* const units[] = { &unit_ok, &unit_wide, &unit_hog };
 
 static const struct eg_library_meta library = {
-    .struct_size = sizeof(struct eg_library_meta), .schema_major = EG_META_SCHEMA_MAJOR, .n_units = 2, .units = units,
+    .struct_size = sizeof(struct eg_library_meta), .schema_major = EG_META_SCHEMA_MAJOR, .n_units = 3, .units = units,
 };
 
 __attribute__((visibility("default"))) const struct eg_library_meta* eg_unit_library_meta(void) { return &library; }

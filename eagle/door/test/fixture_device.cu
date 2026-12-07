@@ -20,6 +20,18 @@ extern "C" __global__ void axpy(ScalarHandle y, ScalarHandle x, GRefMirror v, do
         __dadd_rn(__fma_rn(a, xs[i], vs[i]), __dmul_rn(static_cast<double>(n), vs[v.compStride_ + i]));
 }
 
+// hog: the axpy signature over a local array of 480000 bytes per thread, more than a card has for the threads it holds resident:
+// a launch of it runs the card out of memory, for the rows that pin what such a refusal says.
+extern "C" __global__ void hog(ScalarHandle y, ScalarHandle x, GRefMirror v, double a, unsigned n,
+                               long long base, long long count, long long nSamples) {
+    double local[60000];
+    for (int k = 0; k < 60000; ++k) local[k] = a * k;
+    const long long flat = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (flat >= count) return;
+    (void)x, (void)v, (void)nSamples;
+    static_cast<double*>(y.data)[base + flat] = local[(base + flat + n) % 60000];
+}
+
 // dcells: the rows of 4 samples hold the min (tot) and the max (mx) of x (the row's first sample resets them).
 extern "C" __global__ void dcells(ScalarHandle tot, ScalarHandle mx, ScalarHandle x, long long base, long long count,
                                   long long nSamples) {
