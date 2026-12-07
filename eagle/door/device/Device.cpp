@@ -233,25 +233,10 @@ int attribute(CUdevice dev, CUdevice_attribute a, const char* what) {
     return v;
 }
 
-/**
- * @brief The block of a launch over @p n samples when the meta states none: the old path's
- * ``eagle.launch._resolved_block`` with no declared block, no caller block and no sibling
- * launch, i.e. ``_launch_policy.resolve_block`` with ``siblings`` 1:
- * clamp(32 * ceil(n / (2 * SMs * 32)), 32, min(256, the function's thread limit)), narrowed to the
- * largest warp multiple one SM holds at the function's registers; 256 when a fact is missing.
- */
+/** @brief The block of a launch over @p n samples when the meta states none: eagle's launch policy on this card and the function's facts. */
 unsigned resolved_block(const DeviceState& d, const eg_unit_s& u, std::int64_t n) {
-    constexpr int warp = 32, fallback = 256;
-    if (n <= 0 || d.sms <= 0 || d.regs_per_sm <= 0 || d.smem_per_sm <= 0 || u.max_threads <= 0 || u.regs <= 0)
-        return fallback;
-    const int upper = std::min(fallback, u.max_threads / warp * warp);
-    if (upper < warp) return fallback;
-    const std::int64_t denom = 2LL * d.sms * warp;
-    const std::int64_t ideal = warp * ((n + denom - 1) / denom);
-    const policy::ResidencyDevice r{ d.cc_major, d.cc_minor, d.regs_per_sm, d.threads_per_sm };
-    for (int bs = static_cast<int>(std::min<std::int64_t>(std::max<std::int64_t>(ideal, warp), upper)); bs >= warp; bs -= warp)
-        if (policy::residentBlocks(r, u.regs, bs) >= 1) return static_cast<unsigned>(bs);
-    return fallback;
+    const policy::LaunchDevice card{ { d.cc_major, d.cc_minor, d.regs_per_sm, d.threads_per_sm }, d.sms };
+    return static_cast<unsigned>(policy::resolvedBlock(card, u.max_threads, u.regs, n));
 }
 
 /** @brief The block of a launch of @p u over @p n samples: the meta's, else the one resolved for @p n. */

@@ -55,5 +55,26 @@ TEST(EntryPolicyRows, ThePersistToFusedPriceIsUnknownWithoutAClockOrAStepCost)
     EXPECT_EQ(persistOverFused(H100, true, resident, n, steps, 1.0, 0.0), 0.0);
 }
 
+TEST(EntryPolicyRows, TheBlockOfAnUnstatedLaunchGrowsWithTheBatchAndIsNarrowedToWhatAnSmHolds)
+{
+    // 108 SMs: one block step covers 2 * 108 * 32 = 6912 samples. 32 registers hold 256-thread blocks on an A100.
+    const LaunchDevice a100 = { { 8, 0, 65536, 2048 }, 108, 2, 1410000 };
+    EXPECT_EQ(resolvedBlock(a100, 1024, 32, 1), 32);        // ceil(1 / 6912) = 1 step of 32
+    EXPECT_EQ(resolvedBlock(a100, 1024, 32, 6912), 32);     // exactly one step
+    EXPECT_EQ(resolvedBlock(a100, 1024, 32, 6913), 64);     // ceil(6913 / 6912) = 2 steps
+    EXPECT_EQ(resolvedBlock(a100, 1024, 32, 20000), 96);    // ceil(20000 / 6912) = 3 steps
+    EXPECT_EQ(resolvedBlock(a100, 1024, 32, 1000000), 256); // 145 steps, cut at 256
+    EXPECT_EQ(resolvedBlock(a100, 96, 32, 1000000), 96);    // a function that launches 96 threads at most
+    // A 16384-register SM (16 units per sub-partition): 128 registers = 16 units hold one warp per sub-partition, so 4 warps = 128
+    // threads, and a 256-thread block does not fit.
+    const LaunchDevice small = { { 8, 0, 16384, 2048 }, 108, 2, 1410000 };
+    EXPECT_EQ(resolvedBlock(small, 1024, 128, 1000000), 128);
+    EXPECT_EQ(resolvedBlock(small, 1024, 64, 1000000), 256);
+    // A missing fact gives 256.
+    EXPECT_EQ(resolvedBlock(a100, 1024, 0, 100), 256);
+    EXPECT_EQ(resolvedBlock(a100, 0, 32, 100), 256);
+    EXPECT_EQ(resolvedBlock(LaunchDevice{}, 1024, 32, 100), 256);
+}
+
 }  // namespace EntryPolicyRowsTest
 }  // namespace eagle_tests
