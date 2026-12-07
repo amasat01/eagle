@@ -142,7 +142,7 @@ static void reduce_case(eg_ctx* ctx, const char* dir, const struct rcase* c, eg_
     free(in); free(comp); free(want); free(got);
 }
 
-/* Sample i of column j of the order-exposing input (reduce_order_oracle.py makes the same values): a splitmix64 hash of the flat
+/* Sample i of column j of the order-exposing input (the recorded old reduction used the same values): a splitmix64 hash of the flat
  * index picks sign and a 24-bit mantissa, even samples are scaled by 1e8 and odd ones by 1, so any change of summation order shows. */
 static double order_input(int64_t n, int64_t j, int64_t i) {
     uint64_t z = (uint64_t)(j * n + i) * 0x9E3779B97F4A7C15ULL + 0x9E3779B97F4A7C15ULL;

@@ -8,9 +8,7 @@ CUDA graphs
 .. note::
 
    This page is the C++ class/method reference for the graph engine, with
-   no kernel code. Working from Python? :doc:`tutorials/02_cuda_graphs_python`
-   is the same record-once/replay-many idea, worked end to end with
-   :func:`eagle.until_done` and :class:`~eagle.GraphPipeline`.
+   no kernel code. Working from Python? See hawk's documentation.
 
 eagle is built around **CUDA graphs**: record a stream of kernel launches once,
 assemble them into a dependency graph, and replay the instantiated graph to
@@ -152,5 +150,5 @@ nesting and single-launcher limits inline.
 
 .. seealso::
 
-   :doc:`../modules/module_graph` — full ``cuda`` module description.
+   :doc:`API reference </content/api/api_reference>` — full ``cuda`` module description.
    :doc:`../api/api_graph` — ``Graph``, ``Launcher``, ``StreamCapturer`` API.

@@ -62,7 +62,7 @@ Build
 -----
 
 The recorded nodes go into an ordinary :class:`eagle.Graph` and ``build`` runs, as it
-does for a hand-made one (the first graph of :doc:`graph_model`).
+does for a hand-made one.
 
 - **On the GPU** the graph is *captured* once into a CUDA graph and *instantiated*. A
   conditional is a CUDA conditional node (IF, IF/ELSE, SWITCH, WHILE); an ``elif`` chain
@@ -98,4 +98,3 @@ running each kernel's derivative (a fork's branches reversed together, a loop's 
 last to first). A name that is not in the map, a plain temporary, has no array that
 survives the run, so it is refused with the way out: give it a ``buffer=``.
 
-See also :doc:`graph_forms`, every form of the builder in one executed page.

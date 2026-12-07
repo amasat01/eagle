@@ -3,7 +3,7 @@
 </p>
 <h1 align="center">eagle</h1>
 <p align="center">Runs kernels on CPU and GPU, with precise control. Part of the RAPTOR family.</p>
-<p align="center">Linux and macOS wheels; on Windows, use WSL2.</p>
+<p align="center">A header-only C++ library with a pure C door. Linux and macOS; on Windows, use WSL2.</p>
 
 <h3 align="center">eagle: run a million per-sample kernels on the GPU or the CPU</h3>
 <p align="center">Each sample stops when it is done. eagle records the loop on the GPU once, replays it,
@@ -13,9 +13,7 @@ and skips the samples that already finished.</p>
   <a href="https://github.com/amasat01/eagle/actions/workflows/ci.yml"><img src="https://github.com/amasat01/eagle/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://amasat01.github.io/eagle/"><img src="https://github.com/amasat01/eagle/actions/workflows/docs.yml/badge.svg" alt="Docs"></a>
   <a href="https://github.com/amasat01/eagle/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License"></a>
-  <a href="https://pypi.org/project/raptor-eagle/"><img src="https://img.shields.io/pypi/v/raptor-eagle.svg" alt="PyPI"></a>
   <a href="https://doi.org/10.5281/zenodo.23250240"><img src="https://zenodo.org/badge/DOI/10.5281/zenodo.23250240.svg" alt="DOI"></a>
-  <a href="https://www.kaggle.com/kernels/welcome?src=https://github.com/amasat01/eagle/blob/main/docs/content/userguide/quickstart_python.ipynb"><img src="https://kaggle.com/static/images/open-in-kaggle.svg" alt="Open in Kaggle"></a>
 </p>
 
 <p align="center">
@@ -30,110 +28,11 @@ eagle is the execution layer of the [RAPTOR family](https://amasat01.github.io/)
 as CUDA graphs to keep work efficient on the GPU, and connects them to the code you already have. See
 [where RAPTOR fits](https://amasat01.github.io/where_raptor_fits.html) for the full four-part story.
 
-Wheels for Linux x86_64 and aarch64 and macOS arm64 (Python 3.9-3.15); the GPU plugin is in the Linux wheels, x86_64 and aarch64 (the aarch64 plugin is built and load-tested without a GPU; it has not run on one). **On Windows, use WSL2** (the Linux wheels), or open the notebook on Colab or Kaggle (the Kaggle badge above).
+Python users reach eagle through [hawk](https://amasat01.github.io/hawk/): its documentation holds the user guide,
+the tutorials and the how-to pages, and `pip install raptor-hawk` brings the backend libraries. This repository is the C++
+library and its C door.
 
-```bash
-pip install raptor-eagle raptor-hawk                           # CPU threads, no NVIDIA packages
-pip install "raptor-eagle[cuda12]" "raptor-hawk[cuda12]"       # NVIDIA GPU ([cuda13] for a CUDA 13 driver)
-```
-
-A kernel, run over an array, then two kernels as one graph (NumPy arrays, so it runs on the CPU):
-
-```python
-import numpy as np
-import eagle
-import hawk
-from hawk import Param, Scalar
-
-
-@hawk.kernel
-def scale(x: Scalar, a: Param, b: Param) -> Scalar:
-    return a * x + b
-
-
-@hawk.kernel
-def square(v: Scalar) -> Scalar:
-    return v * v
-
-
-x = np.arange(4.0)
-print(eagle.deploy(scale).run(x=x, a=2.0, b=1.0))        # [1. 3. 5. 7.]
-
-
-@eagle.Graph.builder
-def chain(x):
-    g = eagle.Graph()
-    g.result = square(scale(x, 2.0, 1.0))
-    return g
-
-
-g = chain(x)                                             # build: records, runs nothing
-print(g())                                               # [ 1.  9. 25. 49.]
-```
-
-The same lines with CuPy arrays make a CUDA graph: the arrays decide where it runs.
-The [graph model](https://amasat01.github.io/eagle/content/userguide/graph_model.html)
-has branches, device-side `if` and `while`, `bind` and gradients.
-
-On a GPU, `eagle.simulate` runs a million per-sample loops, each stopping at its own step:
-
-```python
-import cupy as cp
-
-import eagle
-import hawk
-from hawk import Mutable, Param, Scalar, Terminated
-
-
-@hawk.kernel
-def oscillator(omega: Scalar, t_end: Param, dt: Param, terminated: Terminated,
-               x: Mutable[Scalar], v: Mutable[Scalar], t: Mutable[Scalar]):
-    x0, v0 = x, v
-    x = x0 + dt * v0
-    v = v0 - dt * omega * omega * x0
-    t += dt
-    terminated = t >= t_end
-
-
-n = 1_000_000
-result = eagle.simulate(
-    oscillator,
-    omega=cp.linspace(1.0, 3.0, n), t_end=1.0, dt=1e-3,
-    x=cp.ones(n), v=cp.zeros(n), t=cp.zeros(n),
-    max_steps=10_000,
-)
-print(result.status, result.steps, result.x[:3])
-# finished 1000 [0.54057281 0.54057112 0.54056944]
-# (steps counts whole check intervals, so it varies with the launch strategy eagle picks; x does not)
-```
-
-With NumPy arrays the same call runs on CPU threads (`steps` then prints 1024, not 1000: it counts whole check intervals, which differ by route).
-
-Errors: `no CUDA GPU visible` means there is no GPU (or `CUDA_VISIBLE_DEVICES` hides it); `cudaErrorInsufficientDriver` means the
-installed extra does not match the driver, so install `raptor-eagle[cuda12]` for a CUDA 12 driver or `[cuda13]` for CUDA 13.
-
-With the `[torch]` extra, a hawk kernel works inside PyTorch autograd:
-
-```python
-import torch
-import hawk
-from hawk import Mutable, Scalar
-from eagle.frameworks import torch as eagle_torch
-
-
-@hawk.kernel
-def decay(k: Scalar, x: Scalar, x_next: Mutable[Scalar]):
-    x_next = x * (1.0 - k)
-
-
-step = eagle_torch.function(decay, wrt=("k",))
-k = torch.full((1000,), 0.5, dtype=torch.float64, requires_grad=True)
-x_next = step(k, torch.ones(1000, dtype=torch.float64))
-x_next.sum().backward()
-print(x_next[0].item(), k.grad[0].item())     # 0.5 -1.0
-```
-
-**[Quickstart](https://amasat01.github.io/eagle/content/userguide/quickstart_python.html)** ·
+**[C++ quickstart](https://amasat01.github.io/eagle/content/userguide/quickstart.html)** ·
 [Install](#install) · [Performance](#performance) · [C++ API](#c-api)
 
 <!-- hero:begin -->
@@ -144,32 +43,10 @@ print(x_next[0].item(), k.grad[0].item())     # 0.5 -1.0
 <sub>NVIDIA H100 NVL (card of 2026-11-05). NVIDIA Warp's per-thread kernel is the fastest GPU arm in 0 of 6 cells; on the dense batch (every sample the same orbit) at N = 1,000,000 it takes 55.1 ms and `eagle.simulate` 40.8 ms. See [every number, every arm](#performance).</sub>
 <!-- hero:end -->
 
-## What's new in 0.7.1
-
-- Planes are allocated through the `aether` arrays from `aether-dsc`, now a base dependency: the GPU needs no extra package.
-- The free of a plane is queued on its own stream and deferred during a graph capture.
-- `bound.clear(*names)` zeroes a keyed output and its compensation term, also on a split kernel.
-- hawk's new features reach eagle through the same kernels: per-lane linear algebra, broadcasting at `eagle.deploy`, a run-time first axis and `if ...: break`.
-- Random kernels give different numbers than 0.7.0, because aether's random stream changed.
-
-Full list in the [changelog](CHANGELOG.md).
-
-## Gradients, certified
-
-JAX (`grad`, `jit`, `vmap`, `jacfwd`, `jacrev`), PyTorch (`backward`, `torch.func`) and NVIDIA Warp (`wp.Tape`) differentiate through an eagle kernel, and each is certified against the same law written in that framework alone. NumPy and CuPy have no autodiff: pass your own `vjps=`. The [interoperability page](https://amasat01.github.io/eagle/content/interop.html) lists the certified rows, with tutorials for [JAX](https://amasat01.github.io/eagle/content/userguide/tutorials/jax_vmap_and_jacobians.html), [PyTorch](https://amasat01.github.io/eagle/content/userguide/tutorials/03_torch_training.html), [Warp](https://amasat01.github.io/eagle/content/userguide/tutorials/warp_kernel_in_a_graph.html) and [whole graphs](https://amasat01.github.io/eagle/content/userguide/tutorials/10_gradients_through_a_graph.html). To use your own CUDA graph inside an eagle graph, hand it over as a `child` node (see the Warp tutorial); eagle does not launch inside your capture.
-
-## Threading
-
-Free-threaded CPython (3.14t/3.15t) is supported: the compiled modules declare GIL-free operation and the GIL stays disabled after import. Any number of threads may call module-level functions, build, compile, plan and cache concurrently. Distinct objects may be used from distinct threads without synchronisation. One stateful object (a stream, capture, launcher, graph, composer, plan, pipeline, active set, host kernel or arg block) shared by several threads is memory-safe — its calls serialise and a consumed object raises — but the ORDER of those calls is the caller's responsibility, exactly as for a NumPy array or a CuPy stream. CUDA adds two rules of its own: a stream capture is begun, filled and ended by one thread, and while any capture is open no thread may synchronise the whole device (stream-level synchronisation is fine). GPU routes are supported on free-threaded 3.14; the CPU route runs elsewhere. CUDA graph capture is per thread: a nested capture on one thread raises, while two threads may capture concurrently.
-
 ## Install
 
-```bash
-pip install raptor-eagle raptor-hawk                      # CPU threads: no NVIDIA packages, nothing else to install
-pip install "raptor-eagle[cuda12]" "raptor-hawk[cuda12]"  # NVIDIA GPU; [cuda13] for CUDA 13; add [torch] for PyTorch interop
-```
-
-Extras, platforms, driver and Python versions: [installation](https://amasat01.github.io/eagle/content/userguide/installation.html). Building from source: [build from source](https://amasat01.github.io/build_from_source.html). The C++ library is a separate CMake install; the Python package from source is under [Python package](#python-package) below.
+eagle is header-only: build and install it with CMake as the C++ section below shows, then use
+`find_package(eagle CONFIG REQUIRED)`. Requirements and options: [installation](https://amasat01.github.io/eagle/content/userguide/installation.html), [build options](https://amasat01.github.io/eagle/content/userguide/build_options.html).
 
 <details>
 <summary>C++ library: build, test, install</summary>
@@ -204,29 +81,6 @@ regenerate that list from your build and commit it with the test change (removal
 `tests/check_gate.sh cuda build/tests/eagle_tests --remint`.
 
 Downstream projects consume it with `find_package(eagle CONFIG REQUIRED)` and link `eagle::eagle`.
-</details>
-
-<details>
-<summary>Build the Python package from source</summary>
-
-The Python package (`raptor-eagle`, imported as `eagle`) has two compiled
-parts: `eagle._core` is plain C++ (g++) and needs no CUDA toolkit, runtime or
-driver, while `eagle/libeagle_cuda.so`, the CUDA plugin the core loads on
-first use, is built with `nvcc` (pass `-DEAGLE_PYTHON_CUDA_PLUGIN=OFF` to
-build the core alone) and at run time needs only the NVIDIA driver — it
-bundles no CUDA runtime. The build needs `aether` installed in CUDA mode
-(without `-DAETHER_CPP_MODE=ON`) plus eagle's own headers, both in `PREFIX`,
-and `raptor` (`pip install raptor-core`, or a clone next to this one: `pip install ../raptor`).
-
-```bash
-cmake -DCMAKE_PREFIX_PATH=${PREFIX} -B build-hdr . && cmake --install build-hdr --prefix ${PREFIX}
-pip install raptor-core         # or a clone of the raptor repository: pip install ../raptor
-export CMAKE_PREFIX_PATH=${PREFIX}
-# append ;-DCMAKE_CUDA_HOST_COMPILER=<g++-13> if your default compiler is newer than nvcc accepts
-export SKBUILD_CMAKE_ARGS="-DCMAKE_CUDA_ARCHITECTURES=<your GPU's arch, e.g. 70>"
-pip install -e ./python
-pytest python/tests -m "not gpu and not interop_matrix"   # drop the -m filter on a GPU machine with cupy and torch
-```
 </details>
 
 ## C++ API
@@ -268,15 +122,11 @@ parallel-dispatch substrate for GPU batch workloads. It bundles the reusable lau
   and the prefix-sum + scatter kernels behind stream compaction.
 - **Reduction** — `eagle::cuda::Reduction` (multi-level GPU) and
   `eagle::cpu::Reduction` (cache-padded OpenMP).
-- **PyTorch, JAX and Warp bridges** — kernels plug into `loss.backward()`,
-  `torch.autograd.forward_ad`, `jax.grad`/`jacfwd` and `wp.Tape`, so reverse-mode and
-  forward-mode derivatives run through the same dual-mode engine.
 - **CPU deployment** — `eagle::cpu::PluginRegistry` loads host plugins (float64 and
   float32) from a manifest; see [embed a kernel](https://amasat01.github.io/eagle/content/userguide/cpp/c4_embed_a_kernel.html).
 
 Like its sibling libraries it is **dual-mode**: the same API compiles as CUDA or as pure C++23 (OpenMP), selected
-by `EAGLE_CPP_MODE`. The C++ core depends only on `aether`; the Python package (`raptor-eagle`) also depends on
-`raptor`, whose schema constants it re-exports.
+by `EAGLE_CPP_MODE`. The C++ core depends only on `aether`.
 
 ## Performance
 

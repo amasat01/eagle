@@ -9,7 +9,7 @@
 #include <string>
 
 // Manifest-level duplicate plugin id rejection ("duplicate ids are
-// rejected"), C++/CUDA side. The Python producer
+// rejected"), C++/CUDA side. The producer
 // (the code generator's deploy bundling) already guarantees a Bundle-built manifest
 // never carries a duplicate id (auto-derived collisions get a numeric
 // suffix), so this guards the OTHER path: a manifest assembled/edited by
@@ -18,9 +18,6 @@
 // test_PluginRegistryDtype.cu's RejectsFloat32NamingRealReasonAndAlternative
 // — this is pure host-side JSON validation exercised through the real class,
 // not a device smoke test; no live CUDA context is needed.
-// Companion: eagle/python/eagle/registry.py::load_manifest (same check,
-// same "duplicate plugin id" framing), exercised by
-// eagle/python/tests/test_plugin_registry.py.
 //
 // Manifest-level `pattern` DISCRIMINANT
 // strictness, added the same way and in the same file: also pure host-side
@@ -197,7 +194,7 @@ TEST(PluginRegistryManifestTest, RejectsRecognizedButUnlaunchableGraphBlockManif
 // hazard — a kernel-manifest loader would silently ignore the descriptors and
 // load bare kernels. The shared manifest-validation helper (validate_manifest_formats,
 // reached AFTER the pattern gate lets "pure"/"vector" through) refuses it loudly with
-// the same leading clause the Python door emits. Device twin of corpus row 25b.
+// the same leading clause every manifest door emits. Device twin of corpus row 25b.
 TEST(PluginRegistryManifestTest, RejectsOrphanedBlocksSection)
 {
     const std::string manifestPath = writeManifestWithPattern(

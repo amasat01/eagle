@@ -8,7 +8,7 @@
 import pathlib
 import sys
 
-LEGS = ("cuda12-tests", "cuda13-tests", "cuda12-notebooks", "cuda13-notebooks")
+LEGS = ("cuda12-notebooks", "cuda13-notebooks")
 QUOTA = "Kaggle GPU quota exhausted: GPU evidence missing; re-run after reset or record local GPU evidence"
 
 

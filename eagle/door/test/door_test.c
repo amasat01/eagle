@@ -476,6 +476,41 @@ static void check_settings(void) {
         "context has one member)");
 }
 
+/* A caller built for another door major is refused by name; the same settings at the right major are accepted. */
+static void check_door_version(void) {
+    const uint32_t majors[] = {EG_DOOR_VERSION_MAJOR + 1u, 0u};
+    for (int i = 0; i < 2; i++) {
+        struct eg_ctx_settings s;
+        memset(&s, 0, sizeof(s));
+        s.struct_size = sizeof(s);
+        s.abi_major = majors[i];
+        eg_ctx* c = NULL;
+        const eg_status st = eg_ctx_new(&s, &c);
+        size_t len = 0;
+        char text[256] = {0};
+        const int named = c != NULL && eg_error(c, NULL, 0, &len) == EG_OK && len < sizeof(text) &&
+                          eg_error(c, text, sizeof(text), &len) == EG_OK && strstr(text, "abi_major") != NULL &&
+                          strstr(text, "eagle-door/") != NULL;
+        check(st == EG_BAD_REQUEST && named, "a settings abi_major other than the door's major refused BAD_REQUEST, naming both versions");
+        eg_ctx_free(c);
+    }
+    /* struct_size ends before abi_major: the member reads 0, which is another major. */
+    check(settings_status((uint32_t)offsetof(struct eg_ctx_settings, abi_major), 0, 0) == EG_BAD_REQUEST,
+          "settings that end before abi_major refused BAD_REQUEST");
+    check(settings_status(sizeof(uint32_t), 0, 0) == EG_BAD_REQUEST, "settings below two members refused BAD_REQUEST");
+    /* A caller built against a later minor has a longer struct with a zero tail: the fields that fit are read. */
+    union {
+        struct eg_ctx_settings s;
+        unsigned char bytes[sizeof(struct eg_ctx_settings) + 32];
+    } longer;
+    memset(&longer, 0, sizeof(longer));
+    longer.s.struct_size = sizeof(longer);
+    longer.s.abi_major = EG_DOOR_VERSION_MAJOR;
+    eg_ctx* c = NULL;
+    check(eg_ctx_new(&longer.s, &c) == EG_OK && c != NULL, "settings longer than the door's, with a zero tail, accepted");
+    eg_ctx_free(c);
+}
+
 static void check_bad_input(eg_ctx* ctx, eg_unit* unit) {
     struct eg_ctx_settings s;
     memset(&s, 0, sizeof(s));
@@ -8310,7 +8345,7 @@ static void check_auto_look(eg_ctx* ctx) {
         check(load_with(ctx, names[u], (uint8_t)(0xC4 + u), adeps, 3, &auto_unit[u]) == EG_OK, "eg_unit_load of an AUTO unit naming its segmented set");
     if (k0 == NULL || auto_unit[3] == NULL) return;
 
-    /* The runs of test/auto_decisions.txt are the ones the old stack (test/auto_record.py) decides the same way on every machine of a grid of core counts and
+    /* The runs of test/auto_decisions.txt are the ones the old stack (eagle 0.7.5; recorded once, frozen) decides the same way on every machine of a grid of core counts and
      * cache sizes, so no machine's weights enter the expectation: the segmented steps and the total steps of each run, and so the path of each step in how.
      * The old stack's decision on any weights is proved equal to Dispatch.h's by tests/test_DispatchPolicy.cpp. */
     char path[512];
@@ -9907,6 +9942,7 @@ int main(int argc, char** argv) {
     check_free_with_graph();
     check_free_with_exports();
     check_settings();
+    check_door_version();
     check_error_protocol(ctx);
     check_bad_input(ctx, unit);
     check_foreign_handle(ctx, unit);

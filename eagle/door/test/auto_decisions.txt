@@ -1,4 +1,4 @@
-# host: runs decided the same on every machine of the grid (auto_record.py); unit n1 l1 max_steps seg_steps total_steps
+# host: runs decided the same on every machine of the grid (recorded once from the old stack, eagle 0.7.5; frozen); unit n1 l1 max_steps seg_steps total_steps
 scalar 2 20 4 0 4
 scalar 2 20 64 0 10
 scalar 2 20 400 0 10

@@ -33,7 +33,7 @@ on:
         type: boolean
         default: false
       version:
-        description: Exact raptor-eagle version (pypi only, optional)
+        description: Exact raptor-hawk version (pypi only, optional)
         default: ""
 
 permissions:

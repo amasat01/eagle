@@ -124,7 +124,7 @@ You'll see this vocabulary in ``Host::launchIf`` / ``launchIfNot`` (run only
 where — or skip where — a per-sample flag is set, e.g. skipping terminated
 samples) and ``Host::packetLaunch`` (hand the kernel the whole packet, for
 code that wants to do its own SIMD work via ``packetLoad`` / ``packetStore``).
-See :doc:`../modules/module_host` for the full API.
+See :doc:`API reference </content/api/api_reference>` for the full API.
 
 These packet helpers work over any per-sample element type, not only
 ``double`` — most code uses ``double``, the precision the performance cards are measured in, but a debug/oracle build can swap in ``aether::banded::BandedReal``, a
@@ -146,7 +146,7 @@ flags to compute each active sample's new, packed position, then scatter
 each one there. That two-step operation is called **stream compaction**.
 eagle's ``Scanner`` / ``RefScanner`` (in the filtering module) implement it
 as a prefix scan over the flags followed by a scatter of the active
-elements' offsets. See :doc:`../modules/module_filtering`.
+elements' offsets. See :doc:`API reference </content/api/api_reference>`.
 
 Where to go next
 ------------------
@@ -157,7 +157,7 @@ You now have every term the rest of the documentation uses. From here:
   to end.
 - :doc:`cuda_graphs` — the full CUDA-graph execution model: re-tuning launch
   geometry between replays, host callbacks, cross-stream synchronisation.
-- :doc:`../modules/modules` — a tour of every module, once you know the
+- :doc:`API reference </content/api/api_reference>` — a tour of every module, once you know the
   vocabulary above.
 - :doc:`../devguide/plugin_schema` — advanced: the on-disk contract for a
   *deployed* kernel (a separate, later concern — you don't need it to start).

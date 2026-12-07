@@ -2,9 +2,8 @@ API reference
 =============
 
 This section provides the complete Doxygen-generated C++ API for eagle,
-rendered through Breathe and split by module. For the Python package
-(``eagle``, imported from ``pip install -e ./python``), see
-:doc:`api_python`.
+rendered through Breathe and split by module. For Python, see
+`hawk's documentation <https://amasat01.github.io/hawk/>`__.
 
 .. note::
 
@@ -19,10 +18,9 @@ rendered through Breathe and split by module. For the Python package
    * - Module
      - Contents
    * - :doc:`api_graph`
-     - ``Graph``, ``Launcher``, ``StreamCapturer``, ``CapturedGraph`` (see
-       :doc:`../modules/module_graph`); ``Stream``, ``Event`` (RAII wrappers,
+     - ``Graph``, ``Launcher``, ``StreamCapturer``, ``CapturedGraph`` ; ``Stream``, ``Event`` (RAII wrappers,
        see :doc:`../userguide/cuda_graphs`); ``HostCallback`` (a CPU function
-       run as a graph node, see :doc:`../modules/modules`); three free
+       run as a graph node, see); three free
        functions used internally for launch-geometry tuning —
        ``currentSMCount`` (the current GPU's streaming-multiprocessor count),
        ``currentFp64PerfRatio`` (its FP32:FP64 throughput ratio, used to pick
@@ -35,7 +33,7 @@ rendered through Breathe and split by module. For the Python package
        ``eagle::util::BusyGuard`` (listed under :doc:`api_util`).
    * - :doc:`api_diff`
      - ``eagle::diff``: ``transpose`` (the reverse of a graph ``Description``),
-       ``snapshots``, ``orderedSum``; the guide is :doc:`../userguide/tutorials/10_gradients_through_a_graph`.
+       ``snapshots``, ``orderedSum``.
    * - :doc:`api_filtering`
      - ``Scanner``, ``FilteringSlice``, ``RefScanner``, ``RefSlice``,
        ``cuda::Scan``, ``cpu::Scan``.
@@ -60,5 +58,3 @@ The eight pages, one per module:
    api_reduce
    api_host
    api_util
-
-(The Python reference, :doc:`api_python`, is listed beside this page.)

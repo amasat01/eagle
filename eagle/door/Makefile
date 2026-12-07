@@ -290,7 +290,7 @@ $(NO_CUBLAS): test/no_cublas.c
 	@mkdir -p $(OUT)
 	$(CC) $(DEPFLAGS) -std=c11 -O2 -Wall -Wextra -Werror -fPIC -shared -o $@ $< -ldl
 
-# The door's built-in weights rows against the table the Python binding serves, value for value (a header-only check: it runs no door).
+# The door's built-in weights rows against the frozen table in the test, value for value (a header-only check: it runs no door).
 WEIGHT_ROWS_TEST := $(OUT)/weight_rows_test
 $(WEIGHT_ROWS_TEST): test/weight_rows_test.cpp $(DOOR_ROWS) | check-inputs
 	@mkdir -p $(OUT)

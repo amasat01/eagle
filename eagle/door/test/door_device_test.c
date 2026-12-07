@@ -2351,7 +2351,7 @@ static void check_auto_device(eg_ctx* ctx, const char* dev_lib) {
         check(eg_unit_load(ctx, &d, &auto_unit[u]) == EG_OK, "eg_unit_load of a device AUTO unit naming its segmented set");
     }
     if (k0 == NULL || fused == NULL || auto_unit[3] == NULL) return;
-    /* The recorded runs are the ones the old stack decides the same way on five GPUs from a P2000 to an H100 (test/auto_record.py), so the expectation does
+    /* The recorded runs are the ones the old stack decides the same way on five GPUs from a P2000 to an H100 (recorded once from the old stack, eagle 0.7.5; frozen), so the expectation does
      * not depend on this one; its decision on any weights is proved equal to Dispatch.h's by tests/test_DispatchPolicy.cpp. */
     char path[512];
     snprintf(path, sizeof(path), "%s/auto_decisions_device.txt", EG_TEST_DIR);

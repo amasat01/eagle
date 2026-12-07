@@ -53,5 +53,5 @@ C4 -- embedding a compiled plugin in your own C++ program, in
 :doc:`c4_embed_a_kernel` -- the other side of eagle: a binary ABI a C++ host can load
 with no aether headers, no Python, and no code generator at build or run
 time. deeper: :doc:`../cuda_graphs` for the concepts behind capture/replay, and
-the :doc:`../../modules/module_reduce` / :doc:`../../modules/module_host` module
+the :doc:`API reference </content/api/api_reference>` / :doc:`API reference </content/api/api_reference>` module
 guides for the reduction and host APIs.

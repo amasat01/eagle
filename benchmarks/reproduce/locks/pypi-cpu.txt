@@ -1,7 +1,6 @@
 # --from-pypi, cpu profile: released wheels only (no compiler, conda or CUDA toolkit).
 # The one place the versions live. Python >= 3.10, Linux x86_64.
 --extra-index-url https://download.pytorch.org/whl/cpu
-raptor-eagle==0.6.2
 raptor-hawk==0.5.1
 numpy==2.4.2
 scipy==1.17.1

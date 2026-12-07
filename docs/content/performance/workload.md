@@ -54,7 +54,7 @@ anything until it is done.
 :language: python
 :start-after: "# >>> code:hawk_launch"
 :end-before: "# <<< code:hawk_launch"
-:dedent: 12
+:dedent: 8
 ```
 
 The plain `@hawk.kernel` decorator builds the automatic kernel. By default
@@ -102,8 +102,8 @@ other hawk + eagle arms vary one thing at a time:
 
 ```{literalinclude} ../../../benchmarks/perf_card/perf_card.py
 :language: python
-:start-after: "# >>> code:eagle_simulate"
-:end-before: "# <<< code:eagle_simulate"
+:start-after: "# >>> code:hawk_launch"
+:end-before: "# <<< code:hawk_launch"
 :dedent: 8
 ```
 

@@ -9,7 +9,6 @@
 # and writes result.json. drive.py pushes it with the settings below filled in, one kernel per mode and
 # CUDA leg; `--local` runs the same steps in the current environment (no install, no Kaggle paths).
 import argparse
-import hashlib
 import json
 import os
 import pathlib
@@ -22,7 +21,6 @@ import threading
 import time
 import urllib.error
 import urllib.request
-import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 
 # drive.py replaces the next line with the run settings.
@@ -30,7 +28,7 @@ EMBEDDED_CONFIG = None
 
 ORG = "https://github.com/amasat01"
 SITE_REPO = "amasat01.github.io"
-FAMILY = ("raptor-eagle", "raptor-hawk", "jax", "jaxlib", "cupy-cuda12x", "cupy-cuda13x", "torch")
+FAMILY = ("raptor-hawk", "raptor-aerie", "raptor-aerie-cpu", "raptor-aerie-cuda", "jax", "jaxlib", "cupy-cuda12x", "cupy-cuda13x", "torch")
 
 
 def gpu_slots():
@@ -61,7 +59,7 @@ def sh(*cmd, cwd=None, env=None, capture=False):
 
 def settings():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--mode", default="tests", choices=("tests", "notebooks", "cards"), help="the interop test rows, every docs notebook, or the benchmark cards")
+    ap.add_argument("--mode", default="cards", choices=("notebooks", "cards"), help="every docs notebook, or the benchmark cards")
     ap.add_argument("--nb-timeout", type=int, default=900, help="notebooks mode: seconds one notebook may run before it FAILs")
     ap.add_argument("--only", default="", help="notebooks mode: run only notebooks whose path contains this text")
     ap.add_argument("--hawk-src", help="local hawk checkout (notebooks mode)")
@@ -69,13 +67,10 @@ def settings():
     ap.add_argument("--print-plan", action="store_true", help="cards mode: print the plan and its minutes, run nothing")
     ap.add_argument("--local", action="store_true", help="use the current environment; no install, no Kaggle paths")
     ap.add_argument("--cuda", default="12", help="CUDA major of the extras: 12 or 13")
-    ap.add_argument("--source", default="pypi", choices=("pypi", "git", "wheel"),
-                    help="wheel: the raptor-eagle wheel shipped in a Kaggle dataset (the pull request's own build)")
-    ap.add_argument("--wheel-sha256", default="", help="--source wheel: the sha256 of the shipped SHA256SUMS file")
-    ap.add_argument("--wheel-dir", default="/kaggle/input", help="--source wheel: where the dataset is mounted")
+    ap.add_argument("--source", default="pypi", choices=("pypi", "git"), help="pypi: the released hawk wheel and the backend libraries it pulls; git: built from checkouts")
     ap.add_argument("--pre", action="store_true")
     ap.add_argument("--version", default="")
-    ap.add_argument("--sibling-pins", default="", help="source wheel: exact sibling pins, `pkg==V ...`")
+    ap.add_argument("--sibling-pins", default="", help="source git: exact pins, `pkg==V ...`, of siblings that install from PyPI")
     for name in ("eagle", "hawk", "raptor", "aether", "site"):
         ap.add_argument(f"--{name}-ref", default="main")
     ap.add_argument("--eagle-src", help="local eagle checkout (default: the one holding this script)")
@@ -127,59 +122,10 @@ def torch_index(cfg):
     return ["--extra-index-url", "https://download.pytorch.org/whl/cu130"] if cfg.cuda == "13" else []
 
 
-def upload_name(name):
-    """As wheel.py's upload_name (the kernel runs alone on Kaggle, so it carries its own copy)."""
-    name = name.replace("+", "")
-    return name + ".sdist" if name.endswith(".tar.gz") else name
-
-
-def shipped_wheel(cfg, py):
-    """The mounted dataset's raptor-eagle wheel for ``py``'s CPython tag, after checking the shipped SHA256SUMS file
-    against the sha256 in the config and the wheel against its line there (a dataset overwritten by another run fails
-    here, not silently)."""
-    tag = subprocess.run([str(py), "-c", "import sys; print(f'cp{sys.version_info[0]}{sys.version_info[1]}')"],
-                         capture_output=True, text=True, check=True).stdout.strip()
-    found = sorted(pathlib.Path(cfg.wheel_dir).rglob(f"raptor_eagle-*-{tag}-{tag}-*.whl"))
-    if len(found) != 1:
-        raise SystemExit(f"expected one {tag} raptor_eagle wheel under {cfg.wheel_dir}, found {len(found)}")
-    wheel = found[0]
-    sums = (wheel.parent / "SHA256SUMS").read_bytes()
-    if hashlib.sha256(sums).hexdigest() != cfg.wheel_sha256:
-        raise SystemExit(f"shipped SHA256SUMS does not match the expected {cfg.wheel_sha256}")
-    listed = {ln.split()[-1]: ln.split()[0] for ln in sums.decode().splitlines()}
-    # the dataset holds the wheel under its upload name; SHA256SUMS lists the real one (a dev version keeps its "+")
-    real = {upload_name(name): name for name in listed}.get(wheel.name)
-    got = hashlib.sha256(wheel.read_bytes()).hexdigest()
-    if real is None or listed[real] != got:
-        raise SystemExit(f"{wheel.name}: sha256 {got} is not the one in the shipped SHA256SUMS")
-    # wheel.py uploads each file under upload_name() (Kaggle drops "+" and unpacks .tar.gz): each is matched to its
-    # listed name, checked, and copied back under that name for pip; a listed file that never arrived fails here.
-    by_upload = {upload_name(name): name for name in listed}
-    staged = pathlib.Path(tempfile.mkdtemp(prefix="eagle-wheels-"))
-    for f in sorted(p for p in wheel.parent.iterdir() if p.is_file() and p.name != "SHA256SUMS"):
-        name = by_upload.get(f.name)
-        if name is None or listed[name] != hashlib.sha256(f.read_bytes()).hexdigest():
-            raise SystemExit(f"{f.name}: not in the shipped SHA256SUMS or its sha256 differs")
-        shutil.copy2(f, staged / name)
-    missing = sorted(set(listed) - {p.name for p in staged.iterdir()})
-    if missing:
-        raise SystemExit(f"listed in SHA256SUMS but not in the dataset: {', '.join(missing)}")
-    print("wheel", wheel.name, "sha256 ok")
-    return staged / by_upload[wheel.name]
-
-
-def install_args(cfg, py, cu, pre, pin, others):
-    """pip arguments for source pypi or wheel. For wheel, the dataset folder is a find-links source and the siblings
-    (raptor-hawk with its extra, raptor-core, aether-dsc) are exact pins: PyPI's when released, else built from the sdist
-    or wheel the pull request's run shipped."""
-    if cfg.source == "pypi":
-        return [*pre, *torch_index(cfg), f"raptor-eagle[{cu}]{pin}", f"raptor-hawk[{cu}]", *others]
-    wheel = shipped_wheel(cfg, py)
-    pins = (getattr(cfg, "sibling_pins", "") or "").split()
-    hawk = next((p.split("==")[1] for p in pins if p.startswith("raptor-hawk==")), None)
-    rest = [p for p in pins if not p.startswith("raptor-hawk==")]
-    return [*pre, *torch_index(cfg), "--find-links", str(wheel.parent), f"{wheel}[{cu}]",
-            f"raptor-hawk[{cu}]" + (f"=={hawk}" if hawk else ""), *rest, *others]
+def install_args(cfg, cu, pre, pin, others):
+    """pip arguments for the pypi source: hawk with its device extra, whose dependencies bring the backend libraries
+    (raptor-aerie, raptor-aerie-cpu and, with the extra, raptor-aerie-cuda), as hawk's install page says."""
+    return [*pre, *torch_index(cfg), f"raptor-hawk[cuda,{cu}]{pin}", *others]
 
 
 def pin_cuda12(cfg, work):
@@ -233,8 +179,8 @@ def install(cfg, py, use_uv, work):
     pin = f"=={cfg.version}" if cfg.version else ""
     others = ["jax[" + cu + "]", "torch", "warp-lang", "numpy", f"cupy-cuda{cfg.cuda}x",
               "pytest", "nbclient", "ipykernel", "nbformat", "matplotlib"]
-    if cfg.source in ("pypi", "wheel"):
-        rc = pip(py, use_uv, *install_args(cfg, py, cu, pre, pin, others))
+    if cfg.source == "pypi":
+        rc = pip(py, use_uv, *install_args(cfg, cu, pre, pin, others))
     else:
         src = work / "src"
         src.mkdir(exist_ok=True)
@@ -270,7 +216,6 @@ def install(cfg, py, use_uv, work):
                           cwd=src / "aether" / "dsc")
         rc = rc or pip(py, use_uv, *(["--no-build-isolation", src / "aether" / "dsc"] if "aether" not in released
                                       else [released["aether"]]))
-        rc = rc or pip(py, use_uv, "--no-build-isolation", src / "eagle" / "python")
         rc = rc or pip(py, use_uv, *(["--no-build-isolation", src / "hawk"] if "hawk" not in released else [released["hawk"]]))
         rc = rc or pip(py, use_uv, *pre, *torch_index(cfg), f"jax[{cu}]", "torch", "warp-lang", "numpy", f"cupy-cuda{cfg.cuda}x",
                        "pytest", "nbclient", "ipykernel", "nbformat", "matplotlib")
@@ -278,7 +223,7 @@ def install(cfg, py, use_uv, work):
         raise SystemExit("install failed (see the pip output above)")
 
 
-PACKAGE = {"raptor": "raptor-core", "aether": "aether-dsc", "eagle": "raptor-eagle", "hawk": "raptor-hawk"}
+PACKAGE = {"raptor": "raptor-core", "aether": "aether-dsc", "hawk": "raptor-hawk"}
 
 
 def on_pypi(package, version):
@@ -345,73 +290,16 @@ def versions(py):
         v = json.loads(r.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
         return {}
-    out = {"eagle": v.get("raptor-eagle"), "hawk": v.get("raptor-hawk"), "jax": v.get("jax"),
+    out = {"aerie": v.get("raptor-aerie"), "hawk": v.get("raptor-hawk"), "jax": v.get("jax"),
            "jaxlib": v.get("jaxlib"), "torch": v.get("torch"),
            "cupy": v.get("cupy-cuda13x") or v.get("cupy-cuda12x")}
     return out
 
 
-def junit_summary(path):
-    s = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0, "failed": []}
-    if not path.exists():
-        return None
-    for suite in ET.parse(path).getroot().iter("testsuite"):
-        for k in ("tests", "failures", "errors", "skipped"):
-            s[k] += int(suite.get(k, 0))
-        for case in suite.iter("testcase"):
-            if case.find("failure") is not None or case.find("error") is not None:
-                s["failed"].append(f"{case.get('classname')}::{case.get('name')}")
-    return s
-
-
-def run_tests(py, eagle_src, work):
-    # a copy of the suite outside the checkout, as CI runs it: from inside, the source tree's eagle/ (no compiled
-    # extension) would shadow the installed package
-    pydir = work / "suite"
-    shutil.rmtree(pydir, ignore_errors=True)
-    pydir.mkdir()
-    shutil.copytree(eagle_src / "python" / "tests", pydir / "tests")
-    shutil.copy2(eagle_src / "python" / "conftest.py", pydir)
-    # one process for the interop rows: their conformance row tallies, in-process, that every declared row ran
-    runs = (("interop_matrix", ["tests", "-m", "interop_matrix and not repo_local"]),
-            ("jax", ["tests/test_interop_jax.py", "tests/test_frameworks_jax.py", "-m", "not repo_local and not gpu2"]),
-            ("warp", ["tests/test_frameworks_warp.py", "-m", "not repo_local"]),
-            ("gpu2", ["tests", "-m", "gpu2 and not repo_local"]))   # every GPU visible: these rows need two
-    total = {"tests": 0, "failures": 0, "errors": 0, "skipped": 0, "failed": []}
-    rcs = {}
-    for name, sel in runs:
-        header(f"pytest: {name}")
-        xml = work / f"junit_{name}.xml"
-        base = pathlib.Path(tempfile.mkdtemp(prefix=f"pytest_{name}_", dir=work))
-        # a GPU fault leaves a core file naming the kernel and the faulting address; it costs nothing until one occurs
-        cores = base / "gpu_cores"
-        cores.mkdir()
-        env = dict(os.environ, CUDA_ENABLE_COREDUMP_ON_EXCEPTION="1", CUDA_ENABLE_CPU_COREDUMP_ON_EXCEPTION="0",
-                   CUDA_ENABLE_LIGHTWEIGHT_COREDUMP="1",
-                   CUDA_COREDUMP_FILE=str(cores / "gpu.%p"))
-        rcs[name] = sh(py, "-m", "pytest", *sel, "-v", "-rs", "-p", "no:cacheprovider", "--basetemp", base / "t",
-                       "-W", "error::pytest.PytestUnknownMarkWarning", f"--junitxml={xml}", cwd=pydir, env=env)
-        gdb = shutil.which("cuda-gdb") or next(iter(sorted(pathlib.Path("/usr/local").glob("cuda*/bin/cuda-gdb"))), None)
-        for core in sorted(cores.iterdir()):
-            header(f"GPU fault core: {core.name}")
-            if gdb:
-                sh(gdb, "-batch", "-ex", f"target cudacore {core}", "-ex", "info cuda kernels", "-ex", "bt")
-        s = junit_summary(xml)
-        if s is None:
-            total["errors"] += 1
-            total["failed"].append(f"{name}: no junit file (pytest exit {rcs[name]})")
-            continue
-        for k in ("tests", "failures", "errors", "skipped"):
-            total[k] += s[k]
-        total["failed"] += s["failed"]
-    total["exit_codes"] = rcs
-    return total
-
-
 def pin_family(py, work):
-    """A notebook's setup cell runs `pip install --upgrade raptor-eagle ...`: constrain the family to what is
+    """A notebook's setup cell runs `pip install --upgrade raptor-hawk ...`: constrain the family to what is
     installed, so a git build or a pinned release is not replaced by PyPI's newest."""
-    code = ("import importlib.metadata as m\nfor n in ('raptor-eagle', 'raptor-hawk', 'raptor-core', 'aether-dsc'):\n"
+    code = ("import importlib.metadata as m\nfor n in ('raptor-hawk', 'raptor-aerie', 'raptor-aerie-cpu', 'raptor-aerie-cuda', 'raptor-core', 'aether-dsc'):\n"
             "    try: print(f'{n}=={m.version(n)}')\n    except m.PackageNotFoundError: pass")
     path = work / "family_constraints.txt"
     path.write_text(sh(py, "-c", code, capture=True).stdout)
@@ -630,11 +518,7 @@ def main():
         ok = run_cards(py, roots, out, result, work)
         write_result(out, result)
         return 0 if ok else 1
-    tests = run_tests(py, roots["eagle"], work)
-    ok = tests["tests"] > 0 and not tests["failures"] and not tests["errors"]
-    result.update(status="pass" if ok else "fail", junit=tests, failed_tests=tests["failed"])
-    write_result(out, result)
-    return 0 if ok else 1
+    raise SystemExit(f"unknown mode {cfg.mode!r}")
 
 
 if __name__ == "__main__":

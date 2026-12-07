@@ -44,7 +44,7 @@ on:
         type: boolean
         default: false
       version:
-        description: Exact raptor-eagle version (pypi only, optional; hawk takes its newest)
+        description: Exact raptor-hawk version (pypi only, optional)
         default: ""
 
 permissions:
@@ -60,8 +60,6 @@ jobs:
       max-parallel: 2  # at most two Kaggle kernels at once
       matrix:
         include:
-          - {cuda: 12, mode: tests}
-          - {cuda: 13, mode: tests}
           - {cuda: 12, mode: notebooks}
           - {cuda: 13, mode: notebooks}
     env:

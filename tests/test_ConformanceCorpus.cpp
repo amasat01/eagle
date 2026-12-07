@@ -4,11 +4,9 @@
 // The shared conformance corpus — C++ driver.
 //
 // `eagle/tests/conformance/` holds language-neutral fixture JSONs, each paired with
-// an expectation file (`{level, expect, error_substring, loaders, overrides}`). TWO
-// drivers read that one corpus and assert IDENTICAL outcomes: this file, and the
-// pytest `eagle/python/tests/test_conformance_corpus.py`. A divergence between the
-// C++ and Python validators — a check present in one language and missing in the
-// other, or the same rejection carrying a different message — therefore becomes a
+// an expectation file (`{level, expect, error_substring, loaders, overrides}`). This
+// file reads that corpus and asserts each expectation. A divergence between a validator and its expectation — a check that is missing, or the same rejection carrying
+// a different message — therefore becomes a
 // mechanical test failure rather than an inspection finding
 //
 //

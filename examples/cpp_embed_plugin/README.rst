@@ -48,16 +48,8 @@ Why this lives here and not in ``plugin/``
 ``plugin_host.cpp`` (a pure Driver-API loader, no nvcc needed to build it),
 ``plugin/graph_inject/inject_demo.cu`` (multi-plugin injection into a
 host-owned graph opening), and
-``plugin/pure_inject/pure_inject_demo.cu`` (the pure/Mutable RMW twin) -- all
-built exclusively by ``eagle/python/tests/cpp_demo.py::build()``, which every
-pytest in ``test_cpp_host.py`` / ``test_plugin_registry.py`` /
-``test_gref_layout.py`` / ``test_handle_layout.py`` depends on for a fresh
-``cmake -S/-B`` per run, and which ``test_reserved_words.py`` documents by
-path. Relocating those three into ``examples/`` would have meant updating
-every one of those references (plus ``tests/CMakeLists.txt``'s own
-``plugin/plugin_registry/registry.h`` / ``plugin/host_registry.h`` includes and
-the generated Doxygen cross-refs) for a cosmetic move, with real risk of
-breaking that live test infrastructure for no functional gain. So this
+``plugin/pure_inject/pure_inject_demo.cu`` (the pure/Mutable RMW twin),
+each built with its own ``cmake -S/-B``. This
 directory **packages new content here and cross-references the existing three without
 moving them** -- this directory adds capability (matrix + derivative), it does
 not relocate or duplicate what ``plugin/`` already demonstrates.

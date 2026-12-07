@@ -310,12 +310,20 @@ def git_commit(module, short=False):
     return None
 
 
-def release_string():
-    """``eagle X, hawk Y`` of the installed packages (written into every card by the run)."""
-    import eagle
+def backend_versions():
+    """``{backend name: "<version> (door <door>)"}`` of every backend hawk found, as its manifest states them."""
     hawk = _hawk_or_none()
+    if hawk is None:
+        return {}
+    from hawk import backends
+    return {name: f"{b.version} (door {b.door})" for name, b in sorted(backends.found().items())}
 
-    return f"eagle {eagle.__version__}, hawk {getattr(hawk, '__version__', None)}"
+
+def release_string():
+    """``hawk X, <backend> Y (door Z), ...`` of the installed packages (written into every card by the run)."""
+    hawk = _hawk_or_none()
+    backends = ", ".join(f"{name} {version}" for name, version in backend_versions().items())
+    return ", ".join([f"hawk {getattr(hawk, '__version__', None)}", *([backends] if backends else [])])
 
 
 def no_arm_ran(card):
@@ -342,31 +350,26 @@ def no_arm_ran_exit(card):
 
 
 def record_provenance(card_path):
-    """Record the release, eagle and hawk commits of this run for ``card_path`` in
+    """Record the release, the backend versions and the hawk commit of this run for ``card_path`` in
     ``benchmarks/card_provenance.json``."""
-    import eagle
-    hawk = _hawk_or_none()
-
     prov_path = pathlib.Path(__file__).resolve().with_name("card_provenance.json")
     prov = json.loads(prov_path.read_text()) if prov_path.exists() else {
         "schema": "eagle-card-provenance-1", "cards": {}}
     prov["release"] = release_string()
     rel = pathlib.Path(card_path).resolve().relative_to(prov_path.parent.parent)
-    prov["cards"][str(rel)] = {"eagle_version": eagle.__version__,
-                               "eagle": git_commit(eagle), "hawk": git_commit(hawk),
+    prov["cards"][str(rel)] = {"backends": backend_versions(), "hawk": git_commit(_hawk_or_none()),
                                "source": "written by the run"}
     prov_path.write_text(json.dumps(prov, indent=1) + "\n")
 
 
 def software(modules=("numpy", "cupy", "torch", "jax", "jaxlib", "warp")):
     """Versions and commits of the GPU cards' software."""
-    import eagle
     hawk = _hawk_or_none()
 
     return {"python": platform.python_version(),
             **{m: version_of(m) for m in modules},
             "hawk": getattr(hawk, "__version__", None),
-            "eagle_commit": git_commit(eagle), "hawk_commit": git_commit(hawk),
+            "backends": backend_versions(), "hawk_commit": git_commit(hawk),
             "platform": platform.platform(), "cpu": cpu_model(),
             "omp_num_threads": os.environ.get("OMP_NUM_THREADS")}
 

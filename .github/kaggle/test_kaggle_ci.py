@@ -12,15 +12,15 @@ import quota  # noqa: E402
 import summary  # noqa: E402
 
 PASS = dict.fromkeys(summary.LEGS, "pass")
-ONE_FAIL = {**PASS, "cuda13-tests": "fail"}
-QUOTA_OUT = {**PASS, "cuda12-notebooks": "unrun", "cuda13-notebooks": "unrun"}
+ONE_FAIL = {**PASS, "cuda13-notebooks": "fail"}
+QUOTA_OUT = dict.fromkeys(summary.LEGS, "unrun")
 
 
 @pytest.mark.parametrize("states,release,code,label", [
     (PASS, True, 0, "remove"), (PASS, False, 0, "remove"),
     (ONE_FAIL, True, 1, "remove"), (ONE_FAIL, False, 1, "remove"),
     (QUOTA_OUT, True, 1, "add"), (QUOTA_OUT, False, 0, "add"),
-    ({**ONE_FAIL, "cuda12-tests": "unrun"}, False, 1, "add"),
+    ({**ONE_FAIL, "cuda12-notebooks": "unrun"}, False, 1, "add"),
 ])
 def test_verdict(states, release, code, label):
     c, out, lab = summary.verdict(states, release)
@@ -32,10 +32,10 @@ def test_verdict(states, release, code, label):
 
 
 def test_missing_state_file_is_unrun(tmp_path):
-    (tmp_path / "cuda12-tests").write_text("pass\n")
-    assert summary.main(["s", str(tmp_path), "1", "cuda12-tests", "cuda13-tests"]) == 1
+    (tmp_path / "cuda12-notebooks").write_text("pass\n")
+    assert summary.main(["s", str(tmp_path), "1", "cuda12-notebooks", "cuda13-notebooks"]) == 1
     assert (tmp_path / ".label").read_text() == "add"
-    assert summary.main(["s", str(tmp_path), "0", "cuda12-tests", "cuda13-tests"]) == 0
+    assert summary.main(["s", str(tmp_path), "0", "cuda12-notebooks", "cuda13-notebooks"]) == 0
 
 
 CSV = "resource,used,remaining,total,refreshAt\nGPU,28.50h,1.50h,30.00h,2026-11-09T00:00:00+00:00\nTPU,0.00h,20.00h,20.00h,2026-11-09T00:00:00+00:00\n"

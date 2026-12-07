@@ -5,13 +5,9 @@
 //
 // The sidecar ``arg_spec`` is an ordered list of ``[role, name]`` pairs; ``role``
 // is one of the fixed strings below. This header is the C++ half of the schema-v1
-// plugin protocol's role vocabulary; the Python half is
-// ``eagle/python/eagle/roles.py`` and a cross-check test
-// (``python/tests/test_roles_vocab.py``) asserts the two lists are identical
-// (order-independent). Every loader validates each arg_spec role against this set
+// plugin protocol's role vocabulary and its single source. Every loader validates each arg_spec role against this set
 // at LOAD time (forward-strict: an unknown role is rejected before any launch),
-// so the C++ ``PluginRegistry`` and the Python ``Loaded*`` accept exactly the same
-// vocabulary.
+// so every loader accepts exactly the same vocabulary.
 //
 // NOTE on ``mat_in``: it is a valid schema-v1 role (a pure kernel's matrix input)
 // recognized by every loader. A matrix binds through the SAME 32-byte GRef mirror as a
@@ -30,14 +26,11 @@
 namespace eagle {
 namespace plugin {
 
-// The 12 canonical arg-spec roles. KEEP IN SYNC with
-// ``eagle/python/eagle/roles.py::ROLES`` (order-independent; the cross-check test
-// enforces set equality). Per-kind subsets (vector=6, pure=8) union to exactly this
+// The 12 canonical arg-spec roles. Per-kind subsets (vector=6, pure=8) union to exactly this
 // set -- see the ``*_arg_spec`` producers in the code generator. ``wide_in``/``wide_out``
 // (the code generator's wide-buffer vocabulary role + its VJP
 // scatter gradient) are ADDITIVE (schema v1, not a version bump): both ride the
-// SAME plain scalar-handle ABI as ``per_sample``/``lookup``/``mutable`` (see
-// ``eagle/python/eagle/roles.py::classify_arg``'s ``WIDE_IN``/``WIDE_OUT`` tags).
+// SAME plain scalar-handle ABI as ``per_sample``/``lookup``/``mutable``.
 //
 // ``accum_out`` is the TWELFTH role and it closes a live DISAGREEMENT, not a gap
 // The code generator's real
@@ -76,7 +69,7 @@ inline constexpr int kPluginSchemaVersion = 1;
 // not. Deliberately a SEPARATE constant from ``kPluginSchemaVersion`` rather than a
 // bump of it, mirroring raptor's own split (``raptor/schema/manifest.py``'s
 // ``SCHEMA_VERSION`` vs ``MAX_SCHEMA_VERSION``): ``kPluginSchemaVersion`` is the
-// A cross-repo constant (raptor / eagle-Python / this header / the code generator's sanctioned
+// A cross-repo constant (raptor / this header / the code generator's sanctioned
 // literal copy) and moving it would break agreement across the other repos
 // does not own, while the loader ceiling is a per-build property that must move
 // with the loader. A schema-v2 document additionally carries the FLAT execution
@@ -150,31 +143,14 @@ inline constexpr int kPluginMaxSchemaVersion = 3;
 //      validator, which is precisely why the atomicity clause exists), then
 //      ``check_aether_abi`` and the float64-only policy.   Launch set:
 //      LAUNCH-CERTIFIED.
-//   #4 eagle/python/eagle/loaded.py ``LoadedVector`` / ``LoadedPure``. Gates:
-//      shared ``validate_sidecar`` via ``LoadedKernel``, then ``_require_pattern``
-//      — a hardcoded literal per class, retained DISPATCH (each class binds
-//      exactly one family, so the literal is what it means; a ``graph_block``
-//      descriptor is refused there as "not a vector/pure plugin").   Launch
-//      set: the one family each class names (``vector`` / ``pure``).
-//   #5 eagle/python/eagle/host_launch.py ``HostPluginLibrary`` — the Python
-//      mirror of #3 (a ``.so`` + sidecar, no manifest). Gates: as #3, through
-//      ``eagle.roles.check_launch_certified_pattern``.   Launch set:
-//      LAUNCH-CERTIFIED.
-//   #6 eagle/python/eagle/registry.py ``load_manifest`` — dispatches on
-//      ``pattern`` through a ``loaders`` dict whose keys ARE the gate (an
-//      unlisted family raises). Source-text-pinned equal to the Python
-//      launch-certified set by python/tests/test_roles_vocab.py.   Launch set:
-//      LAUNCH-CERTIFIED.
+//   #4 to #6 were the Python loaders of the removed package (``Loaded*``, ``HostPluginLibrary``, ``load_manifest``); they are
+//      no longer doors.
 //   #7 plugin/plugin_host.cpp — the standalone Driver-API host; the only
 //      launching executable in the tree with no registry behind it. Gates:
 //      shared ``validate_sidecar``, family dispatch, then
 //      ``check_aether_abi``, all before ``cuInit`` so a refusal never touches the
 //      GPU.   Launch set: ``vector`` only (it binds vector-shaped role sets).
 //
-// KEEP IN SYNC with ``eagle/python/eagle/roles.py``'s ``RECOGNIZED_PATTERNS`` /
-// ``LAUNCH_CERTIFIED_PATTERNS`` (order-independent), and with the Python ``loaders``
-// dict in ``eagle/python/eagle/registry.py::load_manifest`` (door #6, so its keys
-// are the launch-certified set).
 inline constexpr const char* const kRecognizedPatterns[] = {
     "vector", "pure", "graph_block",
 };
@@ -255,9 +231,7 @@ inline void check_launch_certified_pattern(const std::string& pattern,
 // A ``graph_block`` sidecar is a DESCRIPTOR, not a kernel: it carries no arg_spec,
 // no artifact of its own, and nothing launches it. It names the kernels that
 // implement it through ``*_exec`` references; those are ordinary ``pure`` artifacts
-// that load through the normal doors. Everything below is single-sourced here and
-// mirrored in ``eagle/python/eagle/roles.py``, with set-equality parity tests in
-// python/tests/test_roles_vocab.py.
+// that load through the normal doors. Everything below is single-sourced here.
 
 // The ``kind`` discriminant of an exec reference (``{"kind": ..., "kernel": ...}``).
 // One value in v1: the referenced artifact is a plain plugin kernel. A future
@@ -384,9 +358,7 @@ inline std::string scatter_policies_joined() {
 // registries' ``declared_tables``) ``kind == "lookup"`` comprehension is DISPATCH,
 // not validation — an unrecognized kind would silently vanish from the binding set
 // rather than fail. ``validate_sidecar`` (sidecar.h) closes that filter by rejecting
-// the value up front. KEEP IN SYNC with
-// ``eagle/python/eagle/roles.py``'s ``BUFFER_KINDS`` (order-independent; the
-// cross-check test enforces set equality).
+// the value up front.
 inline constexpr const char* const kBufferKinds[] = { "lookup" };
 
 // Is ``kind`` one of the canonical schema-v1 buffer kinds?
@@ -416,14 +388,11 @@ inline std::string buffer_kinds_joined() {
 // rather than handed to the loader as though it were one of the known kinds.
 // ``host`` is a host shared library, loaded only by the host registry; the device
 // registries refuse it.
-// KEEP IN SYNC with ``eagle/python/eagle/roles.py``'s ``MANIFEST_FORMATS``
-// (order-independent; the cross-check test enforces set equality).
 inline constexpr const char* const kManifestFormats[] = { "ptx", "cubin", "fatbin", "host" };
 
 // The reserved ``lookup`` plane a finishing kernel counts newly finished samples into: one
 // ``uint32`` cell. Both C++ registries allocate, zero before each run and bind it
 // themselves, so a caller never supplies it (and may not consolidate that name).
-// KEEP IN SYNC with ``eagle/python/eagle/sidecar.py``'s ``FINISH_COUNTER``.
 inline constexpr const char* const kFinishedCounter = "finished_count";
 
 // Is ``format`` one of the canonical schema-v1 manifest-entry artifact formats?

@@ -4,8 +4,8 @@
 #
 # Set up a machine to reproduce eagle's performance cards: a pinned toolchain +
 # Python environment from locks/, the four RAPTOR repositories (aether, raptor,
-# eagle, hawk) at their release tags or local checkouts, eagle's _core built for
-# the GPUs present (CPU-only when there are none), hawk, an import smoke test and
+# eagle, hawk) at their release tags or local checkouts, hawk built for the
+# GPUs present (CPU-only when there are none), an import smoke test and
 # a machine fact sheet. Re-running it reuses the environment, the clones and
 # the build trees (the package builds are incremental).
 #
@@ -25,7 +25,7 @@
 #                     checkouts; existing checkouts are used as they are
 #                     (default: the enclosing checkout for local, DIR/src otherwise)
 #     --ref REPO=REF  ref to clone for REPO (repeatable; or AETHER_REF=... etc.)
-#     --arch LIST     CUDA archs for eagle's plugin, e.g. "75" or "60;75"
+#     --arch LIST     CUDA archs for the device build, e.g. "75" or "60;75"
 #                     (default: the visible GPUs')
 #     --env-prefix P  the environment prefix (default WORK/envs/cards-PROFILE)
 #     --editable      editable installs (development); default: regular installs
@@ -34,7 +34,8 @@
 #     --dry-run       print every command, change nothing
 #
 #     --from-pypi     no compilers, conda or CUDA toolkit: a plain venv with the released
-#                     raptor-eagle / raptor-hawk wheels (pins in locks/pypi-PROFILE.txt);
+#                     raptor-hawk wheel, which pulls the backend libraries (raptor-aerie, raptor-aerie-cpu, and
+#                     raptor-aerie-cuda with the cuda extra) as hawk's install page says (pins in locks/pypi-PROFILE.txt);
 #                     the card scripts come from the eagle checkout this script lives in
 #
 # Afterwards: . WORK/env-PROFILE.sh  (or run_cards.sh --plan NAME)
@@ -208,17 +209,11 @@ install_source() {
     write_stamp "$HDR_STAMP" "$HDR_SUM"
   fi
 
-  # --- 6. raptor, aether-dsc, eagle (_core + plugin for ARCH), hawk ----------------
+  # --- 6. raptor, aether-dsc, hawk (the backend libraries come from the headers of step 5) ---
   PIPI=("$PY" -m pip install -q --no-deps --no-build-isolation)
   ED=(); [[ $EDITABLE == 1 ]] && ED=(-e)
-  if [[ $PROFILE == gpu ]]; then
-    EAGLE_CFG=(-C "cmake.define.CMAKE_CUDA_ARCHITECTURES=$ARCH" -C "cmake.define.CMAKE_CUDA_HOST_COMPILER=$CXX")
-  else
-    EAGLE_CFG=(-C "cmake.define.EAGLE_PYTHON_CUDA_PLUGIN=OFF")
-  fi
   run "${PIPI[@]}" "${ED[@]}" "$SRC/raptor"
   run "${PIPI[@]}" "${ED[@]}" "$SRC/aether/dsc"
-  run "${PIPI[@]}" -C "build-dir=$WORK/build/eagle-$PROFILE" "${EAGLE_CFG[@]}" "${ED[@]}" "$SRC/eagle/python"
   run "${PIPI[@]}" -C "build-dir=$WORK/build/hawk-$PROFILE" "${ED[@]}" "$SRC/hawk"
 }
 
@@ -243,15 +238,7 @@ install_pypi() {
   export PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_INPUT=1 TMPDIR=${TMPDIR:-$WORK/tmp}
   run mkdir -p "$TMPDIR"
   local lock=$LOCKS/pypi-$PROFILE$GSFX.txt stamp=$ENV_PREFIX/.repro-pypi-$PROFILE
-  # The lock pins the released wheels; the card scripts come from THIS checkout. A lock older than the
-  # checkout would run new scripts against old wheels and write cards that claim the wrong version.
-  local want have
-  # the release this checkout is at: its tag, else the latest release tag behind it (a checkout between tags)
-  want=$(git -C "$EAGLE_ROOT" describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null | sed 's/^v//; s/rc[0-9]*$//' || true)
-  have=$(sed -n 's/^raptor-eagle\(\[[a-z0-9,]*\]\)\{0,1\}==\([0-9][^ ;]*\).*/\2/p' "$lock" | head -1)
-  if [[ -n $want && $have != "$want" && ${REPRO_ALLOW_LOCK_MISMATCH:-0} != 1 ]]; then
-    die "$lock pins raptor-eagle ${have:-<none>} but this checkout is eagle $want: re-lock (locks/make_locks.py pip $PROFILE) after the release is on PyPI, or check out the tag that matches the lock (REPRO_ALLOW_LOCK_MISMATCH=1 overrides)"
-  fi
+  # the lock pins hawk; its dependencies bring the backend libraries
   local sum; sum=$(md5_of "$lock")
   if stamp_ok "$stamp" "$sum"; then
     log "python packages up to date"
@@ -288,7 +275,7 @@ export PATH=$ENV_PREFIX/bin:\$PATH
 export CC=$CC CXX=$CXX CUDAHOSTCXX=$CXX HAWK_CXX=$CXX
 export NVCC_PREPEND_FLAGS="-ccbin $CXX"
 export HAWK_AETHER_INCLUDE=$SRC/aether HAWK_EAGLE_INCLUDE=$SRC/eagle HAWK_AETHER_SOURCE=$SRC/aether
-export EAGLE_AETHER_INCLUDE=$SRC/aether RAPTOR_HAWK_ROOT=$SRC/hawk RAPTOR_EAGLE_ROOT=$SRC/eagle
+export RAPTOR_HAWK_ROOT=$SRC/hawk
 export CUDA_DEVICE_ORDER=PCI_BUS_ID XLA_PYTHON_CLIENT_PREALLOCATE=false
 EOF
   fi
@@ -299,14 +286,14 @@ fi
 
 # --- 8. smoke -------------------------------------------------------------------
 if [[ $SMOKE == 1 ]]; then
-  SMOKE_PY='import eagle, eagle._core, hawk, raptor, aether_dsc, numpy, torch, jax
-print("import ok: eagle", eagle.__file__)
+  SMOKE_PY='import hawk, numpy, torch, jax
+from hawk import backends
+print("import ok: hawk", hawk.__version__, {name: b.version for name, b in backends.found().items()})
 print("torch", torch.__version__, "jax", jax.__version__, jax.devices())'
   if [[ $PROFILE == gpu ]]; then
     SMOKE_PY+='
-import cupy, warp, eagle.cuda as ec
-ec.Stream()
-print("eagle cuda backend", eagle._core.cuda_backend())
+import cupy, warp
+print("device", hawk.device_props("cuda:0").name)
 print("cupy devices", cupy.cuda.runtime.getDeviceCount(), "torch cuda", torch.cuda.is_available())'
   else
     SMOKE_PY+='
@@ -314,10 +301,10 @@ import numba
 print("numba", numba.__version__)'
   fi
   if [[ $GSFX == -cuda13 ]]; then  # the CUDA 13 profile has no PyTorch, JAX or CuPy comparison arm: nothing of them is imported
-    SMOKE_PY='import eagle, eagle._core, hawk, raptor, aether_dsc, numpy, warp, eagle.cuda as ec
-print("import ok: eagle", eagle.__file__)
-ec.Stream()
-print("eagle cuda backend", eagle._core.cuda_backend())
+    SMOKE_PY='import hawk, numpy, warp
+from hawk import backends
+print("import ok: hawk", hawk.__version__, {name: b.version for name, b in backends.found().items()})
+print("device", hawk.device_props("cuda:0").name)
 print("not in this profile: torch, jax, cupy arms")'
   fi
   run "$PY" -W ignore -c "$SMOKE_PY"
@@ -353,7 +340,7 @@ facts() {
   "$PY" - <<'EOF'
 import importlib.metadata as md
 for d in ("numpy", "scipy", "torch", "jax", "jaxlib", "cupy-cuda12x", "warp-lang", "numba",
-          "cuda-bindings", "cuda-toolkit", "nvidia-cuda-nvrtc-cu12", "cupy-cuda13x", "nvidia-cuda-nvrtc", "raptor-eagle", "raptor-hawk",
+          "cuda-bindings", "cuda-toolkit", "nvidia-cuda-nvrtc-cu12", "cupy-cuda13x", "nvidia-cuda-nvrtc", "raptor-hawk", "raptor-aerie", "raptor-aerie-cpu", "raptor-aerie-cuda",
           "raptor-core", "aether-dsc"):
     try:
         print(f"{d + ':':13s} {md.version(d)}")

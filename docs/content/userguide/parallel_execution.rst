@@ -63,7 +63,7 @@ A sum over samples
 When a kernel adds up values over all its samples, the order of the additions decides the last bits. The
 ``policy=`` argument (``eagle.plan``, ``eagle.reduce`` and the JAX, torch and Warp bridges) chooses between a
 fast accurate sum and ``"ordered"``, the same bits on every run. Under MPI, ``eagle.exec.RankPartition`` cuts the
-ranks at 32-sample rows, so every rank gets the single-rank cell bit for bit. :doc:`determinism` has the details.
+ranks at 32-sample rows, so every rank gets the single-rank cell bit for bit.
 
 Host and device memory are separate
 --------------------------------------
@@ -74,7 +74,7 @@ exist where the GPU can read it — it has to be explicitly copied over
 (**uploaded**) before a GPU kernel can use it, and copied back
 (**downloaded**) to read the result on the CPU side. This is why eagle's
 APIs have explicit ``upload()`` / ``download()`` steps (see
-:doc:`../modules/module_filtering` for a concrete example) — it's not
+:doc:`API reference </content/api/api_reference>` for a concrete example) — it's not
 eagle-specific bookkeeping, it's a direct consequence of the GPU having its
 own memory.
 

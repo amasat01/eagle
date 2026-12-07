@@ -10,7 +10,7 @@ software and write the cards for that machine.
 | File | What it does |
 |---|---|
 | `bootstrap.sh` | pinned toolchain + Python environment, the four repositories (aether, raptor, eagle, hawk) at their release tags, eagle's `_core` for the GPUs present (CPU-only build without one), hawk, an import smoke test and a machine fact sheet |
-| `bootstrap.sh --from-pypi` | the no-compiler route: a plain venv with the released `raptor-eagle` / `raptor-hawk` wheels, pins in `locks/pypi-{gpu,cpu}.txt` |
+| `bootstrap.sh --from-pypi` | the no-compiler route: a plain venv with the released `raptor-hawk` wheel and the backend libraries it pulls, pins in `locks/pypi-{gpu,cpu}.txt` |
 | `run_cards.sh` | runs one device's session plan (`--plan a100\|l4\|t4\|p2000\|zen5\|c4a`: P0, P1, C1, C2, the profile stages; resumable, `--upload gs://...` after each step) into `cards/<machine-slug>/` |
 | `profile.sh`, `gpu_profile.py` | the profiling kit: speed-of-light probe, wide sweep, Nsight Systems and Nsight Compute captures, one tarball (see below) |
 | `kaggle.ipynb` | a thin notebook calling the two scripts |
@@ -140,7 +140,7 @@ cards within a class; the card records its device's peak FP64 rate and bandwidth
 |---|---|---|
 | `toolchain-linux-64.lock` | Python 3.12, GCC 14, CMake, Ninja, nvcc 12.9 (conda-forge, explicit URLs + md5) | builds only; shared by CUDA 12 and 12.6; the plugin's cubins load on driver ≥ 525.60 |
 | `toolchain-linux-aarch64.lock` | the same toolchain for 64-bit ARM (`make_locks.py toolchain --platform linux-aarch64`); `bootstrap.sh` picks it, and the matching micromamba, from `uname -m` | as above |
-| `cards-cpu-linux-aarch64.txt` | the `cards-cpu.txt` packages for 64-bit ARM (`make_locks.py pip cpu --platform linux-aarch64`); `bootstrap.sh` picks it from `uname -m`. There are no aarch64 GPU locks yet, and `--from-pypi` on aarch64 builds raptor-eagle / raptor-hawk from their sdists | none |
+| `cards-cpu-linux-aarch64.txt` | the `cards-cpu.txt` packages for 64-bit ARM (`make_locks.py pip cpu --platform linux-aarch64`); `bootstrap.sh` picks it from `uname -m`. There are no aarch64 GPU locks yet, and `--from-pypi` on aarch64 builds raptor-hawk from its sdist | none |
 | `cards-gpu.txt`, `pypi-gpu.txt` | NumPy, CuPy, PyTorch (cu129), JAX (cuda12), Warp, … (pip, one sha256 each) | CUDA 12.9 runtime libraries (NVRTC included); driver ≥ 575.51; compute capability ≥ 7.5 (the cu129 PyTorch wheel carries sm_75–sm_120) |
 | `cards-gpu-cuda126.txt`, `pypi-gpu-cuda126.txt` | the same packages with PyTorch cu126 and the 12.6 libraries (the previous `cards-gpu.txt`) | CUDA 12.6 runtime libraries; driver ≥ 525.60.13; compute capability ≥ 6.0: pre-Turing (sm_60–sm_70), use `--cuda 12.6` |
 | `cards-cpu.txt` | NumPy, Numba, PyTorch (CPU), JAX (CPU), … | none |

@@ -15,7 +15,7 @@ flag-aware variants for the pure-C++ path.
 
    The low-level SIMD helpers ``packetLoad`` / ``packetStore`` / ``loadMask``
    carry C++20 ``requires``-constrained overloads that the Sphinx C++ domain
-   cannot render; they are described in :doc:`../modules/module_host` and
+   cannot render; they are described in :doc:`API reference </content/api/api_reference>` and
    documented inline in ``eagle/cpu/Host.h``.
 
 Host schedules
@@ -24,7 +24,7 @@ Host schedules
 How a graph stage runs on the host: ``work_share`` spreads each node over the
 whole team, ``branch_tasks`` runs the stage's independent branches at once,
 one per thread. :func:`eagle::exec::resolve` is the pure rule that picks one; the
-guide is :doc:`../userguide/graph_model`.
+rule is stated in the API below.
 
 .. doxygenenum:: eagle::exec::Schedule
    :project: EAGLE

@@ -113,7 +113,7 @@ def solve(kernel, inp, device, t_final=rc.T_FINAL, max_steps=rc.MAX_ATTEMPTS):
     GPU (``device``) or the host threads: ``(state (6, n), n_acc, n_rej)``."""
     import numpy as np
 
-    import eagle
+    import hawk
 
     n = len(inp["x"])
     xp = np
@@ -123,13 +123,8 @@ def solve(kernel, inp, device, t_final=rc.T_FINAL, max_steps=rc.MAX_ATTEMPTS):
               "t": xp.zeros(n), "h": xp.full(n, rc.H0),
               "n_acc": xp.zeros(n, dtype="uint32"), "n_rej": xp.zeros(n, dtype="uint32")}
     terminated = xp.zeros(n, dtype=bool)
-    if device:
-        eagle.until_done(eagle.deploy(kernel), max_steps=max_steps, t_final=t_final,
-                         terminated=terminated, **planes).run()
-    else:
-        plan = eagle.deploy(kernel, targets=("host",)).host
-        eagle.run_until_done(plan, max_steps=max_steps, t_final=t_final,
-                             terminated=terminated, **planes)
+    plan = hawk.deploy(kernel) if device else hawk.deploy(kernel, targets=("host",))
+    hawk.until_done(plan, max_steps=max_steps, t_final=t_final, terminated=terminated, **planes).run()
     get = (lambda v: v.get()) if device else (lambda v: v)
     return (get(planes["s"]), get(planes["n_acc"]).astype(int),
             get(planes["n_rej"]).astype(int))

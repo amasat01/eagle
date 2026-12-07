@@ -35,7 +35,6 @@ import argparse
 import contextlib
 import csv
 import gc
-import importlib
 import importlib.util
 import json
 import os
@@ -44,7 +43,6 @@ import sqlite3
 import statistics
 import subprocess
 import sys
-import threading
 import time
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -155,78 +153,46 @@ def emit(path, row):
 
 
 # --------------------------------------------------------------------------- #
-# Persist launch geometry (a measurement tool: eagle has no hook for the threads per SM)
+# Launch geometry
 # --------------------------------------------------------------------------- #
-_OVERRIDE_LOCK = threading.Lock()
+#: The launch variants of a cell that hawk offers no call to ask for (a pinned persist chunk, a threads-per-SM request, the fused
+#: launch, a compaction cadence): the rows that need them are refused by name until it does.
+NEEDS_LAUNCH_KNOBS = ("hawk.until_done offers no way to ask for a persist chunk, a threads-per-SM request, the fused launch "
+                      "or a compaction cadence of a plain kernel; the {what} cell waits for such a call")
 
 
 @contextlib.contextmanager
 def persist_threads(tps):
-    """Inside the block a persist launch uses ``tps`` threads per SM instead of eagle's rule (``None``: the rule;
-    ``"2x"``: twice what the rule picks). The sizing function the launch calls is replaced for the block and
-    restored on exit; a second block entered meanwhile raises instead of racing."""
-    if tps is None:
-        yield
-        return
-    policy = importlib.import_module("eagle._launch_policy")
-    original = policy.persistent_threads_per_sm
-    if not _OVERRIDE_LOCK.acquire(blocking=False):
-        raise RuntimeError("persist_threads is already active in this process: run one cell at a time")
-
-    def request(*args, **kwargs):
-        return 2 * original(*args, **kwargs) if tps == "2x" else tps
-
-    policy.persistent_threads_per_sm = request
-    try:
-        yield
-    finally:
-        policy.persistent_threads_per_sm = original
-        _OVERRIDE_LOCK.release()
+    """Inside the block a persist launch uses ``tps`` threads per SM (``None``: the library's rule). A request is refused:
+    hawk has no call that takes one."""
+    if tps is not None:
+        raise RuntimeError(NEEDS_LAUNCH_KNOBS.format(what=f"threads-per-SM {tps}"))
+    yield
 
 
 def launched_threads_per_sm(runner):
-    """Threads per SM of the runner's persist launch (block x grid / SMs), or None when this eagle does not say."""
-    try:
-        sms = importlib.import_module("eagle.launch")._device_props()
-        sms = sms["multiProcessorCount"] if isinstance(sms, dict) else sms.multiProcessorCount
-        return int(runner.launch_policy["block"] * runner.launch_policy["grid"]) // sms
-    except Exception:  # noqa: BLE001 -- the geometry differs across eagles
+    """Threads per SM of the runner's launch (block x grid / SMs) as the library reports its figures, or None when the
+    runner's loop has no launch of its own (a host loop)."""
+    import hawk
+
+    figures = runner.figures()
+    if not figures.get("block") or not figures.get("grid"):
         return None
+    return int(figures["block"] * figures["grid"]) // hawk.device_props("cuda:0").sm_count
 
 
 # --------------------------------------------------------------------------- #
-# One cell: build an arm of the card (or a variant of its persist/fused/compact launch), time it, or profile one run
+# One cell: build an arm of the card, time it, or profile one run
 # --------------------------------------------------------------------------- #
 def build(card, cell):
     """(arm, host inputs) of ``cell`` = {arm, n, dist, dtype, chunk, tps, every}. The card's own arms are built by the
-    card; ``persist`` (pinned chunk), ``fused`` and ``band`` (cadence ``every``) are the same kernel launched otherwise."""
-    import eagle
-    import eagle.plan  # noqa: F401  (eagle.simulate first in a process imports it circularly)
-
+    card; ``persist`` (pinned chunk), ``fused`` and ``band`` (cadence ``every``) are the same kernel launched otherwise, and
+    are refused by name (:data:`NEEDS_LAUNCH_KNOBS`)."""
     n, name = cell["n"], cell["arm"]
     inp = card._inputs(n, card._set_cell(cell["dist"]))
     if name in ENSEMBLE_ARMS:
         return card._make_arms(n, [name])[name], inp
-    f32 = cell.get("dtype") == "float32"
-    st = card._GpuArm(n)
-    if f32:  # the same model with float32 planes and scalar type
-        st.planes = {k: v.astype("float32") if v.dtype == "float64" else v for k, v in st.planes.items()}
-        inp = {k: v.astype("float32") for k, v in inp.items()}
-    extra = {"persist": {"_fast_mode": "persist", "_slot_fill": True, "_chunk": cell.get("chunk", 32)},
-             "fused": {"_fast_mode": "fused_one"},
-             "band": {"_fast_mode": False, "every": cell.get("every", card.COMPACT_EVERY)}}[name]
-    kernel = (card._define_active_kernel if name == "band" else card._define_kernel)()
-    step = eagle.deploy(kernel, scalar_type="float32") if f32 else eagle.deploy(kernel)
-    st.runner = eagle.until_done(step, max_steps=card.MAX_ATTEMPTS, t_final=card.T_FINAL,
-                                 terminated=st.terminated, **st.planes, **extra)
-    arm = {"state": st, "download": st.download, "report": None}
-
-    def run():
-        report = st.runner.run()
-        arm["report"] = getattr(report, "report", report)
-
-    arm["run"] = run
-    return arm, inp
+    raise RuntimeError(NEEDS_LAUNCH_KNOBS.format(what=f"{name}"))
 
 
 def run_cell(card, cell, reps=3, profile=False):

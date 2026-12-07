@@ -54,7 +54,7 @@ detect_target() {
 checkout_root() {
   local here; here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
   local root; root=$(cd "$here/../../.." && pwd)
-  if [[ -d $root/eagle/python && -d $root/aether && -d $root/hawk && -d $root/raptor ]]; then
+  if [[ -d $root/eagle/eagle && -d $root/aether && -d $root/hawk && -d $root/raptor ]]; then
     echo "$root"
   fi
 }

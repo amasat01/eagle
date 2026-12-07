@@ -22,7 +22,7 @@ POLL_SECONDS = 30
 START_SECONDS = 10 * 60  # a kernel still QUEUED after this is deleted and pushed again
 START_ATTEMPTS = 3
 UNRUN = 3  # exit code when Kaggle never ran the kernel (inconclusive, not a failure)
-LIMITS = {"tests": 75 * 60, "notebooks": 180 * 60, "cards": 4 * 3600}  # per kernel, by mode
+LIMITS = {"notebooks": 180 * 60, "cards": 4 * 3600}  # per kernel, by mode
 # PEP 440 (the public version grammar of packaging's VERSION_PATTERN, lower case): 0.6.2, 0.6.2rc1, 1!2.0.post1.dev3
 PEP440 = re.compile(r"^(?:\d+!)?\d+(?:\.\d+)*(?:(?:a|b|rc)\d+)?(?:\.post\d+)?(?:\.dev\d+)?$")
 GPU = "NvidiaTeslaT4"  # the machine_shape the push takes; the kernel records the GPU it got
@@ -46,7 +46,7 @@ def username():
 
 def build(args, user, folder):
     slug = f"eagle-{ {'notebooks': 'nb', 'cards': 'cards'}.get(args.mode, 'gpu') }-cuda{args.cuda}-{args.run_id}".lower()
-    config = {k: getattr(args, k) for k in ("mode", "cuda", "source", "pre", "version", "nb_timeout", "wheel_sha256", "sibling_pins",
+    config = {k: getattr(args, k) for k in ("mode", "cuda", "source", "pre", "version", "nb_timeout", "sibling_pins",
                                             "eagle_ref", "hawk_ref", "raptor_ref", "aether_ref", "site_ref")}
     text = (HERE / "kernel.py").read_text()
     if "EMBEDDED_CONFIG = None" not in text:
@@ -55,7 +55,7 @@ def build(args, user, folder):
     (folder / "kernel.py").write_text(text.replace("EMBEDDED_CONFIG = None", f"EMBEDDED_CONFIG = {config!r}", 1))
     meta = {"id": f"{user}/{slug}", "title": slug, "code_file": "kernel.py", "language": "python",
             "kernel_type": "script", "is_private": "true", "enable_gpu": "true", "enable_tpu": "false",
-            "enable_internet": "true", "machine_shape": GPU, "dataset_sources": [args.dataset] if args.source == "wheel" else [],
+            "enable_internet": "true", "machine_shape": GPU, "dataset_sources": [],
             "competition_sources": [], "kernel_sources": [], "model_sources": []}
     (folder / "kernel-metadata.json").write_text(json.dumps(meta, indent=2) + "\n")
     return meta
@@ -178,14 +178,11 @@ def fetch_result(outdir):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--cuda", required=True, choices=("12", "13"))
-    ap.add_argument("--mode", default="tests", choices=("tests", "notebooks", "cards"), help="the interop test rows, every docs notebook, or the benchmark cards")
+    ap.add_argument("--mode", default="cards", choices=("notebooks", "cards"), help="every docs notebook, or the benchmark cards")
     ap.add_argument("--nb-timeout", type=int, default=900, help="notebooks mode: seconds one notebook may run (default 900)")
     ap.add_argument("--run-id", default=os.environ.get("GITHUB_RUN_ID", "local"))
-    ap.add_argument("--source", default="pypi", choices=("pypi", "git", "wheel"),
-                    help="wheel: the pull request's own raptor-eagle wheel, from the private dataset made by wheel.py")
-    ap.add_argument("--dataset", default="", help="--source wheel: USER/SLUG of that dataset")
-    ap.add_argument("--wheel-sha256", default="", help="--source wheel: the sha256 of the dataset's SHA256SUMS file")
-    ap.add_argument("--sibling-pins", default="", help="exact pins (`pkg==V ...`) of the siblings: those on PyPI install from there (wheel: the dataset may carry the rest)")
+    ap.add_argument("--source", default="pypi", choices=("pypi", "git"), help="pypi: the released hawk wheel and the backend libraries it pulls")
+    ap.add_argument("--sibling-pins", default="", help="exact pins (`pkg==V ...`) of the siblings: those on PyPI install from there")
     ap.add_argument("--pre", action="store_true")
     ap.add_argument("--version", default="")
     for n in ("eagle", "hawk", "raptor", "aether", "site"):
@@ -195,8 +192,6 @@ def main():
     args = ap.parse_args()
     if args.version and not PEP440.match(args.version):  # before any network call
         raise SystemExit(f"version must look like 0.6.2rc1 (a PEP 440 version), not {args.version!r}")
-    if args.source == "wheel" and not (re.fullmatch(r"[\w.-]+/[\w.-]+", args.dataset) and re.fullmatch(r"[0-9a-f]{64}", args.wheel_sha256)):
-        raise SystemExit("--source wheel needs --dataset USER/SLUG and --wheel-sha256 (64 hex digits)")
     limit = LIMITS[args.mode]
     outdir = pathlib.Path(args.out)
     folder = pathlib.Path(tempfile.mkdtemp(prefix="kaggle_kernel_"))

@@ -21,7 +21,7 @@ per launch -- 13 stages, the embedded error estimate, the controller, accept
 or reject, the time and step-size update. A sample whose time reached the
 final time finishes itself: the kernel assigns its ``Terminated`` mask, and
 hawk counts each newly finished sample into the counter that ends eagle's
-loop (``eagle.until_done``), exactly as the RK4 card's eagle arms stop. One choice, stated: a common alternative rejects an
+loop (``hawk.until_done``), exactly as the RK4 card's eagle arms stop. One choice, stated: a common alternative rejects an
 attempt that would step past the end time and retries it shortened; here the
 step is clipped to land on the final time before it is attempted (the brief's
 rule; it saves that one wasted attempt per sample, identically in every arm).
@@ -32,8 +32,8 @@ No minimum-step termination is applied (no sample would come near a usual
 The arms (each written as a user of that tool would write it):
 
 ``eagle_graph``
-    The hawk kernel deployed (``eagle.deploy``) and run in one call
-    (``eagle.until_done``): the attempt kernel captured once as the body of a
+    The hawk kernel deployed (``hawk.deploy``) and run in one call
+    (``hawk.until_done``): the attempt kernel captured once as the body of a
     device-side loop (one CUDA graph with a WHILE node) that ends when every
     sample has finished itself. The plain ``@hawk.kernel`` decorator builds
     the automatic kernel: each launch runs the attempts eagle's policy picks.
@@ -45,9 +45,8 @@ The arms (each written as a user of that tool would write it):
     Compaction plus the occasional physical reorder
     (``eagle.ActiveSet(reorder=REORDER_THETA)``), restored at the end.
 ``eagle_simulate``
-    The kernel of ``eagle_graph`` run by ``eagle.simulate``'s bound form
-    (``eagle.simulation``): the state and the parameters by name; eagle
-    deploys it and builds the same loop.
+    The kernel of ``eagle_graph`` run by ``hawk.until_done``, which picks the
+    launch mode: the state and the parameters by name.
 ``cupy_masked`` / ``torch_masked``
     The whole batch advanced one attempt at a time with array expressions;
     the accept/reject decision, the step-size update and finished samples are
@@ -64,9 +63,9 @@ The arms (each written as a user of that tool would write it):
 ``warp_kernel``
     A Warp kernel, one thread per sample running its whole adaptive loop.
 ``eagle_cpu``
-    The same hawk kernel, the host side of the same ``eagle.deploy`` (NumPy
+    The same hawk kernel, the host side of the same ``hawk.deploy`` (NumPy
     planes select it), run through eagle's OpenMP host team
-    (``eagle.run_until_done``).
+    (``hawk.until_done``).
 
 Truth is the analytic Kepler solution (Kepler's equation solved by Newton's
 method to machine precision). Every arm is checked against it and against
@@ -410,23 +409,10 @@ COUNTER_DTYPES = {"n_acc": "uint32", "n_rej": "uint32"}
 MIN_BYTES_PER_SAMPLE = (len(PLANE_NAMES) - len(COUNTER_DTYPES)) * 8 + len(COUNTER_DTYPES) * 4
 
 
-def _build(work_dir, targets=("host", "cuda")):
-    """The attempt kernel deployed for ``targets`` (``eagle.deploy``): (device
-    plan, host plan, source md5s), a plan ``None`` when its target was not
-    built. The eagle arms deploy the same way (a cache hit after this)."""
-    import eagle
-
-    targets = tuple(targets)
-    plan = eagle.deploy(_define_kernel(), targets=targets)
-    sources = _kernel_sources(work_dir, targets, kernels=(("", _define_kernel()),))
-    return (plan.device if "cuda" in targets else None,
-            plan.host if "host" in targets else None, sources)
-
-
 def _kernel_sources(work_dir, targets=("host", "cuda"), kernels=None):
     """md5 of the kernel sources the eagle arms run, built by hawk's own
     bundle builder into ``work_dir`` (the content-addressed build
-    ``eagle.deploy`` uses, so a cache hit recompiles nothing)."""
+    ``hawk.deploy`` uses, so a cache hit recompiles nothing)."""
     from hawk.artifact import build_bundle
 
     sources = {}
@@ -564,51 +550,30 @@ class _GpuArm:
         return out
 
 
-def _make_eagle_arms(n, names):
-    import eagle
-    import eagle.plan  # noqa: F401  (eagle.simulate first in a process imports it circularly)
+#: Why an arm of the card that forces its launch mode is refused: hawk.until_done lets the library pick the mode, and offers no
+#: way to ask for the device-side loop, a persistent launch or a compaction cadence of a plain kernel.
+NEEDS_LAUNCH_MODE = ("{name}: hawk.until_done offers no way to force the launch mode this arm is defined by (the device-side "
+                     "loop, the persistent launch, the compaction cadence); the arm waits for such a call")
 
-    # eagle_graph/compact/reorder are the device-loop (band) rows: their
-    # labels, ARM_LOOP description and (where modelled) issued-bytes/kernel-
-    # count assume the band's own launch pattern, so each is forced off the
-    # fast path explicitly -- eagle_simulate (below) is the one row that
-    # keeps running until_done's own auto pick, recorded per run as
-    # report.mode (eagle_graph_compact/reorder build
-    # on a fixed steps=1 kernel, never auto-eligible today, forced anyway so
-    # a future kernel change cannot drift them onto the fast path unnoticed).
-    variants = {"eagle_graph": {"_fast_mode": False},
-                "eagle_graph_compact": {"every": COMPACT_EVERY, "_fast_mode": False},
-                "eagle_graph_reorder": {"every": COMPACT_EVERY, "reorder": REORDER_THETA,
-                                        "_fast_mode": False},
-                "eagle_graph_persist": {"_fast_mode": "persist",
-                                         "_slot_fill": True}}
+
+def _make_eagle_arms(n, names):
+    import hawk
+
     arms = {}
     for name in (a for a in EAGLE_GPU_ARMS if a in names):
+        if name != "eagle_simulate":
+            raise RuntimeError(NEEDS_LAUNCH_MODE.format(name=name))
         rkf78_attempt = ARM_KERNEL[name]()
-        options = variants.get(name)
         st = _GpuArm(n)
-        if name == "eagle_simulate":
-            # >>> code:eagle_simulate
-            st.runner = eagle.simulation(rkf78_attempt, t_final=T_FINAL, scalar_type=SCALAR,
-                                         max_steps=MAX_ATTEMPTS, **st.planes)
-            # <<< code:eagle_simulate
-        else:
-            # >>> code:hawk_launch
-            st.runner = eagle.until_done(eagle.deploy(rkf78_attempt, scalar_type=SCALAR), max_steps=MAX_ATTEMPTS,
-                                         t_final=T_FINAL, terminated=st.terminated,
-                                         **st.planes, **options)
-            # <<< code:hawk_launch
+        # >>> code:hawk_launch
+        st.runner = hawk.until_done(hawk.deploy(rkf78_attempt, scalar_type=SCALAR), max_steps=MAX_ATTEMPTS,
+                                    t_final=T_FINAL, terminated=st.terminated, **st.planes)
+        # <<< code:hawk_launch
         arm = {"state": st, "download": st.download}
-        if name == "eagle_graph_reorder":
-            arm["fired"] = []
 
         def run(st=st, arm=arm):
             report = st.runner.run()  # the planes come back in sample order
-            report = getattr(report, "report", report)  # a simulation's result
-            arm["build_s"] = report.build_s
             arm["report"] = report
-            if "fired" in arm:
-                arm["fired"].append(report.reorders)
 
         arm["run"] = run
         arms[name] = arm
@@ -1072,11 +1037,11 @@ class _CpuArm:
         self.terminated.fill(False)
 
     def run(self):
-        import eagle
+        import hawk
 
         # >>> code:eagle_cpu
-        eagle.run_until_done(self.plan, max_steps=MAX_ATTEMPTS, t_final=T_FINAL,
-                             terminated=self.terminated, **self.planes)
+        hawk.until_done(self.plan, max_steps=MAX_ATTEMPTS, t_final=T_FINAL,
+                        terminated=self.terminated, **self.planes).run()
         # <<< code:eagle_cpu
 
     def download(self):
@@ -1119,11 +1084,11 @@ def _make_arms(n, names):
         arms["warp_kernel"] = _make_warp_arm(n)
         _use_device(device)
     if "eagle_cpu" in names:
-        import eagle
+        import hawk
 
         rkf78_attempt = _define_kernel()
         # >>> code:eagle_cpu_deploy
-        plan = eagle.deploy(rkf78_attempt)  # host planes select the host build
+        plan = hawk.deploy(rkf78_attempt)  # host planes select the host build
         # <<< code:eagle_cpu_deploy
         c = _CpuArm(plan, n)
         arms["eagle_cpu"] = dict(state=c, run=c.run, download=c.download)
@@ -1742,7 +1707,7 @@ ARM_CODE = {
     "eagle_graph_compact": ("hawk_kernel_active", "hawk_launch"),
     "eagle_graph_reorder": ("hawk_kernel_active", "hawk_launch"),
     "eagle_graph_persist": ("hawk_kernel", "hawk_launch"),
-    "eagle_simulate": ("hawk_kernel", "eagle_simulate"),
+    "eagle_simulate": ("hawk_kernel", "hawk_launch"),
     "cupy_masked": ("cupy_masked",),
     "torch_masked": ("torch_masked",),
     "torch_graphed": ("torch_masked", "torch_graphed"),

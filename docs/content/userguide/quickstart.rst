@@ -5,7 +5,7 @@ C++ quickstart
    :local:
    :depth: 2
 
-For Python see :doc:`quickstart_python`. This page walks through a minimal eagle program: capture a kernel launch into
+This page walks through a minimal eagle program: capture a kernel launch into
 a CUDA graph, instantiate a launcher, and replay it.  It mirrors the shipped
 ``eagle_demo.cu`` smoke test.
 
@@ -84,13 +84,13 @@ Building the example
 
 The same source compiles unchanged in ``EAGLE_CPP_MODE`` when written against
 the ``eagle::cpu::Host`` dispatcher instead of the CUDA graph launchers — see
-:doc:`../modules/module_host`.
+:doc:`API reference </content/api/api_reference>`.
 
 Next steps
 ----------
 
 * :doc:`cuda_graphs` — the graph execution model in depth.
-* :doc:`../modules/modules` — a tour of every module.
+* :doc:`API reference </content/api/api_reference>` — a tour of every module.
 * :doc:`../api/api_reference` — the full C++ API.
 
 .. seealso::
