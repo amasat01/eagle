@@ -18,6 +18,7 @@ This section covers what changes from 0.7.3. Host launches get their own thread 
 
 ### Added
 
+- **Door: planes are in sample order after a run.** The door states that after a run every plane is in sample order whatever compaction or reordering ran, and a row pins it: a run that compacts and reorders leaves the planes of a run that never reorders, bitwise.
 - **Door: read a launch before it runs, and shape it.** `eg_plan_partitions`, `eg_plan_tiles` and `eg_plan_device_capacity` read a plan's partitions, the tiles of its host launch and the lanes its unit keeps resident on the card; `eg_launch_block` launches a device plan with another block for that launch (also recorded); `eg_runner_graph` records one run of a runner as a graph.
 - **Door: a host kernel between device segments of one graph.** A host plan launched inside a device recording is a host node between the captured segments, its inputs and outputs crossing through pinned memory by the copy nodes (a pageable plane is refused by name); a device row pins device launch, copy down, host launch, copy up, device launch bitwise against a plain-C oracle.
 - **Door: hand a built graph to another runtime.** `eg_graph_host_table` gives a host graph of plain HOST_TEAM launches as the `eagle_host_table` of `plugin/graph_handoff.h` (stale after a rebind, anything else refused by name); `eg_graph_driver_graph` gives the driver's graph handle of a device graph that is one capture. The C++ handoff is unchanged.

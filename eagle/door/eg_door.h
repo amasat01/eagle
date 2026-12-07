@@ -1188,6 +1188,7 @@ eg_status eg_runner_reset(eg_ctx* ctx, eg_runner* runner);
  * FAULT.
  */
 eg_status eg_run(eg_ctx* ctx, eg_runner* runner, struct eg_run_report* report);
+/* After a run every plane is in sample order, whatever compaction or reordering ran. */
 
 /**
  * One run of ``runner`` recorded as a graph that ``eg_graph_launch`` replays (a run is a step of the recording, as in ``eg_record_begin ..

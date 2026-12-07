@@ -3245,6 +3245,36 @@ static void run_active_case(eg_ctx* ctx, eg_unit* unit, int64_t steps, eg_struct
     check(eg_runner_free(ctx, r) == EG_OK && t[0].deleted == 1, "active runner freed: the planes' deleters run once");
 }
 
+/* One run of the active unit @p unit over fresh planes with the compaction cadence @p every and reorder threshold @p theta (0: no reorder);
+ * the planes it leaves are copied to @p k and @p mask. */
+static int active_planes_after_run(eg_ctx* ctx, eg_unit* unit, int64_t every, double theta, double* k, unsigned char* mask) {
+    static double limit[RN];
+    struct tensor t[3];
+    count_inputs(k, limit, mask);
+    eg_plan* p = count_plan(ctx, unit, EG_STRUCTURE_HOST_TEAM, k, limit, mask, t);
+    eg_runner* r = NULL;
+    struct eg_runner_desc d = runner_desc(&p, 1, 1000);
+    d.every = every;
+    if (theta > 0) d.flags = EG_RUN_REORDER, d.reorder_theta = theta;
+    struct eg_run_report rep;
+    memset(&rep, 0, sizeof(rep));
+    rep.struct_size = sizeof(rep);
+    const int ok = p && eg_runner_new(ctx, &d, &r) == EG_OK && eg_plan_free(ctx, p) == EG_OK && eg_run(ctx, r, &rep) == EG_OK && rep.compactions + rep.reorders >= 0;
+    if (r) eg_runner_free(ctx, r);
+    return ok ? (int)(rep.compactions + rep.reorders) : -1;
+}
+
+/* After a run every plane is in sample order, whatever compaction or reordering ran: a run that compacts and reorders leaves the planes a run
+ * with a cadence too long to compact again (one compaction, no reorder) leaves. */
+static void check_planes_in_sample_order(eg_ctx* ctx, eg_unit* unit) {
+    static double k_on[RN], k_off[RN];
+    static unsigned char mask_on[RN], mask_off[RN];
+    const int moved = active_planes_after_run(ctx, unit, 4, 0.5, k_on, mask_on);
+    const int idle = active_planes_after_run(ctx, unit, 100000, 0.0, k_off, mask_off);
+    check(moved > idle && idle >= 0 && memcmp(k_on, k_off, sizeof(k_on)) == 0 && memcmp(mask_on, mask_off, RN) == 0,
+          "a run that compacts and reorders (every 4, theta 0.5) leaves every plane in sample order: k and the mask equal, bitwise, those of a run that compacts once and never reorders");
+}
+
 static void check_active_set(eg_ctx* ctx) {
     eg_unit *a1 = NULL, *a3 = NULL, *c1 = NULL;
     check(load(ctx, "count1a", 0xE1, &a1) == EG_OK && load(ctx, "count3a", 0xE3, &a3) == EG_OK &&
@@ -3262,6 +3292,7 @@ static void check_active_set(eg_ctx* ctx) {
                     run_active_case(ctx, a1, 1, structures[si], threads[ti], every1[ei], thetas[hi], 1000);
                     run_active_case(ctx, a3, 3, structures[si], threads[ti], every3[ei], thetas[hi], 1000);
                 }
+    check_planes_in_sample_order(ctx, a1);
     run_active_case(ctx, a1, 1, EG_STRUCTURE_HOST_TEAM, 3, 4, 0.5, 20);
     run_active_case(ctx, a3, 3, EG_STRUCTURE_HOST_SERIAL, 1, 6, 0.0, 20);
     check(sim_reorders_seen > 0, "the reorder fired in the runs above (the model counted at least one)");
