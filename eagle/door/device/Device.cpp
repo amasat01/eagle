@@ -1446,6 +1446,7 @@ void device_launch_prefix(eg_plan_s& plan, std::int64_t count, std::int64_t of) 
     const DeviceState& d = plan.ctx->dev;
     const eg_unit_s& u = *plan.unit;
     Current current(d);
+    if (!u.stages.empty()) { launch_split(plan); return; }    // a split unit's launches, in order, over all its lanes
     run_kernel(u, reinterpret_cast<CUfunction>(u.function), plan.params, exec::Partition{ 0, count, of },
                             reinterpret_cast<CUstream>(static_cast<std::uint64_t>(d.stream)), u.block > 0 ? static_cast<unsigned>(u.block) : resolved_block(d, u, of));
     for (const CompanionFacts& c : u.companions) {    // a plan with a companion folds it into its target after the launch, as eg_launch does

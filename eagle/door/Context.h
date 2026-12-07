@@ -968,6 +968,9 @@ void plane_new(eg_ctx& ctx, const eg_plane_desc* desc, eg_plane** out);
 void plane_dlpack(eg_ctx& ctx, eg_plane_s* plane, DLManagedTensorVersioned** out);
 void plan_new(eg_ctx& ctx, const eg_plan_desc* desc, eg_plan** out);
 void plan_free(eg_ctx& ctx, eg_plan_s* plan);
+
+/** @brief Make again the scratch planes sized by the target bound at @p slot (plane @p t). */
+void renew_target_scratch(eg_ctx& ctx, eg_plan_s& plan, int slot, const DLTensor& t);
 void plan_release(eg_ctx& ctx, eg_plan_s* plan);
 void plan_counters(eg_ctx& ctx, const eg_plan_s* plan, struct eg_plan_counters* out, std::uint32_t* mix, std::int32_t mix_cap, std::int32_t* n_mix);
 /** @brief The steps word of an AUTO plan (its unit has ``finish.steps_slot``): the caller's bound plane, else eagle's own cell (a DEVICE plan's is a device address). */

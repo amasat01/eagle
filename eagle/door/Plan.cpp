@@ -889,6 +889,8 @@ void fill_extents(eg_plan_s& plan, int slot, const DLTensor& t) {
     }
 }
 
+void renew_target_scratch(eg_ctx& ctx, eg_plan_s& plan, int slot, const DLTensor& t);
+
 /** @brief Restart what eagle owns beside the target in @p slot, whose plane is @p t: its compensation companion,
  *  zeroed (in place when the target's shape and dtype are those it was made for, else made again), and an
  *  ordered scatter's target scratch, made again sized by the target. */
@@ -915,7 +917,13 @@ void renew_owned(eg_ctx& ctx, eg_plan_s& plan, int slot, const DLTensor& t) {
         fill_extents(plan, c.slot, comp->tensor->dl_tensor);
         if (prev != nullptr) plane_release(ctx, prev);
     }
-    for (std::size_t k = 0; k < plan.unit->team_planes.size(); ++k) {    // an ordered scatter's partial sums: sized by the cells of the target just bound
+    renew_target_scratch(ctx, plan, slot, t);
+}
+
+/** @brief Make again the scratch planes sized by the target bound at @p slot, whose plane is @p t: an ordered scatter's partial
+ *  sums, and the planes a split unit's launches write and read beside the target. */
+void renew_target_scratch(eg_ctx& ctx, eg_plan_s& plan, int slot, const DLTensor& t) {
+    for (std::size_t k = 0; k < plan.unit->team_planes.size(); ++k) {
         const TeamPlaneFacts& tp = plan.unit->team_planes[k];
         if (tp.unit != EG_UNIT_TARGET || tp.target != slot) continue;
         eg_plane_s* fresh = make_team_plane(ctx, *plan.unit, tp, plan.n_samples, plan.structure == EG_STRUCTURE_DEVICE, elements(t));

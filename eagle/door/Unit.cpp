@@ -1124,9 +1124,11 @@ void read_unit(const eg_unit_meta& m, void* library, eg_unit_s& unit) {
     }
     if (unit.stages.empty() && !unit.team_planes.empty())
         refuse(EG_BAD_REQUEST, "meta that contradicts itself: unit '" + unit.name + "' has team planes and no stages");
-    if (!unit.stages.empty() && (!unit.cells.empty() || unit.derived.present))
-        refuse(EG_NOT_WRITTEN, "unit '" + unit.name + "': a split unit with cell rows of its own or a derived role is not written");
+    if (!unit.stages.empty() && !unit.cells.empty())
+        refuse(EG_NOT_WRITTEN, "unit '" + unit.name + "': a split unit with cell rows of its own is not written");
     read_derived(m, unit);
+    if (!unit.stages.empty() && unit.derived.present && unit.derived.role != EG_DERIVED_STEP_VJP)
+        refuse(EG_NOT_WRITTEN, "unit '" + unit.name + "': a split unit with a derived role other than a step vjp is not written");
     read_gemm(m, unit);
     read_group(m, unit);
     if (unit.ctx->dev.ordinal >= 0 && m.device_image != nullptr) device_unit_load(unit, m, library);

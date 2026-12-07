@@ -568,6 +568,9 @@ typedef int32_t eg_link_form;
 #define EG_FORM_GRAD 4        /**< an accumulated gradient; ``reduced`` 1: summed over samples (rules below) */
 #define EG_FORM_SEED 5        /**< a plane eagle fills with ones (a tangent seed) */
 #define EG_FORM_DISCARD 6     /**< written by the unit, read by nobody */
+#define EG_FORM_FINISHED 7    /**< the plane as it is after the launch ran: on STEP_VJP of a graph reverse, the value the
+                                   recorded launch finished, which the unit reads (a PLANE_IN or LOOKUP slot); not written for a
+                                   launch in a WHILE */
 
 /**
  * The one table of valid (role, what, form) links: ``X(role, what, form)``, bare
@@ -597,6 +600,7 @@ typedef int32_t eg_link_form;
     X(EG_DERIVED_STEP_VJP, EG_WHAT_PRIMAL_SLOT, EG_FORM_ADJOINT_IN) \
     X(EG_DERIVED_STEP_VJP, EG_WHAT_PRIMAL_SLOT, EG_FORM_ADJOINT_OUT) \
     X(EG_DERIVED_STEP_VJP, EG_WHAT_PRIMAL_SLOT, EG_FORM_GRAD) \
+    X(EG_DERIVED_STEP_VJP, EG_WHAT_PRIMAL_SLOT, EG_FORM_FINISHED) \
     X(EG_DERIVED_STEP_VJP, EG_WHAT_TAPE_ROW, EG_FORM_VALUE) \
     X(EG_DERIVED_STEP_VJP, EG_WHAT_STEPS, EG_FORM_VALUE) \
     X(EG_DERIVED_STEP_VJP, EG_WHAT_TIME0, EG_FORM_GRAD) \

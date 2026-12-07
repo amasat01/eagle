@@ -34,6 +34,9 @@
  * zeroed 31 kset_vjp  bar_x[i] = 2 bar_y[key[i]], kept zeroed at the keys
  * 32 retire  for a sample whose mask is clear: left -= 1, and the mask is set
  * once left <= 0
+ * 33 kset_split_vjp  kset_vjp as a split unit: stage ksw 34 ksw  claims each element for the lowest lane whose value has
+ * the bits of the element as kset left it (FINISHED), into eagle's winner plane "win" 35 ksb  bar_x[i] = 2 bar_y[key[i]]
+ * for the lane that won its element, else 0; kept zeroed at the keys
  *
  * Slots of scale: x, w, y. vjp of scale: x, w, bar_y, bar_x, bar_w.
  */
@@ -41,6 +44,7 @@
 #include "eagle/door/eg_unit_meta.h"
 
 #include <stdint.h>
+#include <string.h>
 
 #define EXPORT __attribute__((visibility("default")))
 
@@ -85,6 +89,8 @@ EXPORT void mscale_open_vjp_host(void* const* params, int64_t base, int64_t coun
 EXPORT void kset_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EXPORT void kset_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EXPORT void retire_host(void* const* params, int64_t base, int64_t count, int64_t n);
+EXPORT void ksw_host(void* const* params, int64_t base, int64_t count, int64_t n);
+EXPORT void ksb_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EXPORT void iscale_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EXPORT void scale_vjp_comp_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EXPORT void scale_vjp_comp_fold_host(void* const* params, int64_t base, int64_t count, int64_t n);
@@ -245,6 +251,24 @@ void retire_host(void* const* params, int64_t base, int64_t count, int64_t n) {
     (void)n;
     for (int64_t i = base; i < base + count; ++i)
         if (!MASK(1)[i] && (H(0)[i] -= 1.0) <= 0.0) MASK(1)[i] = 1;
+}
+static int same_bits(double a, double b) { return memcmp(&a, &b, sizeof(a)) == 0; }
+/* stage ksw, slots: key, x, y (as kset left it), win; win holds the lowest lane that claimed the element, unsigned, all ones before */
+void ksw_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+    (void)n;
+    for (int64_t i = base; i < base + count; ++i) {
+        const int32_t k = I32(0)[i];
+        if (k >= 0 && same_bits(2.0 * H(1)[i], H(2)[k]) && (uint32_t)I32(3)[k] > (uint32_t)i) I32(3)[k] = (int32_t)i;
+    }
+}
+/* stage ksb, slots: key, win, bar_y, bar_x, kept */
+void ksb_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+    (void)n;
+    for (int64_t i = base; i < base + count; ++i) {
+        const int32_t k = I32(0)[i];
+        H(3)[i] = k >= 0 && I32(1)[k] == (int32_t)i ? 2.0 * H(2)[k] : 0.0;
+        if (k >= 0) H(4)[k] = 0.0;
+    }
 }
 /* slots: x, w, bar_y, bar_x, bar_w */
 void scale_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n) {
@@ -427,6 +451,12 @@ static const struct eg_unit_slot* const mscale_vjp_slots[] = { &s_t, &s_bar_y, &
 static const struct eg_unit_slot* const kset_slots[] = { &s_x, &s_at, &s_ky };
 static const struct eg_unit_slot* const kset_vjp_slots[] = { &s_at, &s_kbar, &s_bar_x, &s_kkept };
 static const struct eg_unit_slot* const retire_slots[] = { &s_left, &s_t };
+SLOT_T(s_win, EG_ROLE_MUTABLE, EG_DTYPE_INT32, "win");
+SLOT_T(s_win_in, EG_ROLE_PLANE_IN, EG_DTYPE_INT32, "win");
+SLOT(s_fin, EG_ROLE_LOOKUP, "y");
+static const struct eg_unit_slot* const ksw_slots[] = { &s_at, &s_x, &s_fin, &s_win };
+static const struct eg_unit_slot* const ksb_slots[] = { &s_at, &s_win_in, &s_kbar, &s_bar_x, &s_kkept };
+static const struct eg_unit_slot* const kset_split_slots[] = { &s_at, &s_x, &s_fin, &s_kbar, &s_bar_x, &s_kkept };
 static const struct eg_unit_slot* const cscale_slots[] = { &s_x, &s_cnt, &s_y };
 static const struct eg_unit_slot* const cscale_vjp_slots[] = { &s_cnt, &s_bar_y, &s_bar_x };
 BODY(cscale_body, cscale_slots, 3);
@@ -440,6 +470,8 @@ BODY(retire_body, retire_slots, 2);
     static const struct eg_unit_body var = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_CROSS_SAMPLE_WRITE, .n_slots = n_, .slots = slots_ }
 CROSS_BODY(kset_body, kset_slots, 3);
 CROSS_BODY(kset_vjp_body, kset_vjp_slots, 4);
+CROSS_BODY(ksw_body, ksw_slots, 4);
+CROSS_BODY(ksb_body, ksb_slots, 5);
 BODY(iscale_vjp_body, iscale_vjp_slots, 3);
 static const struct eg_unit_slot* const scale_vjp_comp_slots[] = { &s_x, &s_w, &s_bar_y, &s_bar_x, &s_bar_w_acc, &s_bar_w_c };
 static const struct eg_unit_companion comp_bar_w = { .struct_size = sizeof(struct eg_unit_companion), .slot = 5, .target_slot = 4,
@@ -522,6 +554,14 @@ LINK(xv_by, 1, PRIMAL_SLOT, ADJOINT_IN, 2, 0);
 LINK(xv_bx, 2, PRIMAL_SLOT, GRAD, 0, 0);
 LINK(xv_kept, 3, PRIMAL_SLOT, ADJOINT_OUT, 2, 0);
 static const struct eg_unit_link* const partial_vjp_links[] = { &xv_t, &xv_by, &xv_bx, &xv_kept };
+/* kset_split_vjp: key, x, y, bar_y, bar_x, kept */
+LINK(sp_key, 0, PRIMAL_SLOT, VALUE, 1, 0);
+LINK(sp_x, 1, PRIMAL_SLOT, VALUE, 0, 0);
+LINK(sp_y, 2, PRIMAL_SLOT, FINISHED, 2, 0);
+LINK(sp_by, 3, PRIMAL_SLOT, ADJOINT_IN, 2, 0);
+LINK(sp_bx, 4, PRIMAL_SLOT, GRAD, 0, 0);
+LINK(sp_kept, 5, PRIMAL_SLOT, ADJOINT_OUT, 2, 0);
+static const struct eg_unit_link* const kset_split_links[] = { &sp_key, &sp_x, &sp_y, &sp_by, &sp_bx, &sp_kept };
 /* iscale_vjp: n, bar_y, bar_x */
 LINK(iv_n, 0, PRIMAL_SLOT, VALUE, 1, 0);
 LINK(iv_by, 1, PRIMAL_SLOT, ADJOINT_IN, 2, 0);
@@ -578,6 +618,7 @@ VJP_OF(d_iscale_vjp, 16, 3, iscale_vjp_links);
 VJP_OF(d_mscale_vjp, 27, 4, partial_vjp_links);
 VJP_OF(d_mscale_open_vjp, 27, 3, partial_vjp_links);
 VJP_OF(d_kset_vjp, 30, 4, partial_vjp_links);
+VJP_OF(d_kset_split_vjp, 30, 6, kset_split_links);
 VJP_OF(d_cscale_vjp, 19, 3, cscale_vjp_links);
 VJP_OF(d_scale_vjp_comp, 0, 5, scale_vjp_comp_links);
 VJP_OF(d_kadd_vjp, 21, 3, kadd_vjp_links);
@@ -648,6 +689,25 @@ UNIT(u_kset, "kset", 0x2e, "kset_host", kset_body, NULL, IMAGE("kset"));
 UNIT(u_kset_vjp, "kset_vjp", 0x2f, "kset_vjp_host", kset_vjp_body, &d_kset_vjp, IMAGE("kset_vjp"));
 UNIT(u_retire, "retire", 0x30, "retire_host", retire_body, NULL, IMAGE("retire"));
 
+/* the split reverse of kset: the two stages are units of their own over the slots they name, "win" the plane eagle makes beside the
+ * target "bar_y" (slot 3) and fills with all ones at the start of every launch */
+UNIT(u_ksw, "ksw", 0x31, "ksw_host", ksw_body, NULL, NO_IMAGE);
+UNIT(u_ksb, "ksb", 0x32, "ksb_host", ksb_body, NULL, NO_IMAGE);
+static const struct eg_unit_ref ksw_ref = { .struct_size = sizeof(struct eg_unit_ref), .name = "ksw", .digest = DIGEST(0x31) };
+static const struct eg_unit_ref ksb_ref = { .struct_size = sizeof(struct eg_unit_ref), .name = "ksb", .digest = DIGEST(0x32) };
+static const struct eg_unit_stage ksw_stage = { .struct_size = sizeof(struct eg_unit_stage), .unit = &ksw_ref };
+static const struct eg_unit_stage ksb_stage = { .struct_size = sizeof(struct eg_unit_stage), .unit = &ksb_ref };
+static const struct eg_unit_stage* const kset_split_stages[] = { &ksw_stage, &ksb_stage };
+static const struct eg_unit_team_plane win_plane = {
+    .struct_size = sizeof(struct eg_unit_team_plane), .dtype = EG_DTYPE_INT32, .unit = EG_UNIT_TARGET, .layout = EG_LAYOUT_PLANE_MAJOR,
+    .wide = EG_WIDE_NONE, .keyed = -1, .target_slot = 3, .per_lane = 1, .fill = -1, .name = "win", .target_stage = -1, .fill_promised = 1 };
+static const struct eg_unit_team_plane* const kset_split_planes[] = { &win_plane };
+static const struct eg_unit_body kset_split_body = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_CROSS_SAMPLE_WRITE,
+    .n_slots = 6, .n_team_planes = 1, .scatter_chunks = 1, .slots = kset_split_slots, .team_planes = kset_split_planes };
+static const struct eg_unit_meta u_kset_split_vjp = { .struct_size = sizeof(struct eg_unit_meta), .name = "kset_split_vjp", .digest = DIGEST(0x33),
+    .pattern = EG_PATTERN_PURE, .scalar_type = EG_SCALAR_FLOAT64, .host_entry = NULL, NO_IMAGE, .n_stages = 2, .stages = kset_split_stages,
+    .body = &kset_split_body, .launch = &launch, .derived = &d_kset_split_vjp };
+
 static const struct eg_unit_meta u_scale_vjp_comp = { .struct_size = sizeof(struct eg_unit_meta), .name = "scale_vjp_comp", .digest = DIGEST(0x22), .pattern = EG_PATTERN_PURE,
                                                       .scalar_type = EG_SCALAR_FLOAT64, .host_entry = "scale_vjp_comp_host", IMAGE("scale_vjp_comp"),
                                                       .body = &scale_vjp_comp_body, .launch = &launch, .derived = &d_scale_vjp_comp };
@@ -659,11 +719,11 @@ static const struct eg_unit_meta* const units[] = { &u_scale, &u_scale_vjp,
     &u_scale_vjp_comp, &u_cscale, &u_cscale_vjp, &u_kadd, &u_kadd_vjp,
     &u_kadd_plain, &u_kadd_plain_vjp, &u_kadd_two, &u_kadd_two_vjp,
     &u_mscale, &u_mscale_vjp, &u_mscale_open_vjp, &u_kset, &u_kset_vjp,
-    &u_retire };
+    &u_retire, &u_ksw, &u_ksb, &u_kset_split_vjp };
 static const struct eg_library_meta library
     = { .struct_size    = sizeof(struct eg_library_meta),
           .schema_major = EG_META_SCHEMA_MAJOR,
           .schema_minor = 0,
-          .n_units      = 33,
+          .n_units      = 36,
           .units        = units };
 const struct eg_library_meta* eg_unit_library_meta(void) { return &library; }

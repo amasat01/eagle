@@ -213,6 +213,19 @@ void run_on(eg_plan_s& plan, int threads, std::int64_t count, std::int64_t of) {
 
 /** @brief A plan of a derived unit over eagle's memory: one whole partition of @p n samples. */
 eg_plan_s* inner_plan(eg_ctx& ctx, eg_unit_s* unit, eg_structure structure, std::int64_t n) {
+    if (!unit->stages.empty()) {    // a split unit: the plan makes the scratch its launches share, as every plan of one does
+        eg_plan_desc desc{};
+        desc.struct_size = sizeof(desc);
+        desc.unit = unit;
+        desc.structure = structure;
+        desc.policy = EG_REDUCE_FIXED;
+        desc.n_samples = n;
+        eg_plan* made = nullptr;
+        plan_new(ctx, &desc, &made);
+        eg_plan_s* split = reinterpret_cast<eg_plan_s*>(made);
+        split->caller_ref = false;
+        return split;
+    }
     auto* p = new eg_plan_s;
     p->ctx = &ctx;
     p->unit = unit;
@@ -240,6 +253,11 @@ eg_plan_s* inner_plan(eg_ctx& ctx, eg_unit_s* unit, eg_structure structure, std:
 }
 void inner_free(eg_ctx& ctx, eg_plan_s*& p) {
     if (p == nullptr) return;
+    if (!p->unit->stages.empty()) {    // made by plan_new: it frees what it made
+        plan_free(ctx, p);
+        p = nullptr;
+        return;
+    }
     unit_release(ctx, p->unit);
     device_plan_free(*p);
     delete p;
@@ -829,6 +847,7 @@ void record_new(eg_ctx& ctx, eg_runner_s& runner, const eg_runner_desc& d) {
     const auto link_vjp = [&](eg_unit_s* vjp, std::vector<VjpSlot>& out_slots, bool fz) {
     const DerivedFacts& v = vjp->derived;
     const char* vn = vjp->name.c_str();
+    if (!vjp->stages.empty()) refuse(EG_NOT_WRITTEN, "unit '" + vjp->name + "': a split step vjp reverses a recorded graph (eg_graph_reverse); a recorded run's step vjp is not split");
     out_slots.assign(vjp->slots.size(), VjpSlot{});
     std::vector<int> linked(vjp->slots.size(), 0);
     for (std::size_t i = 0; i < v.links.size(); ++i) {

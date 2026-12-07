@@ -92,8 +92,9 @@ struct Bytes {
 /** @brief How a slot of a launch's vjp reads the launch (one per vjp slot that is not the sample count). */
 struct VjpLink {
     /** What the vjp's slot is bound to; ADJOINT_OUT: a copy of the adjoint of a plane the launch stores, which the vjp zeroes at the
-     *  elements the launch stored; what is left is the plane's adjoint before the launch. */
-    enum Kind { VALUE_PLANE, VALUE_UNIFORM, ADJOINT_IN, ADJOINT_OUT, GRAD } kind = VALUE_PLANE;
+     *  elements the launch stored; what is left is the plane's adjoint before the launch. FINISHED_PLANE: the plane a launch writes
+     *  as the launch left it, which the vjp's own launches read. */
+    enum Kind { VALUE_PLANE, VALUE_UNIFORM, ADJOINT_IN, ADJOINT_OUT, GRAD, FINISHED_PLANE } kind = VALUE_PLANE;
     int slot = -1;                              ///< the vjp's slot
     int primal = -1;                            ///< the launch's slot it names
     int plane = -1;                             ///< index in GraphDiff::planes (not for a uniform)
@@ -118,6 +119,7 @@ struct DiffNode {
                            ///< into: their adjoint passes it
     std::vector<int> kept_reads, overwrites;    ///< planes with no adjoint a vjp reads the value of, and kept ones the leaf overwrites (indices in GraphDiff::planes)
     std::vector<int> valued;                    ///< the reads whose values the reverse needs: a launch's reads, a product's A and B
+    std::vector<int> finished;                  ///< the planes the launch writes whose finished values its vjp reads (FINISHED_PLANE links)
     eg_unit_s* vjp = nullptr;                   ///< a launch: a reference is held; null: no gradient flows through the node
     std::vector<VjpLink> links;
     host::ReduceOp reduce;                      ///< a reduce

@@ -53,10 +53,10 @@ char* live(const eg_plane_s& p) { return static_cast<char*>(tensor(p).data) + te
 std::size_t element_bytes(const eg_plane_s& p) { return static_cast<std::size_t>(tensor(p).dtype.bits / 8); }
 std::size_t byte_count(const eg_plane_s& p) { return static_cast<std::size_t>(elements(tensor(p))) * element_bytes(p); }
 
-/** @brief Refuse a unit the graph reverse does not run: a split, SEGMENTED or cell unit, or an index or active set (a companion unit runs). */
+/** @brief Refuse a unit the graph reverse does not run: a SEGMENTED or cell unit, or an index or active set (a companion unit runs). */
 void check_plain_unit(const eg_unit_s& u, const std::string& at) {
-    if (!u.stages.empty() || u.seg.present || !u.dispatches.empty() || !u.cells.empty() || u.index_count_slot >= 0 || u.active_count_slot >= 0)
-        refuse(EG_NOT_WRITTEN, at + " (unit '" + u.name + "'): a split, SEGMENTED, cell, index-set or active-set unit is not written in EG_RECORD_DIFF");
+    if (u.seg.present || !u.dispatches.empty() || !u.cells.empty() || u.index_count_slot >= 0 || u.active_count_slot >= 0)
+        refuse(EG_NOT_WRITTEN, at + " (unit '" + u.name + "'): a SEGMENTED, cell, index-set or active-set unit is not written in EG_RECORD_DIFF");
 }
 
 int find_plane(const GraphDiff& d, const eg_plane_s* p) {
@@ -80,8 +80,8 @@ std::vector<VjpLink> link_vjp(const GraphDiff& d, const DiffNode& node, const eg
         if (linked[static_cast<std::size_t>(l.slot)]++ != 0) refuse(EG_BAD_REQUEST, where + ": slot " + std::to_string(l.slot) + " has a second link");
         if (l.what != EG_WHAT_PRIMAL_SLOT)
             refuse(EG_BAD_REQUEST, where + ": a graph vjp has no tape slot, step plane or time start copy (what " + std::to_string(l.what) + ")");
-        if (l.form != EG_FORM_VALUE && l.form != EG_FORM_ADJOINT_IN && l.form != EG_FORM_ADJOINT_OUT && l.form != EG_FORM_GRAD)
-            refuse(EG_NOT_WRITTEN, where + ": form " + std::to_string(l.form) + " is not written in a graph vjp (VALUE, ADJOINT_IN, ADJOINT_OUT and GRAD are)");
+        if (l.form != EG_FORM_VALUE && l.form != EG_FORM_ADJOINT_IN && l.form != EG_FORM_ADJOINT_OUT && l.form != EG_FORM_GRAD && l.form != EG_FORM_FINISHED)
+            refuse(EG_NOT_WRITTEN, where + ": form " + std::to_string(l.form) + " is not written in a graph vjp (VALUE, ADJOINT_IN, ADJOINT_OUT, GRAD and FINISHED are)");
         if (l.of_slot < 0 || l.of_slot >= static_cast<std::int32_t>(pu.slots.size())) refuse(EG_BAD_REQUEST, where + ".of_slot is out of range");
         const SlotFacts& ps = pu.slots[static_cast<std::size_t>(l.of_slot)];
         VjpLink k;
@@ -98,6 +98,8 @@ std::vector<VjpLink> link_vjp(const GraphDiff& d, const DiffNode& node, const eg
             if (k.plane < 0) refuse(EG_BAD_REQUEST, where + ": '" + ps.name + "' of '" + pu.name + "' is no plane the graph tracks (a plane no leaf reads or writes)");
             if (l.form == EG_FORM_VALUE) {
                 k.kind = VjpLink::VALUE_PLANE;
+            } else if (l.form == EG_FORM_FINISHED) {
+                k.kind = VjpLink::FINISHED_PLANE;
             } else if (l.form == EG_FORM_ADJOINT_IN) {
                 if (!is(node.writes)) refuse(EG_BAD_REQUEST, where + ": ADJOINT_IN of '" + ps.name + "', which the launch does not write");
                 k.kind = VjpLink::ADJOINT_IN;
@@ -551,6 +553,8 @@ std::unique_ptr<GraphDiff> diff_plan(eg_ctx& ctx, const std::vector<eg_plan_s*>&
             if (node.vjp != nullptr) refuse(EG_BAD_REQUEST, at + ".launch " + std::to_string(v.launch) + " is given twice");
             check_handle(ctx.units, v.vjp, (at + ".vjp").c_str());
             node.links = link_vjp(*diff, node, *launches[static_cast<std::size_t>(v.launch)], *v.vjp, at);
+            for (const VjpLink& l : node.links)
+                if (l.kind == VjpLink::FINISHED_PLANE) node.finished.push_back(l.plane);
             node.vjp = v.vjp;
             ++v.vjp->refs;
         }
@@ -650,6 +654,17 @@ std::unique_ptr<GraphDiff> diff_plan(eg_ctx& ctx, const std::vector<eg_plan_s*>&
                     if (plan.leaves[m].loop < 0 || plan.leaves[m].loop == plan.leaves[i].loop) snapshot_of(m, p);
                     if (plan.leaves[m].gates.empty()) break;
                 }
+        // The planes a launch finishes that its vjp reads: the copy the first later writer takes before it runs (none: the plane is live).
+        for (std::size_t i = 0; i < plan.leaves.size(); ++i)
+            for (int p : diff->nodes[static_cast<std::size_t>(plan.leaves[i].node)].finished) {
+                if (plan.leaves[i].loop >= 0)
+                    refuse(EG_NOT_WRITTEN, "eg_record_end: leaf " + std::to_string(plan.leaves[i].node) + " is in a WHILE and its vjp reads a plane as the launch finished it (FINISHED), which is not written for a loop body");
+                for (std::size_t m = i + 1; m < plan.leaves.size(); ++m) {
+                    if (!writes(plan.leaves[m], p)) continue;
+                    if (plan.leaves[m].loop < 0 || plan.leaves[m].loop == plan.leaves[i].loop) snapshot_of(m, p);
+                    if (plan.leaves[m].gates.empty()) break;
+                }
+            }
         for (eg_plan_s* plan : launches) {
             const auto same = [&](const GraphDiff::PlanMark& m) { return m.plan == plan; };
             if (std::none_of(diff->marks.begin(), diff->marks.end(), same)) diff->marks.push_back({ plan, plan->binds, plan->launches });
@@ -1264,6 +1279,8 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
                 char* data = nullptr;
                 if (l.kind == VjpLink::VALUE_PLANE) {
                     data = value_of(l.plane, i);
+                } else if (l.kind == VjpLink::FINISHED_PLANE) {
+                    data = value_of(l.plane, i + 1);
                 } else if (l.kind == VjpLink::ADJOINT_IN) {
                     data = adjoint[write_at(l.plane)].data();
                 } else if (l.kind == VjpLink::ADJOINT_OUT) {
@@ -1275,6 +1292,7 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
                     data = grads[k].data();
                 }
                 bind_raw(*vp, l.slot, data, l.kind == VjpLink::GRAD && l.reduced ? n : bound_count(*vp, l.slot, tensor(plane)));
+                renew_target_scratch(ctx, *vp, l.slot, tensor(plane));
             }
             for (const CompanionFacts& c : node.vjp->companions) {    // the plane the fold reads its size from, and a zeroed companion of the same shape
                 const auto target = std::find_if(node.links.begin(), node.links.end(), [&](const VjpLink& l) { return l.slot == c.target; });

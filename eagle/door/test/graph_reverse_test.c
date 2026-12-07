@@ -3836,6 +3836,76 @@ static void partial_store_rows(struct rig* r) {
     partial_store_row(r, UNSTATED_ALONE, "the same vjp reverses where nothing before the store made the plane's value");
 }
 
+/* A reverse that is a split unit and reads the plane the launch finished (FINISHED): kset stores y[key[i]] = 2 x[i] with lanes that share a
+ * key, and its reverse is two stages over a plane eagle makes, the first claiming each element for the lowest lane whose value has the
+ * bits of the element as kset left it, the second giving only that lane the element's cotangent. The unit that gives every lane that names
+ * the element its cotangent is the closed form it differs from. */
+static void finished_winner_row(struct rig* r, int in_loop) {
+    eg_ctx* ctx = r->ctx;
+    double x[N] = { 1.0, 2.0, 1.0, 3.0, 5.0, 0.5, 9.0 }, y[N], s[N], gx[N], want[N];
+    int32_t key[N] = { 1, 1, 1, 2, 2, 0, -1 };
+    struct tensor tx, ty, ts, tgx, tk;
+    for (int i = 0; i < N; ++i) {
+        s[i] = 1.25 - 0.5 * i + 0.1 * i * i;
+        y[i] = 0.3 + i;
+        gx[i] = -7.0;
+    }
+    /* the lanes of key 1 store 2, 4, 2: the first and the last hold the value the last left; key 2 stores 6, 10; key 0 stores 1 */
+    const int winner_of_cell[3] = { 5, 0, 4 };
+    for (int i = 0; i < N; ++i) want[i] = key[i] >= 0 && winner_of_cell[key[i]] == i ? 2.0 * s[key[i]] : 0.0;
+    eg_plane *px = mk(r, &tx, N, x), *py = mk(r, &ty, N, y), *ps = mk(r, &ts, N, s), *pgx = mk(r, &tgx, N, gx), *pk = mk_i32(r, &tk, N, key);
+    eg_unit* kset = load(r, "kset", 0x2e);
+    eg_unit* stages[] = { load(r, "ksw", 0x31), load(r, "ksb", 0x32) };
+    struct eg_unit_ref ref;
+    memset(&ref, 0, sizeof(ref));
+    ref.struct_size = sizeof(ref);
+    ref.name = "kset_split_vjp";
+    memset(ref.digest, 0x33, EG_DIGEST_BYTES);
+    struct eg_unit_load_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.path = r->lib;
+    d.unit = &ref;
+    d.deps = stages;
+    d.n_deps = 2;
+    eg_unit* vjp = NULL;
+    if (stages[0] == NULL || stages[1] == NULL || eg_unit_load(ctx, &d, &vjp) != EG_OK) vjp = NULL;
+    eg_plane* args[] = { px, pk, py };
+    eg_plan* f = plan_with(r, kset, 3, args, NULL);
+    const struct eg_node_vjp vjps[] = { { 0, vjp } };
+    eg_graph* g = NULL;
+    up(r);
+    int32_t count[N] = { 3 };
+    struct tensor tc;
+    eg_plane* pc = mk_i32(r, &tc, N, count);
+    eg_plane* ca[] = { pc };
+    eg_plan* ft = plan_with(r, load(r, "tick", 0x1e), 1, ca, NULL);
+    int ok = f && vjp && ft && eg_record_begin(ctx) == EG_OK;
+    if (in_loop) {    // a launch in a WHILE: its vjp's FINISHED plane would be the plane after the loop, not after the pass
+        ok = ok && cond_open(ctx, EG_COND_WHILE, 0, pc, 0, 3) == EG_OK && eg_launch(ctx, f, NULL) == EG_OK && eg_launch(ctx, ft, NULL) == EG_OK
+             && eg_record_cond_end(ctx) == EG_OK;
+        ok = ok && refused(end_diff(ctx, 1, vjps, &g), EG_NOT_WRITTEN, ctx, "FINISHED");
+        eg_record_end(ctx, NULL, &g);    /* the refused end leaves the recording open: end it plain */
+        down(r);
+        verdict(r, ok, "a vjp that reads a plane as the launch finished it is refused by name for a launch in a WHILE");
+        if (g) eg_graph_free(ctx, g);
+        if (ft) eg_plan_free(ctx, ft);
+        if (f) eg_plan_free(ctx, f);
+        release(r);
+        return;
+    }
+    ok = ok && eg_launch(ctx, f, NULL) == EG_OK && end_diff(ctx, 1, vjps, &g) == EG_OK && eg_graph_launch(ctx, g) == EG_OK;
+    eg_plane *in[] = { px }, *gr[] = { pgx };
+    ok = ok && reverse(ctx, g, py, ps, 1, in, gr) == EG_OK;
+    down(r);
+    ok = ok && close_to(gx, want, N);
+    verdict(r, ok, "a split reverse that reads the plane the launch finished gives an element's cotangent to the lowest lane whose value is the one it kept");
+    if (g) eg_graph_free(ctx, g);
+    if (ft) eg_plan_free(ctx, ft);
+    if (f) eg_plan_free(ctx, f);
+    release(r);
+}
+
 static void gradient_rows(struct rig* r, const struct units* u) {
     chain_row(r, u);
     overwrite_row(r, u);
@@ -3866,6 +3936,8 @@ int main(int argc, char** argv) {
     leaf_rows(&host, &u);
     int_read_rows(&host, &u);
     partial_store_rows(&host);
+    finished_winner_row(&host, 0);
+    finished_winner_row(&host, 1);
     add_rows(&host, &u);
     run_rows(&host, &u);
     host_node_rows(&host, &u);
