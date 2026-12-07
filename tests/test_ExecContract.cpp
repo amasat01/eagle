@@ -20,6 +20,7 @@
 // fixtures/host_plugin_badlayout.cpp and fixtures/host_plugin_nolayout.cpp (the
 // layout self-check's two RED arms).
 
+#include "eagle/exec/HostPool.h"
 #include "eagle/exec/HostTeam.h"
 #include "eagle/exec/Partition.h"
 #include "plugin/host_registry.h"
@@ -31,12 +32,16 @@
 #include "Gtest.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <mutex>
+#include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace eagle::plugin;
@@ -904,3 +909,68 @@ TEST(ExecContractTest, HostBoxFreeKernelPartitionsAreUnchanged)
 
 }  // namespace ExecContractTest
 }  // namespace eagle_tests
+
+// A host loop asked from inside an OpenMP region must not open a team of its own: a region of one
+// thread means its caller chose none, and a team of k keeps each thread's loop on that thread.
+// The set of threads a loop body ran on is the observable.
+namespace {
+
+std::size_t threadsSeenByHostFor(int team)
+{
+    std::set<std::thread::id> seen;
+    std::mutex guard;
+    eagle::exec::hostFor(4096, team, [&](std::int64_t) {
+        const std::lock_guard<std::mutex> lock(guard);
+        seen.insert(std::this_thread::get_id());
+    });
+    return seen.size();
+}
+
+class HostThreadSetting {
+public:
+    explicit HostThreadSetting(int threads)
+        : previous_(eagle::exec::host_threads_setting().exchange(threads))
+    {
+    }
+    ~HostThreadSetting() { eagle::exec::host_threads_setting().store(previous_); }
+    HostThreadSetting(const HostThreadSetting&) = delete;
+    HostThreadSetting& operator=(const HostThreadSetting&) = delete;
+
+private:
+    int previous_;
+};
+
+} // namespace
+
+TEST(ExecContractTest, HostTeamOutsideAnyRegionIsTheStatedSetting)
+{
+    const HostThreadSetting stated(4);
+    EXPECT_EQ(eagle::exec::host_max_threads(), 4);
+}
+
+TEST(ExecContractTest, HostTeamInsideARegionOfOneThreadIsTheCaller)
+{
+    const HostThreadSetting stated(4);
+    std::size_t seen = 0;
+    int team         = 0;
+#pragma omp parallel num_threads(1)
+    {
+        team = eagle::exec::host_max_threads();
+        seen = threadsSeenByHostFor(team);
+    }
+    EXPECT_EQ(team, 1);
+    EXPECT_EQ(seen, 1u);
+}
+
+TEST(ExecContractTest, HostTeamInsideAnActiveTeamKeepsEveryThreadOnItsOwn)
+{
+    const HostThreadSetting stated(4);
+    std::atomic<int> largest{ 0 };
+#pragma omp parallel num_threads(3)
+    {
+        int seen = eagle::exec::host_max_threads();
+        int top  = largest.load();
+        while (seen > top && !largest.compare_exchange_weak(top, seen)) { }
+    }
+    EXPECT_EQ(largest.load(), 1);
+}

@@ -43,6 +43,9 @@
 #include <thread>
 #include <vector>
 
+#if defined(_OPENMP)
+#include <omp.h>
+#endif
 #if defined(__linux__)
 #include <sched.h>
 #endif
@@ -192,9 +195,14 @@ inline int& host_thread_team() {
 
 }  // namespace detail
 
-/** @brief The most threads a host launch uses now: the process-wide setting, else this
- *  thread's team, else `OMP_NUM_THREADS` (read by eagle once), else the default budget. */
+/** @brief The most threads a host launch uses now: one from inside an OpenMP region (a region
+ *  of one thread means its caller chose no team; a team of k keeps every thread on its own, as a
+ *  nested region does), else the process-wide setting, else this thread's team, else
+ *  `OMP_NUM_THREADS` (read by eagle once), else the default budget. */
 inline int host_max_threads() {
+#if defined(_OPENMP)
+    if (omp_get_level() > 0) return 1;
+#endif
     const int set = host_threads_setting().load(std::memory_order_relaxed);
     if (set > 0) return set;
     if (detail::host_thread_team() > 0) return detail::host_thread_team();
