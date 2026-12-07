@@ -157,6 +157,7 @@ void device_diff_read_saved(eg_ctx&, GraphDiff&) {}
 GraphShape& device_shape(eg_ctx&) { refuse(EG_NOT_WRITTEN, "the device group is not built"); }
 void device_graph_describe(eg_ctx&, const eg_graph*, eg_graph_description*) {}
 void device_graph_node_switch(eg_ctx&, eg_graph*, std::int32_t, NodeSwitch, std::int32_t*) {}
+void device_capacity(const eg_plan_s&, std::int64_t*, std::int64_t*) { refuse(EG_NOT_WRITTEN, "the device group is not built"); }
 const GraphShape& device_graph_shape(const eg_graph*) { refuse(EG_NOT_WRITTEN, "the device group is not built"); }
 std::uint64_t device_graph_cuda_graph(const eg_graph*) { refuse(EG_NOT_WRITTEN, "the device group is not built"); }
 GraphDiff* device_graph_diff(eg_ctx&, eg_graph*) { return nullptr; }
@@ -859,7 +860,8 @@ void launch_on(const eg_plan_s& plan, std::uint64_t stream, bool products = true
     }
     for (const exec::Partition& p : plan.parts) {
         if (u.group_record.present) launch_groups(d, u, plan.params, p, s);
-        else exec::DeviceKernel::run(reinterpret_cast<CUfunction>(u.function), plan.params, p, s, launch_block(d, u, p.count));
+        else exec::DeviceKernel::run(reinterpret_cast<CUfunction>(u.function), plan.params, p, s,
+                                    plan.block_override != 0 ? plan.block_override : launch_block(d, u, p.count));
     }
     for (const CompanionFacts& c : u.companions) {
         const std::int64_t size = elements(plan.bindings[c.target].plane->tensor->dl_tensor);
@@ -3293,6 +3295,12 @@ void reapply_bindings(DeviceGraph& graph) {
         for (std::size_t i = 0; i < graph.plans.size(); ++i)    // a new instance starts with every node on: switch off again what was off
             if (graph.disabled[i] && graph.plan_piece[i] == piece) set_launch_enabled(graph, i, false);
     }
+}
+
+void device_capacity(const eg_plan_s& plan, std::int64_t* resident, std::int64_t* wave) {
+    const DeviceState& dev = plan.ctx->dev;
+    *resident = capacity(dev, plan.unit->regs);
+    *wave = std::min(*resident, dev.sms * 32 * kWKnee);
 }
 
 const GraphShape& device_graph_shape(const eg_graph* handle) { return reinterpret_cast<const DeviceGraph*>(handle)->shape; }

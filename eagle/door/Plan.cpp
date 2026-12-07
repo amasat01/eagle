@@ -1121,6 +1121,54 @@ void bind_raw(eg_plan_s& plan, int slot, void* data, std::uint64_t count) {
 
 /** @brief eg_launch: the host team (or the serial reference) over each partition; a DEVICE plan
  *  queues one kernel launch per partition on the context's stream (eg_sync waits for them). */
+void launch_with_block(eg_ctx& ctx, eg_plan_s* plan, std::uint32_t block, std::uint64_t* tiles) {
+    check_handle(ctx.plans, plan, "plan");
+    const eg_unit_s& u = *plan->unit;
+    const std::string who = "eg_launch_block of unit '" + u.name + "': ";
+    if (plan->structure != EG_STRUCTURE_DEVICE) refuse(EG_NOT_WRITTEN, who + "a host launch has no block");
+    if (block == 0 || block > static_cast<std::uint32_t>(u.max_threads))
+        refuse(EG_BAD_REQUEST, who + "block " + std::to_string(block) + " is outside 1 .. " + std::to_string(u.max_threads) + ", the most threads the unit's kernel launches with");
+    if (!u.stages.empty() || u.group_record.present || gemm_routed(*plan))
+        refuse(EG_NOT_WRITTEN, who + "a split unit, a unit with groups and a routed product choose their own blocks");
+    struct Restore {
+        eg_plan_s* plan;
+        ~Restore() { plan->block_override = 0; }
+    } restore{ plan };
+    plan->block_override = block;
+    launch(ctx, plan, tiles);
+}
+
+void plan_device_capacity(eg_ctx& ctx, const eg_plan_s* plan, std::int64_t* resident, std::int64_t* wave) {
+    check_handle(ctx.plans, plan, "plan");
+    if (resident == nullptr || wave == nullptr) refuse(EG_BAD_REQUEST, "eg_plan_device_capacity: resident or wave is NULL");
+    if (plan->structure != EG_STRUCTURE_DEVICE) refuse(EG_NOT_WRITTEN, "eg_plan_device_capacity: a host plan has no device capacity");
+    device_capacity(*plan, resident, wave);
+}
+
+void plan_partitions(eg_ctx& ctx, const eg_plan_s* plan, std::int32_t cap, std::int64_t* base, std::int64_t* count, std::int32_t* n) {
+    check_handle(ctx.plans, plan, "plan");
+    if (n == nullptr) refuse(EG_BAD_REQUEST, "eg_plan_partitions: n is NULL");
+    const auto have = static_cast<std::int32_t>(plan->parts.size());
+    *n = have;
+    if (cap < 0 || (cap > 0 && (base == nullptr || count == nullptr))) refuse(EG_BAD_REQUEST, "eg_plan_partitions: cap is negative, or base or count is NULL with a capacity");
+    if (cap == 0) return;
+    if (cap < have) refuse(EG_BAD_REQUEST, "eg_plan_partitions: the plan has " + std::to_string(have) + " partitions and the capacity is " + std::to_string(cap));
+    for (std::int32_t i = 0; i < have; ++i) base[i] = plan->parts[static_cast<std::size_t>(i)].base, count[i] = plan->parts[static_cast<std::size_t>(i)].count;
+}
+
+void plan_tiles(eg_ctx& ctx, const eg_plan_s* plan, std::uint64_t* tiles, std::uint64_t* tile_size) {
+    check_handle(ctx.plans, plan, "plan");
+    if (tiles == nullptr || tile_size == nullptr) refuse(EG_BAD_REQUEST, "eg_plan_tiles: tiles or tile_size is NULL");
+    const eg_unit_s& u = *plan->unit;
+    if (plan->structure == EG_STRUCTURE_DEVICE) refuse(EG_NOT_WRITTEN, "eg_plan_tiles: a device launch has blocks, not tiles (eg_plan_device_capacity)");
+    if (!u.stages.empty() || u.seg.present || u.group_record.present || set_count_slot(*plan) >= 0)
+        refuse(EG_NOT_WRITTEN, "eg_plan_tiles: unit '" + u.name + "' runs its host launch in stages, segments, groups or over a live count, whose tiles are known only when it runs (eg_launch reports them)");
+    const bool team = plan->structure != EG_STRUCTURE_HOST_SERIAL;    // a serial plan runs each partition whole: one tile, no size
+    *tile_size = team ? exec::HostTeam::tile_size(0) : 0;
+    *tiles = 0;
+    for (const exec::Partition& p : plan->parts) *tiles += team ? exec::HostTeam::tile_count(p, 0) : (p.count > 0 ? 1 : 0);
+}
+
 void launch(eg_ctx& ctx, eg_plan_s* plan, std::uint64_t* tiles) {
     check_handle(ctx.plans, plan, "plan");
     check_bound(*plan);

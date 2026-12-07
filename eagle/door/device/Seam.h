@@ -65,6 +65,8 @@ void device_graph_describe(eg_ctx& ctx, const eg_graph* graph, eg_graph_descript
 void device_graph_node_switch(eg_ctx& ctx, eg_graph* graph, std::int32_t node, NodeSwitch op, std::int32_t* value);
 /** @brief ``eg_graph_driver_graph`` on device graph @p graph: the driver's graph handle of its one capture; refuses a graph of several steps by name. */
 std::uint64_t device_graph_cuda_graph(const eg_graph* graph);
+/** @brief The resident lanes of @p plan's unit and the wave of a run (device plans). */
+void device_capacity(const eg_plan_s& plan, std::int64_t* resident, std::int64_t* wave);
 /** @brief The shape of device graph @p graph. */
 const GraphShape& device_graph_shape(const eg_graph* graph);
 /** @brief Bring the tests a replay of device graph @p diff saved (see device_record_end) into ``diff.saved``, in one sync: the reverse reads it

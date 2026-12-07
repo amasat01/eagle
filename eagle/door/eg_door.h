@@ -1093,6 +1093,25 @@ eg_status eg_banded_pack_scalar(eg_ctx* ctx, double x, uint64_t* out);
 eg_status eg_launch(eg_ctx* ctx, eg_plan* plan, uint64_t* tiles);
 
 /**
+ * ``eg_launch`` of a DEVICE plan with ``block`` threads per block in place of the unit's own for this launch only (recorded in a device
+ * recording with that block). The grid covers the same samples. Status: OK; BAD_REQUEST (``block`` 0 or above the most threads the unit's
+ * kernel launches with, a NULL or freed plan); NOT_WRITTEN by name (a host plan, a split unit, a unit with groups, a routed product).
+ */
+eg_status eg_launch_block(eg_ctx* ctx, eg_plan* plan, uint32_t block, uint64_t* tiles);
+
+/**
+ * What a plan's launch will cover, read before it runs. ``eg_plan_partitions``: the plan's partitions as made (one covering ``[0, n)``
+ * when it was made with none), two-call array protocol as ``eg_graph_member_nodes``. ``eg_plan_tiles``: the tiles one launch of a HOST plan
+ * runs over those partitions (a HOST_SERIAL plan runs each non-empty partition whole, as one tile, with ``*tile_size`` 0), equal to what
+ * ``eg_launch`` reports for it; NOT_WRITTEN by name for a unit run in stages, segments, groups or over a live count, whose tiles
+ * are known only when it runs, and for a device plan. ``eg_plan_device_capacity``: the samples the unit keeps resident on the card at its
+ * registers and the wave a run launches at once (the smaller of that and the card's width); NOT_WRITTEN for a host plan.
+ */
+eg_status eg_plan_partitions(eg_ctx* ctx, const eg_plan* plan, int32_t cap, int64_t* base, int64_t* count, int32_t* n);
+eg_status eg_plan_tiles(eg_ctx* ctx, const eg_plan* plan, uint64_t* tiles, uint64_t* tile_size);
+eg_status eg_plan_device_capacity(eg_ctx* ctx, const eg_plan* plan, int64_t* resident, int64_t* wave);
+
+/**
  * Read the device entries of a plan's unit as the driver reported them at
  * load. A host plan, or a unit without a device function (a split unit), has
  * no device entry: EG_ENTRY_DEVICE is clear and every figure is 0. A routed gemm unit sets EG_ENTRY_GEMM instead.
@@ -1169,6 +1188,12 @@ eg_status eg_runner_reset(eg_ctx* ctx, eg_runner* runner);
  * FAULT.
  */
 eg_status eg_run(eg_ctx* ctx, eg_runner* runner, struct eg_run_report* report);
+
+/**
+ * One run of ``runner`` recorded as a graph that ``eg_graph_launch`` replays (a run is a step of the recording, as in ``eg_record_begin ..
+ * eg_run .. eg_record_end``, which this call is). Refusals are those of that sequence; a failure leaves no recording open.
+ */
+eg_status eg_runner_graph(eg_ctx* ctx, eg_runner* runner, eg_graph** graph);
 
 /**
  * The mode and the resolved launch of the runner's last ``eg_run``. A host

@@ -525,6 +525,7 @@ struct eg_plan_s {
     bool caller_ref = true;
     std::uint64_t binds = 0;                  ///< eg_bind and eg_clear calls on this plan
     std::uint64_t launches = 0;               ///< eg_launch calls on this plan (a replay of a graph is not one)
+    std::uint32_t block_override = 0;         ///< the threads per block of the launch in progress (eg_launch_block); 0: the unit's own
 };
 
 namespace eagle {
@@ -984,6 +985,16 @@ std::uint64_t bound_count(const eg_plan_s& plan, int slot, const DLTensor& t);
 /** @brief Copy @p bytes on one side: host memory, or device to device on @p dev (host/Reverse.cpp). */
 void copy_bytes(eg_ctx* dev, void* dst, const void* src, std::size_t bytes);
 void launch(eg_ctx& ctx, eg_plan_s* plan, std::uint64_t* tiles);
+/** @brief ``eg_launch_block``: one launch of DEVICE plan @p plan with @p block threads per block in place of the unit's. */
+void launch_with_block(eg_ctx& ctx, eg_plan_s* plan, std::uint32_t block, std::uint64_t* tiles);
+/** @brief ``eg_plan_device_capacity``: the lanes @p plan's unit keeps resident on the card (``*resident``) and the wave a run launches at once (``*wave``). */
+void plan_device_capacity(eg_ctx& ctx, const eg_plan_s* plan, std::int64_t* resident, std::int64_t* wave);
+/** @brief ``eg_plan_partitions``: the plan's partitions as made, by the two-call array protocol. */
+void plan_partitions(eg_ctx& ctx, const eg_plan_s* plan, std::int32_t cap, std::int64_t* base, std::int64_t* count, std::int32_t* n);
+/** @brief ``eg_plan_tiles``: the tiles one launch of a host plan runs and the tile size of its team. */
+void plan_tiles(eg_ctx& ctx, const eg_plan_s* plan, std::uint64_t* tiles, std::uint64_t* tile_size);
+/** @brief ``eg_runner_graph``: one run of @p runner recorded as a graph. */
+void runner_graph(eg_ctx& ctx, eg_runner_s* runner, eg_graph** out);
 void runner_new(eg_ctx& ctx, const eg_runner_desc* desc, eg_runner** out);
 void runner_free(eg_ctx& ctx, eg_runner_s* runner);
 void record_new(eg_ctx& ctx, eg_runner_s& runner, const eg_runner_desc& d);

@@ -385,6 +385,19 @@ void run(eg_ctx& ctx, eg_runner_s* runner, eg_run_report* report) {
     else run_loop(ctx, runner, report);
 }
 
+void runner_graph(eg_ctx& ctx, eg_runner_s* runner, eg_graph** out) {
+    check_handle(ctx.runners, runner, "runner");
+    if (out == nullptr) refuse(EG_BAD_REQUEST, "eg_runner_graph: the graph pointer is NULL");
+    record_begin(ctx);
+    try {
+        run(ctx, runner, nullptr);
+        record_end(ctx, nullptr, out);
+    } catch (...) {
+        if (ctx.rec != nullptr || ctx.dev_rec != nullptr) record_abort(ctx);
+        throw;
+    }
+}
+
 void run_from_start(eg_ctx& ctx, eg_runner_s* runner) {
     runner_reset(ctx, runner);
     if (runner->record != nullptr) {

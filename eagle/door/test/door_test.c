@@ -2192,6 +2192,79 @@ static void check_host_table(eg_ctx* ctx, eg_unit* axpb) {
     eg_plane_free(ctx, pz);
 }
 
+/* What a plan's launch covers, read back: its partitions, its tile count against the launch's own report, the refusals by name. */
+static void check_plan_reads(eg_ctx* ctx, eg_unit* axpb) {
+    const double a = 0.5, b = 1.0;
+    eg_plan *probe = NULL, *team = NULL, *serial = NULL;
+    uint64_t tiles = 0, tile_size = 0, launched = 0;
+    int ok = plan(ctx, axpb, EG_STRUCTURE_HOST_TEAM, 4, 0, NULL, NULL, &probe) == EG_OK && eg_plan_tiles(ctx, probe, &tiles, &tile_size) == EG_OK && tile_size > 0;
+    if (!ok) {
+        check(0, "plan reads: a probe plan and the tile size");
+        return;
+    }
+    const int64_t n = 3 * (int64_t)tile_size + 5, base[2] = { 0, n / 2 }, count[2] = { n / 2 - 7, n - n / 2 };
+    double* y = calloc((size_t)n, sizeof(double));
+    struct tensor ty;
+    eg_plane* py = y ? wrap(ctx, &ty, y, n, kDLFloat, 64) : NULL;
+    ok = py && plan(ctx, axpb, EG_STRUCTURE_HOST_TEAM, n, 2, base, count, &team) == EG_OK && plan(ctx, axpb, EG_STRUCTURE_HOST_SERIAL, n, 2, base, count, &serial) == EG_OK &&
+         bind(ctx, team, py, py, &a, &b) == EG_OK && bind(ctx, serial, py, py, &a, &b) == EG_OK;
+    int64_t got_base[3] = { -1, -1, -1 }, got_count[3] = { -1, -1, -1 };
+    int32_t have = -1;
+    ok = ok && eg_plan_partitions(ctx, team, 0, NULL, NULL, &have) == EG_OK && have == 2 && eg_plan_partitions(ctx, team, 3, got_base, got_count, &have) == EG_OK && have == 2 &&
+         got_base[0] == base[0] && got_base[1] == base[1] && got_count[0] == count[0] && got_count[1] == count[1] && got_base[2] == -1 &&
+         eg_plan_partitions(ctx, team, 1, got_base, got_count, &have) == EG_BAD_REQUEST && reason_has(ctx, "capacity") && eg_plan_partitions(ctx, probe, 3, got_base, got_count, &have) == EG_OK &&
+         have == 1 && got_base[0] == 0 && got_count[0] == 4;
+    check(ok, "eg_plan_partitions reads back the partitions a plan was made with (two-call protocol, a short capacity refused) and the single partition of a plan made with none");
+    ok = ok && eg_plan_tiles(ctx, team, &tiles, &tile_size) == EG_OK && eg_launch(ctx, team, &launched) == EG_OK && launched == tiles && tiles > 2;
+    check(ok, "eg_plan_tiles of a HOST_TEAM plan over two partitions equals the tiles its eg_launch reports, and is more than one per partition");
+    ok = ok && eg_plan_tiles(ctx, serial, &tiles, &tile_size) == EG_OK && tile_size == 0 && eg_launch(ctx, serial, &launched) == EG_OK && launched == tiles && tiles == 2;
+    check(ok, "eg_plan_tiles of a HOST_SERIAL plan counts each non-empty partition whole, with tile size 0, as its eg_launch reports");
+    int64_t resident = 0, wave = 0;
+    check(eg_plan_device_capacity(ctx, team, &resident, &wave) == EG_NOT_WRITTEN && reason_has(ctx, "host plan") && eg_launch_block(ctx, team, 64, NULL) == EG_NOT_WRITTEN &&
+              reason_has(ctx, "host launch has no block") && eg_plan_tiles(ctx, NULL, &tiles, &tile_size) == EG_BAD_REQUEST,
+          "a host plan has no device capacity and no block to override, refused NOT_WRITTEN by name; a NULL plan is refused BAD_REQUEST");
+    eg_plan_free(ctx, probe), eg_plan_free(ctx, team), eg_plan_free(ctx, serial);
+    eg_plane_free(ctx, py);
+    free(y);
+}
+
+/* One run of a runner recorded as a graph: nothing runs at record time, a replay equals the eager run. */
+static void check_runner_graph(eg_ctx* ctx) {
+    eg_unit* c1 = NULL;
+    if (load(ctx, "count1", 0xD1, &c1) != EG_OK) {
+        check(0, "eg_unit_load count1 for a recorded runner");
+        return;
+    }
+    static double k[2][RN], limit[2][RN], first_k[RN];
+    static unsigned char mask[2][RN];
+    struct tensor t[2][3];
+    eg_plan* p[2];
+    eg_runner* r[2] = { NULL, NULL };
+    int ok = 1;
+    for (int i = 0; i < 2; ++i) {
+        count_inputs(k[i], limit[i], mask[i]);
+        p[i] = count_plan(ctx, c1, EG_STRUCTURE_HOST_TEAM, k[i], limit[i], mask[i], t[i]);
+        struct eg_runner_desc d = runner_desc(&p[i], 1, 1000);
+        ok = ok && p[i] && eg_runner_new(ctx, &d, &r[i]) == EG_OK && eg_plan_free(ctx, p[i]) == EG_OK;
+    }
+    memcpy(first_k, k[0], sizeof(first_k));
+    struct eg_run_report rep;
+    memset(&rep, 0, sizeof(rep));
+    rep.struct_size = sizeof(rep);
+    eg_graph* g = NULL;
+    ok = ok && eg_runner_reset(ctx, r[0]) == EG_OK && eg_run(ctx, r[0], &rep) == EG_OK && eg_runner_graph(ctx, r[1], &g) == EG_OK && g != NULL && memcmp(k[1], first_k, sizeof(first_k)) == 0 && memcmp(k[0], first_k, sizeof(first_k)) != 0;
+    check(ok, "eg_runner_graph records one run of a runner as a graph and runs nothing while recording");
+    ok = ok && eg_graph_launch(ctx, g) == EG_OK && eg_sync(ctx) == EG_OK && memcmp(k[1], k[0], sizeof(k[0])) == 0 && memcmp(mask[1], mask[0], RN) == 0;
+    check(ok, "a replay of the runner's graph leaves the planes an eager eg_runner_reset and eg_run of an identical runner leave (a replay runs from the start), bitwise");
+    struct eg_graph_description d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    check(ok && eg_graph_describe(ctx, g, &d) == EG_OK && d.n_nodes == 1 && d.nodes[0].kind == EG_GNODE_RUN, "the graph of a runner is one RUN node");
+    eg_graph_free(ctx, g);
+    eg_runner_free(ctx, r[0]), eg_runner_free(ctx, r[1]);
+    eg_unit_free(ctx, c1);
+}
+
 /* Launches in branches: the slots' roles give the hazards; a plain graph reads a plan's new binding at its next replay. */
 static void check_fork_launches(eg_ctx* ctx, eg_unit* axpb) {
     enum { K = RN };
@@ -9781,6 +9854,7 @@ int main(int argc, char** argv) {
     check_record_abort(ctx);
     check_graph_describe(ctx);
     check_graph_switch(ctx);
+    check_runner_graph(ctx);
     {
         eg_unit *c1 = NULL;
         check(load(ctx, "count1", 0xD1, &c1) == EG_OK, "eg_unit_load count1 for the recorded list");
@@ -9789,6 +9863,7 @@ int main(int argc, char** argv) {
             check_recorded_list(ctx, unit, c1);
             check_fork_launches(ctx, unit);
             check_host_table(ctx, unit);
+            check_plan_reads(ctx, unit);
             check_host_node_eager(ctx);
             check_host_node_recorded(ctx, unit);
             check_host_node_structure(ctx, unit);

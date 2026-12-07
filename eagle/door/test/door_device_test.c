@@ -17,6 +17,7 @@
 #define EG_TEST_DIR "test" /* the directory of the recorded decisions; the Makefile gives its absolute path */
 #endif
 
+#include <cuda.h>
 #include <cuda_runtime_api.h>
 
 #include <dlfcn.h>
@@ -870,6 +871,73 @@ static void host_kernel_between_segments(eg_ctx* ctx, const char* dev_lib, const
     eg_unit_free(ctx, dp), eg_unit_free(ctx, prefix);
     cudaFreeHost(hp1), cudaFreeHost(hp2), free(pageable);
     cudaFree(dx), cudaFree(d1), cudaFree(d2), cudaFree(d3), cudaFree(dc);
+}
+
+/* ---- per-launch block and device capacity ---- */
+
+/* The threads per block of the one kernel node of @p graph (read off the driver's graph); 0 when it is not one kernel. */
+static unsigned graph_block(eg_ctx* ctx, eg_graph* graph) {
+    /* the kernel was loaded through the driver, so the runtime cannot read its node: ask the driver, loaded as the library does */
+    typedef CUresult (*get_params_fn)(CUgraphNode, CUDA_KERNEL_NODE_PARAMS*);
+    void* driver = dlopen("libcuda.so.1", RTLD_NOW | RTLD_NOLOAD);
+    get_params_fn get_params = NULL;
+    if (driver) *(void**)(&get_params) = dlsym(driver, "cuGraphKernelNodeGetParams");
+    uint64_t raw = 0;
+    size_t n = 0;
+    cudaGraphNode_t node[8];
+    CUDA_KERNEL_NODE_PARAMS kp;
+    if (get_params == NULL || eg_graph_driver_graph(ctx, graph, &raw) != EG_OK || cudaGraphGetNodes((cudaGraph_t)raw, NULL, &n) != cudaSuccess || n != 1 ||
+        cudaGraphGetNodes((cudaGraph_t)raw, node, &n) != cudaSuccess || get_params((CUgraphNode)node[0], &kp) != CUDA_SUCCESS)
+        return 0;
+    return kp.blockDimX;
+}
+
+static void device_block_and_capacity(eg_ctx* ctx, const char* dev_lib) {
+    enum { BN = 5000 };
+    eg_unit* dp = NULL;
+    check(load(ctx, dev_lib, "dprefix", 0xD6, &dp) == EG_OK, "eg_unit_load dprefix for a per-launch block and the device capacity");
+    if (dp == NULL) return;
+    static double x[BN], got[BN];
+    for (int i = 0; i < BN; ++i) x[i] = 0.5 * i - 100.0;
+    uint32_t count = BN, *dc = NULL;
+    double *dx = dev_doubles(x, BN), *d1 = dev_doubles(NULL, BN);
+    int ok = cuda_ok(cudaMalloc((void**)&dc, sizeof(count)), "cudaMalloc count") && cuda_ok(cudaMemcpy(dc, &count, sizeof(count), cudaMemcpyHostToDevice), "cudaMemcpy count");
+    struct tensor tx, t1, tc;
+    eg_plane *px = wrap(ctx, &tx, dx, 1, BN, 0, 1, 0), *p1 = wrap(ctx, &t1, d1, 1, BN, 0, 1, 0), *pc = wrap_typed(ctx, &tc, dc, kDLUInt, 32, 1, 1);
+    eg_plan* a = NULL;
+    const int32_t slots[3] = { 0, 1, 2 };
+    eg_plane* a_planes[3] = { p1, px, pc };
+    ok = ok && px && p1 && pc && plan_n(ctx, dp, EG_STRUCTURE_DEVICE, BN, 0, NULL, NULL, &a) == EG_OK && bind_planes(ctx, a, 3, slots, a_planes) == EG_OK;
+    check(ok, "block and capacity: a device plan of 5000 samples made and bound");
+    if (!ok) return;
+    eg_graph *plain = NULL, *narrow = NULL;
+    ok = eg_record_begin(ctx) == EG_OK && eg_launch(ctx, a, NULL) == EG_OK && eg_record_end(ctx, NULL, &plain) == EG_OK && eg_record_begin(ctx) == EG_OK &&
+         eg_launch_block(ctx, a, 32, NULL) == EG_OK && eg_record_end(ctx, NULL, &narrow) == EG_OK;
+    const unsigned block_plain = ok ? graph_block(ctx, plain) : 0, block_narrow = ok ? graph_block(ctx, narrow) : 0;
+    if (!(ok && block_narrow == 32 && block_plain != 0 && block_plain != 32)) printf("      blocks: ok %d, plain %u, narrow %u\n", ok, block_plain, block_narrow);
+    check(ok && block_narrow == 32 && block_plain != 0 && block_plain != 32,
+          "eg_launch_block recorded in a device recording captures the kernel with 32 threads per block; a plain eg_launch of the same plan keeps the unit's own block");
+    cudaMemset(d1, 0, sizeof(got));
+    cudaDeviceSynchronize();
+    ok = ok && eg_launch_block(ctx, a, 64, NULL) == EG_OK && eg_sync(ctx) == EG_OK;
+    cudaMemcpy(got, d1, sizeof(got), cudaMemcpyDeviceToHost);
+    int same = 1;
+    for (int i = 0; i < BN; ++i) same = same && got[i] == 2.0 * x[i] + 1.0;
+    check(ok && same, "an eager eg_launch_block of 64 threads writes the same values as the closed form 2 x + 1 over all 5000 samples");
+    ok = eg_launch_block(ctx, a, 0, NULL) == EG_BAD_REQUEST && reason_has(ctx, "block 0") && eg_launch_block(ctx, a, 1u << 20, NULL) == EG_BAD_REQUEST && reason_has(ctx, "most threads");
+    check(ok, "a block of 0 or above the kernel's thread limit is refused BAD_REQUEST by name");
+    int device = 0, sms = 0;
+    cudaGetDevice(&device);
+    cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device);
+    int64_t resident = 0, wave = 0;
+    ok = eg_plan_device_capacity(ctx, a, &resident, &wave) == EG_OK && sms > 0 && resident > 0 && resident % sms == 0 && resident <= (int64_t)sms * 2048 && wave > 0 && wave <= resident;
+    check(ok, "eg_plan_device_capacity: the resident lanes are a whole number per SM within the SM's thread limit and the wave never exceeds them");
+    if (plain) eg_graph_free(ctx, plain);
+    if (narrow) eg_graph_free(ctx, narrow);
+    eg_plan_free(ctx, a);
+    eg_plane_free(ctx, px), eg_plane_free(ctx, p1), eg_plane_free(ctx, pc);
+    eg_unit_free(ctx, dp);
+    cudaFree(dx), cudaFree(d1), cudaFree(dc);
 }
 
 /* ---- host<->device copies in a device recording ---- */
@@ -6056,6 +6124,7 @@ int main(int argc, char** argv) {
     host_nodes_device(ctx, dev_lib);
     host_device_copies(ctx, dev_lib);
     host_kernel_between_segments(ctx, dev_lib, host_lib);
+    device_block_and_capacity(ctx, dev_lib);
     checked_units_device(ctx, dev_lib);
     checked_run_device(ctx, dev_lib);
     checked_refusal_device(ctx, dev_lib);
