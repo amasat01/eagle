@@ -21,15 +21,18 @@ static inline void row_check(int ok, const char* what) {
     if (!ok) ++row_failures;
 }
 
-/* A host context. */
-static inline eg_ctx* row_context(void) {
+/* A context: a host one with @p flags 0, a device one on device 0 with EG_CTX_DEVICE. */
+static inline eg_ctx* row_context_of(uint32_t flags) {
     struct eg_ctx_settings s;
     memset(&s, 0, sizeof(s));
     s.struct_size = sizeof(s);
+    s.flags = flags;
     s.abi_major = EG_DOOR_VERSION_MAJOR;
     eg_ctx* ctx = NULL;
     return eg_ctx_new(&s, &ctx) == EG_OK ? ctx : NULL;
 }
+
+static inline eg_ctx* row_context(void) { return row_context_of(0); }
 
 /* The unit @p name of the fixture library @p path, whose digest is 32 copies of @p digest_byte. */
 static inline eg_unit* row_unit(eg_ctx* ctx, const char* path, const char* name, uint8_t digest_byte) {
@@ -47,19 +50,20 @@ static inline eg_unit* row_unit(eg_ctx* ctx, const char* path, const char* name,
     return eg_unit_load(ctx, &d, &unit) == EG_OK ? unit : NULL;
 }
 
-/* A one-dimensional host tensor over @p data: @p n elements of the DLPack type (@p code, @p bits). */
+/* A one-dimensional tensor of @p device_type over @p data: @p n elements of the DLPack type (@p code, @p bits). */
 struct row_tensor {
     struct DLManagedTensorVersioned managed;
     int64_t shape[1];
 };
 
-static inline eg_plane* row_plane(eg_ctx* ctx, struct row_tensor* t, void* data, int64_t n, uint8_t code, uint8_t bits) {
+static inline eg_plane* row_plane_on(eg_ctx* ctx, struct row_tensor* t, void* data, int64_t n, uint8_t code, uint8_t bits,
+                                     int32_t device_type) {
     memset(t, 0, sizeof(*t));
     t->shape[0] = n;
     t->managed.version.major = DLPACK_MAJOR_VERSION;
     t->managed.version.minor = DLPACK_MINOR_VERSION;
     t->managed.dl_tensor.data = data;
-    t->managed.dl_tensor.device.device_type = kDLCPU;
+    t->managed.dl_tensor.device.device_type = device_type;
     t->managed.dl_tensor.ndim = 1;
     t->managed.dl_tensor.dtype.code = code;
     t->managed.dl_tensor.dtype.bits = bits;
@@ -67,6 +71,11 @@ static inline eg_plane* row_plane(eg_ctx* ctx, struct row_tensor* t, void* data,
     t->managed.dl_tensor.shape = t->shape;
     eg_plane* p = NULL;
     return eg_plane_wrap(ctx, &t->managed, &p) == EG_OK ? p : NULL;
+}
+
+/* A host plane over @p data. */
+static inline eg_plane* row_plane(eg_ctx* ctx, struct row_tensor* t, void* data, int64_t n, uint8_t code, uint8_t bits) {
+    return row_plane_on(ctx, t, data, n, code, bits, kDLCPU);
 }
 
 /* A plan of @p unit over @p n samples under @p structure, whole. */
