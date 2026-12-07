@@ -37,6 +37,9 @@
 #                       and the gemm rows: $(OUT)/gemm_device_test $(OUT)/libfixture_gemm.so, then the same with
 #                       LD_PRELOAD=$(OUT)/libno_cublas.so and the argument --no-cublas as a third; the route rows:
 #                       $(OUT)/gemm_route_test $(OUT)/libfixture_gemm.so (the gemm rows again, then the route table's)
+#   device-rows         the device rows over the device fixtures; run, each through the GPU pool, $(OUT)/launch_geometry_device_test and
+#                       $(OUT)/host_node_thread_device_test with $(OUT)/libfixture_device.so, and $(OUT)/launch_status_device_test with
+#                       $(OUT)/libfixture_launch.so
 #   pair-device-<unit>  the unit's cuda kernel text (KERNEL_CUDA_<unit>, compiled by the old path's
 #                       device recipe, PAIR_DEVICE_FLAGS) and its meta (META_CUDA_<unit>) in one library, plus
 #                       pair_device_test; run $(OUT)/pair_device_test $(OUT)/libpair_dev_<unit>.so <oracle dir>
@@ -692,7 +695,7 @@ device: check-cuda symbols $(FIXTURE) $(FIXTURE_BAD) $(FIXTURE_ALT) $(TEST) $(DE
 
 # Device rows over the device fixture: built by ``device-rows`` and run through the GPU pool (the library is built with the
 # CUDA toolchain and a device context needs the driver); ``device`` builds what they link.
-DEVICE_ROW_TESTS := launch_geometry_device launch_status_device
+DEVICE_ROW_TESTS := launch_geometry_device launch_status_device host_node_thread_device
 DEVICE_ROW_BINS := $(DEVICE_ROW_TESTS:%=$(OUT)/%_test)
 $(DEVICE_ROW_BINS): $(OUT)/%_test: test/%_test.c test/row_util.h $(LIB) | check-cuda
 	$(CC) $(DEPFLAGS) $(CFLAGS_C) -isystem $(CUDA)/include -Itest/c_shim -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) $(CUDART) -ldl -lm -pthread
