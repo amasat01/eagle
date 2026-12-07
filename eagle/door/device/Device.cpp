@@ -2002,6 +2002,13 @@ void persist_geometry(const DeviceState& d, const eg_unit_s& u, int blocks, int 
         }
 }
 
+/** @brief The budget of a no-graph runner written to its first plan's steps word, which the fused and persist entries read at each launch. */
+void write_budget(const DeviceState& dev, const eg_plan_s& plan, std::int64_t max_steps) {
+    const unsigned word[2] = { static_cast<unsigned>(static_cast<std::uint64_t>(max_steps) & 0xFFFFFFFFu),
+                               static_cast<unsigned>(static_cast<std::uint64_t>(max_steps) >> 32) };
+    cells_write(dev.stream, reinterpret_cast<std::uint64_t>(steps_cell(plan)), word, 2);
+}
+
 /** @brief The no-graph entry of a runner over an automatic unit (``Runner._build_auto`` / ``_build_fast``, its
  *  first-run size rule, ``_fast_mode_for`` with ``_entry_regime``), the steps word set to the budget once and the
  *  persist launch sized at the first step fill; what needs the policy band loop, a priced entry pick or an
@@ -2037,9 +2044,7 @@ void fast_runner_setup(eg_ctx& ctx, const eg_runner_desc& d, eg_runner_s& runner
         refuse(EG_NOT_WRITTEN, who + "a batch of " + std::to_string(n) + " samples that neither entry takes runs the automatic "
                "band loop (the per-launch step policy), which is not written in this build of the door");
     runner.dev.mode = mode;
-    const unsigned word[2] = { static_cast<unsigned>(static_cast<std::uint64_t>(d.max_steps) & 0xFFFFFFFFu),
-                               static_cast<unsigned>(static_cast<std::uint64_t>(d.max_steps) >> 32) };
-    cells_write(dev.stream, reinterpret_cast<std::uint64_t>(steps_cell(plan)), word, 2);
+    write_budget(dev, plan, d.max_steps);
     if (mode != EG_MODE_PERSIST) return;
     runner.dev.fast = cells_new(ctx, kFastCells);
     runner.dev.slot_fill = (d.flags & EG_RUN_SLOT_FILL) != 0;
@@ -2261,7 +2266,13 @@ void device_runner_new(eg_ctx& ctx, const eg_runner_desc* desc, eg_runner** out)
 
 void device_runner_initial(eg_ctx& ctx, eg_runner_s& runner) {
     DeviceRun& r = runner.dev;
-    if (r.cells == 0) return;    // a fast (steps AUTO) runner writes its cells at each run
+    if (r.cells == 0) {    // a fast (steps AUTO) runner writes its cells at each run, but its budget word was cleared by the reset
+        if (r.mode != EG_MODE_BAND && !r.stepped) {
+            Current fast(ctx.dev);
+            write_budget(ctx.dev, *runner.plans[0], runner.max_steps);
+        }
+        return;
+    }
     Current current(ctx.dev);
     const std::uint64_t stream = ctx.dev.stream;
     const std::int64_t n = runner.plans[0]->n_samples;

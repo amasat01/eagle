@@ -3505,6 +3505,38 @@ static void persist_budget_word(eg_ctx* ctx, eg_unit* dosc, int64_t small, int64
     check(steps_ok, "a budget word past the int range: a persist run reports the same longest trip as the word 1000, a fused run its word");
 }
 
+/* A runner of the fused entry run, reset, its planes rewritten and run again: the second run does the work of the first. The budget word the
+ * runner wrote at its construction is the entry's only budget, so the reset must leave it standing. */
+static void fused_reset_then_run(eg_ctx* ctx, eg_unit* dosc, int64_t small) {
+    struct osc_data in, twin = { 0 }, again = { 0 };
+    struct eg_run_report rep, rep_twin;
+    if (!osc_data_new(&in, small)) return;
+    osc_fill(&in, OSC_SPREAD);
+    struct osc_run r;
+    osc_run_new(ctx, dosc, &in, 0, 0, 1000, &r);
+    memset(&rep, 0, sizeof(rep));
+    rep.struct_size = sizeof(rep);
+    int ok = r.runner_status == EG_OK && osc_runner_run(ctx, dosc, &in, 0, 1000, &rep_twin, &twin, NULL) && osc_data_copy(&again, &in);
+    ok = ok && eg_run(ctx, r.runner, &rep) == EG_OK && eg_sync(ctx) == EG_OK && eg_runner_reset(ctx, r.runner) == EG_OK;
+    if (ok) {
+        const void* host[5] = { in.x, in.v, in.k, in.nstop, in.term };
+        for (int j = 0; j < 5; ++j) cudaMemcpy(r.d[j], host[j], (size_t)in.n * (size_t)(osc_bits[j] / 8), cudaMemcpyHostToDevice);
+        cudaDeviceSynchronize();
+        memset(&rep, 0, sizeof(rep));
+        rep.struct_size = sizeof(rep);
+        ok = eg_run(ctx, r.runner, &rep) == EG_OK && eg_sync(ctx) == EG_OK;
+    }
+    if (ok) osc_run_read(&r, &again);
+    check(ok && rep.mode == EG_MODE_FUSED_ONE && osc_longest(&in, &twin) > 0 && memcmp(again.x, twin.x, (size_t)in.n * sizeof(double)) == 0 &&
+              memcmp(again.k, twin.k, (size_t)in.n * sizeof(int32_t)) == 0 && memcmp(again.term, twin.term, (size_t)in.n) == 0,
+          "a fused-entry runner run, reset and run again (planes rewritten) ends as a runner never reset: the reset leaves the budget word");
+    if (!ok) reason_has(ctx, "");
+    osc_run_free(ctx, &r);
+    osc_data_free(&in);
+    osc_data_free(&twin);
+    osc_data_free(&again);
+}
+
 /* The slot fill the persistent entry counts under EG_RUN_SLOT_FILL: the lane-steps it ran over the slots it offered (32 lanes times the chunk
  * per chunk head of a warp). The report gives their ratio; the rows below know the lane-steps (the sum of each sample's steps) and the chunk. */
 static void persist_slot_fill(eg_ctx* ctx, eg_unit* dosc, int64_t small, int64_t big) {
@@ -3655,6 +3687,7 @@ static void persist_rows(eg_ctx* ctx, const char* dev_lib) {
     persist_chunks(ctx, dosc, dosc2, big);
     persist_budget_word(ctx, dosc, small, big);
     persist_slot_fill(ctx, dosc, small, big);
+    fused_reset_then_run(ctx, dosc, small);
     persist_refusals(ctx, dev_lib, dosc);
     eg_unit_free(ctx, dosc);
     eg_unit_free(ctx, dosc2);
