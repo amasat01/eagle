@@ -125,3 +125,53 @@ static inline int row_reason_has(eg_ctx* ctx, const char* part) {
     printf("      reason: %s\n", buf);
     return 0;
 }
+
+/* A plan of @p unit over @p n samples under @p structure with the planes @p planes bound at the slots 0 .. n_slots - 1 (a NULL
+ * entry is skipped) and, when @p uniform is not NULL, the real by value at slot @p uniform_slot. NULL when a call refused. */
+static inline eg_plan* row_plan_bound(eg_ctx* ctx, eg_unit* unit, eg_structure structure, int64_t n, int32_t n_slots,
+                                      eg_plane* const* planes, int32_t uniform_slot, const double* uniform) {
+    eg_plan* p = row_plan(ctx, unit, structure, n);
+    if (p == NULL) return NULL;
+    int32_t slots[8];
+    eg_plane* bound[8];
+    int32_t count = 0;
+    for (int32_t s = 0; s < n_slots; ++s)
+        if (planes[s] != NULL) slots[count] = s, bound[count++] = planes[s];
+    const void* value = uniform;
+    struct eg_bind_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.n_planes = count;
+    d.plane_slots = slots;
+    d.planes = bound;
+    if (uniform != NULL) d.n_uniforms = 1, d.uniform_slots = &uniform_slot, d.uniform_values = &value;
+    if (eg_bind(ctx, p, &d) == EG_OK) return p;
+    eg_plan_free(ctx, p);
+    return NULL;
+}
+
+/* End the open recording as a graph that can be reversed, with the vjps @p vjps of the launches they name. */
+static inline eg_status row_end_diff(eg_ctx* ctx, int32_t n, const struct eg_node_vjp* vjps, eg_graph** graph) {
+    struct eg_record_end_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.flags = EG_RECORD_DIFF;
+    d.n_vjps = n;
+    d.vjps = vjps;
+    return eg_record_end(ctx, &d, graph);
+}
+
+/* Reverse @p graph from the cotangent @p seed of the output @p out into the gradients @p grads of the inputs @p in. */
+static inline eg_status row_reverse(eg_ctx* ctx, eg_graph* graph, eg_plane* out, eg_plane* seed, int32_t n_in,
+                                    eg_plane* const* in, eg_plane* const* grads) {
+    struct eg_graph_reverse_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.n_seeds = 1;
+    d.outputs = &out;
+    d.seeds = &seed;
+    d.n_grads = n_in;
+    d.inputs = in;
+    d.grads = grads;
+    return eg_graph_reverse(ctx, graph, &d);
+}

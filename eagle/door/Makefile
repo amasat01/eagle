@@ -317,13 +317,13 @@ test: symbols confined $(FIXTURE) $(FIXTURE_BAD) $(FIXTURE_ALT) $(TEST) $(REV_FI
 # run by reverse_test against ORACLE_reverse (the old path's states and gradients). The twin's and the vjp's size
 # blocks are renamed: the primal's is the library's.
 # Rows that restate a property of the runtime over the fixture library: one binary each, run by ``test``.
-ROW_TESTS := single_sample step_history default_events
+ROW_TESTS := single_sample step_history default_events graph_param_update
 ROW_BINS := $(ROW_TESTS:%=$(OUT)/%_test)
 $(ROW_BINS): $(OUT)/%_test: test/%_test.c test/row_util.h $(LIB)
 	$(CC) $(DEPFLAGS) $(CFLAGS_C) -Itest/c_shim -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) -lm -pthread
 .PHONY: rows
-rows: $(ROW_BINS) $(FIXTURE)
-	$(foreach t,$(ROW_TESTS),$(OUT)/$(t)_test $(FIXTURE) &&) true
+rows: $(ROW_BINS) $(FIXTURE) $(GRAPH_FIXTURE)
+	$(foreach t,$(ROW_TESTS),$(OUT)/$(t)_test $(if $(filter graph_%,$(t)),$(GRAPH_FIXTURE),$(FIXTURE)) &&) true
 test: rows
 
 DIGEST_rr_pend ?= 3bc7bb7564e5b3bf766bbdca405dfce7a30b422d2439bb135f171868307c905a
