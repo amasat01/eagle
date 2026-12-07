@@ -1863,7 +1863,22 @@ struct eg_graph_node {
     int64_t cell_index;     /**< COND: the element of the cell the test reads */
     int32_t n_plans;        /**< RUN: the plans of the runner (``unit`` is the first plan's unit name) */
     int32_t launch;         /**< LAUNCH: its ordinal among the ``eg_launch`` calls of the recording, the number ``eg_node_vjp.launch`` takes; else -1 */
+    /* appended: a struct_size that ends before a member reads it as 0 (a caller that does not read them need not step by them) */
+    const char* const* plane_names;       /**< per plane: the unit slot's name of a LAUNCH or RUN, else the part the call gives the plane ("src", "dst", "in", "out", "cell", ...) */
+    const uint32_t* plane_dtype;          /**< per plane: the element type as DLPack states it, ``code | bits << 8 | lanes << 16`` */
+    const int32_t* plane_ndim;            /**< per plane: its number of axes */
+    const int64_t* const* plane_shape;    /**< per plane: its ``ndim`` extents. A unit's plane is samples-last: its per-sample shape is every axis but the last */
+    int32_t side;                         /**< EG_GSIDE_* */
+    int32_t reserved0;
+    int64_t lanes;                        /**< a LAUNCH or RUN that side HOST runs: the samples (lanes) of its plan the host runtime covers; else 0 */
 };
+
+/** Where a node of a graph description runs (``eg_graph_node.side``). A call runs on the host when every plane it touches is host memory
+ *  (a host plan's launch, a host node, a copy or reduce of host planes); a call with a device plane runs on the device, including a copy between
+ *  host and device (it is queued on the stream). A graph can mix both: a device recording holds the host calls as host steps between its captures. */
+#define EG_GSIDE_NONE (-1)  /**< a node that only gives structure: a fork, a branch, a join, a wait, an arm */
+#define EG_GSIDE_DEVICE 0
+#define EG_GSIDE_HOST 1
 
 /** One edge of a graph description: ``from`` must finish before ``to`` starts. ``plane`` is NULL for JOIN and ORDER. */
 struct eg_graph_edge {

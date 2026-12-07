@@ -2095,6 +2095,11 @@ static void check_graph_describe(eg_ctx* ctx) {
          edge_at(&d, EG_GEDGE_ORDER, 6, 7) >= 0 && edge_at(&d, EG_GEDGE_ORDER, 4, 5) >= 0 && count_edges(&d, EG_GEDGE_WAIT) == 1 &&
          count_edges(&d, EG_GEDGE_RAW) == 0 && count_edges(&d, EG_GEDGE_WAW) == 0;
     check(ok, "the same description: the WAIT edge carries the plane, the joins and orders are there, the resolved race and the exclusive arms give no hazard edge");
+    ok = ok && d.nodes[2].n_planes == 2 && strcmp(d.nodes[2].plane_names[0], "src") == 0 && strcmp(d.nodes[2].plane_names[1], "dst") == 0 &&
+         d.nodes[2].plane_dtype[0] == (kDLInt | 32u << 8 | 1u << 16) && d.nodes[2].plane_ndim[1] == 1 && d.nodes[2].plane_shape[1][0] == 1 &&
+         d.nodes[2].side == EG_GSIDE_HOST && d.nodes[2].lanes == 0 && d.nodes[0].side == EG_GSIDE_NONE && d.nodes[1].side == EG_GSIDE_NONE &&
+         d.nodes[7].side == EG_GSIDE_HOST && d.nodes[7].plane_names[0] != NULL && strcmp(d.nodes[7].plane_names[0], "cell") == 0 && d.nodes[8].side == EG_GSIDE_NONE;
+    check(ok, "the same description: each node's planes name their part and carry dtype and shape; a host copy and a conditional test run on the host, a fork, branch or arm only gives structure");
     struct eg_graph_description small = d;
     small.struct_size = offsetof(struct eg_graph_description, node_size);
     ok = ok && d.node_size == sizeof(struct eg_graph_node) && d.edge_size == sizeof(struct eg_graph_edge) &&

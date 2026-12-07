@@ -2581,7 +2581,9 @@ void device_record_launch(eg_ctx& ctx, eg_plan_s& plan) {
     std::vector<PlaneUse> uses;
     for (std::size_t i = 0; i < plan.bindings.size(); ++i)
         uses.push_back({ plan.bindings[i].plane, slot_access(u.slots[i].role), static_cast<int>(i), u.slots[i].name });
-    note_node(ctx, EG_GNODE_LAUNCH, "eg_launch of unit '" + u.name + "'", std::move(uses), u.name);
+    NodeFacts facts;
+    facts.lanes = plan.n_samples;
+    note_node(ctx, EG_GNODE_LAUNCH, "eg_launch of unit '" + u.name + "'", std::move(uses), u.name, facts);
     Current current(ctx.dev);
     if (rec.dp != nullptr) diff_copies(ctx, rec, rec.plans.size());
     rec.log.push_back(Op{ Op::Launch, &plan, {}, {} });
@@ -2613,6 +2615,7 @@ void device_record_run(eg_ctx& ctx, eg_runner_s* runner) {
             uses.push_back({ plan->bindings[i].plane, slot_access(plan->unit->slots[i].role), static_cast<int>(i), plan->unit->slots[i].name });
     NodeFacts facts;
     facts.n_plans = static_cast<std::int32_t>(runner->plans.size());
+    facts.lanes = runner->plans.front()->n_samples;
     note_node(ctx, EG_GNODE_RUN, "eg_run", std::move(uses), runner->plans.front()->unit->name, facts);
     Current current(ctx.dev);
     if (rec.dp != nullptr) diff_copies(ctx, rec, rec.dp->launches + rec.others);

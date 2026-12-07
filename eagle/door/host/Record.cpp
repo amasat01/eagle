@@ -214,6 +214,9 @@ NodeFacts facts_of(const Node& n) {
         f.counter = n.counter;
     } else if (n.kind == Node::Run) {
         f.n_plans = static_cast<std::int32_t>(n.runner->plans.size());
+        f.lanes = n.runner->plans.front()->n_samples;
+    } else if (n.kind == Node::Launch) {
+        f.lanes = n.plan->n_samples;
     }
     return f;
 }

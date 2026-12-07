@@ -316,13 +316,28 @@ void GraphShape::describe(DescribeStore& store, std::uint32_t flags, eg_graph_de
     store.planes.resize(at(n));
     store.access.resize(at(n));
     store.slot.resize(at(n));
+    store.names.resize(at(n));
+    store.dtype.resize(at(n));
+    store.ndim.resize(at(n));
+    store.shape.resize(at(n));
     for (int i = 0; i < n; ++i) {
         const Node& nd = nodes_[at(i)];
         for (const PlaneUse& u : nd.uses) {
             store.planes[at(i)].push_back(u.plane);
             store.access[at(i)].push_back(static_cast<std::uint8_t>(u.access + 1));
             store.slot[at(i)].push_back(u.slot);
+            const DLTensor& t = u.plane->tensor->dl_tensor;
+            store.names[at(i)].push_back(u.name.c_str());
+            store.dtype[at(i)].push_back(static_cast<std::uint32_t>(t.dtype.code) | static_cast<std::uint32_t>(t.dtype.bits) << 8 |
+                                         static_cast<std::uint32_t>(t.dtype.lanes) << 16);
+            store.ndim[at(i)].push_back(t.ndim);
+            store.shape[at(i)].push_back(t.shape);
         }
+        const bool device_plane = std::any_of(nd.uses.begin(), nd.uses.end(), [](const PlaneUse& u) {
+            const DLDeviceType type = u.plane->tensor->dl_tensor.device.device_type;
+            return type != kDLCPU && type != kDLCUDAHost;
+        });
+        const int side = !executes(nd.kind) ? EG_GSIDE_NONE : device_plane && nd.kind != EG_GNODE_HOST ? EG_GSIDE_DEVICE : EG_GSIDE_HOST;
         eg_graph_node g{};
         g.struct_size = sizeof(g);
         g.kind = nd.kind;
@@ -340,6 +355,12 @@ void GraphShape::describe(DescribeStore& store, std::uint32_t flags, eg_graph_de
         g.planes = store.planes[at(i)].data();
         g.access = store.access[at(i)].data();
         g.slot = store.slot[at(i)].data();
+        g.plane_names = store.names[at(i)].data();
+        g.plane_dtype = store.dtype[at(i)].data();
+        g.plane_ndim = store.ndim[at(i)].data();
+        g.plane_shape = store.shape[at(i)].data();
+        g.side = side;
+        g.lanes = side == EG_GSIDE_HOST ? nd.facts.lanes : 0;
         store.nodes.push_back(g);
     }
     out = eg_graph_description{};

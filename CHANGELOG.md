@@ -18,6 +18,7 @@ This section covers what changes from 0.7.3. Host launches get their own thread 
 
 ### Added
 
+- **Door: a graph description with planes and lanes.** `eg_graph_describe` nodes now carry, per plane, its name, dtype and shape, and per node the side it runs on (`EG_GSIDE_*`) and the host lanes it covers, for host and device graphs alike.
 - **Door: the slot fill of a persistent run.** `EG_RUN_SLOT_FILL` makes a device runner over an automatic unit pass its persistent entry a two-cell `util` array and report the ratio of lane-steps run to slots offered in `eg_run_report.slot_fill`; the door rows now pin the persistent entry against a fused launch, the chunk, the 64-bit budget word, the longest trip and the refusals by name.
 - **Banded arrays.** `eagle.banded_pack` and `eagle.banded_unpack` convert between float64 and 8-byte banded cells; the device path carries banded planes and warp shuffles, and `eagle.dtypes.scratch_dtype("band_partial")` names the 16-byte partial of a banded block reduction.
 - A team plane whose spec says `plane_major` is made `(per_lane, lanes)` and bound like a caller's plane, so a value can pass from one stage of a fused kernel sequence to the next.

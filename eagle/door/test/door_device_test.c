@@ -590,6 +590,13 @@ static void host_steps_in_graph(eg_ctx* ctx, const char* dev_lib, const char* ho
                first_diff >= 0 ? got[first_diff] : 0.0, first_diff >= 0 ? want[first_diff] : 0.0);
     check(ok && ticks == REPLAYS, "host steps: 3 replays of device plan, host plan, device plan: the host plan ran 3 times");
     check(ok && first_diff < 0, "host steps: after the 3 replays the values equal the eager sequence bitwise");
+    struct eg_graph_description desc;
+    memset(&desc, 0, sizeof(desc));
+    desc.struct_size = sizeof(desc);
+    check(ok && eg_graph_describe(ctx, g, &desc) == EG_OK && desc.n_nodes == 3 && desc.nodes[0].side == EG_GSIDE_DEVICE && desc.nodes[0].lanes == 0 &&
+              desc.nodes[1].kind == EG_GNODE_LAUNCH && desc.nodes[1].side == EG_GSIDE_HOST && desc.nodes[1].lanes == 1 &&
+              strcmp(desc.nodes[1].plane_names[0], "cell") == 0 && desc.nodes[1].plane_dtype[0] == (kDLInt | 64u << 8 | 1u << 16) && desc.nodes[2].side == EG_GSIDE_DEVICE,
+          "eg_graph_describe: the host launch between two device launches is a LAUNCH node on the host with the lanes its plan covers, its neighbours on the device");
     /* freed while replays are queued */
     ticks = 0;
     ok = ok && eg_graph_launch(ctx, g) == EG_OK && eg_graph_launch(ctx, g) == EG_OK && eg_graph_launch(ctx, g) == EG_OK &&
@@ -714,6 +721,13 @@ static void host_nodes_device(eg_ctx* ctx, const char* dev_lib) {
     ok = ok && eg_graph_describe(ctx, g, &d) == EG_OK && d.n_nodes == 3 && d.nodes[1].kind == EG_GNODE_HOST && d.nodes[1].unit != NULL && strcmp(d.nodes[1].unit, "triple") == 0 &&
          d.nodes[1].n_planes == 1 && d.nodes[1].planes[0] == p1 && d.nodes[1].access[0] == 3;
     check(ok, "eg_graph_describe of a device graph: the host node is EG_GNODE_HOST named 'triple' over its declared plane");
+    const uint32_t f64 = kDLFloat | 64u << 8 | 1u << 16, u32 = kDLUInt | 32u << 8 | 1u << 16;
+    ok = ok && d.nodes[0].n_planes == 3 && strcmp(d.nodes[0].plane_names[0], "y") == 0 && strcmp(d.nodes[0].plane_names[1], "x") == 0 &&
+         strcmp(d.nodes[0].plane_names[2], "index_count") == 0 && d.nodes[0].plane_dtype[0] == f64 && d.nodes[0].plane_dtype[1] == f64 &&
+         d.nodes[0].plane_dtype[2] == u32 && d.nodes[0].plane_ndim[0] == 1 && d.nodes[0].plane_shape[0][0] == HN && d.nodes[0].plane_shape[2][0] == 1 &&
+         d.nodes[0].side == EG_GSIDE_DEVICE && d.nodes[0].lanes == 0 && d.nodes[1].side == EG_GSIDE_HOST && d.nodes[1].n_planes == 1 &&
+         d.nodes[1].plane_dtype[0] == f64 && d.nodes[1].plane_shape[0][0] == HN && d.nodes[2].side == EG_GSIDE_DEVICE;
+    check(ok, "eg_graph_describe of a device graph: each node's planes carry the unit slot name, the dtype and the shape, the launches are on the device and the host node on the host");
     ok = eg_record_begin(ctx) == EG_OK && eg_record_fork_begin(ctx) == EG_OK && eg_launch(ctx, a, NULL) == EG_OK && eg_record_fork_branch(ctx) == EG_OK;
     check(ok && refused(eg_host_call(ctx, node, 1, decl, &rw), EG_NOT_WRITTEN, ctx, "host node 'triple'") && reason_has(ctx, "a fork branch") && eg_record_abort(ctx) == EG_OK,
           "a host node inside a fork branch of a device recording is refused NOT_WRITTEN by name");
@@ -777,6 +791,10 @@ static void host_device_copies(eg_ctx* ctx, const char* dev_lib) {
     ok = ok && eg_graph_describe(ctx, g, &d) == EG_OK && d.n_nodes == 3 && d.nodes[0].kind == EG_GNODE_COPY && d.nodes[0].planes[0] == phx && d.nodes[0].planes[1] == pdx &&
          d.nodes[2].kind == EG_GNODE_COPY && d.nodes[2].planes[0] == pd1 && d.nodes[2].planes[1] == phy;
     check(ok, "eg_graph_describe: the host->device and device->host copies are COPY nodes over their host and device planes");
+    ok = ok && strcmp(d.nodes[0].plane_names[0], "src") == 0 && strcmp(d.nodes[0].plane_names[1], "dst") == 0 && d.nodes[0].side == EG_GSIDE_DEVICE &&
+         d.nodes[0].plane_dtype[0] == (kDLFloat | 64u << 8 | 1u << 16) && d.nodes[0].plane_shape[0][0] == HN && d.nodes[1].kind == EG_GNODE_LAUNCH &&
+         d.nodes[1].side == EG_GSIDE_DEVICE && d.nodes[2].side == EG_GSIDE_DEVICE;
+    check(ok, "eg_graph_describe: a copy between host and device planes is queued on the stream (side DEVICE) and names its src and dst planes by dtype and shape");
     eg_graph_free(ctx, g);
     ok = eg_record_begin(ctx) == EG_OK && eg_copy(ctx, phx, pdx) == EG_OK;
     eg_graph* diff = NULL;

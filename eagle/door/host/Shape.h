@@ -32,6 +32,10 @@ struct DescribeStore {
     std::vector<std::vector<eg_plane*>> planes;
     std::vector<std::vector<std::uint8_t>> access;
     std::vector<std::vector<std::int32_t>> slot;
+    std::vector<std::vector<const char*>> names;
+    std::vector<std::vector<std::uint32_t>> dtype;
+    std::vector<std::vector<std::int32_t>> ndim;
+    std::vector<std::vector<const std::int64_t*>> shape;
     std::vector<eg_graph_edge> edges;
 };
 
@@ -39,6 +43,7 @@ struct DescribeStore {
 struct NodeFacts {
     std::uint32_t cond_flags = 0;
     std::int32_t has_baseline = 0, n_plans = 0;
+    std::int64_t lanes = 0;                     ///< a launch or run: the samples of its (first) plan
     std::int64_t max_iters = 0, cell_index = 0;
     bool has_brk = false;                       ///< WHILE: it holds a break plane
     eg_plane_s* counter = nullptr;              ///< WHILE: its counter plane, or null
