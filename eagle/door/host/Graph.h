@@ -57,6 +57,7 @@ struct Node {
     eg_plane_s* src = nullptr;                  ///< a copy's source, a transform's input
     eg_plane_s* dst = nullptr;                  ///< a copy's target, a transform's output
     int ordinal = -1;                           ///< the node's ordinal in the recording's shape
+    bool enabled = true;                        ///< a replay skips a node switched off (eg_graph_node_enable)
     eg_cond_kind cond = EG_COND_IF;
     eg_plane_s* cell = nullptr;
     std::int64_t cell_index = 0;                ///< the element of ``cell`` the test reads

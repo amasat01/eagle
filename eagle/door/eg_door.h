@@ -1911,6 +1911,35 @@ struct eg_graph_description {
  */
 eg_status eg_graph_describe(eg_ctx* ctx, const eg_graph* graph, struct eg_graph_description* out);
 
+/**
+ * The nodes of a built graph that launch the unit (EG_GNODE_LAUNCH, by unit name) or call the host node (EG_GNODE_HOST, by its name)
+ * called ``name``, as node indices of ``eg_graph_describe``, in recording order. Two-call protocol as ``eg_error``: ``*n`` always gets the
+ * count; with ``cap`` 0 nothing is written; with ``0 < cap < *n`` the call is refused. Status: OK; BAD_REQUEST (a NULL, freed or foreign
+ * graph, ``name`` or ``n`` NULL, a negative or too small capacity).
+ */
+eg_status eg_graph_member_nodes(eg_ctx* ctx, const eg_graph* graph, const char* name, int32_t cap, int32_t* nodes, int32_t* n);
+
+/**
+ * Switching the nodes of a built graph on and off without recording it again. A switched-off node stays in the graph and in its description
+ * and is skipped by every later replay, the nodes after it still waiting for the nodes before it. A HOST graph skips the node in its ordered
+ * replay. A DEVICE graph clears the driver's enable bit of the node's kernel nodes in the instantiated capture (``cuGraphNodeSetEnabled``),
+ * so the switch costs no capture, and survives a rebind of a plan that makes the driver instantiate again. What is switchable:
+ *  - host graph: every recorded call (a launch, run, reduce, copy, transform, product, scan, compaction, sort, reorder or host call, at any
+ *    depth, also inside an arm, a branch or a WHILE body) of a plain graph;
+ *  - device graph: a launch of a plan on the device outside every conditional arm, whose unit is neither split, with cells, grouped nor a
+ *    routed product (those launch nodes beyond the plan's own kernels), of a plain graph.
+ * A conditional's test and the structure nodes (fork, branch, join, wait, arm) have no work of their own to switch. A graph ended with
+ * EG_RECORD_DIFF is never switchable: its reverse replays what it recorded.
+ * ``eg_graph_node_toggleable`` writes 1 or 0 to ``*toggleable`` (OK either way); ``eg_graph_node_enabled`` writes the node's state
+ * (a device graph reads the driver's bit, 1 for a node that was never switched); ``eg_graph_node_enable`` sets it (``on`` 0 off, else on),
+ * and refuses a node that is not toggleable by name: BAD_REQUEST for a structure node, a conditional's test or a node out of range,
+ * NOT_WRITTEN for a node of a kind or a graph this build does not switch (the reasons above). Status of all three: also BAD_REQUEST for a
+ * NULL, freed or foreign graph and a NULL answer pointer.
+ */
+eg_status eg_graph_node_toggleable(eg_ctx* ctx, const eg_graph* graph, int32_t node, int32_t* toggleable);
+eg_status eg_graph_node_enabled(eg_ctx* ctx, const eg_graph* graph, int32_t node, int32_t* on);
+eg_status eg_graph_node_enable(eg_ctx* ctx, eg_graph* graph, int32_t node, int32_t on);
+
 /** Free a graph. NULL-safe. */
 eg_status eg_graph_free(eg_ctx* ctx, eg_graph* graph);
 

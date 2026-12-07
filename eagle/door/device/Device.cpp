@@ -156,6 +156,8 @@ bool device_cond_arms_supported() { return false; }
 void device_diff_read_saved(eg_ctx&, GraphDiff&) {}
 GraphShape& device_shape(eg_ctx&) { refuse(EG_NOT_WRITTEN, "the device group is not built"); }
 void device_graph_describe(eg_ctx&, const eg_graph*, eg_graph_description*) {}
+void device_graph_node_switch(eg_ctx&, eg_graph*, std::int32_t, NodeSwitch, std::int32_t*) {}
+const GraphShape& device_graph_shape(const eg_graph*) { refuse(EG_NOT_WRITTEN, "the device group is not built"); }
 GraphDiff* device_graph_diff(eg_ctx&, eg_graph*) { return nullptr; }
 bool device_graph(const eg_ctx&, const eg_graph*) { return false; }
 void device_graph_launch(eg_ctx&, eg_graph*) {}
@@ -443,6 +445,7 @@ struct DeviceRecording {
     unsigned others = 0;                                ///< the copies, reduces, transforms and products logged so far
     DiffPass* dp = nullptr;                             ///< the second capture of a EG_RECORD_DIFF recording: what it adds
     std::vector<std::vector<std::uint64_t>> kernels;    ///< per recorded launch (as ``plans``): the kernel nodes of its partitions
+    std::map<int, std::size_t> plan_of_node;            ///< shape node of a device launch -> its index in ``plans``
     std::vector<std::unique_ptr<HostHook>> hooks;       ///< the host nodes captured so far
     std::shared_ptr<StepFailure> failure;               ///< shared by the hooks and, once recorded, the graph
     DeviceCapture* capture = nullptr;
@@ -465,6 +468,8 @@ struct DeviceGraph {
     mutable DescribeStore described;                    ///< the arrays of the last description
     void* loop_cells = nullptr;                         ///< the loop states of its WHILE conditionals, freed with it
     std::vector<std::vector<std::uint64_t>> kernels;    ///< per recorded launch (as ``plans``): its kernel nodes, to re-apply a rebound plan's arguments
+    std::map<int, std::size_t> plan_of_node;            ///< shape node of a device launch -> its index in ``plans``
+    std::vector<bool> disabled;                         ///< per recorded launch (as ``plans``): its kernel nodes are switched off (eg_graph_node_enable)
     std::unique_ptr<GraphDiff> diff;                    ///< the tape of a graph ended with EG_RECORD_DIFF
     std::vector<std::unique_ptr<HostHook>> hooks;       ///< its host nodes, each holding the references its step runs
     std::shared_ptr<StepFailure> failure;               ///< the first failure of a host node, kept for the next launch or sync
@@ -2583,7 +2588,7 @@ void device_record_launch(eg_ctx& ctx, eg_plan_s& plan) {
         uses.push_back({ plan.bindings[i].plane, slot_access(u.slots[i].role), static_cast<int>(i), u.slots[i].name });
     NodeFacts facts;
     facts.lanes = plan.n_samples;
-    note_node(ctx, EG_GNODE_LAUNCH, "eg_launch of unit '" + u.name + "'", std::move(uses), u.name, facts);
+    const int shape_node = note_node(ctx, EG_GNODE_LAUNCH, "eg_launch of unit '" + u.name + "'", std::move(uses), u.name, facts);
     Current current(ctx.dev);
     if (rec.dp != nullptr) diff_copies(ctx, rec, rec.plans.size());
     rec.log.push_back(Op{ Op::Launch, &plan, {}, {} });
@@ -2600,6 +2605,7 @@ void device_record_launch(eg_ctx& ctx, eg_plan_s& plan) {
     }
     rec.kernels.push_back(std::move(kernels));
     rec.plan_piece.push_back(rec.pieces.size());
+    rec.plan_of_node[shape_node] = rec.plans.size() - 1;
 }
 
 /** @brief eg_run of a DEVICE runner while recording: the capture in progress ends here and the run becomes a step of its own, which eg_graph_launch
@@ -3181,6 +3187,8 @@ void device_record_end(eg_ctx& ctx, const eg_record_end_desc* desc, eg_graph** o
     graph->plan_piece = std::move(rec->plan_piece);
     graph->shape = std::move(rec->shape);
     graph->kernels = std::move(rec->kernels);
+    graph->plan_of_node = std::move(rec->plan_of_node);
+    graph->disabled.assign(rec->plans.size(), false);
     graph->loops = rec->loops;
     if (rec->loops != 0) graph->loop_cells = rec->loop_cells;
     else device_free(ctx, rec->loop_cells);
@@ -3226,9 +3234,6 @@ bool device_graph(const eg_ctx& ctx, const eg_graph* graph) {
     return ctx.dev_graphs.count(reinterpret_cast<DeviceGraph*>(const_cast<eg_graph*>(graph))) != 0;
 }
 
-/** @brief Re-apply to the instantiated graph the arguments of every recorded launch whose plan was rebound since the last launch,
- *  and make the instance again when the driver refuses to update a node of it: a replay never runs on stale arguments. A plan the
- *  graph holds as cuBLAS products (no kernel node) or in the tape of EG_RECORD_DIFF cannot be re-applied and is refused. */
 /** @brief Give kernel node @p node of @p loop the arguments @p args followed by the triple (@p base, @p count, @p n), in the template
  *  and in the instance; false when the driver refused the update of the instance (the template is updated either way). */
 bool set_kernel_args(const DeviceLoop* loop, std::uint64_t node, const std::vector<void*>& args, std::int64_t base, std::int64_t count, std::int64_t n) {
@@ -3248,6 +3253,16 @@ bool set_kernel_args(const DeviceLoop* loop, std::uint64_t node, const std::vect
     return set_exec(reinterpret_cast<CUgraphExec>(loop_exec(loop)), at, &p) == CUDA_SUCCESS;
 }
 
+/** @brief Set the driver's enable bit of every kernel node of recorded launch @p launch of @p graph in its instantiated capture. */
+void set_launch_enabled(DeviceGraph& graph, std::size_t launch, bool on) {
+    static const auto set = cuda::detail::driver_entry<decltype(&::cuGraphNodeSetEnabled)>("cuGraphNodeSetEnabled");
+    const auto exec = reinterpret_cast<CUgraphExec>(loop_exec(graph.pieces[graph.plan_piece[launch]].loop));
+    for (std::uint64_t node : graph.kernels[launch]) check(set(exec, reinterpret_cast<CUgraphNode>(node), on ? 1u : 0u), "cuGraphNodeSetEnabled");
+}
+
+/** @brief Re-apply to the instantiated graph the arguments of every recorded launch whose plan was rebound since the last launch,
+ *  and make the instance again when the driver refuses to update a node of it: a replay never runs on stale arguments. A plan the
+ *  graph holds as cuBLAS products (no kernel node) or in the tape of EG_RECORD_DIFF cannot be re-applied and is refused. */
 void reapply_bindings(DeviceGraph& graph) {
     std::set<std::size_t> stale;    // the captures whose instance the driver refused to update
     for (std::size_t i = 0; i < graph.plans.size(); ++i) {
@@ -3272,7 +3287,61 @@ void reapply_bindings(DeviceGraph& graph) {
         }
         graph.bound[i] = binding_bytes(plan);
     }
-    for (std::size_t piece : stale) loop_reinstantiate(graph.pieces[piece].loop);
+    for (std::size_t piece : stale) {
+        loop_reinstantiate(graph.pieces[piece].loop);
+        for (std::size_t i = 0; i < graph.plans.size(); ++i)    // a new instance starts with every node on: switch off again what was off
+            if (graph.disabled[i] && graph.plan_piece[i] == piece) set_launch_enabled(graph, i, false);
+    }
+}
+
+const GraphShape& device_graph_shape(const eg_graph* handle) { return reinterpret_cast<const DeviceGraph*>(handle)->shape; }
+
+void device_graph_node_switch(eg_ctx& ctx, eg_graph* handle, std::int32_t node, NodeSwitch op, std::int32_t* value) {
+    auto* graph = reinterpret_cast<DeviceGraph*>(handle);
+    if (value == nullptr) refuse(EG_BAD_REQUEST, "eg_graph_node: the value pointer is NULL");
+    if (node < 0 || node >= graph->shape.size())
+        refuse(EG_BAD_REQUEST, "graph node " + std::to_string(node) + " is outside the graph's 0 .. " + std::to_string(graph->shape.size() - 1));
+    eg_status status = EG_NOT_WRITTEN;
+    std::string why;
+    const auto at = graph->plan_of_node.find(node);
+    const eg_gnode_kind kind = graph->shape.kind_of(node);
+    if (kind == EG_GNODE_COND) {
+        status = EG_BAD_REQUEST;
+        why = "is a conditional's test: switch the launches of its arms";
+    } else if (kind == EG_GNODE_ARM || kind == EG_GNODE_FORK || kind == EG_GNODE_BRANCH || kind == EG_GNODE_JOIN || kind == EG_GNODE_WAIT) {
+        status = EG_BAD_REQUEST;
+        why = "only gives structure (a fork, branch, join, wait or arm): switch the launches inside it";
+    } else if (graph->diff != nullptr) {
+        why = "belongs to a graph ended with EG_RECORD_DIFF, which replays what it recorded for its reverse: record a plain graph to switch nodes";
+    } else if (at == graph->plan_of_node.end()) {
+        why = "is not a launch of a plan on the device: a device graph switches launches (a host step, a copy, a reduce, a transform and a run are not written)";
+    } else if (graph->shape.under(node, EG_GNODE_ARM)) {
+        why = "sits inside a conditional arm, whose nodes the driver's node switch does not reach";
+    } else {
+        const eg_plan_s& plan = *graph->plans[at->second];
+        const eg_unit_s& u = *plan.unit;
+        if (graph->kernels[at->second].empty() || !u.stages.empty() || !u.cells.empty() || u.group_record.present || gemm_routed(plan))
+            why = "launches work beyond its plan's own kernels (a routed product, a split unit, cells or groups): not written to switch";
+    }
+    if (op == NodeSwitch::Toggleable) {
+        *value = why.empty() ? 1 : 0;
+        return;
+    }
+    if (!why.empty()) refuse(status, "eg_graph_node_enable: graph node " + std::to_string(node) + " " + why);
+    const std::size_t launch = at->second;
+    Current current(ctx.dev);
+    if (op == NodeSwitch::Set) {
+        const bool on = *value != 0;
+        if (graph->disabled[launch] == !on) return;
+        set_launch_enabled(*graph, launch, on);
+        graph->disabled[launch] = !on;
+        return;
+    }
+    static const auto get = cuda::detail::driver_entry<decltype(&::cuGraphNodeGetEnabled)>("cuGraphNodeGetEnabled");
+    unsigned enabled = 1;
+    check(get(reinterpret_cast<CUgraphExec>(loop_exec(graph->pieces[graph->plan_piece[launch]].loop)), reinterpret_cast<CUgraphNode>(graph->kernels[launch].front()), &enabled),
+          "cuGraphNodeGetEnabled");
+    *value = static_cast<std::int32_t>(enabled);
 }
 
 /** @brief eg_graph_launch of a device graph: replay it once on the stream in scope (``GraphPipeline.launch``), on the bindings the

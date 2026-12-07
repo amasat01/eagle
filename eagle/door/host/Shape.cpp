@@ -62,6 +62,21 @@ bool GraphShape::within(int node, int ancestor) const {
     return false;
 }
 
+bool GraphShape::under(int node, eg_gnode_kind kind) const {
+    for (int p = nodes_[static_cast<std::size_t>(node)].parent; p >= 0; p = nodes_[static_cast<std::size_t>(p)].parent)
+        if (nodes_[static_cast<std::size_t>(p)].kind == kind) return true;
+    return false;
+}
+
+std::vector<int> GraphShape::named(const std::string& name) const {
+    std::vector<int> found;
+    for (int i = 0; i < size(); ++i) {
+        const Node& nd = nodes_[static_cast<std::size_t>(i)];
+        if ((nd.kind == EG_GNODE_LAUNCH || nd.kind == EG_GNODE_HOST) && nd.unit == name) found.push_back(i);
+    }
+    return found;
+}
+
 /** @brief Whether @p a and @p b sit in different ``through`` children (BRANCH or ARM) of one container: they never order each other by a hazard. */
 bool GraphShape::apart(int a, int b, eg_gnode_kind through) const {
     for (int x = a; x >= 0; x = nodes_[static_cast<std::size_t>(x)].parent) {

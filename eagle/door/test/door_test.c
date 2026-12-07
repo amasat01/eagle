@@ -5497,6 +5497,10 @@ static void check_scan(eg_ctx* ctx) {
     check(ok && eg_record_end(ctx, &diff, &g) == EG_OK && g != NULL,
         "eg_scan in a DIFF recording: accepted (its reverse is the suffix scan "
         "of the adjoint, values in the reverse rows below)");
+    int32_t flag = -1;
+    check(g != NULL && eg_graph_node_toggleable(ctx, g, 0, &flag) == EG_OK && flag == 0 && eg_graph_node_enable(ctx, g, 0, 0) == EG_NOT_WRITTEN &&
+              reason_has(ctx, "EG_RECORD_DIFF"),
+          "a graph ended with EG_RECORD_DIFF is not toggleable: its reverse replays what it recorded, refused NOT_WRITTEN by name");
     if (g)
         eg_graph_free(ctx, g);
 
@@ -8538,6 +8542,62 @@ static eg_plan* tick_plan(eg_ctx* ctx, eg_unit* tick, struct tensor* t, int64_t*
     return p;
 }
 
+/* Switching the nodes of a host graph: a switched-off node is skipped by the replay, structure and a conditional's test refuse by name. */
+static void check_graph_switch(eg_ctx* ctx) {
+    eg_unit* tick = NULL;
+    int64_t cell = 0;
+    int32_t gate = 1;
+    struct tensor t, tg;
+    eg_plan* p = NULL;
+    eg_plane* pg = cell_at(ctx, &tg, &gate);
+    if (load(ctx, "tick", 0xB8, &tick) != EG_OK || (p = tick_plan(ctx, tick, &t, &cell)) == NULL || pg == NULL) {
+        check(0, "graph switch: a tick plan and a gate cell");
+        return;
+    }
+    eg_graph* g = NULL;
+    int32_t nodes[4] = { -1, -1, -1, -1 }, n = -1, flag = -1;
+    int ok = eg_record_begin(ctx) == EG_OK && eg_launch(ctx, p, NULL) == EG_OK && eg_launch(ctx, p, NULL) == EG_OK && eg_launch(ctx, p, NULL) == EG_OK &&
+             eg_record_end(ctx, NULL, &g) == EG_OK;
+    ok = ok && eg_graph_member_nodes(ctx, g, "tick", 0, NULL, &n) == EG_OK && n == 3 && eg_graph_member_nodes(ctx, g, "tick", 4, nodes, &n) == EG_OK && n == 3 &&
+         nodes[0] == 0 && nodes[1] == 1 && nodes[2] == 2 && eg_graph_member_nodes(ctx, g, "tick", 2, nodes, &n) == EG_BAD_REQUEST && reason_has(ctx, "capacity") &&
+         eg_graph_member_nodes(ctx, g, "other", 0, NULL, &n) == EG_OK && n == 0;
+    check(ok, "eg_graph_member_nodes lists the nodes that launch a unit by name in recording order: two-call protocol, a short capacity refused, an unnamed unit gives none");
+    ok = ok && eg_graph_node_toggleable(ctx, g, 1, &flag) == EG_OK && flag == 1 && eg_graph_node_enabled(ctx, g, 1, &flag) == EG_OK && flag == 1 &&
+         eg_graph_launch(ctx, g) == EG_OK && cell == 3 && eg_graph_node_enable(ctx, g, 1, 0) == EG_OK && eg_graph_node_enabled(ctx, g, 1, &flag) == EG_OK &&
+         flag == 0 && eg_graph_launch(ctx, g) == EG_OK && cell == 5 && eg_graph_node_enable(ctx, g, 1, 1) == EG_OK && eg_graph_launch(ctx, g) == EG_OK && cell == 8;
+    check(ok, "a host graph's launch node switched off is skipped by the next replay (3 ticks become 2) and counts again when switched on");
+    ok = ok && eg_graph_node_enable(ctx, g, 3, 0) == EG_BAD_REQUEST && reason_has(ctx, "outside") && eg_graph_node_toggleable(ctx, g, -1, &flag) == EG_BAD_REQUEST &&
+         eg_graph_node_enable(ctx, NULL, 0, 0) == EG_BAD_REQUEST && eg_graph_node_enabled(ctx, g, 0, NULL) == EG_BAD_REQUEST;
+    check(ok, "a node out of range, a NULL graph and a NULL answer are refused BAD_REQUEST by name");
+    check(ok && eg_graph_free(ctx, g) == EG_OK && eg_graph_node_enable(ctx, g, 0, 0) == EG_BAD_REQUEST && reason_has(ctx, "graph"), "a switch on a freed graph is refused by name");
+
+    /* a fork and a conditional: the structure and the test refuse, a launch inside an arm or a branch switches */
+    struct eg_cond_desc cd;
+    memset(&cd, 0, sizeof(cd));
+    cd.struct_size = sizeof(cd);
+    cd.kind = EG_COND_IF;
+    cd.cell = pg;
+    cell = 0;
+    ok = eg_record_begin(ctx) == EG_OK && eg_record_fork_begin(ctx) == EG_OK && eg_launch(ctx, p, NULL) == EG_OK && eg_record_fork_branch(ctx) == EG_OK &&
+         eg_launch(ctx, p, NULL) == EG_OK && eg_record_fork_end(ctx) == EG_OK && eg_record_cond_begin(ctx, &cd) == EG_OK && eg_launch(ctx, p, NULL) == EG_OK &&
+         eg_record_cond_end(ctx) == EG_OK && eg_record_end(ctx, NULL, &g) == EG_OK;
+    /* nodes: 0 fork, 1 branch, 2 launch, 3 branch, 4 launch, 5 join, 6 cond, 7 arm, 8 launch */
+    ok = ok && eg_graph_member_nodes(ctx, g, "tick", 4, nodes, &n) == EG_OK && n == 3 && nodes[0] == 2 && nodes[1] == 4 && nodes[2] == 8;
+    for (int i = 0; ok && i < 9; ++i) {
+        const int work = i == 2 || i == 4 || i == 8;
+        ok = eg_graph_node_toggleable(ctx, g, i, &flag) == EG_OK && flag == work;
+    }
+    ok = ok && eg_graph_node_enable(ctx, g, 0, 0) == EG_BAD_REQUEST && reason_has(ctx, "structure") && eg_graph_node_enable(ctx, g, 6, 0) == EG_BAD_REQUEST &&
+         reason_has(ctx, "conditional") && eg_graph_node_enable(ctx, g, 7, 0) == EG_BAD_REQUEST;
+    check(ok, "a fork's launches and an arm's launch are toggleable; a fork, a branch, a join, a conditional's test and its arm refuse by name");
+    ok = ok && eg_graph_node_enable(ctx, g, 4, 0) == EG_OK && eg_graph_node_enable(ctx, g, 8, 0) == EG_OK && eg_graph_launch(ctx, g) == EG_OK && cell == 1 &&
+         eg_graph_node_enable(ctx, g, 8, 1) == EG_OK && eg_graph_launch(ctx, g) == EG_OK && cell == 3;
+    check(ok && eg_graph_free(ctx, g) == EG_OK, "launches switched off inside a fork's branch and a conditional's arm are skipped by the replay, and count again when switched on");
+    eg_plane_free(ctx, pg);
+    eg_plan_free(ctx, p);
+    eg_unit_free(ctx, tick);
+}
+
 struct reasoner {
     eg_ctx* ctx;
     int step;     /* 0 none, 1: A has failed, 2: B has finished, 3: A may read */
@@ -9674,6 +9734,7 @@ int main(int argc, char** argv) {
     check_fork_join(ctx);
     check_record_abort(ctx);
     check_graph_describe(ctx);
+    check_graph_switch(ctx);
     {
         eg_unit *c1 = NULL;
         check(load(ctx, "count1", 0xD1, &c1) == EG_OK, "eg_unit_load count1 for the recorded list");

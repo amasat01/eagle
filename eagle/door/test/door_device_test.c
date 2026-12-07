@@ -597,6 +597,41 @@ static void host_steps_in_graph(eg_ctx* ctx, const char* dev_lib, const char* ho
               desc.nodes[1].kind == EG_GNODE_LAUNCH && desc.nodes[1].side == EG_GSIDE_HOST && desc.nodes[1].lanes == 1 &&
               strcmp(desc.nodes[1].plane_names[0], "cell") == 0 && desc.nodes[1].plane_dtype[0] == (kDLInt | 64u << 8 | 1u << 16) && desc.nodes[2].side == EG_GSIDE_DEVICE,
           "eg_graph_describe: the host launch between two device launches is a LAUNCH node on the host with the lanes its plan covers, its neighbours on the device");
+    /* switching a node of a device graph: the driver's enable bit of the launch's kernel nodes */
+    int32_t members[4] = { -1, -1, -1, -1 }, n_members = 0, flag = -1;
+    ok = ok && desc.nodes[0].unit != NULL && eg_graph_member_nodes(ctx, g, desc.nodes[0].unit, 4, members, &n_members) == EG_OK && n_members == 2 &&
+         members[0] == 0 && members[1] == 2 && eg_graph_member_nodes(ctx, g, "tick", 4, members, &n_members) == EG_OK && n_members == 1 && members[0] == 1;
+    check(ok, "eg_graph_member_nodes on a device graph lists the launches of a unit and the host launch of another, by name");
+    ok = ok && eg_graph_node_toggleable(ctx, g, 0, &flag) == EG_OK && flag == 1 && eg_graph_node_toggleable(ctx, g, 1, &flag) == EG_OK && flag == 0 &&
+         eg_graph_node_enabled(ctx, g, 2, &flag) == EG_OK && flag == 1 && eg_graph_node_enable(ctx, g, 1, 0) == EG_NOT_WRITTEN && reason_has(ctx, "not a launch of a plan on the device");
+    check(ok, "a device graph's device launch is toggleable and enabled at first; its host step is refused NOT_WRITTEN by name");
+    cudaMemset(d2, 0, sizeof(got));
+    cudaDeviceSynchronize();
+    ticks = 0;
+    ok = ok && eg_graph_node_enable(ctx, g, 2, 0) == EG_OK && eg_graph_node_enabled(ctx, g, 2, &flag) == EG_OK && flag == 0 && eg_graph_launch(ctx, g) == EG_OK &&
+         eg_sync(ctx) == EG_OK;
+    cudaMemcpy(got, d2, sizeof(got), cudaMemcpyDeviceToHost);
+    int idle = 1;
+    for (int i = 0; i < HN; ++i) idle = idle && got[i] == 0.0;
+    check(ok && idle && ticks == 1, "a device launch switched off through the driver's enable bit writes nothing at the next replay, while the nodes around it still run");
+    /* a rebind of the switched-off plan, then back on: the bit survives the argument update */
+    double* d3 = dev_doubles(NULL, HN);
+    struct tensor t3;
+    eg_plane* p3 = wrap(ctx, &t3, d3, 1, HN, 0, 1, 0);
+    cudaMemset(d3, 0, sizeof(got));
+    cudaDeviceSynchronize();
+    ok = ok && p3 != NULL && bind_planes(ctx, b, 1, slots, &p3) == EG_OK && eg_graph_launch(ctx, g) == EG_OK && eg_sync(ctx) == EG_OK;
+    cudaMemcpy(got, d3, sizeof(got), cudaMemcpyDeviceToHost);
+    idle = 1;
+    for (int i = 0; i < HN; ++i) idle = idle && got[i] == 0.0;
+    ok = ok && idle && eg_graph_node_enabled(ctx, g, 2, &flag) == EG_OK && flag == 0 && eg_graph_node_enable(ctx, g, 2, 1) == EG_OK && eg_graph_launch(ctx, g) == EG_OK &&
+         eg_sync(ctx) == EG_OK;
+    cudaMemcpy(got, d3, sizeof(got), cudaMemcpyDeviceToHost);
+    int same = 1;
+    for (int i = 0; i < HN; ++i) same = same && memcmp(&got[i], &want[i], sizeof(double)) == 0;
+    check(ok && same, "a launch switched off stays off across a rebind of its plan, and when switched on writes the rebound plane the values of the eager sequence");
+    eg_plane_free(ctx, p3);
+    cudaFree(d3);
     /* freed while replays are queued */
     ticks = 0;
     ok = ok && eg_graph_launch(ctx, g) == EG_OK && eg_graph_launch(ctx, g) == EG_OK && eg_graph_launch(ctx, g) == EG_OK &&

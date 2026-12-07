@@ -357,6 +357,7 @@ void keep_leaf_copies(Tape& tape, const Node& n) {
 
 /** @brief Run one recorded node. */
 void run_node(eg_ctx& ctx, const Node& n, Tape* tape) {
+    if (!n.enabled) return;
     if (tape != nullptr && n.kind != Node::Cond) keep_leaf_copies(*tape, n);
     switch (n.kind) {
         case Node::Launch:
@@ -727,6 +728,48 @@ void graph_launch(eg_ctx& ctx, eg_graph_s* graph) {
     Tape tape{ &diff, {} };
     replay(ctx, graph->nodes, &tape);
     diff_launched(diff);
+}
+
+namespace {
+
+/** @brief The recorded node of ordinal @p ordinal, searched through the arms; null for a node that only gives structure. */
+Node* find_node(std::vector<Node>& nodes, int ordinal) {
+    for (Node& n : nodes) {
+        if (n.ordinal == ordinal) return &n;
+        for (std::vector<Node>& arm : n.arms)
+            if (Node* inner = find_node(arm, ordinal)) return inner;
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+void graph_node_switch(eg_ctx& ctx, eg_graph_s* graph, std::int32_t node, NodeSwitch op, std::int32_t* value) {
+    check_handle(ctx.graphs, graph, "graph");
+    if (value == nullptr) refuse(EG_BAD_REQUEST, "eg_graph_node: the value pointer is NULL");
+    if (node < 0 || node >= graph->shape.size())
+        refuse(EG_BAD_REQUEST, "graph node " + std::to_string(node) + " is outside the graph's 0 .. " + std::to_string(graph->shape.size() - 1));
+    Node* n = find_node(graph->nodes, node);
+    eg_status status = EG_BAD_REQUEST;
+    std::string why;
+    if (n == nullptr) why = "only gives structure (a fork, branch, join, wait or arm): switch the calls inside it";
+    else if (n->kind == Node::Cond) why = "is a conditional's test: switch the calls of its arms";
+    else if (graph->diff != nullptr) {
+        status = EG_NOT_WRITTEN;
+        why = "belongs to a graph ended with EG_RECORD_DIFF, which replays what it recorded for its reverse: record a plain graph to switch nodes";
+    }
+    if (op == NodeSwitch::Toggleable) {
+        *value = why.empty() ? 1 : 0;
+        return;
+    }
+    if (!why.empty()) refuse(status, "eg_graph_node_enable: graph node " + std::to_string(node) + " " + why);
+    if (op == NodeSwitch::Enabled) *value = n->enabled ? 1 : 0;
+    else n->enabled = *value != 0;
+}
+
+const GraphShape& graph_shape(eg_ctx& ctx, const eg_graph_s* graph) {
+    check_handle(ctx.graphs, const_cast<eg_graph_s*>(graph), "graph");
+    return graph->shape;
 }
 
 void graph_describe(eg_ctx& ctx, const eg_graph_s* graph, eg_graph_description* out) {

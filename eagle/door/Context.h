@@ -1112,6 +1112,13 @@ void run_step(const eg_runner_s& runner, GraphFn run_graph, PlanFn run_plan) {
     }
 }
 void graph_describe(eg_ctx& ctx, const eg_graph_s* graph, eg_graph_description* out);
+class GraphShape;
+/** @brief What a call on one node of a built graph asks (``eg_graph_node_toggleable``, ``_enabled``, ``_enable``). */
+enum class NodeSwitch { Toggleable, Enabled, Set };
+/** @brief The three calls on node @p node of host graph @p graph: ``*value`` is the answer (Toggleable, Enabled) or the request (Set: 0 off, else on). Set refuses by name a node that cannot be switched. */
+void graph_node_switch(eg_ctx& ctx, eg_graph_s* graph, std::int32_t node, NodeSwitch op, std::int32_t* value);
+/** @brief The shape of host graph @p graph (the recorded nodes' tree). */
+const GraphShape& graph_shape(eg_ctx& ctx, const eg_graph_s* graph);
 void record_drop_all(eg_ctx& ctx);
 bool device_planes(const eg_ctx& ctx, const char* op,
     std::initializer_list<const eg_plane_s*> planes,

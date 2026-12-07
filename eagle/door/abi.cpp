@@ -7,6 +7,7 @@
 // links whole.
 #include "eagle/door/Context.h"
 #include "eagle/door/device/Seam.h"
+#include "eagle/door/host/Shape.h"
 
 #define EG_EXPORT extern "C" __attribute__((visibility("default")))
 
@@ -348,6 +349,31 @@ EG_EXPORT eg_status eg_graph_describe(eg_ctx* ctx, const eg_graph* graph, struct
         if (door::device_graph(c, graph)) door::device_graph_describe(c, graph, out);
         else door::graph_describe(c, graph, out);
     });
+}
+EG_EXPORT eg_status eg_graph_member_nodes(eg_ctx* ctx, const eg_graph* graph, const char* name, int32_t cap, int32_t* nodes, int32_t* n) {
+    return door::call(ctx, [&](eg_ctx& c) {
+        if (name == nullptr || n == nullptr) door::refuse(EG_BAD_REQUEST, "eg_graph_member_nodes: name or n is NULL");
+        if (cap < 0 || (cap > 0 && nodes == nullptr)) door::refuse(EG_BAD_REQUEST, "eg_graph_member_nodes: cap is negative, or nodes is NULL with a capacity");
+        const door::GraphShape& shape = door::device_graph(c, graph) ? door::device_graph_shape(graph) : door::graph_shape(c, graph);
+        const std::vector<int> found = shape.named(name);
+        *n = static_cast<int32_t>(found.size());
+        if (cap == 0) return;
+        if (cap < *n) door::refuse(EG_BAD_REQUEST, "eg_graph_member_nodes: " + std::to_string(*n) + " nodes are named '" + name + "' and the capacity is " + std::to_string(cap));
+        std::copy(found.begin(), found.end(), nodes);
+    });
+}
+static void node_switch(eg_ctx& c, eg_graph* graph, int32_t node, door::NodeSwitch op, int32_t* value) {
+    if (door::device_graph(c, graph)) door::device_graph_node_switch(c, graph, node, op, value);
+    else door::graph_node_switch(c, graph, node, op, value);
+}
+EG_EXPORT eg_status eg_graph_node_toggleable(eg_ctx* ctx, const eg_graph* graph, int32_t node, int32_t* toggleable) {
+    return door::call(ctx, [&](eg_ctx& c) { node_switch(c, const_cast<eg_graph*>(graph), node, door::NodeSwitch::Toggleable, toggleable); });
+}
+EG_EXPORT eg_status eg_graph_node_enabled(eg_ctx* ctx, const eg_graph* graph, int32_t node, int32_t* on) {
+    return door::call(ctx, [&](eg_ctx& c) { node_switch(c, const_cast<eg_graph*>(graph), node, door::NodeSwitch::Enabled, on); });
+}
+EG_EXPORT eg_status eg_graph_node_enable(eg_ctx* ctx, eg_graph* graph, int32_t node, int32_t on) {
+    return door::call(ctx, [&](eg_ctx& c) { node_switch(c, graph, node, door::NodeSwitch::Set, &on); });
 }
 EG_EXPORT eg_status eg_graph_free(eg_ctx* ctx, eg_graph* graph) {
     if (graph == nullptr) return EG_OK;

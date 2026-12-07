@@ -122,6 +122,15 @@ public:
     ReversePlan reverse_plan() const;
     /** @brief How many leaves the recording holds: its launches and its copies, reduces, transforms, products and host calls. */
     int leaves() const { return launches_ + others_; }
+    /** @brief The nodes recorded. */
+    int size() const { return static_cast<int>(nodes_.size()); }
+    eg_gnode_kind kind_of(int node) const { return nodes_[static_cast<std::size_t>(node)].kind; }
+    /** @brief The ordinal of @p node among the launches (``eg_graph_node.launch``), -1 for another kind. */
+    int launch_of(int node) const { return nodes_[static_cast<std::size_t>(node)].launch; }
+    /** @brief Whether @p node sits inside a node of @p kind (an ARM, a BRANCH). */
+    bool under(int node, eg_gnode_kind kind) const;
+    /** @brief The nodes that are launches of the unit, or host calls of the host node, called @p name, in recording order. */
+    std::vector<int> named(const std::string& name) const;
     /** @brief Fill @p store from the nodes and return its count of levels; the description points into @p store. */
     void describe(DescribeStore& store, std::uint32_t flags, eg_graph_description& out) const;
 

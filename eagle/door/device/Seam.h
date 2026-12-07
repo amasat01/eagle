@@ -61,6 +61,10 @@ bool device_cond_arms_supported();
 GraphShape& device_shape(eg_ctx& ctx);
 /** @brief eg_graph_describe of device graph @p graph: the description built at record time. */
 void device_graph_describe(eg_ctx& ctx, const eg_graph* graph, eg_graph_description* out);
+/** @brief The three node calls (see ``graph_node_switch``) on device graph @p graph: the driver's per-node enable bit of the instantiated capture. */
+void device_graph_node_switch(eg_ctx& ctx, eg_graph* graph, std::int32_t node, NodeSwitch op, std::int32_t* value);
+/** @brief The shape of device graph @p graph. */
+const GraphShape& device_graph_shape(const eg_graph* graph);
 /** @brief Bring the tests a replay of device graph @p diff saved (see device_record_end) into ``diff.saved``, in one sync: the reverse reads it
  *  through ``leaf_ran``. Called by ``eg_graph_reverse`` of a device graph. */
 void device_diff_read_saved(eg_ctx& ctx, GraphDiff& diff);
