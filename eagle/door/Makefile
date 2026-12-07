@@ -316,6 +316,16 @@ test: symbols confined $(FIXTURE) $(FIXTURE_BAD) $(FIXTURE_ALT) $(TEST) $(REV_FI
 # KERNEL_rr_pend_tape, KERNEL_rr_pend_step_vjp) in one library with META_reverse (their metas and the derived records),
 # run by reverse_test against ORACLE_reverse (the old path's states and gradients). The twin's and the vjp's size
 # blocks are renamed: the primal's is the library's.
+# Rows that restate a property of the runtime over the fixture library: one binary each, run by ``test``.
+ROW_TESTS := single_sample
+ROW_BINS := $(ROW_TESTS:%=$(OUT)/%_test)
+$(ROW_BINS): $(OUT)/%_test: test/%_test.c test/row_util.h $(LIB)
+	$(CC) $(DEPFLAGS) $(CFLAGS_C) -Itest/c_shim -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) -lm -pthread
+.PHONY: rows
+rows: $(ROW_BINS) $(FIXTURE)
+	$(foreach t,$(ROW_TESTS),$(OUT)/$(t)_test $(FIXTURE) &&) true
+test: rows
+
 DIGEST_rr_pend ?= 3bc7bb7564e5b3bf766bbdca405dfce7a30b422d2439bb135f171868307c905a
 DIGEST_rr_pend_tape ?= a52f08cd753ec50120a28a2aae5a0ed87515d21f573a52a31d8ea34633895e78
 DIGEST_rr_pend_step_vjp ?= 59410b1d2c471e7f9f34e5a7e4e2d8bc2ade1a32faa942246555dd144193f0fa
