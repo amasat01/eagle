@@ -2985,6 +2985,419 @@ static void fast_entries(eg_ctx* ctx, const char* dev_lib) {
     eg_unit_free(ctx, ranged);
 }
 
+/* ---- The automatic oscillator "dosc" through the runner: the persistent entry against the fused launch and a plain-C oracle.
+ *
+ * Per sample x, v advance by a symplectic Euler step (dt 0.01, every operation rounded on its own, so the oracle below computes the
+ * device's bits), k counts the steps and the sample stops at k == nstop; the budget is the runner's max_steps. A batch of at most a
+ * few waves is one fused launch (mode FUSED_ONE), a larger one the persistent entry (mode PERSIST); the fused reference of a large batch
+ * is a plain eg_launch of the same unit with the budget in a plane the caller binds at the steps slot. */
+enum { OSC_SPREAD, OSC_UNIFORM, OSC_MIXED, OSC_ALL_DONE };
+
+struct osc_data {
+    int64_t n;
+    double *x, *v;
+    int32_t *k, *nstop;
+    uint8_t* term;
+};
+
+static int osc_data_new(struct osc_data* o, int64_t n) {
+    o->n = n;
+    o->x = (double*)calloc((size_t)n, sizeof(double));
+    o->v = (double*)calloc((size_t)n, sizeof(double));
+    o->k = (int32_t*)calloc((size_t)n, sizeof(int32_t));
+    o->nstop = (int32_t*)calloc((size_t)n, sizeof(int32_t));
+    o->term = (uint8_t*)calloc((size_t)n, 1);
+    return o->x && o->v && o->k && o->nstop && o->term;
+}
+
+static void osc_data_free(struct osc_data* o) {
+    free(o->x), free(o->v), free(o->k), free(o->nstop), free(o->term);
+}
+
+static int osc_data_copy(struct osc_data* to, const struct osc_data* from) {
+    if (!osc_data_new(to, from->n)) return 0;
+    memcpy(to->x, from->x, (size_t)from->n * sizeof(double));
+    memcpy(to->v, from->v, (size_t)from->n * sizeof(double));
+    memcpy(to->k, from->k, (size_t)from->n * sizeof(int32_t));
+    memcpy(to->nstop, from->nstop, (size_t)from->n * sizeof(int32_t));
+    memcpy(to->term, from->term, (size_t)from->n);
+    return 1;
+}
+
+static void osc_fill(struct osc_data* o, int kind) {
+    for (int64_t i = 0; i < o->n; ++i) {
+        o->x[i] = 1.0 + 0.001 * (double)(i % 97);
+        o->v[i] = 0.5 - 0.01 * (double)(i % 53);
+        o->nstop[i] = kind == OSC_UNIFORM ? 250 : 1 + (int32_t)((i * 37) % 300);
+        o->k[i] = kind == OSC_MIXED && i % 5 == 0 ? 3 : 0;
+        o->term[i] = (kind == OSC_MIXED && i % 7 == 3) || kind == OSC_ALL_DONE;
+    }
+}
+
+/* The oracle: every unfinished sample steps up to @p budget (clamped to the int range) steps while k < nstop. Returns the longest trip. */
+static int64_t osc_oracle(struct osc_data* o, int64_t budget) {
+    const int64_t cap = budget > 2147483647LL ? 2147483647LL : budget;
+    int64_t longest = 0;
+    for (int64_t i = 0; i < o->n; ++i) {
+        if (o->term[i]) continue;
+        int64_t ran = 0;
+        for (; ran < cap && o->k[i] < o->nstop[i]; ++ran) {
+            const double xn = o->x[i] + 0.01 * o->v[i];
+            o->v[i] = o->v[i] + (-0.01) * xn;
+            o->x[i] = xn;
+            o->k[i] += 1;
+        }
+        if (o->k[i] >= o->nstop[i]) o->term[i] = 1;
+        if (ran > longest) longest = ran;
+    }
+    return longest;
+}
+
+struct osc_run {
+    struct tensor t[6];
+    void* d[6];
+    eg_plane* pl[6];
+    eg_plan* plan;
+    eg_runner* runner;
+    int64_t n;
+    eg_status plan_status, runner_status;
+};
+
+static const int osc_code[5] = { kDLFloat, kDLFloat, kDLInt, kDLInt, kDLBool };
+static const int osc_bits[5] = { 64, 64, 32, 32, 8 };
+
+/* A plan of @p unit over @p data on the device and, with @p max_steps above 0, a runner over it (flags, every as given). */
+static void osc_run_new(eg_ctx* ctx, eg_unit* unit, const struct osc_data* data, uint32_t flags, int64_t every, int64_t max_steps,
+                        struct osc_run* r) {
+    memset(r, 0, sizeof(*r));
+    r->n = data->n;
+    const void* host[5] = { data->x, data->v, data->k, data->nstop, data->term };
+    int32_t slots[5];
+    for (int j = 0; j < 5; ++j) {
+        r->pl[j] = zero_plane(ctx, &r->t[j], data->n, (size_t)data->n, osc_code[j], osc_bits[j], &r->d[j]);
+        cudaMemcpy(r->d[j], host[j], (size_t)data->n * (size_t)(osc_bits[j] / 8), cudaMemcpyHostToDevice);
+        slots[j] = j;
+    }
+    r->plan_status = plan_n(ctx, unit, EG_STRUCTURE_DEVICE, data->n, 0, NULL, NULL, &r->plan);
+    if (r->plan_status == EG_OK) r->plan_status = bind_planes(ctx, r->plan, 5, slots, r->pl);
+    if (r->plan_status != EG_OK || max_steps <= 0) return;
+    struct eg_runner_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.flags = flags;
+    d.n_plans = 1;
+    d.plans = &r->plan;
+    d.every = every;
+    d.max_steps = max_steps;
+    r->runner_status = eg_runner_new(ctx, &d, &r->runner);
+}
+
+static void osc_run_read(const struct osc_run* r, struct osc_data* out) {
+    cudaMemcpy(out->x, r->d[0], (size_t)r->n * sizeof(double), cudaMemcpyDeviceToHost);
+    cudaMemcpy(out->v, r->d[1], (size_t)r->n * sizeof(double), cudaMemcpyDeviceToHost);
+    cudaMemcpy(out->k, r->d[2], (size_t)r->n * sizeof(int32_t), cudaMemcpyDeviceToHost);
+    cudaMemcpy(out->term, r->d[4], (size_t)r->n, cudaMemcpyDeviceToHost);
+}
+
+static void osc_run_free(eg_ctx* ctx, struct osc_run* r) {
+    if (r->runner) eg_runner_free(ctx, r->runner);
+    if (r->plan) eg_plan_free(ctx, r->plan);
+    for (int j = 0; j < 5; ++j) {
+        eg_plane_free(ctx, r->pl[j]);
+        cudaFree(r->d[j]);
+    }
+}
+
+/* One run of the runner over @p data: its report, the planes after it in @p out, and the figures of the launch. */
+static int osc_runner_run(eg_ctx* ctx, eg_unit* unit, const struct osc_data* data, uint32_t flags, int64_t max_steps,
+                          struct eg_run_report* rep, struct osc_data* out, struct eg_runner_figures* fig) {
+    struct osc_run r;
+    osc_run_new(ctx, unit, data, flags, 0, max_steps, &r);
+    memset(rep, 0, sizeof(*rep));
+    rep->struct_size = sizeof(*rep);
+    int ok = r.runner_status == EG_OK && osc_data_copy(out, data) && eg_run(ctx, r.runner, rep) == EG_OK && eg_sync(ctx) == EG_OK;
+    if (ok) osc_run_read(&r, out);
+    if (fig != NULL) {
+        memset(fig, 0, sizeof(*fig));
+        fig->struct_size = sizeof(*fig);
+        ok = ok && eg_runner_figures(ctx, r.runner, fig) == EG_OK;
+    }
+    if (!ok) {
+        printf("      plan %d runner %d\n", (int)r.plan_status, (int)r.runner_status);
+        reason_has(ctx, "");
+    }
+    osc_run_free(ctx, &r);
+    return ok;
+}
+
+/* The fused reference: a plain launch of the unit with @p budget bound at its steps slot. */
+static int osc_fused_launch(eg_ctx* ctx, eg_unit* unit, const struct osc_data* data, int64_t budget, struct osc_data* out) {
+    struct osc_run r;
+    osc_run_new(ctx, unit, data, 0, 0, 0, &r);
+    struct tensor tw;
+    void* dw = NULL;
+    eg_plane* word = zero_plane(ctx, &tw, 1, 1, kDLInt, 64, &dw);
+    cudaMemcpy(dw, &budget, sizeof(budget), cudaMemcpyHostToDevice);
+    const int32_t slot = 6;
+    int ok = r.plan_status == EG_OK && word != NULL && bind_planes(ctx, r.plan, 1, &slot, &word) == EG_OK &&
+             osc_data_copy(out, data) && eg_launch(ctx, r.plan, NULL) == EG_OK && eg_sync(ctx) == EG_OK;
+    if (ok) osc_run_read(&r, out);
+    else reason_has(ctx, "");
+    osc_run_free(ctx, &r);
+    eg_plane_free(ctx, word);
+    cudaFree(dw);
+    return ok;
+}
+
+static int64_t osc_count(const struct osc_data* o) {
+    int64_t c = 0;
+    for (int64_t i = 0; i < o->n; ++i) c += o->term[i] != 0;
+    return c;
+}
+
+/* True when k and the mask are those of @p want exactly and x, v within 8 eps per step of the largest |x| (@p steps the longest trip). */
+static int osc_agree(const struct osc_data* got, const struct osc_data* want, int64_t steps, int exact) {
+    double top = 0.0;
+    for (int64_t i = 0; i < want->n; ++i) top = fmax(top, fabs(want->x[i]));
+    const double tol = 8.0 * DBL_EPSILON * (double)(steps > 1 ? steps : 1) * top;
+    int ok = memcmp(got->k, want->k, (size_t)want->n * sizeof(int32_t)) == 0 && memcmp(got->term, want->term, (size_t)want->n) == 0;
+    for (int64_t i = 0; ok && i < want->n; ++i)
+        ok = fabs(got->x[i] - want->x[i]) <= tol && fabs(got->v[i] - want->v[i]) <= tol &&
+             (!exact || (got->x[i] == want->x[i] && got->v[i] == want->v[i]));
+    return ok;
+}
+
+static int64_t osc_longest(const struct osc_data* before, const struct osc_data* after) {
+    int64_t longest = 0;
+    for (int64_t i = 0; i < before->n; ++i)
+        if (after->k[i] - before->k[i] > longest) longest = after->k[i] - before->k[i];
+    return longest;
+}
+
+/* The door sizes the persistent chunk from the unit's stated step cost (dosc: the longest chunk, dosc2: the shortest), so two units of one
+ * kernel run the same samples at two chunk lengths: the bits must not depend on it. Stops sit around the chunk boundary and the budget, some
+ * samples are finished on entry, and every warp claims several times. */
+static void persist_chunks(eg_ctx* ctx, eg_unit* dosc, eg_unit* dosc2, int64_t big) {
+    int bits_ok = 1, differ_ok = 1, oracle_ok = 1;
+    int chunk_a = 0, chunk_b = 0;
+    for (int bi = 0; bi < 2; ++bi) {
+        struct osc_data in, want, a, b;
+        if (!osc_data_new(&in, big)) return;
+        osc_fill(&in, OSC_MIXED);
+        const int64_t c = 32, budget = bi == 0 ? 1000 : 2 * c;
+        const int64_t stops[8] = { 1, c - 1, c, c + 1, 2 * c + 1, budget - 1, budget, budget + 7 };
+        for (int64_t i = 0; i < big; ++i) in.nstop[i] = (int32_t)stops[i % 8];
+        osc_data_copy(&want, &in);
+        const int64_t longest = osc_oracle(&want, budget);
+        struct eg_run_report ra, rb;
+        struct eg_runner_figures fa, fb;
+        const int ran = osc_runner_run(ctx, dosc, &in, 0, budget, &ra, &a, &fa) && osc_runner_run(ctx, dosc2, &in, 0, budget, &rb, &b, &fb);
+        if (!ran) {
+            bits_ok = 0;
+        } else {
+            chunk_a = fa.chunk, chunk_b = fb.chunk;
+            differ_ok &= ra.mode == EG_MODE_PERSIST && rb.mode == EG_MODE_PERSIST && fb.chunk >= 1 && fb.chunk < fa.chunk;
+            bits_ok &= memcmp(a.x, b.x, (size_t)big * sizeof(double)) == 0 && memcmp(a.v, b.v, (size_t)big * sizeof(double)) == 0 &&
+                       memcmp(a.k, b.k, (size_t)big * sizeof(int32_t)) == 0 && memcmp(a.term, b.term, (size_t)big) == 0 &&
+                       ra.steps == rb.steps && ra.finished == rb.finished;
+            oracle_ok &= osc_agree(&a, &want, longest, 0) && ra.steps == longest && ra.finished == osc_count(&want);
+            osc_data_free(&a), osc_data_free(&b);
+        }
+        osc_data_free(&in), osc_data_free(&want);
+    }
+    char what[200];
+    snprintf(what, sizeof(what), "dosc and dosc2 are sized at two chunk lengths (%d and %d steps), both persistent runs", chunk_a, chunk_b);
+    check(differ_ok, what);
+    check(bits_ok, "persist chunk: the same samples at two chunk lengths leave the same bits and the same report (stops around the chunk boundary and the budget, samples finished on entry)");
+    check(oracle_ok, "persist chunk: both runs equal the plain-C oracle (k, mask exactly, x and v within rounding), their report steps its longest trip");
+}
+
+/* A budget word past the int range: the door writes all 64 bits of max_steps, so a kernel that clamps the int64 word runs every sample to its
+ * own stop, and a word truncated to 32 bits (2^32 + 37 would read 37) would cut them. */
+static void persist_budget_word(eg_ctx* ctx, eg_unit* dosc, int64_t small, int64_t big) {
+    const int64_t words[3] = { 1000, (int64_t)1 << 33, ((int64_t)1 << 32) + 37 };
+    int bits_ok = 1, steps_ok = 1, done_ok = 1;
+    for (int si = 0; si < 2; ++si) {
+        struct osc_data in, base;
+        if (!osc_data_new(&in, si == 0 ? small : big)) return;
+        osc_fill(&in, OSC_SPREAD);
+        struct eg_run_report r0;
+        if (!osc_runner_run(ctx, dosc, &in, 0, words[0], &r0, &base, NULL)) {
+            bits_ok = 0;
+            continue;
+        }
+        done_ok &= r0.finished == in.n;
+        for (int wi = 1; wi < 3; ++wi) {
+            struct osc_data got;
+            struct eg_run_report r;
+            const int ran = osc_runner_run(ctx, dosc, &in, 0, words[wi], &r, &got, NULL);
+            bits_ok &= ran && memcmp(got.x, base.x, (size_t)in.n * sizeof(double)) == 0 && memcmp(got.k, base.k, (size_t)in.n * sizeof(int32_t)) == 0 &&
+                       memcmp(got.term, base.term, (size_t)in.n) == 0;
+            done_ok &= ran && r.finished == in.n && (r.flags & EG_REPORT_DONE) != 0;
+            steps_ok &= ran && (si == 0 ? r.steps == words[wi] : r.steps == r0.steps);
+            if (ran) osc_data_free(&got);
+        }
+        osc_data_free(&base), osc_data_free(&in);
+    }
+    check(bits_ok && done_ok, "a budget word of 2^33 and of 2^32 + 37 (fused and persistent runs): every sample runs to its own stop, the bits those of a word of 1000");
+    check(steps_ok, "a budget word past the int range: a persist run reports the same longest trip as the word 1000, a fused run its word");
+}
+
+/* The slot fill the persistent entry counts under EG_RUN_SLOT_FILL: the lane-steps it ran over the slots it offered (32 lanes times the chunk
+ * per chunk head of a warp). The report gives their ratio; the rows below know the lane-steps (the sum of each sample's steps) and the chunk. */
+static void persist_slot_fill(eg_ctx* ctx, eg_unit* dosc, int64_t small, int64_t big) {
+    struct osc_data in;
+    struct eg_run_report rep;
+    struct eg_runner_figures fig;
+    struct osc_data out;
+    /* a spread batch: the fill is in (0, 1] and its slots are whole chunk heads of 32 lanes */
+    if (!osc_data_new(&in, big)) return;
+    osc_fill(&in, OSC_SPREAD);
+    int64_t active = 0;
+    for (int64_t i = 0; i < big; ++i) active += in.nstop[i];
+    int ok = osc_runner_run(ctx, dosc, &in, EG_RUN_SLOT_FILL, 1000, &rep, &out, &fig);
+    const double slots = ok && rep.slot_fill > 0.0 ? (double)active / rep.slot_fill : 0.0;
+    check(ok && (rep.flags & EG_REPORT_SLOT_FILL) != 0 && rep.slot_fill > 0.0 && rep.slot_fill <= 1.0 &&
+              fabs(slots - nearbyint(slots)) < 1e-6 * slots && fmod(nearbyint(slots), 32.0 * fig.chunk) == 0.0,
+          "slot fill of a spread persist run: EG_REPORT_SLOT_FILL set, the fill in (0, 1], the slots offered (lane-steps / fill) a whole number of 32-lane chunk heads");
+    if (ok) osc_data_free(&out);
+    /* a uniform batch of whole warps: every step counted once, each sample's last chunk partial, one sample per lane per chunk run */
+    osc_fill(&in, OSC_UNIFORM);
+    ok = osc_runner_run(ctx, dosc, &in, EG_RUN_SLOT_FILL, 1000, &rep, &out, &fig);
+    const int64_t stop = 250, heads = (stop + fig.chunk - 1) / fig.chunk;
+    check(ok && (rep.flags & EG_REPORT_SLOT_FILL) != 0 &&
+              rep.slot_fill == (double)(big * stop) / (double)(big * heads * fig.chunk),
+          "slot fill of a uniform batch: every step counted once over n * ceil(stop / chunk) * chunk slots");
+    if (ok) osc_data_free(&out);
+    /* masked lanes: every sample stops after its first step, so a lane sits masked for the rest of its chunk: a warp's chunk head
+     * offers 32 lanes times the chunk slots and 32 of them step, so the fill is 1 / chunk, exactly */
+    osc_fill(&in, OSC_UNIFORM);
+    for (int64_t i = 0; i < big; ++i) in.nstop[i] = 1;
+    ok = osc_runner_run(ctx, dosc, &in, EG_RUN_SLOT_FILL, 1000, &rep, &out, &fig);
+    check(ok && (rep.flags & EG_REPORT_SLOT_FILL) != 0 && fig.chunk > 1 && rep.slot_fill == (double)big / (double)(big * fig.chunk),
+          "slot fill of lanes masked after their first step: they count as empty slots, the fill is 1 / chunk");
+    if (ok) osc_data_free(&out);
+    osc_data_free(&in);
+    /* a batch run as one fused launch has no persistent entry to count: the fill is not reported */
+    if (!osc_data_new(&in, small)) return;
+    osc_fill(&in, OSC_SPREAD);
+    ok = osc_runner_run(ctx, dosc, &in, EG_RUN_SLOT_FILL, 1000, &rep, &out, NULL);
+    check(ok && rep.mode == EG_MODE_FUSED_ONE && (rep.flags & EG_REPORT_SLOT_FILL) == 0 && rep.slot_fill == 0.0,
+          "EG_RUN_SLOT_FILL on a batch the door runs as one fused launch: EG_REPORT_SLOT_FILL clear");
+    if (ok) osc_data_free(&out);
+    osc_data_free(&in);
+}
+
+/* What the door serves under an automatic step count is pinned above; what it does not serve is refused by name, with no silent fallback. */
+static void persist_refusals(eg_ctx* ctx, const char* dev_lib, eg_unit* dosc) {
+    struct osc_data in;
+    if (!osc_data_new(&in, 64)) return;
+    osc_fill(&in, OSC_SPREAD);
+    struct osc_run r;
+    osc_run_new(ctx, dosc, &in, 0, 64, 1000, &r);
+    check(r.plan_status == EG_OK && refused(r.runner_status, EG_BAD_REQUEST, ctx, "the runner picks the steps of each launch"),
+          "an automatic unit with a compaction cadence (every 64): eg_runner_new refused BAD_REQUEST, the runner picks the steps of each launch");
+    osc_run_free(ctx, &r);
+    osc_data_free(&in);
+    eg_unit* active = NULL;
+    check(load(ctx, dev_lib, "dautoactive", 0xE6, &active) == EG_OK, "eg_unit_load dautoactive (an automatic unit that reads an active set)");
+    if (active != NULL) {
+        struct auto_run a;
+        auto_run_new(ctx, active, 5000, 5000, 0, NULL, NULL, &a);
+        check(a.plan_status == EG_OK && refused(a.runner_status, EG_NOT_WRITTEN, ctx, "an active set with an automatic step count"),
+              "an automatic unit under an active set: eg_runner_new refused NOT_WRITTEN by name");
+        auto_run_free(ctx, &a);
+        eg_unit_free(ctx, active);
+    }
+    /* EG_RUN_SLOT_FILL counts a persistent entry: a fixed-step unit has none */
+    eg_unit* fixed = NULL;
+    check(load(ctx, dev_lib, "dcount1", 0xD9, &fixed) == EG_OK, "eg_unit_load dcount1 for the slot-fill refusal");
+    if (fixed == NULL) return;
+    struct tensor t[3];
+    void* d[3];
+    eg_plane* pl[3] = { zero_plane(ctx, &t[0], 64, 64, kDLFloat, 64, &d[0]), zero_plane(ctx, &t[1], 64, 64, kDLFloat, 64, &d[1]),
+                        zero_plane(ctx, &t[2], 64, 64, kDLBool, 8, &d[2]) };
+    const int32_t slots[3] = { 0, 1, 2 };
+    eg_plan* plan = NULL;
+    struct eg_runner_desc rd;
+    memset(&rd, 0, sizeof(rd));
+    rd.struct_size = sizeof(rd);
+    rd.flags = EG_RUN_SLOT_FILL;
+    rd.n_plans = 1;
+    rd.plans = &plan;
+    rd.max_steps = 10;
+    eg_runner* runner = NULL;
+    const int ok = plan_n(ctx, fixed, EG_STRUCTURE_DEVICE, 64, 0, NULL, NULL, &plan) == EG_OK && bind_planes(ctx, plan, 3, slots, pl) == EG_OK;
+    check(ok && refused(eg_runner_new(ctx, &rd, &runner), EG_BAD_REQUEST, ctx, "takes a fixed step count"),
+          "EG_RUN_SLOT_FILL on a fixed-step device unit: eg_runner_new refused BAD_REQUEST by name");
+    eg_runner_free(ctx, runner);
+    eg_plan_free(ctx, plan);
+    for (int j = 0; j < 3; ++j) eg_plane_free(ctx, pl[j]), cudaFree(d[j]);
+    eg_unit_free(ctx, fixed);
+}
+
+static void persist_rows(eg_ctx* ctx, const char* dev_lib) {
+    eg_unit *dosc = NULL, *dosc2 = NULL;
+    check(load(ctx, dev_lib, "dosc", 0xE4, &dosc) == EG_OK && load(ctx, dev_lib, "dosc2", 0xE5, &dosc2) == EG_OK,
+          "eg_unit_load dosc and dosc2 (automatic oscillators with a fused and a persistent entry)");
+    if (dosc == NULL || dosc2 == NULL) return;
+    struct cudaDeviceProp prop;
+    cudaGetDeviceProperties(&prop, 0);
+    const int64_t small = 31, big = (int64_t)prop.multiProcessorCount * 512;    /* above the wave of any unit: the persistent entry */
+    const int64_t budgets[3] = { 1000, 37, 2 };
+    const int kinds[4] = { OSC_SPREAD, OSC_UNIFORM, OSC_MIXED, OSC_ALL_DONE };
+    const int64_t sizes[2] = { small, big };
+    int modes_ok = 1, agree_ok = 1, fused_ok = 1, int_ok = 1, trip_ok = 1, count_ok = 1, cut_ok = 1, still_ok = 1;
+    for (int si = 0; si < 2; ++si)
+        for (int ki = 0; ki < 4; ++ki)
+            for (int bi = 0; bi < 3; ++bi) {
+                struct osc_data in, want, run, fused;
+                memset(&run, 0, sizeof(run));
+                memset(&fused, 0, sizeof(fused));
+                const int made = osc_data_new(&in, sizes[si]);
+                if (made) osc_fill(&in, kinds[ki]);
+                const int copied = made && osc_data_copy(&want, &in);
+                const int64_t longest = copied ? osc_oracle(&want, budgets[bi]) : 0;
+                struct eg_run_report rep;
+                struct eg_runner_figures fig;
+                const int ran = copied && osc_runner_run(ctx, dosc, &in, 0, budgets[bi], &rep, &run, &fig) &&
+                                osc_fused_launch(ctx, dosc, &in, budgets[bi], &fused);
+                if (!ran) {
+                    modes_ok = agree_ok = 0;
+                    printf("      the run of size %lld kind %d budget %lld did not complete\n", (long long)sizes[si], kinds[ki], (long long)budgets[bi]);
+                } else {
+                    const int persist = rep.mode == EG_MODE_PERSIST;
+                    modes_ok &= rep.mode == (si == 0 ? EG_MODE_FUSED_ONE : EG_MODE_PERSIST);
+                    agree_ok &= osc_agree(&run, &fused, longest, 0);
+                    fused_ok &= osc_agree(&fused, &want, longest, 0);
+                    int_ok &= memcmp(run.k, want.k, (size_t)in.n * sizeof(int32_t)) == 0 && memcmp(run.term, want.term, (size_t)in.n) == 0;
+                    count_ok &= rep.finished == osc_count(&run) && ((rep.flags & EG_REPORT_DONE) != 0) == (osc_count(&run) == in.n);
+                    trip_ok &= persist ? rep.steps == longest && osc_longest(&in, &run) == longest && (rep.flags & EG_REPORT_EXACT_STEPS)
+                                       : rep.steps == budgets[bi];
+                    if (kinds[ki] == OSC_MIXED && budgets[bi] == 37 && in.n >= 31)
+                        cut_ok &= osc_longest(&in, &run) == 37 && osc_count(&run) < in.n;
+                    if (kinds[ki] == OSC_ALL_DONE)
+                        still_ok &= memcmp(run.x, in.x, (size_t)in.n * sizeof(double)) == 0 && rep.finished == in.n && rep.steps == (persist ? 0 : budgets[bi]);
+                }
+                if (made) osc_data_free(&in);
+                if (copied) osc_data_free(&want);
+                if (ran) osc_data_free(&run), osc_data_free(&fused);
+            }
+    check(modes_ok, "dosc runner: a batch of 31 samples runs as one fused launch (mode FUSED_ONE), one of 512 per SM as the persistent entry (mode PERSIST)");
+    check(agree_ok, "dosc runner: the runner's persistent entry leaves k and the mask exactly, x and v within 8 eps a step, of one fused launch with the same budget (spread, uniform, mixed stops, none unfinished, budgets 1000, 37, 2)");
+    check(fused_ok && int_ok, "dosc runner: k and the mask equal the plain-C oracle's exactly, x and v its values within rounding, for the runner and the fused launch");
+    check(count_ok, "dosc runner: the report's finished count equals the mask's set count, DONE is set exactly when every sample finished");
+    check(trip_ok, "dosc runner: a persist run's report steps is the longest per-sample trip of the launch (the planes' own step moves), EXACT_STEPS set; a fused run reports its budget");
+    check(cut_ok, "dosc runner: a budget of 37 cuts the longest samples at exactly 37 steps and leaves some unfinished (mixed stops, some samples finished on entry)");
+    check(still_ok, "dosc runner: a batch finished on entry moves nothing and reports every sample finished");
+    persist_chunks(ctx, dosc, dosc2, big);
+    persist_budget_word(ctx, dosc, small, big);
+    persist_slot_fill(ctx, dosc, small, big);
+    persist_refusals(ctx, dev_lib, dosc);
+    eg_unit_free(ctx, dosc);
+    eg_unit_free(ctx, dosc2);
+}
+
 /* A lookup set on the DEVICE: lane i < *count writes the sample map[i]. A plain launch writes exactly the mapped samples (plain-C
  * oracle over the map); a recorded graph replays with a smaller count the caller writes into its own plane (no re-record);
  * eg_set_count is refused (the count is the caller's plane) and a count above the map's entries is refused at launch. */
@@ -5514,6 +5927,7 @@ int main(int argc, char** argv) {
     alloc_under_capture_rows(ctx);
     check_auto_device(ctx, dev_lib);
     fast_entries(ctx, dev_lib);
+    persist_rows(ctx, dev_lib);
     graph_builder_device(dev_lib);
 
     /* The host still runs on a device context. */

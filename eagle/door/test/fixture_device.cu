@@ -197,6 +197,107 @@ extern "C" __global__ void dauto_persist(DAUTO_SLOTS, long long base, long long 
     atomicMax(steps, 1u);
 }
 
+// dosc: an automatic oscillator unit. Per sample x, v advance by a symplectic Euler step of 0.01 (every operation rounded on its
+// own, so the test's plain-C oracle computes the same bits), the step count k rises by one, and the sample stops when k reaches
+// nstop. The steps word is an int64 budget: both entries clamp it to the int range. The fused entry runs a thread per sample up to
+// the budget steps; the persistent entry is warp-converged: a warp claims samples for its idle lanes from the uint32 cell `next`
+// (one atomic per claim), every lane then runs up to `chunk` steps of its sample, and a lane whose sample ended (or hit the budget)
+// sits masked until the next head, where it commits and claims again. It counts the samples finished on entry itself, writes the
+// longest per-sample trip into `steps`, and when `util` is set adds the lane-steps run to util[0] and the slots offered (32 lanes
+// times the chunk, per head a warp ran) to util[1].
+#define DOSC_SLOTS ScalarHandle x, ScalarHandle v, ScalarHandle k, ScalarHandle nstop, ScalarHandle term,       \
+                   ScalarHandle finished, ScalarHandle stepWord
+
+__device__ void doscStep(double* x, double* v, int* k, long long i) {
+    const double xn = __dadd_rn(x[i], __dmul_rn(0.01, v[i]));
+    v[i] = __dadd_rn(v[i], __dmul_rn(-0.01, xn));
+    x[i] = xn;
+    k[i] += 1;
+}
+
+__device__ long long doscBudget(const ScalarHandle& stepWord) {
+    const long long w = *static_cast<const long long*>(stepWord.data);
+    return w > 2147483647LL ? 2147483647LL : w;
+}
+
+extern "C" __global__ void dosc(DOSC_SLOTS, long long base, long long count, long long nSamples) {
+    const long long flat = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    (void)nSamples;
+    if (flat >= count) return;
+    const long long i = base + flat;
+    unsigned char* t = static_cast<unsigned char*>(term.data);
+    if (t[i]) return;
+    double* xs = static_cast<double*>(x.data);
+    double* vs = static_cast<double*>(v.data);
+    int* ks = static_cast<int*>(k.data);
+    const int* stop = static_cast<const int*>(nstop.data);
+    const long long budget = doscBudget(stepWord);
+    for (long long ran = 0; ran < budget && ks[i] < stop[i]; ++ran) doscStep(xs, vs, ks, i);
+    if (ks[i] >= stop[i]) {
+        t[i] = 1;
+        atomicAdd(static_cast<unsigned*>(finished.data), 1u);
+    }
+}
+
+extern "C" __global__ void dosc_persist(DOSC_SLOTS, long long base, long long count, long long nSamples, unsigned* next,
+                                        unsigned long long* util, unsigned* steps, unsigned* stepsum, unsigned chunk) {
+    (void)nSamples;
+    (void)stepsum;
+    constexpr unsigned kFull = 0xFFFFFFFFu;
+    const unsigned lane = threadIdx.x & 31u;
+    unsigned char* t = static_cast<unsigned char*>(term.data);
+    double* xs = static_cast<double*>(x.data);
+    double* vs = static_cast<double*>(v.data);
+    int* ks = static_cast<int*>(k.data);
+    const int* stop = static_cast<const int*>(nstop.data);
+    const long long budget = doscBudget(stepWord);
+    long long sample = -1, trips = 0;
+    bool exhausted = false;
+    for (;;) {
+        for (;;) {    // idle lanes claim samples, one atomic for the warp; a sample finished on entry is counted and claimed past
+            const unsigned need = __ballot_sync(kFull, sample < 0 && !exhausted);
+            if (need == 0) break;
+            const unsigned leader = __ffs(need) - 1;
+            unsigned first = 0;
+            if (lane == leader) first = atomicAdd(next, static_cast<unsigned>(__popc(need)));
+            first = __shfl_sync(kFull, first, leader);
+            if ((need >> lane) & 1u) {
+                const long long at = static_cast<long long>(first) + __popc(need & ((1u << lane) - 1u));
+                if (at >= count) {
+                    exhausted = true;
+                } else if (t[base + at]) {
+                    atomicAdd(static_cast<unsigned*>(finished.data), 1u);
+                } else {
+                    sample = base + at;
+                    trips = 0;
+                }
+            }
+        }
+        if (__ballot_sync(kFull, sample >= 0) == 0) break;
+        if (lane == 0 && util != nullptr) atomicAdd(util + 1, 32ull * chunk);
+        unsigned ran = 0;
+        if (sample >= 0) {
+            while (ran < chunk && trips < budget && ks[sample] < stop[sample]) {
+                doscStep(xs, vs, ks, sample);
+                ++ran;
+                ++trips;
+            }
+            const bool ended = ks[sample] >= stop[sample];
+            if (ended) {
+                t[sample] = 1;
+                atomicAdd(static_cast<unsigned*>(finished.data), 1u);
+            }
+            if (ended || trips >= budget) {
+                atomicMax(steps, static_cast<unsigned>(trips));
+                sample = -1;
+            }
+        }
+        unsigned total = ran;
+        for (unsigned off = 16; off > 0; off >>= 1) total += __shfl_down_sync(kFull, total, off);
+        if (lane == 0 && util != nullptr) atomicAdd(util, static_cast<unsigned long long>(total));
+    }
+}
+
 // dbrkat: *stop = 1 once the iteration index *counter reads 3 (the break of the fourth iteration of a WHILE).
 extern "C" __global__ void dbrkat(ScalarHandle counter, ScalarHandle stop, long long base, long long count, long long nSamples) {
     (void)base, (void)nSamples;

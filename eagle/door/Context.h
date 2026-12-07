@@ -614,7 +614,8 @@ struct DeviceRun {
     bool stepped = false;                     ///< a SEGMENTED group: no captured loop, one host-driven launch of the group per step
     unsigned block = 0, grid = 0, chunk = 0;  ///< the persist launch
     double fill = -1.0;                       ///< the step fill the persist launch was sized for; -1: none
-    std::uint64_t fast = 0;                   ///< the persist entry's device [next, steps] (uint32)
+    std::uint64_t fast = 0;                   ///< the persist entry's device [next, steps] (uint32) and, from byte 8, [active, slots] (uint64)
+    bool slot_fill = false;                   ///< EG_RUN_SLOT_FILL: the persist entry counts its slot fill into the last two cells of ``fast``
     std::vector<unsigned char> bound;         ///< the plans' argument bytes the loop was captured over
     DeviceRun() = default;
     DeviceRun(const DeviceRun&) = delete;

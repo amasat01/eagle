@@ -378,6 +378,13 @@ struct eg_bind_desc {
 /** Runner flags. */
 #define EG_RUN_RECORD (1u << 0)  /**< record each run for ``eg_reverse`` */
 #define EG_RUN_REORDER (1u << 1) /**< reorder the bound planes at ``reorder_theta`` */
+/** Count the slot fill of the persistent entry (``eg_run_report.slot_fill``). Legal for a runner over DEVICE plans of a unit with automatic
+ *  steps (not recorded); another runner is refused at ``eg_runner_new`` by name (a host runner NOT_WRITTEN, a fixed-step device runner
+ *  BAD_REQUEST). The door passes the entry a two-cell ``unsigned long long`` array ``util`` (zeroed before each run): the entry adds the
+ *  lane-steps it ran to ``util[0]`` and the slots it offered to ``util[1]``, 32 lanes times the chunk length for each chunk head a warp ran
+ *  with at least one live lane, so a lane masked after its sample ended counts as an empty slot. A run that does not launch the persistent
+ *  entry (a batch the door runs as one fused launch) leaves EG_REPORT_SLOT_FILL clear. Without the flag the entry gets no ``util``. */
+#define EG_RUN_SLOT_FILL (1u << 2)
 
 /** One per-step graph of a runner (``eg_runner_desc.step_graphs``). */
 struct eg_step_graph {
@@ -469,7 +476,7 @@ struct eg_runner_desc {
 /** Report flags. */
 #define EG_REPORT_DONE (1u << 0)        /**< finished == n */
 #define EG_REPORT_EXACT_STEPS (1u << 1) /**< ``steps`` is exact */
-#define EG_REPORT_SLOT_FILL (1u << 4)   /**< ``slot_fill`` is set */
+#define EG_REPORT_SLOT_FILL (1u << 4)   /**< ``slot_fill`` is set: the run launched the persistent entry under EG_RUN_SLOT_FILL */
 #define EG_REPORT_DISPATCH (1u << 5)    /**< the run decided an AUTO dispatch group: ``dispatch_policy`` and ``dispatch_gain`` are set */
 
 /** The policy an AUTO dispatch group runs under (``eg_run_report.dispatch_policy``). */
@@ -495,7 +502,7 @@ struct eg_run_report {
     int64_t reorders;
     int64_t mapped;          /**< samples launched over, summed over launches */
     double build_s;          /**< one-time capture wall; 0 on host */
-    double slot_fill;        /**< with EG_REPORT_SLOT_FILL only */
+    double slot_fill;        /**< with EG_REPORT_SLOT_FILL only: lane-steps run over slots offered, (0, 1] (0 when no slot was offered) */
     /* appended: a struct_size that ends before a member reads 0 */
     int32_t dispatch_policy; /**< with EG_REPORT_DISPATCH: the policy in force at the end, EG_DISPATCH_POLICY_* (``dispatch`` of Python's RunReport) */
     int32_t reserved1;

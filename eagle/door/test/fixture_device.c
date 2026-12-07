@@ -19,7 +19,8 @@
  *   dcells   MIN and MAX cells over rows of 4 samples (slots tot, mx, x).
  *   dkeyed   a keyed accumulate with a companion and its device fold function (slots acc, acc_c, x).
  *   dkeyednf the same naming a fold function the image does not have (eg_unit_load: FAULT).
- *   dauto    an automatic unit with a persist entry; dautorange the same with a range entry .
+ *   dauto    an automatic unit with a persist entry; dautorange the same with a range entry; dautoactive the same under an active set.
+ *   dosc     an automatic oscillator with a fused and a persistent entry; dosc2 the same stating a costly step (the shortest persistent chunk).
  *   dkeyedh  the same with a host fold entry and no device fold function (a DEVICE plan: NOT_WRITTEN).
  *   dcount   a finishing unit, one step per launch (slots k, limit, mask, finished, geom); geom holds the launch's
  *            threads per block and blocks as the kernel saw them.
@@ -234,6 +235,43 @@ static const struct eg_unit_finish auto_finish = {
         .launch = &launch_any, .finish = &auto_finish, .device_image_size = "fixture__image_size" }
 AUTO_UNIT(unit_dauto, "dauto", 0xDB, "dauto");
 AUTO_UNIT(unit_dautorange, "dautorange", 0xDC, "dautorange");
+
+/* dautoactive: dauto's slots with an active set (map and live count), its entry never launched: the door refuses an active set under an
+ * automatic step count when the runner is made. */
+static const struct eg_unit_slot* const auto_active_slots[] = { &slot_hits, &slot_geo, &slot_done, &slot_finished, &slot_stepword, &slot_map, &slot_live };
+static const struct eg_unit_body auto_active_body = {
+    .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 7, .slots = auto_active_slots };
+static const struct eg_unit_launch launch_auto_active = {
+    .struct_size = sizeof(struct eg_unit_launch), .active_map_slot = 5, .active_count_slot = 6, .index_map_slot = -1,
+    .index_count_slot = -1, .group = 1 };
+static const struct eg_unit_meta unit_dautoactive = {
+    .struct_size = sizeof(struct eg_unit_meta), .name = "dautoactive", .digest = DIGEST(0xE6), .pattern = EG_PATTERN_PURE,
+    .scalar_type = EG_SCALAR_FLOAT64, .device_image = "fixture__image", .device_function = "dauto", .device_image_format = EG_IMAGE_FATBIN,
+    .body = &auto_active_body, .launch = &launch_auto_active, .finish = &auto_finish, .device_image_size = "fixture__image_size" };
+
+/* dosc and dosc2: an automatic oscillator (slots x, v, k, nstop, term, finished, step_word) with a fused and a persistent entry; dosc2
+ * states a step so costly that the door sizes the persistent chunk at its shortest, dosc at its longest. */
+SLOT(slot_ox, EG_ROLE_MUTABLE, EG_DTYPE_REAL, 0, NULL, "x");
+SLOT(slot_ov, EG_ROLE_MUTABLE, EG_DTYPE_REAL, 0, NULL, "v");
+SLOT(slot_ok, EG_ROLE_MUTABLE, EG_DTYPE_INT32, 0, NULL, "k");
+SLOT(slot_onstop, EG_ROLE_PLANE_IN, EG_DTYPE_INT32, 0, NULL, "nstop");
+static const struct eg_unit_slot* const osc_slots[] = { &slot_ox, &slot_ov, &slot_ok, &slot_onstop, &slot_done, &slot_finished, &slot_stepword };
+static const struct eg_unit_body osc_body = {
+    .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 7, .slots = osc_slots };
+#define OSC_FINISH(var, step_ops_)                                                                                  \
+    static const struct eg_unit_finish var = {                                                                      \
+        .struct_size = sizeof(struct eg_unit_finish), .flags = EG_FINISH_ENTRY_COUNTS, .mask_slot = 4, .counter_slot = 5, \
+        .steps_slot = 6, .steps = EG_STEPS_AUTO, .steps_max = 1, .step_ops = step_ops_, .fp64_ops_ir = -1 }
+OSC_FINISH(osc_finish, -1);
+OSC_FINISH(osc_costly_finish, 1000000000000000000LL);
+#define OSC_UNIT(var, name_, byte, finish_)                                                                         \
+    static const struct eg_unit_meta var = {                                                                        \
+        .struct_size = sizeof(struct eg_unit_meta), .name = name_, .digest = DIGEST(byte), .pattern = EG_PATTERN_PURE, \
+        .scalar_type = EG_SCALAR_FLOAT64, .device_image = "fixture__image", .device_function = "dosc",              \
+        .device_image_format = EG_IMAGE_FATBIN, .body = &osc_body, .launch = &launch_any, .finish = &finish_,        \
+        .device_image_size = "fixture__image_size" }
+OSC_UNIT(unit_dosc, "dosc", 0xE4, osc_finish);
+OSC_UNIT(unit_dosc2, "dosc2", 0xE5, osc_costly_finish);
 
 SLOT(slot_imap, EG_ROLE_LOOKUP, EG_DTYPE_INT32, 0, NULL, "index_map");
 static const struct eg_unit_slot* const lookup_slots[] = { &slot_y, &slot_x, &slot_imap, &slot_icount };
@@ -494,12 +532,12 @@ static const struct eg_unit_meta unit_dsco = {
 
 static const struct eg_unit_meta* const units[] = { &unit_dpall, &unit_dpallf, &unit_dpallb, &unit_dsetcells, &unit_dteam, &unit_dsum,
                                                     &unit_dtread, &unit_dts, &unit_dbadteamcell, &unit_dord, &unit_dsco, &unit_axpy, &unit_axpy64, &unit_boxdev, &unit_banded, &unit_nofn,
-                                                    &unit_noimg, &unit_dcells, &unit_dkeyed, &unit_dkeyednf, &unit_dkeyedh, &unit_dsplit, &unit_fat129, &unit_ptx129, &unit_sass70, &unit_dprefix, &unit_dprefixsum, &unit_dcount, &unit_dcount1, &unit_dcount1a, &unit_dauto, &unit_dautorange, &unit_dlookup,
+                                                    &unit_noimg, &unit_dcells, &unit_dkeyed, &unit_dkeyednf, &unit_dkeyedh, &unit_dsplit, &unit_fat129, &unit_ptx129, &unit_sass70, &unit_dprefix, &unit_dprefixsum, &unit_dcount, &unit_dcount1, &unit_dcount1a, &unit_dauto, &unit_dautorange, &unit_dautoactive, &unit_dosc, &unit_dosc2, &unit_dlookup,
                                                     &unit_sg_cls, &unit_sg_k0, &unit_sg_k1, &unit_sgf, &unit_dg_k0, &unit_dg_k1, &unit_dg_sweep, &unit_dgf,
                                                     &unit_sga_cls, &unit_sga_k0, &unit_sga_k1, &unit_sga_rare, &unit_sga_even, &unit_sga_scalar, &unit_sga_heavy, &unit_dscat, &unit_dscatp, &unit_dscat_badshape, &unit_dbrkat };
 
 static const struct eg_library_meta library = {
-    .struct_size = sizeof(struct eg_library_meta), .schema_major = EG_META_SCHEMA_MAJOR, .n_units = 52, .units = units,
+    .struct_size = sizeof(struct eg_library_meta), .schema_major = EG_META_SCHEMA_MAJOR, .n_units = 55, .units = units,
 };
 
 __attribute__((visibility("default"))) const struct eg_library_meta* eg_unit_library_meta(void) { return &library; }

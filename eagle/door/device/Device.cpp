@@ -1962,6 +1962,11 @@ namespace {
  *  ``_launch_policy.W_KNEE_DEFAULT`` and AUTO_STEP_OPS. */
 constexpr std::int64_t kPickFusedDivisor = 4, kPickPersistMultiple = 8, kWKnee = 8, kAutoStepOps = 33;
 
+/** @brief The persistent entry's device cells in uint32 words: the fetch counter, the longest trip, then (8-byte aligned) its slot fill as
+ *  two uint64, lane-steps run and slots offered. */
+constexpr unsigned kFastCells = 6;
+constexpr std::size_t kFastUtilOffset = 2 * sizeof(unsigned);
+
 policy::ResidencyDevice residency(const DeviceState& d) { return { d.cc_major, d.cc_minor, d.regs_per_sm, d.threads_per_sm }; }
 
 policy::LaunchDevice launch_device(const DeviceState& d) {
@@ -2030,7 +2035,8 @@ void fast_runner_setup(eg_ctx& ctx, const eg_runner_desc& d, eg_runner_s& runner
                                static_cast<unsigned>(static_cast<std::uint64_t>(d.max_steps) >> 32) };
     cells_write(dev.stream, reinterpret_cast<std::uint64_t>(steps_cell(plan)), word, 2);
     if (mode != EG_MODE_PERSIST) return;
-    runner.dev.fast = cells_new(ctx, 2);
+    runner.dev.fast = cells_new(ctx, kFastCells);
+    runner.dev.slot_fill = (d.flags & EG_RUN_SLOT_FILL) != 0;
     const bool fp64 = u.scalar_type != EG_SCALAR_FLOAT32;
     const double ops = static_cast<double>(u.finish.ops > 0 ? u.finish.ops : kAutoStepOps);
     const policy::LaunchDevice l = launch_device(dev);
@@ -2062,8 +2068,8 @@ void fast_run(eg_ctx& ctx, eg_runner_s* runner, eg_run_report* report) {
     const bool persist = r.mode == EG_MODE_PERSIST;    // the one exact entry here: it maxes each sample's steps
     const bool counts = (f.flags & EG_FINISH_ENTRY_COUNTS) != 0 && persist;
     if (persist) {
-        const unsigned zero[2] = { 0, 0 };
-        cells_write(stream, r.fast, zero, 2);
+        const unsigned zero[kFastCells] = {};
+        cells_write(stream, r.fast, zero, kFastCells);
         cells_write(stream, first.device_counter, zero, 1);
     }
     const DLTensor& t = first.bindings[static_cast<std::size_t>(f.mask_slot)].plane->tensor->dl_tensor;
@@ -2073,7 +2079,7 @@ void fast_run(eg_ctx& ctx, eg_runner_s* runner, eg_run_report* report) {
     if (persist) {
         long long base = 0, count = n, samples = n;
         void* next = reinterpret_cast<void*>(r.fast);
-        void* util = nullptr;
+        void* util = r.slot_fill ? reinterpret_cast<void*>(r.fast + kFastUtilOffset) : nullptr;
         void* steps = reinterpret_cast<void*>(r.fast + sizeof(unsigned));
         void* stepsum = nullptr;
         unsigned chunk = r.chunk;
@@ -2089,12 +2095,18 @@ void fast_run(eg_ctx& ctx, eg_runner_s* runner, eg_run_report* report) {
         launch_on(first, stream, false);
     }
     unsigned steps_read = 0, finished = 0;
+    unsigned long long fill_cells[2] = { 0, 0 };
     if (persist) cells_read(stream, r.fast + sizeof(unsigned), &steps_read, 1);
+    if (persist && r.slot_fill) cells_read(stream, r.fast + kFastUtilOffset, reinterpret_cast<unsigned*>(fill_cells), 4);
     cells_read(stream, first.device_counter, &finished, 1);
     const bool done = static_cast<std::int64_t>(finished) == n;
     eg_run_report out{};
     out.flags = (done ? EG_REPORT_DONE : 0u) | (persist || !done ? EG_REPORT_EXACT_STEPS : 0u);
     out.mode = r.mode;
+    if (persist && r.slot_fill) {
+        out.flags |= EG_REPORT_SLOT_FILL;
+        out.slot_fill = fill_cells[1] > 0 ? static_cast<double>(fill_cells[0]) / static_cast<double>(fill_cells[1]) : 0.0;
+    }
     out.n = n;
     out.finished = finished;
     out.launches = 1;

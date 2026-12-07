@@ -19,7 +19,7 @@ namespace {
 
 /** @brief Refuse what this build of the runner does not run, by name. */
 void check_desc(const eg_runner_desc& d) {
-    if (d.flags & ~(EG_RUN_RECORD | EG_RUN_REORDER))
+    if (d.flags & ~(EG_RUN_RECORD | EG_RUN_REORDER | EG_RUN_SLOT_FILL))
         refuse(EG_BAD_REQUEST, "eg_runner_desc.flags: unknown bits " + std::to_string(d.flags));
     const bool record = (d.flags & EG_RUN_RECORD) != 0;
     const bool refine = d.events == EG_EVENTS_REFINE;
@@ -210,11 +210,24 @@ constexpr double kThetaLow = 0.25, kThetaHigh = 0.75;
 
 }  // namespace
 
+/** @brief Refuse EG_RUN_SLOT_FILL where there is no persistent entry to count: a host runner, a fixed-step unit, a recorded run. */
+void check_slot_fill(const eg_runner_desc& d, bool device) {
+    if ((d.flags & EG_RUN_SLOT_FILL) == 0) return;
+    const eg_unit_s& u = *d.plans[0]->unit;
+    if (!device)
+        refuse(EG_NOT_WRITTEN, "EG_RUN_SLOT_FILL: the slot fill is counted by a device persistent entry; a host runner has none");
+    if (u.finish.steps != EG_STEPS_AUTO)
+        refuse(EG_BAD_REQUEST, "EG_RUN_SLOT_FILL: unit '" + u.name + "' takes a fixed step count; only a unit with automatic steps has a persistent entry");
+    if (d.flags & EG_RUN_RECORD)
+        refuse(EG_NOT_WRITTEN, "EG_RUN_SLOT_FILL with EG_RUN_RECORD: a recorded run of an automatic unit runs its K-step twin, which has no persistent entry");
+}
+
 /** @brief eg_runner_new's checks of @p d both runners share (@p device: a DEVICE runner); steps_reverse AUTO is
  *  resolved in @p d (@p kept holds a derived set it had to shorten). */
 void check_runner(eg_ctx& ctx, eg_runner_desc& d, bool device, KeptDerived& kept) {
     check_desc(d);
     check_plans(ctx, d);
+    check_slot_fill(d, device);
     check_step_graphs(ctx, d, device);
     resolve_steps_reverse(ctx, d, device, kept);
 }

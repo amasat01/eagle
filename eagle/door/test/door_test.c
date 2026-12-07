@@ -883,6 +883,7 @@ static void check_runner(eg_ctx* ctx, eg_unit* axpb) {
         { EG_RUN_RECORD, 0, 0, 0, 0, 0, 10, 0, EG_BAD_REQUEST, "needs its derived units" },
         { EG_RUN_REORDER, 0, 0, 0, 0, 0, 10, 0, EG_BAD_REQUEST, "no active set" },
         { 1u << 7, 0, 0, 0, 0, 0, 10, 0, EG_BAD_REQUEST, "unknown bits" },
+        { EG_RUN_SLOT_FILL, 0, 0, 0, 0, 0, 10, 0, EG_NOT_WRITTEN, "a host runner has none" },
         { 0, EG_EVENTS_REFINE, 0, 0, 0, 0, 10, 0, EG_BAD_REQUEST, "events refine needs the" },
         { 0, 0, EG_STEPS_REVERSE_FUSED, 0, 0, 0, 10, 0, EG_BAD_REQUEST, "steps_reverse FUSED needs EG_RUN_RECORD" },
         { 0, 0, 0, 1, 0, 0, 10, 0, EG_NOT_WRITTEN, "derived units" },
@@ -906,7 +907,7 @@ static void check_runner(eg_ctx* ctx, eg_unit* axpb) {
         if (!ok1) printf("      refusal %zu ('%s') did not hold\n", i, bad[i].reason);
         all &= ok1;
     }
-    check(all, "eg_runner_new refuses RECORD, REORDER, unknown flags, events REFINE, steps_reverse FUSED, "
+    check(all, "eg_runner_new refuses RECORD, REORDER, SLOT_FILL, unknown flags, events REFINE, steps_reverse FUSED, "
                "derived units, a step_graph, every, window and max_steps < 1, each by name");
     {   /* a refine runner's step graphs: the position and duplicate refusals come before any graph is looked at */
         struct eg_step_graph after = { (eg_graph*)&d, 1, 0 }, twice[2] = { { (eg_graph*)&d, 0, 0 }, { (eg_graph*)&d, 0, 0 } };
