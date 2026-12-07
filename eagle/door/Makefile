@@ -39,7 +39,7 @@
 #                       $(OUT)/gemm_route_test $(OUT)/libfixture_gemm.so (the gemm rows again, then the route table's)
 #   device-rows         the device rows over the device fixtures; run, each through the GPU pool, $(OUT)/launch_geometry_device_test and
 #                       $(OUT)/host_node_thread_device_test with $(OUT)/libfixture_device.so, and $(OUT)/launch_status_device_test with
-#                       $(OUT)/libfixture_launch.so
+#                       $(OUT)/libfixture_launch.so; $(OUT)/graph_switch_handoff_device_test with $(OUT)/libfixture_device.so
 #   pair-device-<unit>  the unit's cuda kernel text (KERNEL_CUDA_<unit>, compiled by the old path's
 #                       device recipe, PAIR_DEVICE_FLAGS) and its meta (META_CUDA_<unit>) in one library, plus
 #                       pair_device_test; run $(OUT)/pair_device_test $(OUT)/libpair_dev_<unit>.so <oracle dir>
@@ -320,7 +320,7 @@ test: symbols confined $(FIXTURE) $(FIXTURE_BAD) $(FIXTURE_ALT) $(TEST) $(REV_FI
 # run by reverse_test against ORACLE_reverse (the old path's states and gradients). The twin's and the vjp's size
 # blocks are renamed: the primal's is the library's.
 # Rows that restate a property of the runtime over the fixture library: one binary each, run by ``test``.
-ROW_TESTS := single_sample step_history default_events graph_param_update graph_nodiff
+ROW_TESTS := single_sample step_history default_events graph_param_update graph_nodiff member_enable
 ROW_BINS := $(ROW_TESTS:%=$(OUT)/%_test)
 $(ROW_BINS): $(OUT)/%_test: test/%_test.c test/row_util.h $(LIB)
 	$(CC) $(DEPFLAGS) $(CFLAGS_C) -Itest/c_shim -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) -lm -pthread
@@ -695,7 +695,7 @@ device: check-cuda symbols $(FIXTURE) $(FIXTURE_BAD) $(FIXTURE_ALT) $(TEST) $(DE
 
 # Device rows over the device fixture: built by ``device-rows`` and run through the GPU pool (the library is built with the
 # CUDA toolchain and a device context needs the driver); ``device`` builds what they link.
-DEVICE_ROW_TESTS := launch_geometry_device launch_status_device host_node_thread_device
+DEVICE_ROW_TESTS := launch_geometry_device launch_status_device host_node_thread_device graph_switch_handoff_device
 DEVICE_ROW_BINS := $(DEVICE_ROW_TESTS:%=$(OUT)/%_test)
 $(DEVICE_ROW_BINS): $(OUT)/%_test: test/%_test.c test/row_util.h $(LIB) | check-cuda
 	$(CC) $(DEPFLAGS) $(CFLAGS_C) -isystem $(CUDA)/include -Itest/c_shim -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) $(CUDART) -ldl -lm -pthread
