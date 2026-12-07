@@ -692,12 +692,16 @@ device: check-cuda symbols $(FIXTURE) $(FIXTURE_BAD) $(FIXTURE_ALT) $(TEST) $(DE
 
 # Device rows over the device fixture: built by ``device-rows`` and run through the GPU pool (the library is built with the
 # CUDA toolchain and a device context needs the driver); ``device`` builds what they link.
-DEVICE_ROW_TESTS := launch_geometry_device
+DEVICE_ROW_TESTS := launch_geometry_device launch_status_device
 DEVICE_ROW_BINS := $(DEVICE_ROW_TESTS:%=$(OUT)/%_test)
 $(DEVICE_ROW_BINS): $(OUT)/%_test: test/%_test.c test/row_util.h $(LIB) | check-cuda
 	$(CC) $(DEPFLAGS) $(CFLAGS_C) -isystem $(CUDA)/include -Itest/c_shim -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) $(CUDART) -ldl -lm -pthread
+LAUNCH_FIXTURE := $(OUT)/libfixture_launch.so
+$(LAUNCH_FIXTURE): test/fixture_launch.c $(OUT)/fixture_device.fatbin
+	$(call embed,$(OUT)/fixture_device.fatbin,launch__image,$(OUT)/fixture_launch_image.o)
+	$(CC) $(DEPFLAGS) $(CFLAGS_C) -fPIC -shared -fvisibility=hidden -o $@ $< $(OUT)/fixture_launch_image.o
 .PHONY: device-rows
-device-rows: $(DEVICE_ROW_BINS) $(DEVICE_FIXTURE)
+device-rows: $(DEVICE_ROW_BINS) $(DEVICE_FIXTURE) $(LAUNCH_FIXTURE)
 
 PAIR_DEVICE_TEST := $(OUT)/pair_device_test
 RUNNER_PAIR_TEST := $(OUT)/runner_pair_test
