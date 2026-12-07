@@ -147,7 +147,7 @@ gate-tools:
 	if [ ! -x "$(GD)/venv_tools/bin/python" ]; then $(PYTHON) -m venv "$(GD)/venv_tools"; fi
 	PIP="$(GD)/venv_tools/bin/python -m pip"; \
 	$$PIP install --quiet -c "$(CONSTRAINTS)" pytest numpy; \
-	$$PIP install --quiet -c "$(CONSTRAINTS)" $(if $(SITE_SRC),"$(SITE_SRC)",) $(if $(HAWK_SRC),"$(HAWK_SRC)",raptor-hawk)
+	$$PIP install --quiet -c "$(CONSTRAINTS)" $(if $(SITE_SRC),"$(abspath $(SITE_SRC))",) $(if $(HAWK_SRC),"$(abspath $(HAWK_SRC))",raptor-hawk)
 	"$(GD)/venv_tools/bin/python" -m pytest -q -p no:cacheprovider tools/tests
 
 # -- the docs: strict Sphinx is 0 warnings ----------------------------------------------------------------------------------
