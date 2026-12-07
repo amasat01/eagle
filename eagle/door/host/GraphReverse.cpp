@@ -654,17 +654,15 @@ std::unique_ptr<GraphDiff> diff_plan(eg_ctx& ctx, const std::vector<eg_plan_s*>&
                     if (plan.leaves[m].loop < 0 || plan.leaves[m].loop == plan.leaves[i].loop) snapshot_of(m, p);
                     if (plan.leaves[m].gates.empty()) break;
                 }
-        // The planes a launch finishes that its vjp reads: the copy the first later writer takes before it runs (none: the plane is live).
+        // The planes a launch finishes that its vjp reads: the copy the first later writer takes before it runs (none: the plane is live). In a WHILE the
+        // later writer is the next pass's launch or another leaf of the body, so the copy holds the plane as that pass left it.
         for (std::size_t i = 0; i < plan.leaves.size(); ++i)
-            for (int p : diff->nodes[static_cast<std::size_t>(plan.leaves[i].node)].finished) {
-                if (plan.leaves[i].loop >= 0)
-                    refuse(EG_NOT_WRITTEN, "eg_record_end: leaf " + std::to_string(plan.leaves[i].node) + " is in a WHILE and its vjp reads a plane as the launch finished it (FINISHED), which is not written for a loop body");
+            for (int p : diff->nodes[static_cast<std::size_t>(plan.leaves[i].node)].finished)
                 for (std::size_t m = i + 1; m < plan.leaves.size(); ++m) {
                     if (!writes(plan.leaves[m], p)) continue;
                     if (plan.leaves[m].loop < 0 || plan.leaves[m].loop == plan.leaves[i].loop) snapshot_of(m, p);
                     if (plan.leaves[m].gates.empty()) break;
                 }
-            }
         for (eg_plan_s* plan : launches) {
             const auto same = [&](const GraphDiff::PlanMark& m) { return m.plan == plan; };
             if (std::none_of(diff->marks.begin(), diff->marks.end(), same)) diff->marks.push_back({ plan, plan->binds, plan->launches });
@@ -836,11 +834,12 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
     // The buffer a snapshot entry reads and fills: a windowed WHILE's later iterations share the first window's.
     const auto store = [&](Snapshot& s) -> Bytes& { return s.alias >= 0 ? d.snapshots[static_cast<std::size_t>(s.alias)].bytes : s.bytes; };
     const auto position = [](const LoopTape& tape, int plane) { return static_cast<std::size_t>(std::find(tape.planes.begin(), tape.planes.end(), plane) - tape.planes.begin()); };
-    // The value plane @p plane had when leaf @p i read it: before the first leaf at or after it that ran and overwrites it, else live.
-    const auto value_of = [&](int plane, std::size_t i) {
+    // The value plane @p plane had when leaf @p i read it: before the first leaf at or after it that ran and overwrites it, else live. With
+    // @p after, the value it has once leaf @p i has run: before the first leaf after it, the windows of a loop counted from @p i's own.
+    const auto value_of = [&](int plane, std::size_t i, bool after = false) {
         const eg_plane_s& p = *d.planes[static_cast<std::size_t>(plane)];
         char* data = live(p);
-        for (std::size_t m = i; m < n_leaves; ++m) {
+        for (std::size_t m = i + (after ? 1 : 0); m < n_leaves; ++m) {
             const DiffNode& wn = d.nodes[static_cast<std::size_t>(d.plan.leaves[m].node)];
             if ((std::find(wn.writes.begin(), wn.writes.end(), plane) == wn.writes.end() && std::find(wn.overwrites.begin(), wn.overwrites.end(), plane) == wn.overwrites.end()) ||
                 !leaf_ran(d, m))
@@ -1280,7 +1279,7 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
                 if (l.kind == VjpLink::VALUE_PLANE) {
                     data = value_of(l.plane, i);
                 } else if (l.kind == VjpLink::FINISHED_PLANE) {
-                    data = value_of(l.plane, i + 1);
+                    data = value_of(l.plane, i, true);
                 } else if (l.kind == VjpLink::ADJOINT_IN) {
                     data = adjoint[write_at(l.plane)].data();
                 } else if (l.kind == VjpLink::ADJOINT_OUT) {

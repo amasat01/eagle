@@ -569,8 +569,8 @@ typedef int32_t eg_link_form;
 #define EG_FORM_SEED 5        /**< a plane eagle fills with ones (a tangent seed) */
 #define EG_FORM_DISCARD 6     /**< written by the unit, read by nobody */
 #define EG_FORM_FINISHED 7    /**< the plane as it is after the launch ran: on STEP_VJP of a graph reverse, the value the
-                                   recorded launch finished, which the unit reads (a PLANE_IN or LOOKUP slot); not written for a
-                                   launch in a WHILE */
+                                   recorded launch finished, which the unit reads (a PLANE_IN or LOOKUP slot); in a WHILE, as that pass
+                                   left it */
 
 /**
  * The one table of valid (role, what, form) links: ``X(role, what, form)``, bare

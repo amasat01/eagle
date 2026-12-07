@@ -1687,7 +1687,7 @@ eg_status eg_record_wait(eg_ctx* ctx, int32_t n_planes, eg_plane* const* planes)
  *  (PRIMAL_SLOT, VALUE) the primal value, (PRIMAL_SLOT, ADJOINT_IN) the cotangent of a written plane, (PRIMAL_SLOT, ADJOINT_OUT)
  *  what is left of that cotangent before the launch, (PRIMAL_SLOT, GRAD) the gradient of a read (``reduced`` 1: a one-cell shared
  *  parameter plane, summed over samples), (PRIMAL_SLOT, FINISHED) the plane as the launch left it (the value the launch finished,
- *  not the one it read; not written for a launch in a WHILE). The links decide; no other link (a tape row, a step plane, a time
+ *  not the one it read; in a WHILE, as that pass left it). The links decide; no other link (a tape row, a step plane, a time
  *  start copy) and no by-value uniform gradient is written. The vjp may be a split unit (its stages in ``deps``): eagle makes the
  *  planes its stages share.
  *

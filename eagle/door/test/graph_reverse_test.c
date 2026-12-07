@@ -3838,22 +3838,51 @@ static void partial_store_rows(struct rig* r) {
 
 /* A reverse that is a split unit and reads the plane the launch finished (FINISHED): kset stores y[key[i]] = 2 x[i] with lanes that share a
  * key, and its reverse is two stages over a plane eagle makes, the first claiming each element for the lowest lane whose value has the
- * bits of the element as kset left it, the second giving only that lane the element's cotangent. The unit that gives every lane that names
- * the element its cotangent is the closed form it differs from. */
+ * bits of the element as kset left it, the second giving only that lane the element's cotangent. A unit that gives every lane that names the
+ * element its cotangent is the closed form it differs from. In a WHILE of cap 40 (windows of 16) that runs 20 passes the key plane is ticked
+ * down before every store, so every pass stores other cells and an element's cotangent belongs to the last pass that stored it: each
+ * pass's reverse reads y as that pass left it, the pass that ends a window included. */
 static void finished_winner_row(struct rig* r, int in_loop) {
     eg_ctx* ctx = r->ctx;
-    double x[N] = { 1.0, 2.0, 1.0, 3.0, 5.0, 0.5, 9.0 }, y[N], s[N], gx[N], want[N];
-    int32_t key[N] = { 1, 1, 1, 2, 2, 0, -1 };
-    struct tensor tx, ty, ts, tgx, tk;
-    for (int i = 0; i < N; ++i) {
-        s[i] = 1.25 - 0.5 * i + 0.1 * i * i;
-        y[i] = 0.3 + i;
-        gx[i] = -7.0;
+    enum { PASSES = 20, CAP = 40, CELLS = 48 };
+    const int cells = in_loop ? CELLS : N;
+    double x[N] = { 1.0, 2.0, 1.0, 3.0, 5.0, 0.5, 9.0 }, y[CELLS], s[CELLS], gx[N], want[N] = { 0 };
+    int32_t key[N] = { 1, 1, 1, 2, 2, 0, -1 }, count[N] = { PASSES };
+    struct tensor tx, ty, ts, tgx, tk, tc;
+    for (int c = 0; c < cells; ++c) {
+        s[c] = 1.25 - 0.5 * c + 0.1 * c * c;
+        y[c] = 0.3 + c;
     }
-    /* the lanes of key 1 store 2, 4, 2: the first and the last hold the value the last left; key 2 stores 6, 10; key 0 stores 1 */
-    const int winner_of_cell[3] = { 5, 0, 4 };
-    for (int i = 0; i < N; ++i) want[i] = key[i] >= 0 && winner_of_cell[key[i]] == i ? 2.0 * s[key[i]] : 0.0;
-    eg_plane *px = mk(r, &tx, N, x), *py = mk(r, &ty, N, y), *ps = mk(r, &ts, N, s), *pgx = mk(r, &tgx, N, gx), *pk = mk_i32(r, &tk, N, key);
+    for (int i = 0; i < N; ++i) gx[i] = -7.0;
+    if (in_loop) {
+        for (int i = 0; i < 6; ++i) key[i] += 2 * PASSES;    /* the store of pass p is at key - p - 1 */
+        double stored[PASSES][CELLS] = { { 0 } };
+        int last_pass[CELLS];
+        for (int c = 0; c < cells; ++c) last_pass[c] = -1;
+        for (int pass = 0; pass < PASSES; ++pass)
+            for (int i = 0; i < N; ++i)    /* the lanes arrive in order: the last of a cell leaves its value */
+                if (key[i] - pass - 1 >= 0) {
+                    stored[pass][key[i] - pass - 1] = 2.0 * x[i];
+                    last_pass[key[i] - pass - 1] = pass;
+                }
+        /* a cell's cotangent goes to the lowest lane of the last pass that stored it whose value is the one it kept */
+        for (int c = 0; c < cells; ++c) {
+            const int pass = last_pass[c];
+            for (int i = 0; pass >= 0 && i < N; ++i) {
+                const double mine = 2.0 * x[i];
+                if (key[i] - pass - 1 == c && memcmp(&stored[pass][c], &mine, sizeof(double)) == 0) {
+                    want[i] += 2.0 * s[c];
+                    break;
+                }
+            }
+        }
+    } else {
+        /* the lanes of key 1 store 2, 4, 2: the first and the last hold the value the last left; key 2 stores 6, 10; key 0 stores 1 */
+        const int winner_of_cell[3] = { 5, 0, 4 };
+        for (int i = 0; i < N; ++i) want[i] = key[i] >= 0 && winner_of_cell[key[i]] == i ? 2.0 * s[key[i]] : 0.0;
+    }
+    eg_plane *px = mk(r, &tx, N, x), *py = mk(r, &ty, cells, y), *ps = mk(r, &ts, cells, s), *pgx = mk(r, &tgx, N, gx), *pk = mk_i32(r, &tk, N, key);
+    eg_plane* pc = mk_i32(r, &tc, N, count);
     eg_unit* kset = load(r, "kset", 0x2e);
     eg_unit* stages[] = { load(r, "ksw", 0x31), load(r, "ksb", 0x32) };
     struct eg_unit_ref ref;
@@ -3870,38 +3899,29 @@ static void finished_winner_row(struct rig* r, int in_loop) {
     d.n_deps = 2;
     eg_unit* vjp = NULL;
     if (stages[0] == NULL || stages[1] == NULL || eg_unit_load(ctx, &d, &vjp) != EG_OK) vjp = NULL;
-    eg_plane* args[] = { px, pk, py };
+    eg_unit* tick = load(r, "tick", 0x1e);
+    eg_plane *args[] = { px, pk, py }, *guard[] = { pc }, *keys[] = { pk };
     eg_plan* f = plan_with(r, kset, 3, args, NULL);
-    const struct eg_node_vjp vjps[] = { { 0, vjp } };
+    eg_plan *tick_guard = plan_with(r, tick, 1, guard, NULL), *tick_keys = plan_with(r, tick, 1, keys, NULL);
+    const struct eg_node_vjp vjps[] = { { in_loop ? 2 : 0, vjp } };
     eg_graph* g = NULL;
     up(r);
-    int32_t count[N] = { 3 };
-    struct tensor tc;
-    eg_plane* pc = mk_i32(r, &tc, N, count);
-    eg_plane* ca[] = { pc };
-    eg_plan* ft = plan_with(r, load(r, "tick", 0x1e), 1, ca, NULL);
-    int ok = f && vjp && ft && eg_record_begin(ctx) == EG_OK;
-    if (in_loop) {    // a launch in a WHILE: its vjp's FINISHED plane would be the plane after the loop, not after the pass
-        ok = ok && cond_open(ctx, EG_COND_WHILE, 0, pc, 0, 3) == EG_OK && eg_launch(ctx, f, NULL) == EG_OK && eg_launch(ctx, ft, NULL) == EG_OK
-             && eg_record_cond_end(ctx) == EG_OK;
-        ok = ok && refused(end_diff(ctx, 1, vjps, &g), EG_NOT_WRITTEN, ctx, "FINISHED");
-        eg_record_end(ctx, NULL, &g);    /* the refused end leaves the recording open: end it plain */
-        down(r);
-        verdict(r, ok, "a vjp that reads a plane as the launch finished it is refused by name for a launch in a WHILE");
-        if (g) eg_graph_free(ctx, g);
-        if (ft) eg_plan_free(ctx, ft);
-        if (f) eg_plan_free(ctx, f);
-        release(r);
-        return;
-    }
-    ok = ok && eg_launch(ctx, f, NULL) == EG_OK && end_diff(ctx, 1, vjps, &g) == EG_OK && eg_graph_launch(ctx, g) == EG_OK;
+    int ok = f && vjp && tick_guard && tick_keys && eg_record_begin(ctx) == EG_OK;
+    if (in_loop)
+        ok = ok && cond_open(ctx, EG_COND_WHILE, 0, pc, 0, CAP) == EG_OK && eg_launch(ctx, tick_keys, NULL) == EG_OK
+             && eg_launch(ctx, tick_guard, NULL) == EG_OK && eg_launch(ctx, f, NULL) == EG_OK && eg_record_cond_end(ctx) == EG_OK;
+    else
+        ok = ok && eg_launch(ctx, f, NULL) == EG_OK;
+    ok = ok && end_diff(ctx, 1, vjps, &g) == EG_OK && eg_graph_launch(ctx, g) == EG_OK;
     eg_plane *in[] = { px }, *gr[] = { pgx };
     ok = ok && reverse(ctx, g, py, ps, 1, in, gr) == EG_OK;
     down(r);
     ok = ok && close_to(gx, want, N);
-    verdict(r, ok, "a split reverse that reads the plane the launch finished gives an element's cotangent to the lowest lane whose value is the one it kept");
+    verdict(r, ok, in_loop ? "a split reverse of a keyed store in a WHILE of windows reads the plane as each pass left it: a cell's cotangent goes to the lowest lane of the last pass that stored it"
+                           : "a split reverse that reads the plane the launch finished gives an element's cotangent to the lowest lane whose value is the one it kept");
     if (g) eg_graph_free(ctx, g);
-    if (ft) eg_plan_free(ctx, ft);
+    if (tick_keys) eg_plan_free(ctx, tick_keys);
+    if (tick_guard) eg_plan_free(ctx, tick_guard);
     if (f) eg_plan_free(ctx, f);
     release(r);
 }
