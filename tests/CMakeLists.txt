@@ -267,7 +267,7 @@ message(STATUS "> Found " ${TEST_FILES_LEN} " test sources")
 
 # Rows that restate a property of the runtime as plain C++ over the policy and execution headers: CUDA-free, compiled
 # by CXX in BOTH build modes, the test_Residency.cpp recipe.
-foreach(ROW_TEST test_EntryPolicyRows.cpp)
+foreach(ROW_TEST test_EntryPolicyRows.cpp test_ReservedWords.cpp)
   list(APPEND TEST_FILES ${CMAKE_CURRENT_SOURCE_DIR}/${ROW_TEST})
   set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/${ROW_TEST}
     PROPERTIES COMPILE_DEFINITIONS "EAGLE_CPU_ONLY=1")
