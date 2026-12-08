@@ -5,9 +5,6 @@
 
 #include "TestBase.h"
 
-#include <atomic>
-#include <omp.h>
-
 namespace eagle_tests {
 namespace ScanTest {
 
@@ -360,71 +357,6 @@ void expectScanTeamInvariant()
 
 TEST(HostScan, InclusiveGivesTheSameResultForEveryTeam) { expectScanTeamInvariant<true>(); }
 TEST(HostScan, ExclusiveGivesTheSameResultForEveryTeam) { expectScanTeamInvariant<false>(); }
-
-namespace {
-
-/** The deepest OpenMP level any element was read at. */
-std::atomic<int> g_deepestLevel{ 0 };
-
-/** The flags a scatter reads: reading one records the level of the region it is read in, and none is set so nothing is written. */
-struct LevelFlags {
-    idx_t n;
-    std::size_t samples() const { return std::size_t(n); }
-    bool eval(const eagle::SampleIndex&) const
-    {
-        const int seen = omp_get_level();
-        int top        = g_deepestLevel.load();
-        while (seen > top && !g_deepestLevel.compare_exchange_weak(top, seen)) {
-        }
-        return false;
-    }
-};
-
-struct LevelScanner {
-    static constexpr bool Inclusive = true;
-    struct GRef {
-        LevelFlags flags;
-        const LevelFlags& inputs() const { return flags; }
-        const LevelFlags& results() const { return flags; }
-        idx_t numElements() const { return 0; }
-    };
-};
-
-struct NoSlice {
-    struct GRef {
-        void updateNumElements(idx_t) {}
-        idx_t& rawIndexes() { return unused; }
-        idx_t unused = 0;
-    };
-};
-
-/** The deepest level the scatter read its flags at, called inside a region of one thread or outside any region. */
-int scatterLevel(bool insideRegionOfOne)
-{
-    omp_set_num_threads(4);
-    g_deepestLevel = 0;
-    LevelScanner::GRef scanner{ LevelFlags{ 50'000 } };
-    NoSlice::GRef slice;
-    if (insideRegionOfOne) {
-#pragma omp parallel if (0)
-        eagle::util::slice::OMPscatter<NoSlice, LevelScanner>(slice, scanner);
-    } else {
-        eagle::util::slice::OMPscatter<NoSlice, LevelScanner>(slice, scanner);
-    }
-    return g_deepestLevel.load();
-}
-
-} // namespace
-
-TEST(SliceScatterRegion, InsideARegionOfOneThreadTheScatterOpensNoTeam)
-{
-    EXPECT_EQ(scatterLevel(true), 1);
-}
-
-TEST(SliceScatterRegion, OutsideAnyRegionTheScatterOpensItsTeam)
-{
-    EXPECT_EQ(scatterLevel(false), 1);
-}
 
 } // namespace ScanTest
 } // namespace eagle_tests

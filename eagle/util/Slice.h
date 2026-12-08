@@ -326,7 +326,7 @@ __launch_bounds__(EAGLE_BLOCKSIZE, 4) void CUDAscatter(
  *
  *  Context-aware via ``aether::packetFor``: inside an existing
  *  parallel region the per-sample loop is ``omp for`` work-shared,
- *  outside any region the primitive opens its own parallel region.  The body
+ *  otherwise the primitive opens its own parallel region.  The body
  *  is dispatched scalar-per-lane today via ``dispatchMasked``; the
  *  packet shape is preserved so a future SIMD port can replace the
  *  scalar dispatch with packet-shaped writes without touching the
@@ -356,7 +356,7 @@ inline void OMPscatter(
                     }
                 });
         },
-        /*parallel=*/eagle::cpu::mayOpenTeam());
+        /*parallel=*/true);
 }
 
 
