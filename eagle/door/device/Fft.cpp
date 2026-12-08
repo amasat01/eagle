@@ -3,11 +3,12 @@
 // The device transform: one batched cuFFT plan per transformed axis, run on
 // the context's stream, then one kernel (device/Loop.cu) for the norm and the
 // Hermitian weight. cuFFT is not linked: its C ABI is the same across majors,
-// so the door opens libcufft.so.12 or .11 at the first plan and declares the
+// so the door opens libcufft.so.12 or .11 (device/VendorLibrary.h) at the first plan and declares the
 // few calls it makes, and a machine without cuFFT still loads the door.
 #include "eagle/door/device/Fft.h"
 
 #include "eagle/door/device/Loop.h"
+#include "eagle/door/device/VendorLibrary.h"
 
 #include <climits>
 #include <cmath>
@@ -74,38 +75,27 @@ const Library& library()
     static std::string failure;
     std::call_once(once, [] {
         std::string tried;
-        void* handle = nullptr;
-        for (const char* name : { "libcufft.so.12", "libcufft.so.11" }) {
-            handle = dlopen(name, RTLD_NOW | RTLD_LOCAL);
-            if (handle != nullptr)
-                break;
-            const char* why = dlerror();
-            tried += std::string("\n  ") + name + ": "
-                + (why != nullptr ? why : "not loadable");
-        }
-        if (handle == nullptr) {
-            failure
-                = "cuFFT is not installed (libcufft.so.12 and .11 were tried):"
-                + tried
-                + "\ninstall CUDA's cuFFT (pip: nvidia-cufft-cu12 or "
-                  "nvidia-cufft-cu13) or put it on the loader path";
-            return;
-        }
-        const auto load = [handle](auto& fn, const char* name) {
-            fn = reinterpret_cast<std::remove_reference_t<decltype(fn)>>(
-                dlsym(handle, name));
-            return fn != nullptr;
+        const auto whole = [](void* handle) {
+            const auto load = [handle](auto& fn, const char* name) {
+                fn = reinterpret_cast<std::remove_reference_t<decltype(fn)>>(
+                    dlsym(handle, name));
+                return fn != nullptr;
+            };
+            return load(lib.plan_many, "cufftPlanMany")
+                && load(lib.c2c, "cufftExecC2C") && load(lib.z2z, "cufftExecZ2Z")
+                && load(lib.r2c, "cufftExecR2C") && load(lib.d2z, "cufftExecD2Z")
+                && load(lib.c2r, "cufftExecC2R") && load(lib.z2d, "cufftExecZ2D")
+                && load(lib.set_stream, "cufftSetStream")
+                && load(lib.destroy, "cufftDestroy");
         };
-        const bool whole = load(lib.plan_many, "cufftPlanMany")
-            && load(lib.c2c, "cufftExecC2C") && load(lib.z2z, "cufftExecZ2Z")
-            && load(lib.r2c, "cufftExecR2C") && load(lib.d2z, "cufftExecD2Z")
-            && load(lib.c2r, "cufftExecC2R") && load(lib.z2d, "cufftExecZ2D")
-            && load(lib.set_stream, "cufftSetStream")
-            && load(lib.destroy, "cufftDestroy");
-        if (!whole) {
-            failure = "the cuFFT library that was opened lacks calls the door "
-                      "makes";
+        if (open_vendor_library({ "libcufft.so.12", "libcufft.so.11" }, whole, tried) == nullptr) {
             lib     = Library{};
+            failure = "cuFFT cannot be opened: the vendor wheels beside this "
+                      "library (nvidia/*/lib) and the loader path were tried:"
+                + tried
+                + "\ninstall the vendor wheel (nvidia-cufft-cu12 or nvidia-cufft, "
+                  "which the cuda12 and cuda13 extras of raptor-hawk bring) or put "
+                  "cuFFT on the loader path";
         }
     });
     if (lib.plan_many == nullptr)

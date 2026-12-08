@@ -4,6 +4,7 @@
 // onto column-major cuBLAS calls. The few cuBLAS entry points are declared here and resolved at run time, as the driver's are, so the
 // library links no cuBLAS and a machine without it still runs every other unit.
 #include "eagle/door/device/Gemm.h"
+#include "eagle/door/device/VendorLibrary.h"
 #include "eagle/door/eg_unit_meta.h"
 
 #include <dlfcn.h>
@@ -31,30 +32,23 @@ struct Cublas {
     std::string why;
 };
 
-/** @brief Open the first of libcublas.so.13, libcublas.so.12 that loads and has every entry point; else say what each lacked. */
+/** @brief Open the first of libcublas.so.13, libcublas.so.12 that loads and has every entry point (device/VendorLibrary.h: the
+ *  vendor wheels first, then the loader's path); else say every place looked in. */
 Cublas open_cublas() {
     Cublas c;
-    for (const char* name : { "libcublas.so.13", "libcublas.so.12" }) {
-        void* lib = ::dlopen(name, RTLD_NOW | RTLD_LOCAL);
-        if (lib == nullptr) {
-            const char* why = ::dlerror();
-            c.why += std::string(c.why.empty() ? "" : "; ") + name + ": " + (why != nullptr ? why : "does not load");
-            continue;
-        }
-        const char* lacks = nullptr;
-        const auto entry = [&](auto& fn, const char* symbol) {
+    const auto whole = [&c](void* lib) {
+        const auto entry = [lib](auto& fn, const char* symbol) {
             fn = reinterpret_cast<std::remove_reference_t<decltype(fn)>>(::dlsym(lib, symbol));
-            if (fn == nullptr && lacks == nullptr) lacks = symbol;
+            return fn != nullptr;
         };
-        entry(c.create, "cublasCreate_v2");
-        entry(c.destroy, "cublasDestroy_v2");
-        entry(c.set_stream, "cublasSetStream_v2");
-        entry(c.sgemm, "cublasSgemm_v2");
-        entry(c.dgemm, "cublasDgemm_v2");
-        if (lacks == nullptr) return c;
-        c = Cublas{ nullptr, nullptr, nullptr, nullptr, nullptr, c.why + (c.why.empty() ? "" : "; ") + name + " lacks " + lacks };
-        ::dlclose(lib);
-    }
+        return entry(c.create, "cublasCreate_v2") && entry(c.destroy, "cublasDestroy_v2")
+            && entry(c.set_stream, "cublasSetStream_v2") && entry(c.sgemm, "cublasSgemm_v2") && entry(c.dgemm, "cublasDgemm_v2");
+    };
+    std::string tried;
+    if (open_vendor_library({ "libcublas.so.13", "libcublas.so.12" }, whole, tried) == nullptr)
+        c = Cublas{ nullptr, nullptr, nullptr, nullptr, nullptr,
+                    "the vendor wheels beside this library (nvidia/*/lib) and the loader path:" + tried
+                        + "\ninstall the vendor wheel (nvidia-cublas-cu12 or nvidia-cublas, which the cuda12 and cuda13 extras of raptor-hawk bring) or put cuBLAS on the loader path" };
     return c;
 }
 
@@ -62,7 +56,7 @@ Cublas open_cublas() {
 const Cublas& cublas() {
     static const Cublas c = open_cublas();
     if (c.create == nullptr)
-        refuse(EG_FAULT, "a device matrix product needs cuBLAS and it cannot be opened (tried " + c.why + ")");
+        refuse(EG_FAULT, "a device matrix product needs cuBLAS and it cannot be opened (" + c.why + ")");
     return c;
 }
 

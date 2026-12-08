@@ -182,6 +182,7 @@ endif
 # Confinement: every object and translation unit outside device/ is free of CUDA, and reaches the device group only
 # through device/Seam.h. A header counts as CUDA by its file name (cuda*, cufft*, cublas*, nvrtc*) or by sitting in a
 # toolkit include directory: a directory named cuda in a path, like aether's host-readable backend/cuda, does not.
+# No source but device/VendorLibrary.cpp (and Unit.cpp, which opens unit libraries) calls dlopen: a vendor library has one way in.
 # A failure names the object and the symbol, or the translation unit and the header.
 CORE_SRC := $(filter-out device/%,$(SRC))
 CORE_OBJ := $(CORE_SRC:%.cpp=$(OUT)/%.o)
@@ -195,6 +196,8 @@ confined: $(CORE_OBJ)
 	  bad=$$($(CXX) $(CXXFLAGS_DOOR) -include $(DOOR_ROWS) -M $$s | tr ' ' '\n' | grep -iE '/(cuda|cufft|cublas|nvrtc)[^/]*$$|/cuda[-0-9.]*/include/|/door/device/' | grep -v '/door/device/Seam\.h$$' || true); \
 	  if [ -n "$$bad" ]; then echo "FAIL  $$s: includes: $$bad"; fail=1; fi; \
 	done; \
+	bad=$$(grep -n dlopen $(filter-out device/VendorLibrary.cpp Unit.cpp,$(SRC)) /dev/null || true); \
+	if [ -n "$$bad" ]; then echo "FAIL  a vendor library is opened only by device/VendorLibrary.cpp: $$bad"; fail=1; fi; \
 	if [ $$fail -ne 0 ]; then exit 1; fi; \
 	echo "PASS  $(words $(CORE_OBJ)) core and host objects: no CUDA symbol or header; the device group only through device/Seam.h"
 
