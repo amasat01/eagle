@@ -761,6 +761,7 @@ struct eg_host_node_s {
     std::string name;
     eg_host_fn fn = nullptr;
     eg_host_vjp_fn vjp = nullptr;             ///< NULL: no reverse
+    bool not_bitwise = false;                 ///< EG_HOST_NODE_NOT_BITWISE: the gradients through its vjp are reported not bitwise
     void* user = nullptr;
     eg_host_release_fn release = nullptr;     ///< called once with ``user`` when the last reference drops
     int refs = 1;                             ///< the caller's reference plus one per recorded graph that runs it

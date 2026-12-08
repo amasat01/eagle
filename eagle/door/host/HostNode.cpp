@@ -37,7 +37,8 @@ void host_node_new(eg_ctx& ctx, const eg_host_node_desc* desc, eg_host_node** ou
     if (out == nullptr) refuse(EG_BAD_REQUEST, "eg_host_node_new: out is NULL");
     *out = nullptr;
     const eg_host_node_desc d = read_input(desc, "eg_host_node_desc");
-    if (d.flags != 0) refuse(EG_BAD_REQUEST, "eg_host_node_desc.flags: unknown bits " + std::to_string(d.flags));
+    if ((d.flags & ~EG_HOST_NODE_NOT_BITWISE) != 0)
+        refuse(EG_BAD_REQUEST, "eg_host_node_desc.flags: unknown bits " + std::to_string(d.flags & ~EG_HOST_NODE_NOT_BITWISE));
     if (d.name == nullptr || d.name[0] == '\0') refuse(EG_BAD_REQUEST, "eg_host_node_desc.name is NULL or empty");
     if (d.fn == nullptr) refuse(EG_BAD_REQUEST, "eg_host_node_desc.fn is NULL");
     auto node = std::make_unique<eg_host_node_s>();
@@ -45,6 +46,7 @@ void host_node_new(eg_ctx& ctx, const eg_host_node_desc* desc, eg_host_node** ou
     node->name = d.name;
     node->fn = d.fn;
     node->vjp = d.vjp;
+    node->not_bitwise = (d.flags & EG_HOST_NODE_NOT_BITWISE) != 0;
     node->user = d.user;
     node->release = d.release;
     ctx.host_nodes.insert(node.get());

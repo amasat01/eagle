@@ -984,10 +984,12 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
     };
     // The adjoints @p adjoint of the planes the run, copy, sum reduce, transform or product @p node (leaf @p i) wrote, pulled back to what it read.
     const auto transpose = [&](const DiffNode& node, std::size_t i, std::vector<Bytes>& adjoint, int taint) {
+        // a host node declared not bit-reproducible taints what it passes on, as a cross-sample scatter-add does
+        const int origin = node.kind == Node::Host && node.host->not_bitwise ? d.plan.leaves[i].node : taint;
         const auto give = [&](int plane, Bytes bytes) {
             Contribution c;
             c.node = static_cast<int>(i);
-            c.taint = taint;
+            c.taint = origin;
             c.bytes = std::move(bytes);
             pending[static_cast<std::size_t>(plane)].push_back(std::move(c));
         };
@@ -1335,9 +1337,14 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
         int origin = -1;
         result.push_back(collect(wanted[static_cast<std::size_t>(k)], any, origin));
         taints.push_back(origin);
-        if (origin >= 0 && (r.flags & EG_REVERSE_STRICT) != 0)
-            refuse(EG_BAD_REQUEST, "eg_graph_reverse: EG_REVERSE_STRICT, but the gradient of inputs[" + std::to_string(k) + "] comes through a cross-sample scatter-add "
-                   "in the vjp of launch " + std::to_string(origin) + ", whose summing order is not fixed; drop EG_REVERSE_STRICT to accept it (bitwise[" + std::to_string(k) + "] is 0)");
+        if (origin >= 0 && (r.flags & EG_REVERSE_STRICT) != 0) {
+            const DiffNode& source = d.nodes[static_cast<std::size_t>(origin)];
+            const std::string where = source.kind == Node::Host
+                ? "the reverse of host node '" + source.host->name + "', declared not bit-reproducible"
+                : "a cross-sample scatter-add in the vjp of launch " + std::to_string(origin) + ", whose summing order is not fixed";
+            refuse(EG_BAD_REQUEST, "eg_graph_reverse: EG_REVERSE_STRICT, but the gradient of inputs[" + std::to_string(k) + "] comes through " + where
+                   + "; drop EG_REVERSE_STRICT to accept it (bitwise[" + std::to_string(k) + "] is 0)");
+        }
     }
     for (std::int32_t k = 0; k < r.n_grads; ++k) {
         cross(dev_of(*r.grads[k]), dev_of(*d.planes[static_cast<std::size_t>(wanted[static_cast<std::size_t>(k)])]), live(*r.grads[k]), result[static_cast<std::size_t>(k)].data(), byte_count(*r.grads[k]));

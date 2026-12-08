@@ -1547,9 +1547,13 @@ typedef void (*eg_host_release_fn)(void* user);
 #define EG_ACCESS_WRITE 2u
 
 /** INPUT to ``eg_host_node_new``. */
+/** ``eg_host_node_desc.flags``: the reverse of this node (its ``vjp``) is not bit-reproducible, so every gradient that flows through it
+ *  is reported not bitwise by ``eg_graph_reverse`` (``bitwise[k]`` is 0; under EG_REVERSE_STRICT the call is refused naming the node). */
+#define EG_HOST_NODE_NOT_BITWISE (1u << 0)
+
 struct eg_host_node_desc {
     uint32_t struct_size;
-    uint32_t flags;               /**< none defined: 0 */
+    uint32_t flags;               /**< EG_HOST_NODE_NOT_BITWISE, or 0 */
     const char* name;             /**< shown by ``eg_graph_describe`` and in refusals and failures; copied; required, not empty */
     eg_host_fn fn;                /**< required */
     eg_host_vjp_fn vjp;           /**< NULL: none. A graph ended with EG_RECORD_DIFF and reversed with a gradient flowing through the node is refused by name */
