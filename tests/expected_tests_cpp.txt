@@ -368,6 +368,8 @@ SidecarTest.ParsesDerivativeBlock
 SidecarTest.ParsesJvpDerivativeBlock
 SidecarTest.RejectsPopulatedResiduals
 SidecarTest.RejectsUnknownKind
+SliceScatterRegion.InsideARegionOfOneThreadTheScatterOpensNoTeam
+SliceScatterRegion.OutsideAnyRegionTheScatterOpensItsTeam
 SmallExclusive.Host
 SmallInclusive.Host
 SmallScatterSlice.HostTest
