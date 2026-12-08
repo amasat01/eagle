@@ -712,7 +712,8 @@ void device_close(eg_ctx& ctx) noexcept {
  * old path's ``module_load``, a NUL is appended (PTX text must end in one; a cubin or fatbin ignores it).
  */
 void device_unit_load(eg_unit_s& unit, const eg_unit_meta& m, void* library) {
-    const std::string who = "unit '" + unit.name + "'";
+    // a refusal of the image names the file it came from and the device that refused it, so the caller knows which build to redo
+    const std::string who = "unit '" + unit.name + "' (image in " + unit.path + ", CUDA device " + std::to_string(unit.ctx->dev.ordinal) + ")";
     if (m.device_function == nullptr)
         refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + who + " names a device image and no device_function");
     const void* image = ::dlsym(library, m.device_image);
@@ -742,7 +743,7 @@ void device_unit_load(eg_unit_s& unit, const eg_unit_meta& m, void* library) {
     }
     if (loaded == CUDA_ERROR_NO_BINARY_FOR_GPU)
         refuse(EG_BAD_REQUEST, who + ": no machine code for this device and no loadable PTX");
-    check(loaded, who + ": loading the device image (cuModuleLoadData)");
+    check(loaded, who + ": loading the device image (cuModuleLoadData); build the unit again for this device");
     unit.module = reinterpret_cast<std::uint64_t>(module);
     CUfunction fn = nullptr;
     const CUresult r = cuModuleGetFunction_(&fn, module, m.device_function);

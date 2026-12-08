@@ -1655,6 +1655,7 @@ void unit_load(eg_ctx& ctx, const eg_unit_load_desc* desc, eg_unit** out) {
         unit->ctx = &ctx;
         unit->library = library;
         unit->name = ref.name;
+        unit->path = desc->path;
         unit->index = index;
         std::memcpy(unit->digest.data(), m.digest, EG_DIGEST_BYTES);
         try {

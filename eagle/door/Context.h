@@ -351,6 +351,7 @@ struct eg_unit_s {
     void* library = nullptr;                  ///< dlopen handle, closed when ``refs`` drops to 0
     eagle::exec::HostEntryV2 host_entry = nullptr;
     std::string name;
+    std::string path;                         ///< the library file the unit was loaded from, named by a refusal of its device image
     std::int32_t scalar_type = 0;
     std::int32_t access = 0;
     std::vector<eagle::door::SlotFacts> slots;
