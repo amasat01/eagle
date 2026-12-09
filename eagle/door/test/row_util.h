@@ -63,7 +63,7 @@ static inline eg_plane* row_plane_on(eg_ctx* ctx, struct row_tensor* t, void* da
     t->managed.version.major = DLPACK_MAJOR_VERSION;
     t->managed.version.minor = DLPACK_MINOR_VERSION;
     t->managed.dl_tensor.data = data;
-    t->managed.dl_tensor.device.device_type = device_type;
+    t->managed.dl_tensor.device.device_type = (DLDeviceType)device_type;
     t->managed.dl_tensor.ndim = 1;
     t->managed.dl_tensor.dtype.code = code;
     t->managed.dl_tensor.dtype.bits = bits;

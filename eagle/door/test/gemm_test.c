@@ -456,7 +456,7 @@ static void direct_rows(eg_ctx* host, eg_ctx* dev) {
         direct_shapes(d, shape);
         const size_t bytes = (size_t)(shape[2][0] * (shape[2][1] + d->slack)) * (size_t)d->bits / 8;
         for (int free_first = 0; free_first < 2; ++free_first) {   /* the loop is deterministic: a recorded replay gives the eager run's bits */
-            void* again[1];
+            void* again[1] = {NULL};   /* stays NULL when the replay is skipped after an earlier failure, so the free is safe */
             rec_ok = rec_ok && direct_run(host, 0, d, 1, free_first, again) == EG_OK && memcmp(h[0], again[0], bytes) == 0;
             free(again[0]);
         }
@@ -469,8 +469,8 @@ static void direct_rows(eg_ctx* host, eg_ctx* dev) {
         long double device_vs_host[64];   /* the device result against the host loop's, 2 (k + 2) u of the scale apart at most */
         for (size_t e = 0; e < bytes / (size_t)(d->bits / 8); ++e) device_vs_host[e] = d->bits == 32 ? ((float*)h[0])[e] : ((double*)h[0])[e];
         dev_ok = dev_ok && within(d, g[0], device_vs_host, scale, 2.0, &ratio);
-        void* rg[1];
-        void* fg[1];
+        void* rg[1] = {NULL};   /* NULL when the short-circuited runs below are skipped: the free after them is safe */
+        void* fg[1] = {NULL};
         const int replay = direct_run(dev, 1, d, 1, 0, rg) == EG_OK && direct_run(dev, 1, d, 1, 1, fg) == EG_OK;
         rec_ok = rec_ok && replay && memcmp(g[0], rg[0], bytes) == 0 && memcmp(g[0], fg[0], bytes) == 0;
         free(g[0]), free(rg[0]), free(fg[0]);
