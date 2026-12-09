@@ -2516,7 +2516,7 @@ static void check_host_node_eager(eg_ctx* ctx) {
     d.name = "nofn";
     check(eg_host_node_new(ctx, &d, &none) == EG_BAD_REQUEST && reason_has(ctx, "fn is NULL"), "eg_host_node_new without a function: refused");
     d.fn = host_shift;
-    d.flags = 1;
+    d.flags = EG_HOST_NODE_NOT_BITWISE << 1;
     check(eg_host_node_new(ctx, &d, &none) == EG_BAD_REQUEST && reason_has(ctx, "unknown bits"), "eg_host_node_new with an unknown flag: refused");
     check(eg_host_node_free(ctx, ns) == EG_OK && shift.released == 1 && eg_host_node_free(ctx, nf) == EG_OK && failing.released == 1 && eg_host_node_free(ctx, nr) == EG_OK &&
               again.released == 1 && eg_host_node_free(ctx, NULL) == EG_OK,
