@@ -508,6 +508,22 @@ target_compile_definitions(eagle_tests PRIVATE
   HOST_PLUGIN_NOLAYOUT_SO="$<TARGET_FILE:host_plugin_nolayout>")
 
 # ---------------------------------------------------------------------------
+# The host runtime built WITHOUT OpenMP. The execution headers hold inline functions that differ with `_OPENMP`, so
+# a source built without it cannot share a binary with sources built with it (one definition would win at link time).
+# host_noomp_probe is a program of its own, compiled by CXX with no OpenMP flag in either build mode; two rows of
+# test_HostPool.cpp run it as a child process.
+# ---------------------------------------------------------------------------
+add_executable(host_noomp_probe ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/host_noomp_probe.cpp)
+target_include_directories(host_noomp_probe PRIVATE ../)
+target_compile_features(host_noomp_probe PRIVATE cxx_std_23)
+target_compile_options(host_noomp_probe PRIVATE -O3 -Wall -Wextra -Wpedantic -include raptor_facts.h)
+# aether's headers and definitions, but not `aether::aether` itself: that target carries the OpenMP flag.
+target_include_directories(host_noomp_probe SYSTEM PRIVATE $<TARGET_PROPERTY:aether::aether,INTERFACE_INCLUDE_DIRECTORIES>)
+target_compile_definitions(host_noomp_probe PRIVATE $<TARGET_PROPERTY:aether::aether,INTERFACE_COMPILE_DEFINITIONS>)
+add_dependencies(eagle_tests host_noomp_probe)
+target_compile_definitions(eagle_tests PRIVATE HOST_NOOMP_PROBE="$<TARGET_FILE:host_noomp_probe>")
+
+# ---------------------------------------------------------------------------
 # A CPU-plugin fixture: a hand-written host plugin `.so` (ABI-only, no eagle /
 # CUDA) that test_HostPlugin.cpp dlopen's. Built only in CPP mode (the
 # host graph path); its absolute path is injected into the test binary. Mirrors

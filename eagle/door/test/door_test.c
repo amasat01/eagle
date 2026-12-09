@@ -7025,6 +7025,90 @@ static void check_reverse_scan(eg_ctx* ctx)
         "default threads");
 }
 
+/* ---- the gradient of an intermediate plane
+ * ----------------------------------- x (and z) copied into a, a summed by an
+ * inclusive scan into y, y seeded. The gradient asked of a is the cotangent of
+ * the value the scan reads, the suffix sum of the seed, taken where the LAST
+ * copy into a ends. */
+typedef struct {
+    eg_plane *x, *z, *a, *y;
+    int stores_twice; /* z is copied into a after x */
+} intermediate_record;
+
+static int record_intermediate(eg_ctx* ctx, void* arg)
+{
+    const intermediate_record* r = arg;
+    return eg_copy(ctx, r->x, r->a) == EG_OK
+        && (!r->stores_twice || eg_copy(ctx, r->z, r->a) == EG_OK)
+        && scan_winner_do(ctx, r->a, r->y, NULL, EG_SCAN_SUM, 0) == EG_OK;
+}
+
+static void check_reverse_intermediate(eg_ctx* ctx)
+{
+    enum { N = 64 };
+    double x[N], z[N], a[N], y[N], dy[N], want[N], gx[N], gz[N], ga[N];
+    struct tensor tx, tz, ta, ty, td, tgx, tgz, tga;
+    double run = 0.0;
+    for (int i = 0; i < N; ++i) {
+        x[i]  = 0.5 + i;
+        z[i]  = 2.0 - 0.25 * i;
+        dy[i] = 1.0 / (1 + i);
+    }
+    for (int i = N; i-- > 0;) {
+        run += dy[i];
+        want[i] = run;
+    }
+    eg_plane* px   = wrap(ctx, &tx, x, N, kDLFloat, 64);
+    eg_plane* pz   = wrap(ctx, &tz, z, N, kDLFloat, 64);
+    eg_plane* pa   = wrap(ctx, &ta, a, N, kDLFloat, 64);
+    eg_plane* py   = wrap(ctx, &ty, y, N, kDLFloat, 64);
+    eg_plane* pd   = wrap(ctx, &td, dy, N, kDLFloat, 64);
+    eg_plane* pgx  = wrap(ctx, &tgx, gx, N, kDLFloat, 64);
+    eg_plane* pgz  = wrap(ctx, &tgz, gz, N, kDLFloat, 64);
+    eg_plane* pga  = wrap(ctx, &tga, ga, N, kDLFloat, 64);
+    int ok         = px && pz && pa && py && pd && pgx && pgz && pga;
+    int exact_once = 0, exact_twice = 0;
+    for (int twice = 0; ok && twice < 2; ++twice) {
+        intermediate_record rec = { px, pz, pa, py, twice };
+        eg_graph* g             = diff_graph(ctx, record_intermediate, &rec);
+        eg_plane* inputs[3]     = { px, pa, pz };
+        eg_plane* grads[3]      = { pgx, pga, pgz };
+        memset(gx, 0x55, sizeof(gx));
+        memset(ga, 0x55, sizeof(ga));
+        memset(gz, 0x55, sizeof(gz));
+        ok = g
+            && reverse_do(ctx, g, &py, &pd, 1, inputs, grads, twice ? 3 : 2)
+                == EG_OK;
+        int a_ok = ok, x_ok = ok, z_ok = ok;
+        for (int i = 0; ok && i < N; ++i) {
+            a_ok = a_ok && ga[i] == want[i];
+            x_ok = x_ok && gx[i] == (twice ? 0.0 : want[i]);
+            z_ok = z_ok && (!twice || gz[i] == want[i]);
+        }
+        if (twice)
+            exact_twice = a_ok && x_ok && z_ok;
+        else
+            exact_once = a_ok && x_ok && z_ok;
+        if (g)
+            eg_graph_free(ctx, g);
+    }
+    check(ok && exact_once && exact_twice,
+        "the gradient of a plane the graph stores before anything reads it is "
+        "the suffix sum of the seed (a loop), taken at "
+        "its last store: asked beside the input it was copied from, both equal "
+        "the loop (the input keeps its gradient at the graph's start); a plane "
+        "copied into twice gives it at "
+        "the second, and the first source gets zero");
+    eg_plane_free(ctx, px);
+    eg_plane_free(ctx, pz);
+    eg_plane_free(ctx, pa);
+    eg_plane_free(ctx, py);
+    eg_plane_free(ctx, pd);
+    eg_plane_free(ctx, pgx);
+    eg_plane_free(ctx, pgz);
+    eg_plane_free(ctx, pga);
+}
+
 /* ---- the reverse of a scan and of a reorder inside a WHILE body -------------
  * Three bodies over eight lanes, run three times: (0) a sum scan of x into y,
  * then a min or max scan of y back into x; (1) x reordered in place; (2) a sum
@@ -8700,6 +8784,67 @@ static void check_second_thread(eg_ctx* ctx) {
     eg_unit_free(ctx, wait);
 }
 
+enum { ARGS_SAMPLES = 64, ARGS_BINDS = 400, ARGS_LAUNCHES = 400 };
+
+struct rebinding {
+    eg_ctx* ctx;
+    eg_plan* plan;
+    eg_plane *y, *x[2];
+    double a[2];
+    double b;
+    volatile int stop;
+    int failed;
+};
+
+/* Moves the plan's whole argument set between two states, x[0] with a[0] and x[1] with a[1], as fast as it can. */
+static void* rebind_between(void* arg) {
+    struct rebinding* r = arg;
+    for (int i = 0; i < ARGS_BINDS && !r->stop; ++i)
+        if (bind(r->ctx, r->plan, r->y, r->x[i & 1], &r->a[i & 1], &r->b) != EG_OK) ++r->failed;
+    return NULL;
+}
+
+/* Launching while another thread rebinds: every launch reads one whole argument set, never planes of one bind with uniforms of the
+   other. The two states give different results for every sample, so a mixed set is told apart from both. */
+static void check_launch_amid_rebind(eg_ctx* ctx) {
+    eg_unit* axpb = NULL;
+    double xa[ARGS_SAMPLES], xb[ARGS_SAMPLES], y[ARGS_SAMPLES], want[2][ARGS_SAMPLES];
+    struct tensor tx[2], ty;
+    struct rebinding r = { .ctx = ctx, .a = { 2.0, -3.0 }, .b = 1.0 };
+    for (int i = 0; i < ARGS_SAMPLES; ++i) {
+        xa[i] = 1.0 + i;
+        xb[i] = 100.0 + 2.0 * i;
+        want[0][i] = r.a[0] * xa[i] + r.b;
+        want[1][i] = r.a[1] * xb[i] + r.b;
+    }
+    tensor_init(&tx[0], xa, ARGS_SAMPLES, 64);
+    tensor_init(&tx[1], xb, ARGS_SAMPLES, 64);
+    tensor_init(&ty, y, ARGS_SAMPLES, 64);
+    int ready = load(ctx, "axpb", 0xA1, &axpb) == EG_OK && eg_plane_wrap(ctx, &tx[0].managed, &r.x[0]) == EG_OK &&
+                eg_plane_wrap(ctx, &tx[1].managed, &r.x[1]) == EG_OK && eg_plane_wrap(ctx, &ty.managed, &r.y) == EG_OK &&
+                plan(ctx, axpb, EG_STRUCTURE_HOST_SERIAL, ARGS_SAMPLES, 0, NULL, NULL, &r.plan) == EG_OK &&
+                bind(ctx, r.plan, r.y, r.x[0], &r.a[0], &r.b) == EG_OK;
+    check(ready, "rebind race fixture: axpb loaded, planned and bound");
+    if (!ready) return;
+    pthread_t th;
+    pthread_create(&th, NULL, rebind_between, &r);
+    int torn = 0, launches = 0;
+    for (int i = 0; i < ARGS_LAUNCHES; ++i) {
+        uint64_t tiles = 0;
+        if (eg_launch(ctx, r.plan, &tiles) != EG_OK) break;
+        ++launches;
+        torn += memcmp(y, want[0], sizeof(y)) != 0 && memcmp(y, want[1], sizeof(y)) != 0;
+    }
+    r.stop = 1;
+    pthread_join(th, NULL);
+    check(launches == ARGS_LAUNCHES && r.failed == 0 && torn == 0,
+          "400 launches while another thread rebinds planes and uniforms: every launch read one whole argument set");
+    eg_plan_free(ctx, r.plan);
+    for (int i = 0; i < 2; ++i) eg_plane_free(ctx, r.x[i]);
+    eg_plane_free(ctx, r.y);
+    eg_unit_free(ctx, axpb);
+}
+
 enum { TICK_THREADS = 8, TICK_LAUNCHES = 250 };
 
 struct ticking {
@@ -9912,6 +10057,7 @@ int main(int argc, char** argv) {
     check_integer_plane_refusals(ctx);
     check_reverse_reorder(ctx);
     check_reverse_scan(ctx);
+    check_reverse_intermediate(ctx);
     check_reverse_scan_reorder_in_while(ctx);
     check_reduce_position(ctx);
     check_reverse_reduce(ctx);
@@ -9960,6 +10106,7 @@ int main(int argc, char** argv) {
     check_bad_input(ctx, unit);
     check_foreign_handle(ctx, unit);
     check_second_thread(ctx);
+    check_launch_amid_rebind(ctx);
     {
         eg_ctx* other = make_ctx();
         check(other != NULL, "eg_ctx_new second host context");

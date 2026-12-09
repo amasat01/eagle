@@ -22,6 +22,7 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -592,6 +593,26 @@ TEST(HostPoolTest, AForkedChildLaunchesOnAFreshPool)
     hammer.join();
     EXPECT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0) << status;
     EXPECT_GT(parentLaunches.load(), 0);
+}
+#endif
+
+#if defined(__unix__) || defined(__APPLE__)
+/** @brief Runs host_noomp_probe, the host runtime built without OpenMP (tests/fixtures/host_noomp_probe.cpp), and
+ *  returns its exit status: 0 when its results equal a serial run, a build without OpenMP being a build of its own. */
+static int runWithoutOpenMP(const char* what)
+{
+    const int status = std::system((std::string("\"") + HOST_NOOMP_PROBE + "\" " + what).c_str());
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+TEST(HostPoolTest, WithoutOpenMPAPoolLoopEqualsASerialRunBitwise)
+{
+    EXPECT_EQ(runWithoutOpenMP("loop"), 0);
+}
+
+TEST(HostPoolTest, WithoutOpenMPAHostStageEqualsASerialRunBitwise)
+{
+    EXPECT_EQ(runWithoutOpenMP("stage"), 0);
 }
 #endif
 

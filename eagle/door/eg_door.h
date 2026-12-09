@@ -1812,7 +1812,13 @@ struct eg_graph_reverse_desc {
     eg_plane* const* seeds;            /**< dJ/d(outputs[i]), one value per element; an output with no seed has cotangent zero */
     int32_t n_grads;
     eg_plane* const* inputs; /**< planes the graph reads, or only adds into,
-                                before anything stores them */
+                                before anything stores them (their gradient is at
+                                the graph's start); or a float plane the graph
+                                stores before anything reads it: its gradient is
+                                the adjoint the reverse holds on reaching the
+                                launch that stored it LAST (one that ran), the
+                                cotangent with respect to the value later
+                                launches read, the seed on that plane included */
     eg_plane* const* grads;            /**< dJ/d(inputs[i]) is written into grads[i]; an input not listed gets nothing */
     /* appended: a struct_size that ends before a member leaves it unwritten */
     uint8_t* bitwise;                  /**< OUT, ``n_grads`` entries, or NULL: 1 when no cross-sample scatter-add feeds grads[i], else 0 */

@@ -209,11 +209,10 @@ install_source() {
     write_stamp "$HDR_STAMP" "$HDR_SUM"
   fi
 
-  # --- 6. raptor, aether-dsc, hawk (the backend libraries come from the headers of step 5) ---
+  # --- 6. raptor, hawk (the backend libraries come from the headers of step 5) ---
   PIPI=("$PY" -m pip install -q --no-deps --no-build-isolation)
   ED=(); [[ $EDITABLE == 1 ]] && ED=(-e)
   run "${PIPI[@]}" "${ED[@]}" "$SRC/raptor"
-  run "${PIPI[@]}" "${ED[@]}" "$SRC/aether/dsc"
   run "${PIPI[@]}" -C "build-dir=$WORK/build/hawk-$PROFILE" "${ED[@]}" "$SRC/hawk"
 }
 

@@ -41,6 +41,32 @@ static void rig_free(eg_ctx* ctx, struct rig* r) {
     for (int i = 0; i < 7; ++i) eg_plane_free(ctx, all[i]);
 }
 
+/* The cell the controller writes is an intermediate plane: its gradient is the cotangent at the controller's write, the sum of x
+ * (the model's reduced gradient of w), which does not need the controller reversed. Asked beside x, which only the model reads,
+ * the same call also gives dJ/dx = 1.5; asked beside base, which the controller reads, the sweep must pass through the controller
+ * and is refused by name. */
+static void cell_rows(eg_ctx* ctx, struct rig* r, eg_graph* graph) {
+    double gw[1] = { -999.0 }, gb[1] = { -999.0 }, sum = 0.0;
+    struct row_tensor tgw, tgb;
+    eg_plane* const pgw = row_plane(ctx, &tgw, gw, 1, kDLFloat, 64);
+    eg_plane* const pgb = row_plane(ctx, &tgb, gb, 1, kDLFloat, 64);
+    for (int i = 0; i < N; ++i) sum += r->x[i];
+    int ok = pgw && pgb && eg_graph_launch(ctx, graph) == EG_OK;
+    eg_plane* const at[] = { r->pw }, * const at_grad[] = { pgw };
+    ok = ok && row_reverse(ctx, graph, r->py, r->p1, 1, at, at_grad) == EG_OK && fabs(gw[0] - sum) < 1e-12;
+    row_check(ok, "the cotangent at a cell a launch with no vjp writes is the sum of x, the controller not reversed");
+    eg_plane* const both[] = { r->pw, r->px }, * const both_grads[] = { pgw, r->pg };
+    gw[0] = -999.0;
+    ok = ok && row_reverse(ctx, graph, r->py, r->p1, 2, both, both_grads) == EG_OK && fabs(gw[0] - sum) < 1e-12;
+    for (int i = 0; i < N; ++i) ok &= r->gx[i] == 1.5;
+    row_check(ok, "asked beside x, which only the model reads, the same cotangent and dJ/dx = 1.5 come back");
+    eg_plane* const upstream[] = { r->pw, r->pb }, * const upstream_grads[] = { pgw, pgb };
+    ok = ok && row_reverse(ctx, graph, r->py, r->p1, 2, upstream, upstream_grads) == EG_BAD_REQUEST && row_reason_has(ctx, "a gradient flows through launch 0")
+        && row_reason_has(ctx, "has no vjp");
+    row_check(ok, "asked beside base, which the controller reads, the reverse is refused by name: the sweep must pass through it");
+    eg_plane_free(ctx, pgw), eg_plane_free(ctx, pgb);
+}
+
 /* Record the model and the controller in the order @p controller_first; only the model gets a vjp. Replay and reverse
  * REPLAYS times; the gradient of x each time must be the cell's value as the model read it. */
 static void controller_rows(eg_ctx* ctx, eg_unit* scale, eg_unit* scale_vjp, int controller_first, const char* order) {
@@ -83,6 +109,8 @@ static void controller_rows(eg_ctx* ctx, eg_unit* scale, eg_unit* scale_vjp, int
         snprintf(what, sizeof(what), "controller %s with no vjp: each of %d replays and reverses gives dJ/dx = the cell as the model read it", order, REPLAYS);
         row_check(gradient, what);
     }
+    if (controller_first)
+        cell_rows(ctx, &r, graph);
     eg_graph_free(ctx, graph);
     eg_plan_free(ctx, model), eg_plan_free(ctx, control);
     rig_free(ctx, &r);

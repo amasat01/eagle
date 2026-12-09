@@ -802,6 +802,7 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
         pending[static_cast<std::size_t>(p)].push_back(std::move(seed));
     }
     const std::vector<char> input = graph_inputs(d);
+    std::vector<char> at_write(d.planes.size(), 0);    // per plane: its gradient is asked where the graph writes it last, not at the graph's start
     std::vector<int> wanted;
     for (std::int32_t k = 0; k < r.n_grads; ++k) {
         if (!from_step) check_handle(ctx.planes, r.grads[k], "eg_graph_reverse_desc.grads");
@@ -809,7 +810,7 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
         if (tensor(*r.inputs[k]).dtype.code != kDLFloat)
             refuse(EG_BAD_REQUEST, "eg_graph_reverse_desc.inputs[" + std::to_string(k) + "] is not a float plane: only a float input has a gradient");
         const int p = checked(r.inputs[k], k, "inputs", false);
-        if (input[static_cast<std::size_t>(p)] == 0) refuse(EG_BAD_REQUEST, "eg_graph_reverse_desc.inputs[" + std::to_string(k) + "] is not read before the graph writes it");
+        if (input[static_cast<std::size_t>(p)] == 0) at_write[static_cast<std::size_t>(p)] = 1;    // written before anything reads it: its gradient is at its last write
         host::check_access(*r.grads[k], true, ("eg_graph_reverse_desc.grads[" + std::to_string(k) + "]").c_str());
         same_shape(*d.planes[static_cast<std::size_t>(p)], *r.grads[k], "eg_graph_reverse_desc.grads[" + std::to_string(k) + "]");
         wanted.push_back(p);
@@ -830,6 +831,11 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
         if (src.size() == 1) return std::move(src.front().bytes);
         return ordered_sum(dev_of(plane), src, static_cast<std::size_t>(elements(tensor(plane))), element_bytes(plane));
     };
+    // The adjoint an at_write plane has when the sweep reaches the leaf that wrote it last (the first writer that ran, going backwards):
+    // the seed and what every later leaf read of the value that write made, summed: the gradient with respect to that value.
+    std::vector<Bytes> delivered(d.planes.size());
+    std::vector<int> delivered_taint(d.planes.size(), -1);
+    std::vector<char> delivered_done(d.planes.size(), 0);
     const int threads = host::team_threads(ctx);
     // The buffer a snapshot entry reads and fills: a windowed WHILE's later iterations share the first window's.
     const auto store = [&](Snapshot& s) -> Bytes& { return s.alias >= 0 ? d.snapshots[static_cast<std::size_t>(s.alias)].bytes : s.bytes; };
@@ -1191,6 +1197,26 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
         }
     };
     // Whether a leaf before leaf @p i that ran stored or added into plane @p p.
+    // Whether an asked gradient needs the sweep to pass through leaf @p i: an input first touched at or before it, or an at-plane whose
+    // last write is not reached yet. When the call asks the gradient at some plane (at_write) and none of these does, the adjoint that
+    // arrived at the leaf is only delivered, and a leaf that cannot reverse (no vjp) is not an obstacle; a call that asks inputs alone
+    // keeps the refusal wherever an adjoint reaches a leaf with no vjp.
+    const bool asks_at_write = std::find(at_write.begin(), at_write.end(), 1) != at_write.end();
+    const auto upstream_asked = [&](std::size_t i) {
+        if (!asks_at_write) return true;
+        for (int q : wanted) {
+            if (at_write[static_cast<std::size_t>(q)] != 0) {
+                if (delivered_done[static_cast<std::size_t>(q)] == 0) return true;
+                continue;
+            }
+            for (std::size_t m = 0; m <= i; ++m) {
+                const DiffNode& t = d.nodes[static_cast<std::size_t>(d.plan.leaves[m].node)];
+                const auto has = [&](const std::vector<int>& v) { return std::find(v.begin(), v.end(), q) != v.end(); };
+                if ((has(t.reads) || has(t.adds) || has(t.writes)) && leaf_ran(d, m)) return true;
+            }
+        }
+        return false;
+    };
     const auto written_before = [&](int p, std::size_t i) {
         for (std::size_t m = 0; m < i; ++m) {
             const std::vector<int>& w = d.nodes[static_cast<std::size_t>(d.plan.leaves[m].node)].writes;
@@ -1225,6 +1251,12 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
             bool any = false;
             int origin = -1;
             adjoint.push_back(collect(w, any, origin));
+            if (at_write[static_cast<std::size_t>(w)] != 0 && delivered_done[static_cast<std::size_t>(w)] == 0) {
+                delivered[static_cast<std::size_t>(w)] = Bytes(byte_count(plane_of(w)), dev_of(plane_of(w)));
+                copy_bytes(D, delivered[static_cast<std::size_t>(w)].data(), adjoint.back().data(), byte_count(plane_of(w)));
+                delivered_taint[static_cast<std::size_t>(w)] = origin;
+                delivered_done[static_cast<std::size_t>(w)] = 1;
+            }
             arrived.push_back(any);
             origins.push_back(origin);
             if (any
@@ -1243,12 +1275,12 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
             if (incoming < 0) incoming = origin;
         }
         if (node.kind != Node::Launch) {
-            if (flows) transpose(node, i, adjoint, incoming);
+            if (flows && upstream_asked(i)) transpose(node, i, adjoint, incoming);
             continue;
         }
         const eg_plan_s& primal = *node.plan;
         if (node.vjp == nullptr) {
-            if (flows) refuse(EG_BAD_REQUEST, "eg_graph_reverse: a gradient flows through launch " + std::to_string(d.plan.leaves[i].node) + " (unit '" + primal.unit->name + "'), which has no vjp");
+            if (flows && upstream_asked(i)) refuse(EG_BAD_REQUEST, "eg_graph_reverse: a gradient flows through launch " + std::to_string(d.plan.leaves[i].node) + " (unit '" + primal.unit->name + "'), which has no vjp");
             continue;
         }
         // A store the vjp states nothing about ends the adjoint whole: refused where the launch may have kept elements of a value
@@ -1258,7 +1290,7 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
             if (arrived[at] == 0 || std::find(node.adds.begin(), node.adds.end(), w) != node.adds.end() || states_prior_adjoint(node, w) ||
                 !may_leave_unstored(primal, d.planes[static_cast<std::size_t>(w)]))
                 continue;
-            if (from_step || std::find(wanted.begin(), wanted.end(), w) != wanted.end() || written_before(w, i))
+            if (from_step || (at_write[static_cast<std::size_t>(w)] == 0 && std::find(wanted.begin(), wanted.end(), w) != wanted.end()) || written_before(w, i))
                 refuse(EG_NOT_WRITTEN, "eg_graph_reverse: launch " + std::to_string(d.plan.leaves[i].node) + " (unit '" + primal.unit->name +
                        "') may leave elements of a plane it stores as they were, and vjp '" + node.vjp->name +
                        "' states no ADJOINT_OUT of it: the gradient of the value before the launch cannot be made");
@@ -1335,7 +1367,14 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
     for (std::int32_t k = 0; k < r.n_grads; ++k) {
         bool any = false;
         int origin = -1;
-        result.push_back(collect(wanted[static_cast<std::size_t>(k)], any, origin));
+        const int p = wanted[static_cast<std::size_t>(k)];
+        if (at_write[static_cast<std::size_t>(p)] != 0 && delivered_done[static_cast<std::size_t>(p)] != 0) {    // else no writer ran: the value is the caller's, what was read of it is pending
+            result.emplace_back(byte_count(plane_of(p)), dev_of(plane_of(p)));
+            copy_bytes(D, result.back().data(), delivered[static_cast<std::size_t>(p)].data(), byte_count(plane_of(p)));
+            origin = delivered_taint[static_cast<std::size_t>(p)];
+        } else {
+            result.push_back(collect(p, any, origin));
+        }
         taints.push_back(origin);
         if (origin >= 0 && (r.flags & EG_REVERSE_STRICT) != 0) {
             const DiffNode& source = d.nodes[static_cast<std::size_t>(origin)];

@@ -416,7 +416,7 @@ def test_an_ncu_stage_whose_every_capture_failed_is_failed_with_the_reason(tmp_p
 
 
 def test_every_card_lock_carries_setuptools_scm_for_the_editable_builds():
-    """bootstrap.sh installs aether-dsc, raptor and hawk with --no-build-isolation; their version comes from setuptools-scm."""
+    """bootstrap.sh installs raptor and hawk with --no-build-isolation; their version comes from setuptools-scm."""
     for lock in sorted((REPRO / "locks").glob("cards-*.txt")):
         assert "setuptools-scm==" in lock.read_text(), lock.name
 

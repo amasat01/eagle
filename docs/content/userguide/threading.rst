@@ -57,6 +57,8 @@ holds the pool, runs on its own thread, so launches never nest and never wait
 for each other. Inside your own OpenMP parallel region, launch from one thread
 (or hand the graph over as a host table); every thread
 that launches there would otherwise compete for the pool.
+A build of eagle without OpenMP keeps the same pool and gives the same results: it has no OpenMP region to see, so
+every launch takes the budget above.
 
 ``os.fork`` is supported: the child builds its own pool at its first launch, and
 eagle's launches make no OpenMP call. Forking while another thread makes its
