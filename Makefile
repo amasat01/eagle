@@ -11,7 +11,7 @@
 # Stages, for the inner loop and for CI jobs that run one leg: gate-lint gate-cpp gate-door-cmake gate-tools gate-docs gate-cpp-cuda
 # (gate-door-cmake builds the CMake door in CPU mode; its facts and rows headers are raptor's, so it needs RAPTOR_SRC and AETHER_SRC)
 #
-# SIBLINGS are explicit inputs: RAPTOR_SRC, AETHER_SRC (the repository root), HAWK_SRC, SITE_SRC (the landing
+# SIBLINGS are explicit inputs: RAPTOR_SRC, AETHER_SRC (the repository root), SITE_SRC (the landing
 # site, which holds raptor_docs). Unset means the declared dependency from PyPI; AETHER_SRC has no PyPI form for the C++ legs and is
 # required there. Nothing else outside this repository is read.
 # TOOLCHAINS come from the environment and the gate fails loudly when one is missing: CXX (g++), CUDACXX (nvcc),
@@ -30,7 +30,6 @@ GATE_JOBS   ?= 2
 GATE_REUSE  ?=
 RAPTOR_SRC  ?=
 AETHER_SRC  ?=
-HAWK_SRC    ?=
 SITE_SRC    ?=
 # raptor's committed wing cards: aether's configure takes the facts header from them (cpu/ in CPU mode, cuda/ in CUDA mode), the CMake door its rows header
 CARDS       := $(RAPTOR_SRC)/rs/wings/cards
@@ -141,13 +140,13 @@ gate-cpp:
 	tests/check_headers.sh "$(CXX)" "$(GD)/prefix_cpp/include"
 	tests/check_headers.sh "$(CLANGXX)" "$(GD)/prefix_cpp/include"
 
-# -- the tool-script tests: the card, docs and profiling scripts under benchmarks/ and tools/, on hawk's surface -----------------
+# -- the tool-script tests: the card, docs and profiling scripts under benchmarks/ and tools/, on raptor's conformance surface -----------------
 gate-tools:
 	mkdir -p "$(GD)"
 	if [ ! -x "$(GD)/venv_tools/bin/python" ]; then $(PYTHON) -m venv "$(GD)/venv_tools"; fi
 	PIP="$(GD)/venv_tools/bin/python -m pip"; \
 	$$PIP install --quiet -c "$(CONSTRAINTS)" pytest numpy; \
-	$$PIP install --quiet -c "$(CONSTRAINTS)" $(if $(SITE_SRC),"$(abspath $(SITE_SRC))",) $(if $(HAWK_SRC),"$(abspath $(HAWK_SRC))",raptor-hawk)
+	$$PIP install --quiet -c "$(CONSTRAINTS)" $(if $(SITE_SRC),"$(abspath $(SITE_SRC))",) raptor-core
 	"$(GD)/venv_tools/bin/python" -m pytest -q -p no:cacheprovider tools/tests
 
 # -- the docs: strict Sphinx is 0 warnings ----------------------------------------------------------------------------------
