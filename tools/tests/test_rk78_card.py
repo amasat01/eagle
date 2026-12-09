@@ -7,7 +7,7 @@
 number) and ``card_<device>.md`` (its tables), both from one run. These tests
 re-render every committed card JSON with the script's own
 :func:`render_markdown` and require the committed Markdown to match it byte
-for byte; require each card to name the committed script by md5; require it
+for byte; require each card to name by md5 the script that made it (the committed one, or the one at the commit its provenance names); require it
 to cover every arm at every N, with an agreement entry, a memory row and a
 compile-time entry per arm; and require the card's recorded lines of code per
 arm to be the ones the script's code markers give today.
@@ -28,6 +28,8 @@ import hashlib
 import importlib.util
 import json
 import pathlib
+import subprocess
+import sys
 
 import pytest
 from _raw_cards import raw_card
@@ -36,6 +38,48 @@ from _raw_cards import raw_card
 _REPO = pathlib.Path(__file__).resolve().parents[2]
 _CARD_DIR = _REPO / "benchmarks" / "perf_card"
 _SCRIPT = _REPO / "benchmarks" / "perf_card" / "perf_card.py"
+
+
+def _show(commit, path):
+    """The bytes of the repository file ``path`` at ``commit``, or None when this checkout has no such commit or file."""
+    shown = subprocess.run(["git", "-C", str(_REPO), "show", f"{commit}:{path}"], capture_output=True)
+    return shown.stdout if shown.returncode == 0 else None
+
+
+def _card_script_commit(card_path, card, module):
+    """The commit whose script made the card, or None when the script in the tree did.
+
+    A card made by an earlier script (a device card cannot be re-run without its device) names that commit as
+    ``script_commit`` in ``benchmarks/card_provenance.json``, and the script there must give the md5 the card recorded; no
+    commit, or a script that does not give the md5, fails like any card made by a different script.
+    """
+    if hashlib.md5(_SCRIPT.read_bytes()).hexdigest() == card["script_md5"]:
+        return None
+    different = f"{card_path.name} was produced by a different rk78_card.py: re-run it"
+    named = json.loads((_REPO / "benchmarks" / "card_provenance.json").read_text())["cards"]
+    commit = named.get(card_path.relative_to(_REPO).as_posix(), {}).get("script_commit")
+    assert commit, different
+    text = _show(commit, module.SCRIPT_REL)
+    assert text is not None, f"{different} (its recorded commit {commit} is not in this checkout: fetch the full history)"
+    assert hashlib.md5(text).hexdigest() == card["script_md5"], different
+    return commit
+
+
+def _script_at(commit, folder):
+    """The card script as it was at ``commit``, with the helpers of its own commit, loaded from ``folder``."""
+    for path in ("benchmarks/perf_card/perf_card.py", "benchmarks/_card_common.py"):
+        (folder / path).parent.mkdir(parents=True, exist_ok=True)
+        (folder / path).write_bytes(_show(commit, path))
+    spec = importlib.util.spec_from_file_location("eagle_rk78_card_then", folder / "benchmarks/perf_card/perf_card.py")
+    module = importlib.util.module_from_spec(spec)
+    current_helpers = sys.modules.pop("_card_common", None)  # the script imports its helpers by name
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.modules.pop("_card_common", None)
+        if current_helpers is not None:
+            sys.modules["_card_common"] = current_helpers
+    return module
 
 
 def _script():
@@ -99,12 +143,10 @@ def test_committed_tables_match_their_cards():
 
 def test_cards_name_their_script_and_are_complete():
     module = _script()
-    md5 = hashlib.md5(_SCRIPT.read_bytes()).hexdigest()
     for card_path in _cards():
         card = raw_card(card_path)
         assert card["script"] == module.SCRIPT_REL
-        assert card["script_md5"] == md5, (
-            f"{card_path.name} was produced by a different rk78_card.py: re-run it")
+        _card_script_commit(card_path, card, module)
         assert set(card["arms"]) | set(card.get("arms_not_run") or {}) == set(module.COMMITTED_ARMS), (
             f"{card_path.name}: arms differ from the committed set")
         assert card["schema"] == "eagle-ensemble-card/1"
@@ -128,12 +170,13 @@ def test_cards_name_their_script_and_are_complete():
                 assert r["arm"] in module.GPU_ARMS
 
 
-def test_card_line_counts_match_the_script():
-    """The card's lines of code per arm are what the script's markers give."""
+def test_card_line_counts_match_the_script(tmp_path):
+    """The card's lines of code per arm are what the markers of the script that made it give."""
     module = _script()
-    now = module.code_line_counts()
     for card_path in _cards():
         card = json.loads(card_path.read_text())
+        commit = _card_script_commit(card_path, card, module)
+        now = (module if commit is None else _script_at(commit, tmp_path / card_path.stem)).code_line_counts()
         recorded = card["code_lines"]["arms"]  # a card from before an arm existed lacks it
         assert recorded == {a: now["arms"][a] for a in recorded}, (
             f"{card_path.name}: recorded lines of code differ from the script's "

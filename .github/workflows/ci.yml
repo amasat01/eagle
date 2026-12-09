@@ -23,7 +23,10 @@ jobs:
     # Freshness check, never a commit: the generator re-renders the pages and fails on any difference.
     runs-on: ubuntu-24.04
     steps:
+      # the full history: the card tests read the card scripts at the commits card_provenance.json names
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       # companion site (amasat01.github.io): the ref pinned in .github/companions, else a same-named branch, else main
       - uses: ./.github/actions/companion
         with:

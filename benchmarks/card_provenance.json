@@ -4,12 +4,14 @@
  "about": "For each committed card file, the eagle and hawk commit its session ran. Recorded from the session logs; a null would carry its reason.",
  "cards": {
   "benchmarks/perf_card/card_nvidia-h100-nvl.json": {
+   "script_commit": "4db8258c1117a3e8f2906c120dcd5caea2a6c9c4",
    "eagle_version": "0.7.3.dev191+g5ff969995",
    "eagle": "af0ce44f658cf2b682f89df97c1724b7901d7ab8",
    "hawk": "336723a85e9890656564a703b72e06f9f40744aa-dirty",
    "source": "cards073/073h100/session.log and the card's software block"
   },
   "benchmarks/perf_card/card_nvidia-l4.json": {
+   "script_commit": "4db8258c1117a3e8f2906c120dcd5caea2a6c9c4",
    "eagle_version": "0.7.3.dev189+gd5f86048f",
    "eagle": "d5f86048f27ff8e61bf50a51508f77803e4d28e8",
    "hawk": "bde134d1cd239c00b39b842656f20a3df5746ea7-dirty",
