@@ -856,7 +856,7 @@ jobs:
       - name: make gate-docs
         run: |
           make gate-docs AETHER_SRC="${GITHUB_WORKSPACE}/aether" RAPTOR_SRC="${GITHUB_WORKSPACE}/raptor" \
-            SITE_SRC="${GITHUB_WORKSPACE}/site" CUDACXX="$(which nvcc)"
+            HAWK_SRC="${GITHUB_WORKSPACE}/hawk" SITE_SRC="${GITHUB_WORKSPACE}/site" CUDACXX="$(which nvcc)"
         working-directory: eagle
 
       - id: tree
