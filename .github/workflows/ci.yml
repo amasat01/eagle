@@ -71,7 +71,6 @@ jobs:
           digest: ${{ steps.memo.outputs.digest }}
 
   test-cpp:
-    needs: docs-fresh
     runs-on: ubuntu-24.04
     env:
       CC: gcc-13
@@ -148,7 +147,6 @@ jobs:
   # count equals the manifest. CUDA-side coverage is the local `sanitize-gate`
   # (tests/sanitize/README.md).
   sanitize-cpp:
-    needs: docs-fresh
     runs-on: ubuntu-24.04
     env:
       CC: gcc-13
@@ -242,7 +240,6 @@ jobs:
 
   # test-door — the CMake door in CPU mode: configure, build, and its exports against eg_door.h; no GPU or CUDA toolkit.
   test-door:
-    needs: docs-fresh
     runs-on: ubuntu-24.04
     env:
       CC: gcc-13
