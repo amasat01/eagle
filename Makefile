@@ -161,8 +161,9 @@ gate-docs: gate-doxygen
 	@[ -n "$(SITE_SRC)" ] && [ -d "$(SITE_SRC)" ] || { echo "gate: SITE_SRC (the landing-site checkout holding raptor_docs) is required for the docs" >&2; exit 2; }
 	mkdir -p "$(GD)"
 	if [ ! -x "$(GD)/venv_docs/bin/python" ]; then $(PYTHON) -m venv "$(GD)/venv_docs"; fi
+	grep -v '^raptor-docs' docs/requirements.txt > "$(GD)/docs-requirements.txt"
 	PIP="$(GD)/venv_docs/bin/python -m pip"; \
-	$$PIP install --quiet -c "$(CONSTRAINTS)" -r docs/requirements.txt "$(SITE_SRC)"
+	$$PIP install --quiet -c "$(CONSTRAINTS)" -r "$(GD)/docs-requirements.txt" "$(SITE_SRC)"
 	export PATH="$(GD)/venv_docs/bin:$$PATH"; \
 	$(MAKE) -C docs strict; \
 	python -m raptor_docs.inventory docs/_build/html/objects.inv eagle; \
