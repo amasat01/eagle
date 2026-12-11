@@ -138,6 +138,7 @@ gate-cpp:
 	cmake --build "$(GD)/cpp" -j$(GATE_JOBS)
 	tests/check_gate.sh cpp "$(GD)/cpp/tests/eagle_tests"
 	tests/check_headers.sh "$(CXX)" "$(GD)/prefix_cpp/include"
+	AETHER_SRC="$(AETHER_SRC)" AETHER_FACTS_DIR="$(CARDS)/cpu" tests/packaging/check_consumer_flags.sh
 	tests/check_headers.sh "$(CLANGXX)" "$(GD)/prefix_cpp/include"
 
 # -- the tool-script tests: the card, docs and profiling scripts under benchmarks/ and tools/, on raptor's conformance surface -----------------

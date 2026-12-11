@@ -886,6 +886,8 @@ void device_plan_check(const eg_ctx& ctx, const eg_unit_s& unit) {
     const std::string who = "unit '" + unit.name + "' on DEVICE: ";
     if (unit.stages.empty() && unit.function == 0) refuse(EG_NOT_WRITTEN, who + "the unit has no device image");
     for (const StageFacts& st : unit.stages)
+        if (st.once) refuse(EG_NOT_WRITTEN, who + "the stage '" + st.ref_name + "' runs once per run and the device does not launch such a stage yet; run the kernel on the host");
+    for (const StageFacts& st : unit.stages)
         if (st.unit->function == 0) refuse(EG_NOT_WRITTEN, who + "the stage '" + st.ref_name + "' has no device image");
     for (const CompanionFacts& c : unit.companions)
         if (c.device_fold == 0)

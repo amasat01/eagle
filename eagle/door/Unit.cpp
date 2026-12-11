@@ -436,6 +436,9 @@ void read_stages(const eg_unit_meta& m, eg_unit_s& unit) {
         StageFacts f;
         for (int k = 0; k < st.n_cells_in; ++k) f.cells_in.push_back(st.cells_in[k] ? st.cells_in[k] : "?");
         for (int k = 0; k < st.n_cells_out; ++k) f.cells_out.push_back(st.cells_out[k] ? st.cells_out[k] : "?");
+        if (st.once != 0 && st.once != 1) refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + at + " has the flag once " + std::to_string(st.once));
+        if (st.once != 0 && st.team != nullptr) refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + at + " runs once and has a team");
+        f.once = st.once != 0;
         f.ref_name = st.unit->name;
         std::memcpy(f.ref_digest.data(), st.unit->digest, EG_DIGEST_BYTES);
         if (st.team != nullptr) {

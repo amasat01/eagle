@@ -424,6 +424,85 @@ static void check_stage_vector(eg_ctx* ctx) {
           "stage vector: the split unit and its stages freed");
 }
 
+/* ---- a stage that runs once per run -------------------------------------- */
+
+/* "oncesplit": the sample stage doubles x, then the once stage stores n + 100 into t[0], once whatever the structure and the count, and with no sample the once value is the one of the identities (here n + 100 with n = 0).
+ * "oncebad" and "onceflag" state a once stage that contradicts itself and are refused at load. */
+static void check_stage_once(eg_ctx* ctx) {
+    eg_unit *stages[2] = { NULL, NULL }, *split = NULL, *refused = NULL;
+    struct eg_unit_ref ref;
+    memset(&ref, 0, sizeof(ref));
+    ref.struct_size = sizeof(ref);
+    ref.name = "oncesplit";
+    memset(ref.digest, 0xC3, EG_DIGEST_BYTES);
+    struct eg_unit_load_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.path = library_path;
+    d.unit = &ref;
+    d.deps = stages;
+    d.n_deps = 2;
+    check(load(ctx, "oncea", 0xC1, &stages[0]) == EG_OK && load(ctx, "onceb", 0xC2, &stages[1]) == EG_OK &&
+              eg_unit_load(ctx, &d, &split) == EG_OK && split != NULL,
+          "stage once: the split unit with a stage that runs once loads");
+    const char* const bad[2] = { "oncebad", "onceflag" };
+    const uint8_t bad_digest[2] = { 0xC4, 0xC5 };
+    const char* const why[2] = { "runs once and has a team", "has the flag once 2" };
+    for (int k = 0; k < 2; ++k) {
+        memset(&ref, 0, sizeof(ref));
+        ref.struct_size = sizeof(ref);
+        ref.name = bad[k];
+        memset(ref.digest, bad_digest[k], EG_DIGEST_BYTES);
+        check(eg_unit_load(ctx, &d, &refused) == EG_BAD_REQUEST && reason_has(ctx, why[k]),
+              "stage once: a once stage that contradicts itself is refused at load, by name");
+    }
+    if (split == NULL) return;
+    const eg_structure structures[2] = { EG_STRUCTURE_HOST_SERIAL, EG_STRUCTURE_HOST_TEAM };
+    const int64_t sizes[3] = { 0, 37, 301 };
+    for (int si = 0; si < 2; ++si)
+        for (int ni = 0; ni < 3; ++ni) {
+            const int64_t n = sizes[ni];
+            double* x = calloc((size_t)n + 1, sizeof(double));
+            double* y = calloc((size_t)n + 1, sizeof(double));
+            double t[1] = { -1.0 };
+            for (int64_t i = 0; i < n; ++i) x[i] = (double)i - 3.5;
+            struct tensor tx, ty, tt;
+            tensor_init(&tx, x, n, 64);
+            tensor_init(&ty, y, n, 64);
+            tensor_init(&tt, t, 1, 64);
+            eg_plane *px = NULL, *py = NULL, *pt = NULL;
+            eg_plan* p = NULL;
+            const int32_t plane_slots[3] = { 0, 1, 2 };
+            eg_status s = eg_plane_wrap(ctx, &tx.managed, &px);
+            if (s == EG_OK) s = eg_plane_wrap(ctx, &ty.managed, &py);
+            if (s == EG_OK) s = eg_plane_wrap(ctx, &tt.managed, &pt);
+            if (s == EG_OK) s = plan(ctx, split, structures[si], n, 0, NULL, NULL, &p);
+            eg_plane* const bound[3] = { py, px, pt };
+            struct eg_bind_desc b;
+            memset(&b, 0, sizeof(b));
+            b.struct_size = sizeof(b);
+            b.n_planes = 3;
+            b.plane_slots = plane_slots;
+            b.planes = bound;
+            uint64_t tiles = 0;
+            if (s == EG_OK) s = eg_bind(ctx, p, &b);
+            if (s == EG_OK) s = eg_launch(ctx, p, &tiles);
+            int doubled = 1;
+            for (int64_t i = 0; i < n; ++i) doubled = doubled && y[i] == 2.0 * x[i];
+            char what[160];
+            snprintf(what, sizeof(what), "stage once: %s n=%lld: the sample stage ran over the lanes and the once stage stored once",
+                     structures[si] == EG_STRUCTURE_HOST_SERIAL ? "HOST_SERIAL" : "HOST_TEAM", (long long)n);
+            check(s == EG_OK && doubled && t[0] == (double)n + 100.0, what);
+            eg_plane_free(ctx, px);
+            eg_plane_free(ctx, py);
+            eg_plane_free(ctx, pt);
+            eg_plan_free(ctx, p);
+            free(x), free(y);
+        }
+    check(eg_unit_free(ctx, split) == EG_OK && eg_unit_free(ctx, stages[0]) == EG_OK && eg_unit_free(ctx, stages[1]) == EG_OK,
+          "stage once: the split unit and its stages freed");
+}
+
 /* ---- refusals ------------------------------------------------------------ */
 
 static void check_error_protocol(eg_ctx* ctx) {
@@ -10037,6 +10116,7 @@ int main(int argc, char** argv) {
     check_even_split(ctx);
     check_fresh_load(ctx);
     check_stage_vector(ctx);
+    check_stage_once(ctx);
     check_stage_partial(ctx);
     check_made(ctx);
     check_alloc(ctx, unit);

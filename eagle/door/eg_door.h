@@ -224,7 +224,7 @@ struct eg_unit_ref {
 struct eg_unit_stage {
     uint32_t struct_size;
     int32_t n_cells_in, n_cells_out;
-    int32_t reserved0;
+    int32_t once;    /**< 1: the stage runs once per run, over no samples, after the stages before it folded their cells (no team); else 0 */
     const struct eg_unit_ref* unit;
     const char* const* cells_in;
     const char* const* cells_out;

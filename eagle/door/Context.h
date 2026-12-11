@@ -257,6 +257,7 @@ struct StageFacts {
     bool held = false;                        ///< a reference to ``unit`` is held (a dep)
     std::string ref_name;                     ///< the stage reference, resolved against deps at load
     std::array<std::uint8_t, EG_DIGEST_BYTES> ref_digest{};
+    bool once = false;                        ///< the stage runs once per run, over no samples, after the cells of the stages before it are folded
     bool team = false;
     std::int32_t grid = 0, threads = 1, warps = 1, lanes = 1, groups = 1;
     std::int32_t keyed = -1;                  ///< grid KEYS: the record in the source unit's keyed table, else -1

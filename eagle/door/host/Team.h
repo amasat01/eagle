@@ -119,6 +119,12 @@ inline std::uint64_t run_split(const eg_plan_s& plan, int threads) {
                 params[j] = &n32;
             }
         }
+        if (st.once) {    // a run-wide value: one call, after the folds of the stages before it, whatever the sample count (a call
+                          // of count 0 is not made, so the one call is stated as a range of one)
+            exec::HostTeam::run_serial(st.unit->host_entry, params.data(), exec::Partition{ 0, 1, plan.n_samples });
+            ++tiles;
+            continue;
+        }
         if (st.team) {
             const std::int64_t blocks = team_blocks(plan, st);
             if (blocks > 0) {

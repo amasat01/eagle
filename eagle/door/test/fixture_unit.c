@@ -36,6 +36,8 @@
  *  - "vecsplit": a split unit of two stages, "vecw" and "vecr", that pass a width-4 vector through an eagle-made plane "cross":
  *    stage 1 writes cross[j, i] = (j + 1) * x[i] + j, stage 2 reads it as y[i] = sum_j (j + 1) * cross[j, i]; both read the
  *    plane through its 40-byte mirror (the component and sample pitches it states).
+ *  - "oncesplit": a split unit of a sample stage "oncea" (y = 2 x) and a stage "onceb" that runs once and stores the sample count plus
+ *    100 into the plane t; "oncebad" states once on a stage that has a team and "onceflag" the once flag 2: both are refused at load.
  *  - "actrow": an active set (slots 1 and 2) and no finish; each launch adds 1 to w[map[t]] for the live positions, the plain
  *    plan that shares a step with a finishing unit.
  *  - "count1", "count3": a finishing unit that steps k += 1 until k >= limit,
@@ -109,6 +111,8 @@ EG_FIXTURE_EXPORT void widesum_host(void* const* params, int64_t base, int64_t c
 EG_FIXTURE_EXPORT void prefixsum_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void vecw_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void vecr_host(void* const* params, int64_t base, int64_t count, int64_t n);
+EG_FIXTURE_EXPORT void oncea_host(void* const* params, int64_t base, int64_t count, int64_t n);
+EG_FIXTURE_EXPORT void onceb_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void actrow_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void count1_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void count3_host(void* const* params, int64_t base, int64_t count, int64_t n);
@@ -272,6 +276,20 @@ void vecr_host(void* const* params, int64_t base, int64_t count, int64_t n) {
         for (int64_t j = 0; j < VEC_WIDTH; ++j) sum += (double)(j + 1) * *mirror_at(cross, j, i);
         y[i] = sum;
     }
+}
+
+/* "oncesplit": stage "oncea" doubles x into y per sample; stage "onceb" runs once and stores the sample count plus 100 into t[0]. */
+void oncea_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+    double* y = (double*)((const struct fixture_handle*)params[0])->data;
+    const double* x = (const double*)((const struct fixture_handle*)params[1])->data;
+    (void)n;
+    for (int64_t i = base; i < base + count; ++i) y[i] = 2.0 * x[i];
+}
+
+void onceb_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+    double* t = (double*)((const struct fixture_handle*)params[0])->data;
+    (void)base, (void)count;
+    t[0] = (double)n + 100.0;
 }
 
 /* "actrow": adds 1 to w[map[t]] for each position t it is given (an active set, no finish). */
@@ -1541,6 +1559,47 @@ static const struct eg_unit_meta unit_vecsplit = {
     .scalar_type = EG_SCALAR_FLOAT64, .host_entry = NULL, .device_image_format = EG_IMAGE_NONE,
     .n_stages = 2, .stages = vec_stages, .body = &vecsplit_body, .launch = &launch };
 
+/* "oncesplit": a sample stage "oncea" and a stage "onceb" that runs once (its meta states once = 1). "oncebad" states once on a stage
+ * that also has a team, which the meta cannot mean. */
+static const struct eg_unit_slot slot_once_t = {
+    .struct_size = sizeof(struct eg_unit_slot), .role = EG_ROLE_PLANE_OUT, .dtype = EG_DTYPE_REAL, .like_slot = -1, .name = "t" };
+static const struct eg_unit_slot* const oncea_slots[] = { &slot_y, &slot_x };
+static const struct eg_unit_slot* const onceb_slots[] = { &slot_once_t };
+static const struct eg_unit_slot* const oncesplit_slots[] = { &slot_y, &slot_x, &slot_once_t };
+static const struct eg_unit_body oncea_body = {
+    .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 2, .slots = oncea_slots };
+static const struct eg_unit_body onceb_body = {
+    .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 1, .slots = onceb_slots };
+static const struct eg_unit_body oncesplit_body = {
+    .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 3, .slots = oncesplit_slots };
+static const struct eg_unit_meta unit_oncea = {
+    .struct_size = sizeof(struct eg_unit_meta), .name = "oncea", .digest = DIGEST(0xC1), .pattern = EG_PATTERN_PURE,
+    .scalar_type = EG_SCALAR_FLOAT64, .host_entry = "oncea_host", .device_image_format = EG_IMAGE_NONE,
+    .body = &oncea_body, .launch = &launch };
+static const struct eg_unit_meta unit_onceb = {
+    .struct_size = sizeof(struct eg_unit_meta), .name = "onceb", .digest = DIGEST(0xC2), .pattern = EG_PATTERN_PURE,
+    .scalar_type = EG_SCALAR_FLOAT64, .host_entry = "onceb_host", .device_image_format = EG_IMAGE_NONE,
+    .body = &onceb_body, .launch = &launch };
+static const struct eg_unit_ref oncea_ref = { .struct_size = sizeof(struct eg_unit_ref), .name = "oncea", .digest = DIGEST(0xC1) };
+static const struct eg_unit_ref onceb_ref = { .struct_size = sizeof(struct eg_unit_ref), .name = "onceb", .digest = DIGEST(0xC2) };
+static const struct eg_unit_team once_team = { .struct_size = sizeof(struct eg_unit_team), .grid = EG_GRID_LANES, .threads = 1, .warps = 1,
+    .lanes = 1, .groups = 1, .keyed = -1, .of_slot = -1, .status_plane = -1, .of_stage = -1 };
+static const struct eg_unit_stage once_stage0 = { .struct_size = sizeof(struct eg_unit_stage), .unit = &oncea_ref };
+static const struct eg_unit_stage once_stage1 = { .struct_size = sizeof(struct eg_unit_stage), .once = 1, .unit = &onceb_ref };
+static const struct eg_unit_stage once_stage_bad = { .struct_size = sizeof(struct eg_unit_stage), .once = 1, .unit = &onceb_ref, .team = &once_team };
+static const struct eg_unit_stage once_stage_flag = { .struct_size = sizeof(struct eg_unit_stage), .once = 2, .unit = &onceb_ref };
+static const struct eg_unit_stage* const once_stages[] = { &once_stage0, &once_stage1 };
+static const struct eg_unit_stage* const oncebad_stages[] = { &once_stage0, &once_stage_bad };
+static const struct eg_unit_stage* const onceflag_stages[] = { &once_stage0, &once_stage_flag };
+#define ONCE_SPLIT(var, name_, digest_, stages_)                                                                                      \
+    static const struct eg_unit_meta var = {                                                                                         \
+        .struct_size = sizeof(struct eg_unit_meta), .name = name_, .digest = DIGEST(digest_), .pattern = EG_PATTERN_PURE,            \
+        .scalar_type = EG_SCALAR_FLOAT64, .host_entry = NULL, .device_image_format = EG_IMAGE_NONE, .n_stages = 2, .stages = stages_, \
+        .body = &oncesplit_body, .launch = &launch }
+ONCE_SPLIT(unit_oncesplit, "oncesplit", 0xC3, once_stages);
+ONCE_SPLIT(unit_oncebad, "oncebad", 0xC4, oncebad_stages);
+ONCE_SPLIT(unit_onceflag, "onceflag", 0xC5, onceflag_stages);
+
 /* "bsplit": a banded split unit; stage "partw" writes the partial-sum plane "part", stage "partr" reads it. "bsplit64" is the same
  * split stated by a float64 unit, which has no partial sums. A banded unit has no host structure, so no entry of theirs ever runs. */
 static const struct eg_unit_slot slot_part_out = {
@@ -1900,7 +1959,7 @@ static const struct eg_unit_meta* const units[] = { &unit_axpb, &unit_wait, &uni
                                                     &unit_badsplit_k0, &unit_badsplit_cls, &unit_badbox_k0, &unit_badbox_cls, &unit_badteamcell,
                                                     &unit_sga_cls, &unit_sga_k0, &unit_sga_k1, &unit_sga_rare, &unit_sga_even, &unit_sga_scalar, &unit_sga_heavy,
                                                     &unit_auto_nocls, &unit_auto_nobr, &unit_auto_sweep, &unit_auto_nocost, &unit_auto_group, &unit_auto_steps, &unit_auto_k3,
-                                                    &unit_vecw, &unit_vecr, &unit_vecsplit, &unit_partw, &unit_partr, &unit_bsplit, &unit_bsplit64, &unit_actrow, &unit_gathl, &unit_gathls, &unit_scat, &unit_scatp,
+                                                    &unit_vecw, &unit_vecr, &unit_vecsplit, &unit_oncea, &unit_onceb, &unit_oncesplit, &unit_oncebad, &unit_onceflag, &unit_partw, &unit_partr, &unit_bsplit, &unit_bsplit64, &unit_actrow, &unit_gathl, &unit_gathls, &unit_scat, &unit_scatp,
                                                     &unit_scat_badshape, &unit_scat_badrole, &unit_scat_badslot, &unit_scat_badindex,
                                                     &unit_ax_all, &unit_ax_uniform, &unit_ax_badslot, &unit_ax_noaxis, &unit_ax_nolabels,
                                                     &unit_ax_noextents, &unit_ax_twice,

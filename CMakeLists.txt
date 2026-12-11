@@ -132,10 +132,6 @@ endif()
 
 ###########################
 
-# include OpenMP
-find_package(OpenMP REQUIRED)
-message(STATUS "> Found OpenMP")
-
 # Dependency versions (also referenced by CI pipeline). aether and eagle share one
 # version from 0.7.0.
 set(EAGLE_AETHER_VERSION "0.7.1")
@@ -170,15 +166,38 @@ if (NOT DEFINED EAGLE_BLOCKSIZE)
   set(EAGLE_BLOCKSIZE 256)
 endif()
 
-# Compile flags for CUDA/C++
-list(APPEND EAGLE_COMMON_FLAGS -Wall -Wextra -O3 -ftemplate-backtrace-limit=100)
+# Flags of eagle's OWN build (its tests, demo and benchmarks): warnings, optimisation, target ISA. They reach those targets
+# through $<BUILD_INTERFACE:> on the eagle target below and never leave the build tree: the installed target carries only
+# what the headers require of a consumer (aether and OpenMP come with aether::aether), and the final consumer chooses its CPU target.
+if(NOT DEFINED EAGLE_MARCH)
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "(x86_64|AMD64)")
+    # x86-64 target ISA: -DEAGLE_MARCH wins, then $EAGLE_MARCH, then x86-64-v3 when $CI is set (CI builds feed
+    # wheels, artifacts and caches that must run elsewhere), else native (a build that stays on this machine).
+    # Other processors get no -march. The same rule is in aether's CMakeLists.txt.
+    if(DEFINED ENV{EAGLE_MARCH})
+      set(EAGLE_MARCH "$ENV{EAGLE_MARCH}")
+    elseif(DEFINED ENV{CI})
+      set(EAGLE_MARCH "x86-64-v3")
+    else()
+      set(EAGLE_MARCH "native")
+    endif()
+  else()
+    set(EAGLE_MARCH "")                   # compiler default
+  endif()
+endif()
+if(EAGLE_MARCH)
+  list(APPEND EAGLE_MARCH_FLAGS -march=${EAGLE_MARCH})
+  message(STATUS "> Target CPU architecture: -march=${EAGLE_MARCH}")
+else()
+  message(STATUS "> Target CPU architecture: compiler default")
+endif()
+list(APPEND EAGLE_COMMON_FLAGS -Wall -Wextra -O3 ${EAGLE_MARCH_FLAGS} -ftemplate-backtrace-limit=100)
 # CUDA only flags
 if(NOT EAGLE_CPP_MODE)
-  list(APPEND EAGLE_CUDA_FLAGS ${EAGLE_COMMON_FLAGS} ${OpenMP_CXX_FLAGS} -Wno-deprecated-gpu-targets) # We are still using old GPUs
+  list(APPEND EAGLE_CUDA_FLAGS ${EAGLE_COMMON_FLAGS} -Wno-deprecated-gpu-targets) # We are still using old GPUs
 endif()
 
-# C++ >= 23 is required
-list(APPEND EAGLE_CXX_FLAGS ${EAGLE_COMMON_FLAGS} ${OpenMP_CXX_FLAGS} -Wpedantic -std=c++23)
+list(APPEND EAGLE_CXX_FLAGS ${EAGLE_COMMON_FLAGS} -Wpedantic -std=c++23)
 
 # Treat warnings as errors - for CI pipeline
 if (EAGLE_WARN_AS_ERR)
@@ -219,25 +238,19 @@ target_include_directories(${EAGLE_LIB} INTERFACE
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
-target_link_libraries(${EAGLE_LIB} INTERFACE aether::aether ${OpenMP_CXX_LIBRARIES})
+target_link_libraries(${EAGLE_LIB} INTERFACE aether::aether)
 
-# Compile flags and options
-# C++ >= 23 is required
+# What the headers require of a consumer: the language standard and the definitions
 target_compile_features(${EAGLE_LIB} INTERFACE cxx_std_23)
 target_compile_definitions(${EAGLE_LIB} INTERFACE ${EAGLE_DEFINES})
+# eagle's own build flags: its tests, demo and benchmarks only (the link line needs none of them)
 target_compile_options(${EAGLE_LIB} INTERFACE
-  "$<$<COMPILE_LANGUAGE:CXX>:${EAGLE_CXX_FLAGS}>"
-)
-target_link_options(${EAGLE_LIB} INTERFACE
-  "$<$<COMPILE_LANGUAGE:CXX>:${EAGLE_CXX_FLAGS}>"
+  "$<BUILD_INTERFACE:$<$<COMPILE_LANGUAGE:CXX>:${EAGLE_CXX_FLAGS}>>"
 )
 # CUDA-only options
 if (NOT EAGLE_CPP_MODE)
   target_compile_options(${EAGLE_LIB} INTERFACE
-    "$<$<COMPILE_LANGUAGE:CUDA>:${EAGLE_CUDA_FLAGS}>"
-  )
-  target_link_options(${EAGLE_LIB} INTERFACE
-    "$<$<COMPILE_LANGUAGE:CUDA>:${EAGLE_CUDA_FLAGS}>"
+    "$<BUILD_INTERFACE:$<$<COMPILE_LANGUAGE:CUDA>:${EAGLE_CUDA_FLAGS}>>"
   )
 endif()
 
