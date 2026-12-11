@@ -488,6 +488,9 @@ struct eg_runner_desc {
  *  an automatic runner puts each launch in the bin of the steps it took (the last launch is cut to the steps left, so it need not be a power of two). */
 #define EG_K_BINS 32
 
+/** The branches an AUTO dispatch group may have, and the length of ``eg_run_report.dispatch_mix``. */
+#define EG_DISPATCH_MAX_BRANCHES 16
+
 /** OUTPUT of ``eg_run``. */
 struct eg_run_report {
     uint32_t struct_size;
@@ -509,6 +512,7 @@ struct eg_run_report {
     double dispatch_gain;    /**< with EG_REPORT_DISPATCH: the predicted gain of splitting at the last look; above 1 the split wins */
     int64_t class_sorts;     /**< sorts of the samples by branch a segmented run made (``class_sorts``); 0 for a run that never ran segmented */
     int64_t launches_by_k[EG_K_BINS]; /**< launches by steps per launch, see EG_K_BINS (``launches_by_k``); they sum to ``launches`` */
+    int64_t dispatch_mix[EG_DISPATCH_MAX_BRANCHES]; /**< with EG_REPORT_DISPATCH: the samples live in each branch of the group at the last look, 0 past the group's branches */
 };
 
 /** OUTPUT of ``eg_runner_figures``. ``block``, ``chunk`` and ``grid`` are -1 where the runner has no such launch. */

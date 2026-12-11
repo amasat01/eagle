@@ -253,6 +253,7 @@ void look_run(eg_ctx& ctx, eg_runner_s* runner, eg_run_report* report) {
         rep.dispatch_policy = L.state.current == pol::Policy::Segmented ? EG_DISPATCH_POLICY_SEGMENTED : EG_DISPATCH_POLICY_SWITCH;
         rep.dispatch_gain = L.gain;
         rep.class_sorts = seg.seg.sorts - sorts0;
+        for (std::int32_t j = 0; j < L.group->k; ++j) rep.dispatch_mix[j] = mix.counts[static_cast<std::size_t>(j)];
     }
     if (report != nullptr) write_report(report, rep);
 }

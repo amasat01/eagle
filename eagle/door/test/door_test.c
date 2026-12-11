@@ -8475,7 +8475,11 @@ static void check_auto_look(eg_ctx* ctx) {
         /* the report's dispatch fields: decided when the run looked at all; segmented at the end iff the old stack stayed segmented to the end;
          * one class sort per segmented launch (a launch classifies again, then sorts; the units here take one step a launch, so the old stack's
          * segmented steps are its segmented launches) */
-        const int dispatch_ok = (rep.flags & EG_REPORT_DISPATCH) != 0 && rep.dispatch_gain > 0.0 && rep.class_sorts == want_seg &&
+        /* the mix of the last look: the live samples by branch, at most all of them, and all of them at the one look of a run that stayed fused */
+        long long mix_sum = 0;
+        for (int j = 0; j < EG_DISPATCH_MAX_BRANCHES; ++j) mix_sum += rep.dispatch_mix[j];
+        const int mix_ok = mix_sum > 0 && mix_sum <= SGN && (want_seg != 0 || mix_sum == SGN);
+        const int dispatch_ok = mix_ok && (rep.flags & EG_REPORT_DISPATCH) != 0 && rep.dispatch_gain > 0.0 && rep.class_sorts == want_seg &&
                                 rep.dispatch_policy == (want_seg > 0 && want_seg == want_total ? EG_DISPATCH_POLICY_SEGMENTED : EG_DISPATCH_POLICY_SWITCH);
         if (!dispatch_ok)
             printf("      case %s n1 %d l1 %d: flags %x policy %d gain %g sorts %lld (old stack segmented %d of %d)\n", name, n1, l1, rep.flags,
@@ -8519,7 +8523,7 @@ static void check_auto_look(eg_ctx* ctx) {
              "its values equal the plain fused unit's bitwise", rows, fused_from_start, segmented_to_end, switched);
     check(rows == 36 && agree == rows && fused_from_start > 0 && segmented_to_end > 0 && switched > 0, what);
     check(rows == 36 && dispatch_agree == rows,
-          "the AUTO runs report the decided policy (segmented only where the old stack stayed segmented to the end), a gain above 0 and one class sort per segmented launch");
+          "the AUTO runs report the decided policy (segmented only where the old stack stayed segmented to the end), a gain above 0, one class sort per segmented launch and the live mix of the last look");
     /* the refusals of a runner over an AUTO group with a segmented set */
     {
         eg_unit *steps_auto = NULL, *k3 = NULL;
