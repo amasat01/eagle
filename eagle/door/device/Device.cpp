@@ -1970,6 +1970,8 @@ namespace {
 /** @brief The old path's entry-pick constants (``_until_done``): PICK_FUSED_DIVISOR, PICK_PERSIST_MULTIPLE,
  *  ``_launch_policy.W_KNEE_DEFAULT`` and AUTO_STEP_OPS. */
 constexpr std::int64_t kPickFusedDivisor = 4, kPickPersistMultiple = 8, kWKnee = 8, kAutoStepOps = 33;
+/** @brief The steps of the first paced launch and the fewest of any but the last: the host band loop's (host/Runner.cpp kAutoK0, kAutoKMin). */
+constexpr std::int64_t kBandK0 = 16, kBandKMin = 8;
 
 /** @brief The persistent entry's device cells in uint32 words: the fetch counter, the longest trip, then (8-byte aligned) its slot fill as
  *  two uint64, lane-steps run and slots offered. */
@@ -2043,9 +2045,15 @@ void fast_runner_setup(eg_ctx& ctx, const eg_runner_desc& d, eg_runner_s& runner
     } else if (wave > 0 && n * kPickFusedDivisor <= wave) {
         mode = EG_MODE_FUSED_ONE;
     }
-    if (mode == 0)
-        refuse(EG_NOT_WRITTEN, who + "a batch of " + std::to_string(n) + " samples that neither entry takes runs the automatic "
-               "band loop (the per-launch step policy), which is not written in this build of the door");
+    if (mode == 0 && wave <= 0)
+        refuse(EG_NOT_WRITTEN, who + "the fused entry needs more registers than one block of this device holds, so no wave of it is "
+               "resident: the batch of " + std::to_string(n) + " samples has no entry to run");
+    if (mode == 0) {    // above one wave and no persist entry: the fused entry is launched over the batch once per band
+        runner.dev.mode = EG_MODE_BAND;
+        runner.dev.paced = true;
+        write_budget(dev, plan, std::min(d.max_steps, kBandK0));
+        return;
+    }
     runner.dev.mode = mode;
     write_budget(dev, plan, d.max_steps);
     if (mode != EG_MODE_PERSIST) return;
@@ -2127,6 +2135,56 @@ void fast_run(eg_ctx& ctx, eg_runner_s* runner, eg_run_report* report) {
     out.steps = persist ? static_cast<std::int64_t>(steps_read) : runner->max_steps;
     out.mapped = n;
     note_launches_by_k(out, runner->max_steps, 1);
+    write_report(report, out);
+}
+
+/** @brief One no-graph run of a batch above one wave whose unit has no persist entry (the host's ``run_auto`` on the device): the fused
+ *  entry is launched over every sample with a steps word the band policy sets, the finished count is read back after each launch, and
+ *  the next word is bandK of the rate at which samples finished, kept to [kBandKMin, steps_max] and cut to the steps left. A step's
+ *  bytes per sample are not in the unit's meta, so the step is priced on its arithmetic alone (bandRate's compute-bound case). */
+void paced_run(eg_ctx& ctx, eg_runner_s* runner, eg_run_report* report) {
+    eg_plan_s& first = *runner->plans[0];
+    const eg_unit_s& u = *first.unit;
+    const FinishFacts& f = u.finish;
+    const std::int64_t n = first.n_samples, cap = runner->max_steps;
+    const std::int64_t k_max = f.steps_max > 0 ? f.steps_max : cap;
+    const std::uint64_t stream = ctx.dev.stream;
+    const policy::LaunchDevice card = launch_device(ctx.dev);
+    const bool fp64 = u.scalar_type != EG_SCALAR_FLOAT32;
+    const double ops = static_cast<double>(f.ops > 0 ? f.ops : kAutoStepOps);
+    const DLTensor& t = first.bindings[static_cast<std::size_t>(f.mask_slot)].plane->tensor->dl_tensor;
+    Current current(ctx.dev);
+    const auto finished_now = [&] {
+        unsigned count = 0;
+        mask_count(stream, static_cast<const char*>(t.data) + t.byte_offset, n, t.dtype.bits / 8u, reinterpret_cast<unsigned*>(first.device_counter));
+        cells_read(stream, first.device_counter, &count, 1);
+        return static_cast<std::int64_t>(count);
+    };
+    eg_run_report out{};
+    std::int64_t fin = finished_now(), k = kBandK0, done = 0, launches = 0;
+    double rate = 0.0;
+    bool go = fin != n && cap > 0;
+    while (go) {
+        const std::int64_t word = std::min(k, cap - done);
+        write_budget(ctx.dev, first, word);
+        launch_on(first, stream, false);
+        const std::int64_t after = finished_now();
+        done += word;
+        ++launches;
+        out.mapped += n - fin;
+        note_launches_by_k(out, word, 1);
+        rate = policy::bandRate(card, fp64, n - after, ops);
+        k = policy::bandK(rate, after - fin, n - after, k, k_max, kBandKMin);
+        fin = after;
+        go = fin != n && cap - done > 0;
+        runner->band = BandFigures{ rate, k, fin, done, cap, go ? 1 : 0 };
+    }
+    out.flags = (fin == n ? EG_REPORT_DONE : 0u) | (fin != n ? EG_REPORT_EXACT_STEPS : 0u);
+    out.mode = EG_MODE_BAND;
+    out.n = n;
+    out.finished = fin;
+    out.launches = launches;
+    out.steps = done;
     write_report(report, out);
 }
 
@@ -2374,6 +2432,7 @@ void device_run(eg_ctx& ctx, eg_runner_s* runner, eg_run_report* report) {
     }
     if (runner->dev.stepped) return stepped_run(ctx, runner, report);
     if (runner->dev.mode != EG_MODE_PERSIST) note_launch(ctx.dev, *runner->plans[0], runner->dev);    // the persist geometry is set at construction
+    if (runner->dev.paced) return paced_run(ctx, runner, report);
     if (runner->dev.mode != EG_MODE_BAND) return fast_run(ctx, runner, report);
     eg_plan_s& first = *runner->plans[0];
     const FinishFacts& f = first.unit->finish;

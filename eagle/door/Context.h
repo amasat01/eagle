@@ -613,7 +613,8 @@ struct DeviceRun {
     std::size_t rscratch_bytes = 0;           ///< the bytes rscratch holds (a recorded run grows it for its own planes)
     std::uint64_t map = 0, scratch = 0;       ///< an active set's device live-slot map (int32) and its compaction scratch
     double build_s = 0.0;                     ///< the capture's wall
-    int mode = EG_MODE_BAND;                  ///< steps AUTO: EG_MODE_FUSED_ONE or EG_MODE_PERSIST (no graph)
+    int mode = EG_MODE_BAND;                  ///< steps AUTO: EG_MODE_FUSED_ONE, EG_MODE_PERSIST (no graph) or EG_MODE_BAND with ``paced``
+    bool paced = false;                       ///< steps AUTO over a batch above one wave with no persist entry: one host-paced launch of the fused entry per band
     bool stepped = false;                     ///< a SEGMENTED group: no captured loop, one host-driven launch of the group per step
     unsigned block = 0, grid = 0, chunk = 0;  ///< the persist launch
     double fill = -1.0;                       ///< the step fill the persist launch was sized for; -1: none
