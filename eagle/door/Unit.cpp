@@ -429,6 +429,7 @@ void read_stages(const eg_unit_meta& m, eg_unit_s& unit) {
     for (int i = 0; i < m.n_stages; ++i) {
         const std::string at = "unit '" + unit.name + "' stage " + std::to_string(i);
         eg_unit_stage absent{};
+        absent.keyed = -1;
         const eg_unit_stage st = read_record(m.stages[i], absent, at);
         if (st.unit == nullptr || st.unit->name == nullptr) refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + at + " names no unit");
         if (st.n_cells_in < 0 || st.n_cells_out < 0 || (st.n_cells_in > 0 && st.cells_in == nullptr) || (st.n_cells_out > 0 && st.cells_out == nullptr))
@@ -436,9 +437,10 @@ void read_stages(const eg_unit_meta& m, eg_unit_s& unit) {
         StageFacts f;
         for (int k = 0; k < st.n_cells_in; ++k) f.cells_in.push_back(st.cells_in[k] ? st.cells_in[k] : "?");
         for (int k = 0; k < st.n_cells_out; ++k) f.cells_out.push_back(st.cells_out[k] ? st.cells_out[k] : "?");
-        if (st.once != 0 && st.once != 1) refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + at + " has the flag once " + std::to_string(st.once));
-        if (st.once != 0 && st.team != nullptr) refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + at + " runs once and has a team");
-        f.once = st.once != 0;
+        if (st.space < EG_STAGE_LANES || st.space > EG_STAGE_KEYS) refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + at + " has the space " + std::to_string(st.space));
+        if (st.space != EG_STAGE_LANES && st.team != nullptr) refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + at + " ranges over the " + (st.space == EG_STAGE_RUN ? "run" : "keys") + " and has a team");
+        f.space = st.space;
+        if (st.space == EG_STAGE_KEYS) f.keyed = st.keyed;    // checked against the keyed table once the body is read
         f.ref_name = st.unit->name;
         std::memcpy(f.ref_digest.data(), st.unit->digest, EG_DIGEST_BYTES);
         if (st.team != nullptr) {
@@ -1111,8 +1113,8 @@ void read_unit(const eg_unit_meta& m, void* library, eg_unit_s& unit) {
     }
     read_body(m, library, device_only, unit);
     for (std::size_t i = 0; i < unit.stages.size(); ++i)
-        if (unit.stages[i].grid == EG_GRID_KEYS && (unit.stages[i].keyed < 0 || unit.stages[i].keyed >= static_cast<std::int32_t>(unit.keyed.size())))
-            refuse(EG_BAD_REQUEST, "meta that contradicts itself: unit '" + unit.name + "' stage " + std::to_string(i) + " team has grid KEYS and keyed " +
+        if ((unit.stages[i].grid == EG_GRID_KEYS || unit.stages[i].space == EG_STAGE_KEYS) && (unit.stages[i].keyed < 0 || unit.stages[i].keyed >= static_cast<std::int32_t>(unit.keyed.size())))
+            refuse(EG_BAD_REQUEST, "meta that contradicts itself: unit '" + unit.name + "' stage " + std::to_string(i) + " ranges over keys (a team grid KEYS or a stage space KEYS) and has keyed " +
                    std::to_string(unit.stages[i].keyed) + ", outside the keyed table of " + std::to_string(unit.keyed.size()));
     for (std::size_t i = 0; i < unit.stages.size(); ++i) {
         const StageFacts& st = unit.stages[i];
@@ -1445,6 +1447,17 @@ void resolve_segmented(eg_ctx& ctx, const eg_unit_load_desc& d, eg_unit_s& unit)
                 refuse(EG_NOT_WRITTEN, "unit '" + unit.name + "': the " + what + " '" + m->name + "' of dispatch group '" + group->name +
                        "' is split in stages that are not itself alone (a group whose branches are stages of one unit sharing its scratch planes): "
                        "each unit of a SEGMENTED group is one stage of itself with its own scratch planes");
+            if (!m->stages.empty()
+                && m->stages[0].space
+                    != EG_STAGE_LANES) // a member launches over the lanes of
+                                       // the group's launch, never one call
+                refuse(EG_NOT_WRITTEN,
+                    "unit '" + unit.name + "': the " + what + " '" + m->name
+                        + "' of dispatch group '" + group->name
+                        + "' runs once per "
+                        + (m->stages[0].space == EG_STAGE_RUN ? "run" : "key")
+                        + ": a member of a SEGMENTED group runs over the lanes "
+                          "of its launch");
             for (const TeamPlaneFacts& t : m->team_planes)
                 if (t.unit == EG_UNIT_KEY || t.fill_promised)
                     refuse(EG_NOT_WRITTEN, "unit '" + unit.name + "': the " + what + " '" + m->name + "' of dispatch group '" + group->name +

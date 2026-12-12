@@ -1437,6 +1437,44 @@ static int load_split(eg_ctx* ctx, const char* dev_lib, const char* name, uint8_
     return eg_unit_load(ctx, &d, out) == EG_OK;
 }
 
+/* "donce": the sample stage doubles x, then the once stage stores n + 100 into t[0], once whatever the count; with no sample the once value
+ * is still n + 100 with n = 0. The device twin of the host row "stage once", bit for bit against the values the host row asserts. */
+static void stage_once_device(eg_ctx* ctx, const char* dev_lib) {
+    static const char* const names[2] = { "donca", "doncb" };
+    static const uint8_t bytes[2] = { 0xE7, 0xE8 };
+    const int64_t sizes[3] = { 0, 37, 301 };
+    for (int ni = 0; ni < 3; ++ni) {
+        const int64_t n = sizes[ni];
+        double* x = calloc((size_t)n + 1, sizeof(double));
+        double *y = calloc((size_t)n + 1, sizeof(double)), t[1] = { -1.0 };
+        for (int64_t i = 0; i < n; ++i) x[i] = (double)i - 3.5;
+        double *dx = dev_doubles(x, (int)n + 1), *dy = dev_doubles(NULL, (int)n + 1), *dt = dev_doubles(t, 1);
+        struct tensor tx, ty, tt;
+        eg_plane *px = wrap(ctx, &tx, dx, 1, n, 0, 1, 0), *py = wrap(ctx, &ty, dy, 1, n, 0, 1, 0), *pt = wrap(ctx, &tt, dt, 1, 1, 0, 1, 0);
+        eg_unit *deps[2] = { NULL, NULL }, *unit = NULL;
+        eg_plan* p = NULL;
+        const int32_t slots[3] = { 0, 1, 2 };
+        eg_plane* planes[3] = { py, px, pt };
+        uint64_t tiles = 0;
+        int ok = load_split(ctx, dev_lib, "donce", 0xE9, 2, names, bytes, deps, &unit) &&
+                 plan_n(ctx, unit, EG_STRUCTURE_DEVICE, n, 0, NULL, NULL, &p) == EG_OK && bind_planes(ctx, p, 3, slots, planes) == EG_OK &&
+                 eg_launch(ctx, p, &tiles) == EG_OK;
+        if (ok && n > 0) cudaMemcpy(y, dy, (size_t)n * sizeof(double), cudaMemcpyDeviceToHost);
+        if (ok) cudaMemcpy(t, dt, sizeof(double), cudaMemcpyDeviceToHost);
+        int doubled = ok;
+        for (int64_t i = 0; i < n; ++i) doubled = doubled && y[i] == 2.0 * x[i];
+        char what[160];
+        snprintf(what, sizeof(what), "stage once: DEVICE n=%lld: the sample stage ran over the lanes and the once stage stored once, as the host row",
+                 (long long)n);
+        if (!ok) reason_has(ctx, "(the once stage row)");
+        check(ok && doubled && t[0] == (double)n + 100.0, what);
+        eg_plane_free(ctx, px), eg_plane_free(ctx, py), eg_plane_free(ctx, pt), eg_plan_free(ctx, p);
+        eg_unit_free(ctx, unit), eg_unit_free(ctx, deps[0]), eg_unit_free(ctx, deps[1]);
+        cudaFree(dx), cudaFree(dy), cudaFree(dt);
+        free(x), free(y);
+    }
+}
+
 /* eg_library_info of a library built with the device group, without a context: DLPack's CUDA device type, the name "cuda" and the door
  * version a context of it states. */
 static void library_info_device(eg_ctx* ctx) {
@@ -1512,9 +1550,7 @@ static void recorded_team_split_device(eg_ctx* ctx, const char* dev_lib) {
     for (int kind = 0; kind < 2; ++kind) {    /* a split unit, then a cell unit */
         int open = ok && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, kind ? q : p, NULL) == EG_OK;
         eg_graph* h = NULL;
-        int good = open && refused(eg_record_end(ctx, &diff, &h), EG_NOT_WRITTEN, ctx,
-                                   kind ? "a split or cell unit is not written in EG_RECORD_DIFF" : "is not written in EG_RECORD_DIFF");
-        good = open && eg_record_end(ctx, NULL, &h) == EG_OK && good;
+        int good = open && eg_record_end(ctx, &diff, &h) == EG_OK && h != NULL;
         replay_values(dx, x, LANES, kind);
         double tot = 0.0, hi = x[0];
         for (int i = 0; i < LANES; ++i) tot += 2.0 * x[i], hi = x[i] > hi ? x[i] : hi;
@@ -1523,8 +1559,8 @@ static void recorded_team_split_device(eg_ctx* ctx, const char* dev_lib) {
         if (kind) good = good && got[0] == hi;
         else
             for (int i = 0; i < LANES; ++i) good = good && got[i] == 2.0 * x[i] + tot;
-        check(good, kind ? "a refused EG_RECORD_DIFF end over a DEVICE cell unit leaves the recording open: ended plainly it replays right"
-                         : "a refused EG_RECORD_DIFF end over a DEVICE split unit leaves the recording open: ended plainly it replays right");
+        check(good, kind ? "a DEVICE cell unit launched inside an EG_RECORD_DIFF recording replays the cell's maximum, as the plain recording does"
+                         : "a DEVICE split unit launched inside an EG_RECORD_DIFF recording replays to the serial reference, as the plain recording does");
         if (h) eg_graph_free(ctx, h);
     }
     if (p) eg_plan_free(ctx, p);
@@ -6211,6 +6247,7 @@ int main(int argc, char** argv) {
     recorded_cells_device(ctx, dev_lib);
     recorded_split_device(ctx, dev_lib);
     library_info_device(ctx);
+    stage_once_device(ctx, dev_lib);
     team_stage_cell_device(ctx, dev_lib);
     recorded_team_split_device(ctx, dev_lib);
     recorded_scatter_device(ctx, dev_lib);

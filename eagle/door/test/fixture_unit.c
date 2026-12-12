@@ -113,6 +113,7 @@ EG_FIXTURE_EXPORT void vecw_host(void* const* params, int64_t base, int64_t coun
 EG_FIXTURE_EXPORT void vecr_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void oncea_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void onceb_host(void* const* params, int64_t base, int64_t count, int64_t n);
+EG_FIXTURE_EXPORT void keysb_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void actrow_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void count1_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void count3_host(void* const* params, int64_t base, int64_t count, int64_t n);
@@ -290,6 +291,12 @@ void onceb_host(void* const* params, int64_t base, int64_t count, int64_t n) {
     double* t = (double*)((const struct fixture_handle*)params[0])->data;
     (void)base, (void)count;
     t[0] = (double)n + 100.0;
+}
+
+/* "keyssplit": stage "keysb" ranges over the 4 keys and stores 10 * key + the key count into t[key]. */
+void keysb_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+    double* t = (double*)((const struct fixture_handle*)params[0])->data;
+    for (int64_t k = base; k < base + count; ++k) t[k] = 10.0 * (double)k + (double)n;
 }
 
 /* "actrow": adds 1 to w[map[t]] for each position t it is given (an active set, no finish). */
@@ -1560,8 +1567,8 @@ static const struct eg_unit_meta unit_vecsplit = {
     .scalar_type = EG_SCALAR_FLOAT64, .host_entry = NULL, .device_image_format = EG_IMAGE_NONE,
     .n_stages = 2, .stages = vec_stages, .body = &vecsplit_body, .launch = &launch };
 
-/* "oncesplit": a sample stage "oncea" and a stage "onceb" that runs once (its meta states once = 1). "oncebad" states once on a stage
- * that also has a team, which the meta cannot mean. */
+/* "oncesplit": a sample stage "oncea" and a stage "onceb" that runs once (its meta states the space RUN). "oncebad" states the space RUN
+ * on a stage that also has a team and "onceflag" a space that is none, which the meta cannot mean. */
 static const struct eg_unit_slot slot_once_t = {
     .struct_size = sizeof(struct eg_unit_slot), .role = EG_ROLE_PLANE_OUT, .dtype = EG_DTYPE_REAL, .like_slot = -1, .name = "t" };
 static const struct eg_unit_slot* const oncea_slots[] = { &slot_y, &slot_x };
@@ -1586,9 +1593,9 @@ static const struct eg_unit_ref onceb_ref = { .struct_size = sizeof(struct eg_un
 static const struct eg_unit_team once_team = { .struct_size = sizeof(struct eg_unit_team), .grid = EG_GRID_LANES, .threads = 1, .warps = 1,
     .lanes = 1, .groups = 1, .keyed = -1, .of_slot = -1, .status_plane = -1, .of_stage = -1 };
 static const struct eg_unit_stage once_stage0 = { .struct_size = sizeof(struct eg_unit_stage), .unit = &oncea_ref };
-static const struct eg_unit_stage once_stage1 = { .struct_size = sizeof(struct eg_unit_stage), .once = 1, .unit = &onceb_ref };
-static const struct eg_unit_stage once_stage_bad = { .struct_size = sizeof(struct eg_unit_stage), .once = 1, .unit = &onceb_ref, .team = &once_team };
-static const struct eg_unit_stage once_stage_flag = { .struct_size = sizeof(struct eg_unit_stage), .once = 2, .unit = &onceb_ref };
+static const struct eg_unit_stage once_stage1 = { .struct_size = sizeof(struct eg_unit_stage), .space = EG_STAGE_RUN, .unit = &onceb_ref };
+static const struct eg_unit_stage once_stage_bad = { .struct_size = sizeof(struct eg_unit_stage), .space = EG_STAGE_RUN, .unit = &onceb_ref, .team = &once_team };
+static const struct eg_unit_stage once_stage_flag = { .struct_size = sizeof(struct eg_unit_stage), .space = 3, .unit = &onceb_ref };
 static const struct eg_unit_stage* const once_stages[] = { &once_stage0, &once_stage1 };
 static const struct eg_unit_stage* const oncebad_stages[] = { &once_stage0, &once_stage_bad };
 static const struct eg_unit_stage* const onceflag_stages[] = { &once_stage0, &once_stage_flag };
@@ -1600,6 +1607,72 @@ static const struct eg_unit_stage* const onceflag_stages[] = { &once_stage0, &on
 ONCE_SPLIT(unit_oncesplit, "oncesplit", 0xC3, once_stages);
 ONCE_SPLIT(unit_oncebad, "oncebad", 0xC4, oncebad_stages);
 ONCE_SPLIT(unit_onceflag, "onceflag", 0xC5, onceflag_stages);
+
+/* "keyssplit": the sample stage "oncea" and a stage "keysb" that ranges over the 4 keys of one keyed record. "keysbad" names a keyed record
+ * the table does not hold and "keysteam" a stage over keys that also has a team: both are refused at load. */
+static const char* const keys_labels[] = { "a" };
+static const int64_t keys_extents[] = { 4 };
+static const struct eg_unit_keyed keys_record = {
+    .struct_size = sizeof(struct eg_unit_keyed), .n_axes = 1, .width = 1, .axis_labels = keys_labels, .axis_extents = keys_extents, .name = "kp" };
+static const struct eg_unit_keyed* const keys_table[] = { &keys_record };
+static const struct eg_unit_body keyssplit_body = {
+    .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 3, .slots = oncesplit_slots, .n_keyed = 1, .keyed = keys_table };
+static const struct eg_unit_meta unit_keysb = {
+    .struct_size = sizeof(struct eg_unit_meta), .name = "keysb", .digest = DIGEST(0xCA), .pattern = EG_PATTERN_PURE,
+    .scalar_type = EG_SCALAR_FLOAT64, .host_entry = "keysb_host", .device_image_format = EG_IMAGE_NONE,
+    .body = &onceb_body, .launch = &launch };
+static const struct eg_unit_ref keysb_ref = { .struct_size = sizeof(struct eg_unit_ref), .name = "keysb", .digest = DIGEST(0xCA) };
+static const struct eg_unit_stage keys_stage1 = { .struct_size = sizeof(struct eg_unit_stage), .space = EG_STAGE_KEYS, .unit = &keysb_ref, .keyed = 0 };
+static const struct eg_unit_stage keys_stage_outside = { .struct_size = sizeof(struct eg_unit_stage), .space = EG_STAGE_KEYS, .unit = &keysb_ref, .keyed = 3 };
+static const struct eg_unit_stage keys_stage_team = { .struct_size = sizeof(struct eg_unit_stage), .space = EG_STAGE_KEYS, .unit = &keysb_ref, .team = &once_team, .keyed = 0 };
+static const struct eg_unit_stage* const keys_stages[] = { &once_stage0, &keys_stage1 };
+static const struct eg_unit_stage* const keysbad_stages[] = { &once_stage0, &keys_stage_outside };
+static const struct eg_unit_stage* const keysteam_stages[] = { &once_stage0, &keys_stage_team };
+#define KEYS_SPLIT(var, name_, digest_, stages_)                                                                                      \
+    static const struct eg_unit_meta var = {                                                                                         \
+        .struct_size = sizeof(struct eg_unit_meta), .name = name_, .digest = DIGEST(digest_), .pattern = EG_PATTERN_PURE,            \
+        .scalar_type = EG_SCALAR_FLOAT64, .host_entry = NULL, .device_image_format = EG_IMAGE_NONE, .n_stages = 2, .stages = stages_, \
+        .body = &keyssplit_body, .launch = &launch }
+KEYS_SPLIT(unit_keyssplit, "keyssplit", 0xCB, keys_stages);
+KEYS_SPLIT(unit_keysbad, "keysbad", 0xCC, keysbad_stages);
+KEYS_SPLIT(unit_keysteam, "keysteam", 0xCD, keysteam_stages);
+
+/* Members of one stage of themselves that is not over the lanes: a classify
+ * unit whose stage runs once per run ("badrun__cls") and one whose stage runs
+ * once per key of a keyed record ("badkeys__cls"). Each "..__k0" is the head
+ * that names its bad member. */
+static const struct eg_unit_body badkeys_cls_body
+    = { .struct_size    = sizeof(struct eg_unit_body),
+          .access       = EG_ACCESS_SAMPLE_LOCAL,
+          .n_slots      = 2,
+          .slots        = sg_cls_slots,
+          .n_dispatches = 1,
+          .dispatches   = sg_cls_list,
+          .n_keyed      = 1,
+          .keyed        = keys_table };
+#define SPACE_MEMBER(tag, byte, space_, keyed_, body_)                         \
+    SEG_REF(ref_##tag##_k0, #tag "__k0", byte);                                \
+    SEG_REF(ref_##tag##_cls, #tag "__cls", byte + 1);                          \
+    static const struct eg_unit_ref* const tag##_branches[]                    \
+        = { &ref_##tag##_k0, &ref_sg_k1 };                                     \
+    DISPATCH(disp_##tag, EG_DISPATCH_SEGMENTED, -1, -1, 4, &ref_##tag##_cls,   \
+        "sg", tag##_branches, NULL);                                           \
+    static const struct eg_unit_dispatch* const tag##_list[]                   \
+        = { &disp_##tag };                                                     \
+    SEG_BODY(tag##_body, sg_k_slots, 5, tag##_list);                           \
+    SEG_UNIT(unit_##tag##_k0, #tag "__k0", byte, "sg_k0_host", tag##_body,     \
+        launch, &finish1);                                                     \
+    static const struct eg_unit_stage tag##_stage                              \
+        = { .struct_size = sizeof(struct eg_unit_stage),                       \
+              .space     = space_,                                             \
+              .unit      = &ref_##tag##_cls,                                   \
+              .keyed     = keyed_ };                                           \
+    static const struct eg_unit_stage* const tag##_stage_list[]                \
+        = { &tag##_stage };                                                    \
+    STAGED_UNIT(unit_##tag##_cls, #tag "__cls", byte + 1, "sg_cls_host",       \
+        body_, launch, NULL, tag##_stage)
+SPACE_MEMBER(badrun, 0x85, EG_STAGE_RUN, -1, sg_cls_body);
+SPACE_MEMBER(badkeys, 0x87, EG_STAGE_KEYS, 0, badkeys_cls_body);
 
 /* "bsplit": a banded split unit; stage "partw" writes the partial-sum plane "part", stage "partr" reads it. "bsplit64" is the same
  * split stated by a float64 unit, which has no partial sums. A banded unit has no host structure, so no entry of theirs ever runs. */
@@ -1950,28 +2023,44 @@ GRP_UNIT_RUN(unit_grp_distinct_reads, "grp_distinct_reads", 0x58, "grp_count_hos
 GRP_UNIT(unit_grp_distinct_uniform, "grp_distinct_uniform", 0x59, grp_launch_flat, grp_rec_distinct_u);
 GRP_UNIT(unit_grp_distinct_unordered, "grp_distinct_unordered", 0x5a, grp_launch_flat, grp_rec_distinct_unordered);
 
-static const struct eg_unit_meta* const units[] = { &unit_axpb, &unit_wait, &unit_tick, &unit_spans, &unit_prefixsum, &unit_widesum, &unit_mix2, &unit_split, &unit_count1,
-                                                    &unit_count3, &unit_count1a, &unit_count3a, &unit_countA, &unit_countAa, &unit_vecs, &unit_count1i,
-                                                    &unit_count1ia, &unit_count1e, &unit_lanes, &unit_prefix, &unit_count1g, &unit_widemul,
-                                                    &unit_gathb, &unit_gatha, &unit_gathn, &unit_gath18, &unit_boxed, &unit_boxbad, &unit_shr, &unit_cells, &unit_keyed, &unit_cellpos,
-                                                    &unit_keyedbad, &unit_cellsum, &unit_axpb_cards, &unit_axpb_badflag,
-                                                    &unit_sg_cls, &unit_sg_k0, &unit_sg_k1, &unit_sgf, &unit_dg_k0, &unit_dg_k1, &unit_dg_sweep, &unit_dgf,
-                                                    &unit_dgs_k0, &unit_dgs_k1, &unit_dgs_sweep, &unit_badbranch_k0, &unit_badgrid_k0, &unit_badgrid_sweep,
-                                                    &unit_badsplit_k0, &unit_badsplit_cls, &unit_badbox_k0, &unit_badbox_cls, &unit_badteamcell,
-                                                    &unit_sga_cls, &unit_sga_k0, &unit_sga_k1, &unit_sga_rare, &unit_sga_even, &unit_sga_scalar, &unit_sga_heavy, &unit_sga_unpriced,
-                                                    &unit_auto_nocls, &unit_auto_nobr, &unit_auto_sweep, &unit_auto_nocost, &unit_auto_group, &unit_auto_steps, &unit_auto_k3,
-                                                    &unit_vecw, &unit_vecr, &unit_vecsplit, &unit_oncea, &unit_onceb, &unit_oncesplit, &unit_oncebad, &unit_onceflag, &unit_partw, &unit_partr, &unit_bsplit, &unit_bsplit64, &unit_actrow, &unit_gathl, &unit_gathls, &unit_scat, &unit_scatp,
-                                                    &unit_scat_badshape, &unit_scat_badrole, &unit_scat_badslot, &unit_scat_badindex,
-                                                    &unit_ax_all, &unit_ax_uniform, &unit_ax_badslot, &unit_ax_noaxis, &unit_ax_nolabels,
-                                                    &unit_ax_noextents, &unit_ax_twice,
-                                                    &unit_grp_count, &unit_grp_axes, &unit_grp_axes_rt, &unit_grp_key, &unit_grp_key_open, &unit_grp_unknown,
-                                                    &unit_grp_count0, &unit_grp_no_axis, &unit_grp_axis_out, &unit_grp_key_range, &unit_grp_key_uniform,
-                                                    &unit_grp_key_real, &unit_grp_bytes, &unit_grp_total, &unit_grp_larger, &unit_grp_phases0, &unit_grp_alien,
-                                                    &unit_grp_unbounded, &unit_grp_twice, &unit_grp_bad_dtype, &unit_grp_bound, &unit_grp_boxed, &unit_grp_distinct, &unit_grp_distinct_reads,
-                                                    &unit_grp_distinct_uniform, &unit_grp_distinct_unordered, &unit_grp_planed, &unit_grp_planed_out,
-                                                    &unit_grp_planed_x, &unit_grp_planed_int, &unit_grp_work, &unit_grp_work_local, &unit_grp_work_rank1,
-                                                    &unit_grp_work_kind, &unit_grp_key_bound0, &unit_grp_alien_bound, &unit_grp_key_small, &unit_grp_key_noorder, &unit_grp_alien_order,
-                                                    &unit_grp_host_plane, &unit_grp_device_plane, &unit_grp_plane_no_slot, &unit_grp_host_alien, &unit_grp_device_alien };
+static const struct eg_unit_meta* const units[] = { &unit_axpb, &unit_wait,
+    &unit_tick, &unit_spans, &unit_prefixsum, &unit_widesum, &unit_mix2,
+    &unit_split, &unit_count1, &unit_count3, &unit_count1a, &unit_count3a,
+    &unit_countA, &unit_countAa, &unit_vecs, &unit_count1i, &unit_count1ia,
+    &unit_count1e, &unit_lanes, &unit_prefix, &unit_count1g, &unit_widemul,
+    &unit_gathb, &unit_gatha, &unit_gathn, &unit_gath18, &unit_boxed,
+    &unit_boxbad, &unit_shr, &unit_cells, &unit_keyed, &unit_cellpos,
+    &unit_keyedbad, &unit_cellsum, &unit_axpb_cards, &unit_axpb_badflag,
+    &unit_sg_cls, &unit_sg_k0, &unit_sg_k1, &unit_sgf, &unit_dg_k0, &unit_dg_k1,
+    &unit_dg_sweep, &unit_dgf, &unit_dgs_k0, &unit_dgs_k1, &unit_dgs_sweep,
+    &unit_badbranch_k0, &unit_badgrid_k0, &unit_badgrid_sweep,
+    &unit_badsplit_k0, &unit_badsplit_cls, &unit_badbox_k0, &unit_badbox_cls,
+    &unit_badrun_k0, &unit_badrun_cls, &unit_badkeys_k0, &unit_badkeys_cls,
+    &unit_badteamcell, &unit_sga_cls, &unit_sga_k0, &unit_sga_k1,
+    &unit_sga_rare, &unit_sga_even, &unit_sga_scalar, &unit_sga_heavy,
+    &unit_sga_unpriced, &unit_auto_nocls, &unit_auto_nobr, &unit_auto_sweep,
+    &unit_auto_nocost, &unit_auto_group, &unit_auto_steps, &unit_auto_k3,
+    &unit_vecw, &unit_vecr, &unit_vecsplit, &unit_oncea, &unit_onceb,
+    &unit_oncesplit, &unit_oncebad, &unit_onceflag, &unit_keysb,
+    &unit_keyssplit, &unit_keysbad, &unit_keysteam, &unit_partw, &unit_partr,
+    &unit_bsplit, &unit_bsplit64, &unit_actrow, &unit_gathl, &unit_gathls,
+    &unit_scat, &unit_scatp, &unit_scat_badshape, &unit_scat_badrole,
+    &unit_scat_badslot, &unit_scat_badindex, &unit_ax_all, &unit_ax_uniform,
+    &unit_ax_badslot, &unit_ax_noaxis, &unit_ax_nolabels, &unit_ax_noextents,
+    &unit_ax_twice, &unit_grp_count, &unit_grp_axes, &unit_grp_axes_rt,
+    &unit_grp_key, &unit_grp_key_open, &unit_grp_unknown, &unit_grp_count0,
+    &unit_grp_no_axis, &unit_grp_axis_out, &unit_grp_key_range,
+    &unit_grp_key_uniform, &unit_grp_key_real, &unit_grp_bytes, &unit_grp_total,
+    &unit_grp_larger, &unit_grp_phases0, &unit_grp_alien, &unit_grp_unbounded,
+    &unit_grp_twice, &unit_grp_bad_dtype, &unit_grp_bound, &unit_grp_boxed,
+    &unit_grp_distinct, &unit_grp_distinct_reads, &unit_grp_distinct_uniform,
+    &unit_grp_distinct_unordered, &unit_grp_planed, &unit_grp_planed_out,
+    &unit_grp_planed_x, &unit_grp_planed_int, &unit_grp_work,
+    &unit_grp_work_local, &unit_grp_work_rank1, &unit_grp_work_kind,
+    &unit_grp_key_bound0, &unit_grp_alien_bound, &unit_grp_key_small,
+    &unit_grp_key_noorder, &unit_grp_alien_order, &unit_grp_host_plane,
+    &unit_grp_device_plane, &unit_grp_plane_no_slot, &unit_grp_host_alien,
+    &unit_grp_device_alien };
 
 static const struct eg_library_meta library = {
     .struct_size = sizeof(struct eg_library_meta),

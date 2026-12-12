@@ -886,7 +886,8 @@ void device_plan_check(const eg_ctx& ctx, const eg_unit_s& unit) {
     const std::string who = "unit '" + unit.name + "' on DEVICE: ";
     if (unit.stages.empty() && unit.function == 0) refuse(EG_NOT_WRITTEN, who + "the unit has no device image");
     for (const StageFacts& st : unit.stages)
-        if (st.once) refuse(EG_NOT_WRITTEN, who + "the stage '" + st.ref_name + "' runs once per run and the device does not launch such a stage yet; run the kernel on the host");
+        if (st.space == EG_STAGE_KEYS)
+            refuse(EG_NOT_WRITTEN, who + "the stage '" + st.ref_name + "' ranges over the keys of a keyed plane and the device does not launch such a stage yet; run the kernel on the host");
     for (const StageFacts& st : unit.stages)
         if (st.unit->function == 0) refuse(EG_NOT_WRITTEN, who + "the stage '" + st.ref_name + "' has no device image");
     for (const CompanionFacts& c : unit.companions)
@@ -1055,6 +1056,14 @@ void launch_split(const eg_plan_s& plan) {
             }
         }
         const auto fn = reinterpret_cast<CUfunction>(su.function);
+        if (st.space == EG_STAGE_RUN) {    // a run-wide value: one lane over the range (0, 1), after the folds of the stages before it, whatever the sample count
+            std::int64_t base = 0, count = 1, n = plan.n_samples;
+            params.push_back(&base);
+            params.push_back(&count);
+            params.push_back(&n);
+            check(cuLaunchKernel_(fn, 1, 1, 1, 1, 1, 1, 0, s, params.data(), nullptr), "unit '" + su.name + "': the once stage launch");
+            continue;
+        }
         if (st.team) {
             const std::int64_t blocks = team_blocks(plan, st);
             if (blocks <= 0) continue;
@@ -1970,6 +1979,8 @@ namespace {
 /** @brief The old path's entry-pick constants (``_until_done``): PICK_FUSED_DIVISOR, PICK_PERSIST_MULTIPLE,
  *  ``_launch_policy.W_KNEE_DEFAULT`` and AUTO_STEP_OPS. */
 constexpr std::int64_t kPickFusedDivisor = 4, kPickPersistMultiple = 8, kWKnee = 8, kAutoStepOps = 33;
+/** @brief The steps of the first paced launch and the fewest of any but the last: the host band loop's (host/Runner.cpp kAutoK0, kAutoKMin). */
+constexpr std::int64_t kBandK0 = 16, kBandKMin = 8;
 
 /** @brief The persistent entry's device cells in uint32 words: the fetch counter, the longest trip, then (8-byte aligned) its slot fill as
  *  two uint64, lane-steps run and slots offered. */
@@ -2026,9 +2037,6 @@ void fast_runner_setup(eg_ctx& ctx, const eg_runner_desc& d, eg_runner_s& runner
     if (u.active_map_slot >= 0)
         refuse(EG_NOT_WRITTEN, who + "an active set with an automatic step count on a device is not written in this build "
                "of the door");
-    if (plan.parts.size() != 1)
-        refuse(EG_NOT_WRITTEN, who + "a plan of " + std::to_string(plan.parts.size()) + " partitions runs the automatic "
-               "band loop (the per-launch step policy), which is not written in this build of the door");
     if (u.range_fn != 0)
         refuse(EG_NOT_WRITTEN, who + "the range entry '_range' (a unit built with the fast entries) is not written in this "
                "build of the door");
@@ -2043,9 +2051,16 @@ void fast_runner_setup(eg_ctx& ctx, const eg_runner_desc& d, eg_runner_s& runner
     } else if (wave > 0 && n * kPickFusedDivisor <= wave) {
         mode = EG_MODE_FUSED_ONE;
     }
-    if (mode == 0)
-        refuse(EG_NOT_WRITTEN, who + "a batch of " + std::to_string(n) + " samples that neither entry takes runs the automatic "
-               "band loop (the per-launch step policy), which is not written in this build of the door");
+    if (plan.parts.size() != 1) mode = 0;    // the fused and persist entries are one launch over the batch: a partitioned plan is paced, each band over its partitions
+    if (mode == 0 && wave <= 0)
+        refuse(EG_NOT_WRITTEN, who + "the fused entry needs more registers than one block of this device holds, so no wave of it is "
+               "resident: the batch of " + std::to_string(n) + " samples has no entry to run");
+    if (mode == 0) {    // above one wave with no persist entry, or partitioned: the fused entry is launched over the partitions once per band
+        runner.dev.mode = EG_MODE_BAND;
+        runner.dev.paced = true;
+        write_budget(dev, plan, std::min(d.max_steps, kBandK0));
+        return;
+    }
     runner.dev.mode = mode;
     write_budget(dev, plan, d.max_steps);
     if (mode != EG_MODE_PERSIST) return;
@@ -2127,6 +2142,56 @@ void fast_run(eg_ctx& ctx, eg_runner_s* runner, eg_run_report* report) {
     out.steps = persist ? static_cast<std::int64_t>(steps_read) : runner->max_steps;
     out.mapped = n;
     note_launches_by_k(out, runner->max_steps, 1);
+    write_report(report, out);
+}
+
+/** @brief One no-graph run of a batch above one wave whose unit has no persist entry (the host's ``run_auto`` on the device): the fused
+ *  entry is launched over every sample with a steps word the band policy sets, the finished count is read back after each launch, and
+ *  the next word is bandK of the rate at which samples finished, kept to [kBandKMin, steps_max] and cut to the steps left. A step's
+ *  bytes per sample are not in the unit's meta, so the step is priced on its arithmetic alone (bandRate's compute-bound case). */
+void paced_run(eg_ctx& ctx, eg_runner_s* runner, eg_run_report* report) {
+    eg_plan_s& first = *runner->plans[0];
+    const eg_unit_s& u = *first.unit;
+    const FinishFacts& f = u.finish;
+    const std::int64_t n = first.n_samples, cap = runner->max_steps;
+    const std::int64_t k_max = f.steps_max > 0 ? f.steps_max : cap;
+    const std::uint64_t stream = ctx.dev.stream;
+    const policy::LaunchDevice card = launch_device(ctx.dev);
+    const bool fp64 = u.scalar_type != EG_SCALAR_FLOAT32;
+    const double ops = static_cast<double>(f.ops > 0 ? f.ops : kAutoStepOps);
+    const DLTensor& t = first.bindings[static_cast<std::size_t>(f.mask_slot)].plane->tensor->dl_tensor;
+    Current current(ctx.dev);
+    const auto finished_now = [&] {
+        unsigned count = 0;
+        mask_count(stream, static_cast<const char*>(t.data) + t.byte_offset, n, t.dtype.bits / 8u, reinterpret_cast<unsigned*>(first.device_counter));
+        cells_read(stream, first.device_counter, &count, 1);
+        return static_cast<std::int64_t>(count);
+    };
+    eg_run_report out{};
+    std::int64_t fin = finished_now(), k = kBandK0, done = 0, launches = 0;
+    double rate = 0.0;
+    bool go = fin != n && cap > 0;
+    while (go) {
+        const std::int64_t word = std::min(k, cap - done);
+        write_budget(ctx.dev, first, word);
+        launch_on(first, stream, false);
+        const std::int64_t after = finished_now();
+        done += word;
+        ++launches;
+        out.mapped += n - fin;
+        note_launches_by_k(out, word, 1);
+        rate = policy::bandRate(card, fp64, n - after, ops);
+        k = policy::bandK(rate, after - fin, n - after, k, k_max, kBandKMin);
+        fin = after;
+        go = fin != n && cap - done > 0;
+        runner->band = BandFigures{ rate, k, fin, done, cap, go ? 1 : 0 };
+    }
+    out.flags = (fin == n ? EG_REPORT_DONE : 0u) | (fin != n ? EG_REPORT_EXACT_STEPS : 0u);
+    out.mode = EG_MODE_BAND;
+    out.n = n;
+    out.finished = fin;
+    out.launches = launches;
+    out.steps = done;
     write_report(report, out);
 }
 
@@ -2374,6 +2439,7 @@ void device_run(eg_ctx& ctx, eg_runner_s* runner, eg_run_report* report) {
     }
     if (runner->dev.stepped) return stepped_run(ctx, runner, report);
     if (runner->dev.mode != EG_MODE_PERSIST) note_launch(ctx.dev, *runner->plans[0], runner->dev);    // the persist geometry is set at construction
+    if (runner->dev.paced) return paced_run(ctx, runner, report);
     if (runner->dev.mode != EG_MODE_BAND) return fast_run(ctx, runner, report);
     eg_plan_s& first = *runner->plans[0];
     const FinishFacts& f = first.unit->finish;
@@ -3086,10 +3152,6 @@ void device_record_end(eg_ctx& ctx, const eg_record_end_desc* desc, eg_graph** o
         diff_wanted = (d.flags & EG_RECORD_DIFF) != 0;
         if (!diff_wanted && d.n_vjps != 0) refuse(EG_BAD_REQUEST, "eg_record_end_desc.n_vjps: vjps without EG_RECORD_DIFF");
         if (diff_wanted) {                       // a refusal leaves the recording open, as the host's does
-            for (const eg_plan_s* p : ctx.dev_rec->plans) {
-                const std::string at = "eg_record_end: unit '" + p->unit->name + "': ";
-                if (!p->unit->stages.empty() || !p->unit->cells.empty()) refuse(EG_NOT_WRITTEN, at + "a split or cell unit is not written in EG_RECORD_DIFF");
-            }
             const ReversePlan reverse = ctx.dev_rec->shape.reverse_plan();
             if (ctx.dev_rec->shape.leaves() != static_cast<int>(ctx.dev_rec->plans.size() + ctx.dev_rec->others))
                 refuse(EG_NOT_WRITTEN, "eg_record_end: a call that runs on the host in a device recording (a host plan, the copy or reduce of host planes) is not written in EG_RECORD_DIFF");

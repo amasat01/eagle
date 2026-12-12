@@ -404,10 +404,6 @@ static void lin_rows(eg_ctx* ctx, const char* lib) {
     d = recorded(&aplan, LSTEPS, 3, 0, roles, good);
     check(aplan && eg_runner_new(ctx, &d, &none) == EG_BAD_REQUEST && reason_has(ctx, "reads an active set"),
           "EG_RUN_RECORD of an active-set step whose twin reads no active set refused BAD_REQUEST by name");
-    d = runner_desc(&aplan, LSTEPS);
-    d.events = EG_EVENTS_REFINE;
-    check(aplan && eg_runner_new(ctx, &d, &none) == EG_NOT_WRITTEN && reason_has(ctx, "events REFINE with an active set"),
-          "events REFINE over an active-set step refused NOT_WRITTEN by name");
     if (aplan) {
         eg_plan_free(ctx, aplan);
         lin_free(ctx, &sa);
@@ -671,16 +667,16 @@ static void pair_rows(eg_ctx* ctx, int argc, char** argv) {
             struct eg_run_report rep;
             memset(&rep, 0, sizeof(rep));
             rep.struct_size = sizeof(rep);
-            if (argc == 11) {   // EG_RUN_REORDER with a start copy: refused by name
-                const int counter = strcmp(argv[10], "counter") == 0;
-                snprintf(what, sizeof(what), counter ? "pair %s %s %d threads: a link on the twin's finish counter refused BAD_REQUEST naming eagle's own"
-                                                     : "pair %s %s %d threads: EG_RUN_REORDER with a start copy refused NOT_WRITTEN by name",
-                         base, si ? "HOST_TEAM" : "HOST_SERIAL", threads[ti]);
-                check(plan && eg_bind(ctx, plan, &bd) == EG_OK &&
-                          (counter ? eg_runner_new(ctx, &d, &r) == EG_BAD_REQUEST && reason_has(ctx, "links[7].slot 8 is eagle's own")
-                                   : eg_runner_new(ctx, &d, &r) == EG_NOT_WRITTEN &&
-                                         reason_has(ctx, "EG_RUN_REORDER with a start copy (time0_slot)") && reason_has(ctx, "no old-path oracle")),
-                      what);
+            if (argc
+                == 11) { // a link on the twin's finish counter: refused by name
+                snprintf(what, sizeof(what),
+                    "pair %s %s %d threads: a link on the twin's finish "
+                    "counter refused BAD_REQUEST naming eagle's own",
+                    base, si ? "HOST_TEAM" : "HOST_SERIAL", threads[ti]);
+                check(plan && eg_bind(ctx, plan, &bd) == EG_OK
+                        && eg_runner_new(ctx, &d, &r) == EG_BAD_REQUEST
+                        && reason_has(ctx, "links[7].slot 8 is eagle's own"),
+                    what);
                 for (int i = 0; i < 6; ++i)
                     if (planes[i]) eg_plane_free(ctx, planes[i]);
                 eg_plan_free(ctx, plan);

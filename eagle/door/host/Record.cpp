@@ -79,6 +79,8 @@ struct eg_recording_s {
     std::vector<eagle::door::Node> top;
     std::vector<eagle::door::Node*> conds;      ///< the open conditionals, outermost first
     eagle::door::GraphShape shape;
+    eagle::door::DescribeStore
+        described; ///< the arrays of the last description of this recording
 
     /** @brief The list the next call is recorded into. */
     std::vector<eagle::door::Node>& current() { return conds.empty() ? top : conds.back()->arms.back(); }
@@ -705,6 +707,10 @@ void record_end(eg_ctx& ctx, const eg_record_end_desc* desc, eg_graph** out) {
             }
         }
         else if (d.n_vjps != 0) refuse(EG_BAD_REQUEST, "eg_record_end_desc.n_vjps: vjps without EG_RECORD_DIFF");
+        else if (d.n_constants != 0)
+            refuse(EG_BAD_REQUEST,
+                "eg_record_end_desc.n_constants: constants without "
+                "EG_RECORD_DIFF");
     }
     auto graph = std::make_unique<eg_graph_s>();
     graph->nodes = std::move(rec.top);
@@ -841,13 +847,25 @@ const GraphShape& graph_shape(eg_ctx& ctx, const eg_graph_s* graph) {
 }
 
 void graph_describe(eg_ctx& ctx, const eg_graph_s* graph, eg_graph_description* out) {
-    check_handle(ctx.graphs, const_cast<eg_graph_s*>(graph), "graph");
     if (out == nullptr) refuse(EG_BAD_REQUEST, "eg_graph_describe: out is NULL");
     if (out->struct_size < sizeof(eg_graph_description))
         refuse(EG_BAD_REQUEST, "eg_graph_description: struct_size " + std::to_string(out->struct_size) + " is below the door's " + std::to_string(sizeof(eg_graph_description)) + "; the node and edge sizes it ends with are needed to step the arrays");
-    if (graph->described == nullptr) graph->described = std::make_unique<DescribeStore>();
     eg_graph_description d;
-    graph->shape.describe(*graph->described, graph->diff != nullptr ? EG_RECORD_DIFF : 0, d);
+    if (graph == nullptr) { // the recording in progress: the calls so far, with
+                            // no schedule
+        if (ctx.rec == nullptr)
+            refuse(EG_BAD_REQUEST,
+                "eg_graph_describe: graph is NULL and no recording is open; "
+                "pass a graph, or call it between eg_record_begin and "
+                "eg_record_end");
+        ctx.rec->shape.describe(ctx.rec->described, EG_DESCRIBE_RECORDING, d);
+    } else {
+        check_handle(ctx.graphs, const_cast<eg_graph_s*>(graph), "graph");
+        if (graph->described == nullptr)
+            graph->described = std::make_unique<DescribeStore>();
+        graph->shape.describe(
+            *graph->described, graph->diff != nullptr ? EG_RECORD_DIFF : 0, d);
+    }
     write_output(out, d, "eg_graph_description");
 }
 

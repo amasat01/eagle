@@ -59,28 +59,66 @@ std::size_t scalar_bytes(const eg_unit_s& u)
     return u.scalar_type == EG_SCALAR_FLOAT32 ? 4 : 8;
 }
 
-/** @brief Refuse a unit that runs over an index set or an active set: the live
- * count of the set is read at each launch and is not a value the tape keeps, so
- * the reverse cannot run the unit again over the same positions. */
-void check_unit_without_set(const eg_unit_s& u, const std::string& at)
+/** @brief The slots a unit reads the set of samples it runs through: an index
+ * set's, else an active set's. A slot a form has none of (a prefix set has a
+ * count and no map) is -1; both are -1 for a unit that runs every sample. */
+struct SetSlots {
+    std::int32_t map = -1, count = -1;
+};
+SetSlots set_slots(const eg_unit_s& u)
 {
     if (u.index_count_slot >= 0)
-        refuse(EG_NOT_WRITTEN,
-            at + " (unit '" + u.name
-                + "'): an index set is not written in EG_RECORD_DIFF (its live "
-                  "count is not kept by the tape); launch the unit outside the "
-                  "recorded graph");
-    if (u.active_count_slot >= 0)
-        refuse(EG_NOT_WRITTEN,
-            at + " (unit '" + u.name
-                + "'): an active set is not written in EG_RECORD_DIFF (its "
-                  "live count is not kept by the tape); launch the unit "
-                  "outside the recorded graph");
+        return { u.index_map_slot, u.index_count_slot };
+    return { u.active_map_slot, u.active_count_slot };
+}
+
+/** @brief The bound plane of slot @p slot of @p plan, null for no slot. */
+eg_plane_s* bound_plane(const eg_plan_s& plan, std::int32_t slot)
+{
+    return slot < 0 ? nullptr
+                    : plan.bindings[static_cast<std::size_t>(slot)].plane;
 }
 
 int find_plane(const GraphDiff& d, const eg_plane_s* p) {
     const auto it = std::find(d.planes.begin(), d.planes.end(), p);
     return it == d.planes.end() ? -1 : static_cast<int>(it - d.planes.begin());
+}
+
+/** @brief Link the set slots of @p vjp to the set its launch of @p plan ran
+ * over: a vjp over the samples a launch listed visits the same ones, so its map
+ * and count are the launch's own, read as the planes were at the launch (the
+ * tape keeps them like any plane a vjp reads by value). A vjp that reads a set
+ * the launch does not, or none where the launch does, would differentiate other
+ * samples than the launch ran: refused. */
+void link_set(const GraphDiff& d, const eg_plan_s& plan, const eg_unit_s& vjp,
+    const std::string& at, std::vector<VjpLink>& out, std::vector<int>& linked)
+{
+    const SetSlots own = set_slots(*plan.unit), theirs = set_slots(vjp);
+    if ((own.count >= 0) != (theirs.count >= 0)
+        || (own.map >= 0) != (theirs.map >= 0))
+        refuse(EG_BAD_REQUEST,
+            at + ": unit '" + vjp.name + "' "
+                + (theirs.count >= 0 ? "reads a set of samples"
+                                     : "reads every sample")
+                + ", and the launch of unit '" + plan.unit->name + "' "
+                + (own.count >= 0 ? "ran over a set of samples"
+                                  : "ran over every sample")
+                + "; a vjp runs the samples its launch ran");
+    for (const auto& [from, to] : { std::pair{ own.map, theirs.map },
+             std::pair{ own.count, theirs.count } }) {
+        if (from < 0)
+            continue;
+        VjpLink k;
+        k.kind   = VjpLink::VALUE_PLANE;
+        k.slot   = to;
+        k.primal = from;
+        k.plane  = find_plane(d, bound_plane(plan, from));
+        if (k.plane < 0)
+            refuse(EG_BAD_REQUEST,
+                at + ": the set of the launch is no plane the graph tracks");
+        ++linked[static_cast<std::size_t>(to)];
+        out.push_back(k);
+    }
 }
 
 /** @brief The links of @p vjp (the vjp of node @p at, a launch of @p plan) in terms of the launch, refusing what is not written. */
@@ -89,9 +127,9 @@ std::vector<VjpLink> link_vjp(const GraphDiff& d, const DiffNode& node, const eg
     if (!vjp.derived.present) refuse(EG_BAD_REQUEST, at + ": unit '" + vjp.name + "' has no derived record");
     if (vjp.derived.of_unit != pu.index || vjp.library != pu.library)
         refuse(EG_BAD_REQUEST, at + ": unit '" + vjp.name + "' is not a derived unit of '" + pu.name + "'");
-    check_unit_without_set(vjp, at);
     std::vector<VjpLink> out;
     std::vector<int> linked(vjp.slots.size(), 0);
+    link_set(d, plan, vjp, at, out, linked);
     for (std::size_t i = 0; i < vjp.derived.links.size(); ++i) {
         const DerivedFacts::Link& l = vjp.derived.links[i];
         const std::string where = at + ": unit '" + vjp.name + "' links[" + std::to_string(i) + "]";
@@ -259,13 +297,19 @@ bool states_prior_adjoint(const DiffNode& n, int p) {
     return std::any_of(n.links.begin(), n.links.end(), [&](const VjpLink& l) { return l.kind == VjpLink::ADJOINT_OUT && l.plane == p; });
 }
 
-/** @brief Whether the record of the launch @p primal allows it to leave elements of plane @p p unstored: a unit with a TERMINATED
- * mask skips finished samples, and a PLANE_OUT slot that is not zeroed is addressed by the unit. A gemm unit stores its product
- * whole. */
+/** @brief Whether the record of the launch @p primal allows it to leave
+ * elements of plane @p p unstored: a unit with a TERMINATED mask skips finished
+ * samples, a unit over a set of samples skips the unlisted ones, and a
+ * PLANE_OUT slot that is not zeroed is addressed by the unit. A gemm unit
+ * stores its product whole. */
 bool may_leave_unstored(const eg_plan_s& primal, const eg_plane_s* p) {
     const eg_unit_s& u = *primal.unit;
     if (u.gemm.present) return false;
-    const bool masked = std::any_of(u.slots.begin(), u.slots.end(), [](const SlotFacts& s) { return s.role == EG_ROLE_TERMINATED; });
+    // a unit with a TERMINATED mask or a set of samples leaves the others as
+    // they were
+    const bool masked = set_slots(u).count >= 0
+        || std::any_of(u.slots.begin(), u.slots.end(),
+            [](const SlotFacts& s) { return s.role == EG_ROLE_TERMINATED; });
     for (std::size_t s = 0; s < u.slots.size(); ++s)
         if (primal.bindings[s].plane == p && writes_role(u.slots[s].role) && (masked || kept_out(u.slots[s]))) return true;
     return false;
@@ -500,6 +544,10 @@ bool leaf_ran(const GraphDiff& diff, std::size_t leaf) {
 
 std::unique_ptr<GraphDiff> diff_plan(eg_ctx& ctx, const std::vector<eg_plan_s*>& launches, const std::vector<const Node*>& others, const ReversePlan& plan, const eg_record_end_desc& desc) {
     if (desc.n_vjps < 0 || (desc.n_vjps > 0 && desc.vjps == nullptr)) refuse(EG_BAD_REQUEST, "eg_record_end_desc.n_vjps without vjps");
+    if (desc.n_constants < 0
+        || (desc.n_constants > 0 && desc.constants == nullptr))
+        refuse(
+            EG_BAD_REQUEST, "eg_record_end_desc.n_constants without constants");
     leaf_checks(others);
     auto diff = std::make_unique<GraphDiff>();
     diff->nodes.resize(launches.size() + others.size());
@@ -510,6 +558,24 @@ std::unique_ptr<GraphDiff> diff_plan(eg_ctx& ctx, const std::vector<eg_plan_s*>&
     const bool device = !launches.empty() ? launches.front()->structure == EG_STRUCTURE_DEVICE
                                           : !others.empty() && leaf_plane(*others.front()) != nullptr && tensor(*leaf_plane(*others.front())).device.device_type != kDLCPU;
     if (device) diff->dev = &ctx;
+    if (device && desc.n_constants > 0)
+        refuse(EG_NOT_WRITTEN,
+            "eg_record_end_desc.constants: a launch held constant is not "
+            "written in a DEVICE EG_RECORD_DIFF graph");
+    for (std::int32_t k = 0; k < desc.n_constants; ++k) {
+        const std::string at
+            = "eg_record_end_desc.constants[" + std::to_string(k) + "]";
+        const std::int32_t ordinal = desc.constants[k];
+        if (ordinal < 0 || static_cast<std::size_t>(ordinal) >= launches.size())
+            refuse(EG_BAD_REQUEST,
+                at + " (launch " + std::to_string(ordinal)
+                    + ") is out of range");
+        DiffNode& node = diff->nodes[static_cast<std::size_t>(ordinal)];
+        if (node.constant)
+            refuse(EG_BAD_REQUEST,
+                at + ": launch " + std::to_string(ordinal) + " is given twice");
+        node.constant = true;
+    }
     try {
         std::vector<std::string> first_user;       // per plane: who named it first, for the overlap reason
         const Track track = [&](eg_plane_s* p, bool writes, const std::string& who, const std::string& at) {
@@ -530,6 +596,10 @@ std::unique_ptr<GraphDiff> diff_plan(eg_ctx& ctx, const std::vector<eg_plan_s*>&
             const eg_node_vjp v = desc.vjps[k];
             if (v.launch < 0 || static_cast<std::size_t>(v.launch) >= launches.size() || v.vjp == nullptr) continue;    // refused below, by name
             const eg_plan_s& lp = *launches[static_cast<std::size_t>(v.launch)];
+            for (const std::int32_t slot : { set_slots(*lp.unit).map,
+                     set_slots(*lp.unit).count }) // the set the vjp runs over
+                if (bound_plane(lp, slot) != nullptr)
+                    kept.insert(bound_plane(lp, slot));
             for (const DerivedFacts::Link& l : v.vjp->derived.links) {
                 if (l.form != EG_FORM_VALUE || l.what != EG_WHAT_PRIMAL_SLOT || l.of_slot < 0 || l.of_slot >= static_cast<std::int32_t>(lp.bindings.size())) continue;
                 const SlotFacts& sf = lp.unit->slots[static_cast<std::size_t>(l.of_slot)];
@@ -551,7 +621,13 @@ std::unique_ptr<GraphDiff> diff_plan(eg_ctx& ctx, const std::vector<eg_plan_s*>&
             const eg_plan_s& plan = *launches[i];
             const std::string at = "eg_record_end: launch " + std::to_string(i);
             diff->nodes[i].plan = launches[i];
-            check_unit_without_set(*plan.unit, at);
+            if (plan.structure == EG_STRUCTURE_DEVICE
+                && set_slots(*plan.unit).count >= 0)
+                refuse(EG_NOT_WRITTEN,
+                    at + " (unit '" + plan.unit->name
+                        + "'): an index set or an active set is not written in "
+                          "a DEVICE EG_RECORD_DIFF graph; launch the unit "
+                          "outside the recorded graph");
             if ((plan.structure == EG_STRUCTURE_DEVICE) != device)
                 refuse(EG_NOT_WRITTEN, at + ": host and DEVICE plans in one EG_RECORD_DIFF graph are not written");
             std::map<int, std::size_t>
@@ -559,7 +635,11 @@ std::unique_ptr<GraphDiff> diff_plan(eg_ctx& ctx, const std::vector<eg_plan_s*>&
             for (std::size_t s = 0; s < plan.bindings.size(); ++s) {
                 const SlotFacts& sf = plan.unit->slots[s];
                 eg_plane_s* p = plan.bindings[s].plane;
-                const bool reads = reads_role(sf.role), writes = writes_role(sf.role);
+                // a constant launch is not reversed: what it reads is neither
+                // tracked nor kept, only what it writes is
+                const bool reads
+                    = reads_role(sf.role) && !diff->nodes[i].constant,
+                    writes = writes_role(sf.role);
                 if (p != nullptr && !sf.made && sf.dtype != EG_DTYPE_REAL && kept.count(p) != 0) {    // no adjoint: its value is kept, a write of it is noted
                     const int kept_idx = track(p, writes, "launch " + std::to_string(i) + " slot '" + sf.name + "'", at + " slot '" + sf.name + "'");
                     const bool mask = sf.role == EG_ROLE_TERMINATED;    // read at entry, and marked in place by a finishing unit
@@ -599,6 +679,11 @@ std::unique_ptr<GraphDiff> diff_plan(eg_ctx& ctx, const std::vector<eg_plan_s*>&
             if (v.launch < 0 || static_cast<std::size_t>(v.launch) >= launches.size()) refuse(EG_BAD_REQUEST, at + ".launch " + std::to_string(v.launch) + " is out of range");
             DiffNode& node = diff->nodes[static_cast<std::size_t>(v.launch)];
             if (node.vjp != nullptr) refuse(EG_BAD_REQUEST, at + ".launch " + std::to_string(v.launch) + " is given twice");
+            if (node.constant)
+                refuse(EG_BAD_REQUEST,
+                    at + ".launch " + std::to_string(v.launch)
+                        + " is also listed in constants; a launch has a vjp or "
+                          "is held constant");
             check_handle(ctx.units, v.vjp, (at + ".vjp").c_str());
             node.links = link_vjp(*diff, node, *launches[static_cast<std::size_t>(v.launch)], *v.vjp, at);
             for (const VjpLink& l : node.links)
@@ -903,7 +988,11 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
             + pu.slots[static_cast<std::size_t>(slot)].name + "' of launch "
             + std::to_string(node) + " (unit '" + pu.name + "')";
         if (dn.vjp == nullptr)
-            refuse(EG_BAD_REQUEST, named + ": the launch has no vjp");
+            refuse(EG_BAD_REQUEST,
+                named
+                    + (dn.constant ? ": the launch is held constant, it has no "
+                                     "gradient"
+                                   : ": the launch has no vjp"));
         if (std::none_of(
                 dn.links.begin(), dn.links.end(), [&](const VjpLink& l) {
                     return l.kind == VjpLink::GRAD_VALUE && l.primal == slot;
@@ -1419,7 +1508,7 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
             continue;
         }
         const eg_plan_s& primal = *node.plan;
-        if (node.vjp == nullptr) {
+        if (node.vjp == nullptr && !node.constant) {
             if (flows && upstream_asked(i)) refuse(EG_BAD_REQUEST, "eg_graph_reverse: a gradient flows through launch " + std::to_string(d.plan.leaves[i].node) + " (unit '" + primal.unit->name + "'), which has no vjp");
             continue;
         }
@@ -1431,10 +1520,22 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
                 !may_leave_unstored(primal, d.planes[static_cast<std::size_t>(w)]))
                 continue;
             if (from_step || (at_write[static_cast<std::size_t>(w)] == 0 && std::find(wanted.begin(), wanted.end(), w) != wanted.end()) || written_before(w, i))
-                refuse(EG_NOT_WRITTEN, "eg_graph_reverse: launch " + std::to_string(d.plan.leaves[i].node) + " (unit '" + primal.unit->name +
-                       "') may leave elements of a plane it stores as they were, and vjp '" + node.vjp->name +
-                       "' states no ADJOINT_OUT of it: the gradient of the value before the launch cannot be made");
+                refuse(EG_NOT_WRITTEN,
+                    "eg_graph_reverse: launch "
+                        + std::to_string(d.plan.leaves[i].node) + " (unit '"
+                        + primal.unit->name
+                        + "') may leave elements of a plane it stores as they "
+                          "were, and "
+                        + (node.constant
+                                ? std::string("the launch is held constant")
+                                : "vjp '" + node.vjp->name
+                                    + "' states no ADJOINT_OUT of it")
+                        + ": the gradient of the value before the launch "
+                          "cannot be made");
         }
+        if (node.constant)
+            continue; // its writes' adjoints were collected above and end here:
+                      // a constant of the forward pass
         const std::size_t n = static_cast<std::size_t>(primal.n_samples);
         const auto write_at = [&](int plane) { return static_cast<std::size_t>(std::find(node.writes.begin(), node.writes.end(), plane) - node.writes.begin()); };
         eg_plan_s* vp = inner_plan(ctx, node.vjp, primal.structure, primal.n_samples);

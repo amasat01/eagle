@@ -328,6 +328,10 @@ void GraphShape::describe(DescribeStore& store, std::uint32_t flags, eg_graph_de
     std::vector<int> level(at(n), 0);            // every edge goes to a later node: the longest path in one sorted pass
     std::stable_sort(edges.begin(), edges.end(), [](const eg_graph_edge& x, const eg_graph_edge& y) { return x.to < y.to; });
     for (const eg_graph_edge& e : edges) level[at(e.to)] = std::max(level[at(e.to)], level[at(e.from)] + 1);
+    const bool recording = (flags & EG_DESCRIBE_RECORDING)
+        != 0; // the schedule is the built graph's: a recording states none
+    if (recording)
+        std::fill(level.begin(), level.end(), -1);
     store.planes.resize(at(n));
     store.access.resize(at(n));
     store.slot.resize(at(n));
@@ -385,7 +389,9 @@ void GraphShape::describe(DescribeStore& store, std::uint32_t flags, eg_graph_de
     out.nodes = store.nodes.data();
     out.n_edges = static_cast<std::int32_t>(edges.size());
     out.edges = edges.data();
-    out.n_levels = n == 0 ? 0 : *std::max_element(level.begin(), level.end()) + 1;
+    out.n_levels    = recording ? -1
+        : n == 0                ? 0
+                 : *std::max_element(level.begin(), level.end()) + 1;
     out.node_size = sizeof(eg_graph_node);
     out.edge_size = sizeof(eg_graph_edge);
 }

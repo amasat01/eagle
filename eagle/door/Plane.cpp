@@ -13,6 +13,7 @@
 #include <limits>
 #include <memory>
 #include <thread>
+#include <utility>
 
 namespace eagle {
 namespace door {
@@ -60,14 +61,19 @@ void plane_wrap(eg_ctx& ctx, DLManagedTensorVersioned* tensor, eg_plane** out) {
         return;
     }
     const DLTensor& t = tensor->dl_tensor;
-    const bool pinned = t.device.device_type == kDLCUDAHost && ctx.dev.ordinal >= 0;    // page-locked host memory made elsewhere
+    // Page-locked host memory made elsewhere is host memory on any context.
+    const bool pinned = t.device.device_type == kDLCUDAHost;
     if (t.device.device_type == kDLCUDA && ctx.dev.ordinal >= 0) {
         if (t.device.device_id != ctx.dev.ordinal)
             refuse(EG_BAD_REQUEST, "eg_plane_wrap: a kDLCUDA plane of device " + std::to_string(t.device.device_id) +
                    " on the context of device " + std::to_string(ctx.dev.ordinal));
     } else if (t.device.device_type != kDLCPU && !pinned) {
-        refuse(EG_NOT_WRITTEN, "eg_plane_wrap: device type " + std::to_string(t.device.device_type) +
-               (ctx.dev.ordinal >= 0 ? " (planes are kDLCPU, kDLCUDAHost or kDLCUDA)" : " on a host-only context (host planes are kDLCPU)"));
+        const char* takes = ctx.dev.ordinal >= 0
+            ? " (planes are kDLCPU, kDLCUDAHost or kDLCUDA)"
+            : " on a host-only context (host planes are kDLCPU or kDLCUDAHost)";
+        refuse(EG_NOT_WRITTEN,
+            "eg_plane_wrap: device type " + std::to_string(t.device.device_type)
+                + takes);
     } else if (t.device.device_id != 0) {
         refuse(EG_BAD_REQUEST,
             std::string("eg_plane_wrap: a ") + (pinned ? "kDLCUDAHost" : "kDLCPU") + " plane of device "
@@ -210,7 +216,8 @@ struct Export {
 };
 
 /** @brief The consumer's release: wait for a call in progress on the context, drop the plane's reference, free the export.
- *  The last access to the context is the unlock, so a context freed right after is not touched. */
+ *  The plane's deleter, if this was its last reference, runs after the unlock (``Hold``). The last access to the context is
+ *  the unlock, so a context freed right after is not touched. */
 void export_release(DLManagedTensorVersioned* tensor) {
     auto* e = static_cast<Export*>(tensor->manager_ctx);
     eg_ctx& ctx = *e->ctx;
@@ -228,6 +235,7 @@ void export_release(DLManagedTensorVersioned* tensor) {
         ctx_free_all(ctx);
     } catch (...) {
     }
+    std::exchange(ctx.owed, Owed{}).run();    // no call holds a closed context's lock: nothing is owed under it
     delete &ctx;
 }
 
@@ -314,15 +322,20 @@ bool planes_cross_sides(const eg_ctx& ctx, const eg_plane_s* src, const eg_plane
     return on_host(src) != on_host(dst);
 }
 
-/** @brief Drop one reference to @p plane; the last one runs the tensor's deleter. */
+/** @brief Drop one reference to @p plane; the last one owes the tensor's deleter, which runs when the call has released the
+ *  context's lock (``eg_ctx_s::lock``). */
 void plane_release(eg_ctx& ctx, eg_plane_s* plane) {
     if (--plane->refs > 0) return;
     ctx.planes.erase(plane);
-    DLManagedTensorVersioned* tensor = plane->tensor;
     eg_plane_s* source = plane->source;
-    delete plane;
-    if (source != nullptr) plane_release(ctx, source);
-    else if (tensor->deleter != nullptr) tensor->deleter(tensor);
+    if (source != nullptr) {
+        delete plane;
+        plane_release(ctx, source);
+    } else if (plane->tensor->deleter != nullptr) {
+        ctx.owed.add(plane);
+    } else {
+        delete plane;
+    }
 }
 
 /** @brief eg_banded_pack: stops at the first value outside the band; @p out is then undefined. */

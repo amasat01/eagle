@@ -366,8 +366,15 @@ EG_EXPORT eg_status eg_graph_launch(eg_ctx* ctx, eg_graph* graph) {
 }
 EG_EXPORT eg_status eg_graph_describe(eg_ctx* ctx, const eg_graph* graph, struct eg_graph_description* out) {
     return door::call(ctx, [graph, out](eg_ctx& c) {
-        if (door::device_graph(c, graph)) door::device_graph_describe(c, graph, out);
-        else door::graph_describe(c, graph, out);
+        if (graph == nullptr && c.dev_rec != nullptr)
+            door::refuse(EG_NOT_WRITTEN,
+                "eg_graph_describe: the recording in progress on a device "
+                "context is not described in this build of the door; end the "
+                "recording and describe the graph");
+        if (door::device_graph(c, graph))
+            door::device_graph_describe(c, graph, out);
+        else
+            door::graph_describe(c, graph, out);
     });
 }
 EG_EXPORT eg_status eg_graph_member_nodes(eg_ctx* ctx, const eg_graph* graph, const char* name, int32_t cap, int32_t* nodes, int32_t* n) {

@@ -3811,6 +3811,96 @@ static void partial_store_rows(struct rig* r) {
     partial_store_row(r, UNSTATED_ALONE, "the same vjp reverses where nothing before the store made the plane's value");
 }
 
+/* A launch over a set of samples between two plain launches: y = a^2 (square),
+ * y[map[t]] = 2 x[map[t]] for the first count positions t of an unordered map
+ * (sset), z = y^2 (square again); J = <s, z>. A listed element's y is 2 x, so
+ * dJ/dx = 8 x s there and 0 elsewhere; an element the set did not list keeps
+ * a^2, so dJ/da = 4 a^3 s there and 0 at the listed ones: the adjoint of what
+ * the launch left passes to the plain launch before it, and the vjp runs the
+ * listed samples alone, in the map's order. A vjp that reads no set, where its
+ * launch ran over one, would differentiate every sample: refused by name. */
+enum set_case { SET_LISTED, SET_EMPTY, SET_VJP_READS_NO_SET };
+
+static void set_row(struct rig* r, enum set_case which, const char* what)
+{
+    eg_ctx* ctx = r->ctx;
+    double a[N], x[N], y[N], z[N], s[N], ga[N], gx[N], want_a[N], want_x[N];
+    int32_t map[N]    = { 5, 1, 3, 0, 0, 0, 0 };
+    uint32_t live[1]  = { which == SET_EMPTY ? 0u : 3u };
+    uint8_t listed[N] = { 0 };
+    struct tensor ta, tx, ty, tz, ts, tga, tgx, tm, tl;
+    for (uint32_t t = 0; t < live[0]; ++t)
+        listed[map[t]] = 1;
+    for (int i = 0; i < N; ++i) {
+        a[i] = 0.5 + 0.2 * i;
+        x[i] = 1.0 - 0.3 * i;
+        s[i] = 1.25 - 0.5 * i + 0.1 * i * i;
+        y[i] = z[i] = 0.3 + i;
+        ga[i] = gx[i] = -7.0;
+        want_x[i]     = listed[i] ? 8.0 * x[i] * s[i] : 0.0;
+        want_a[i]     = listed[i] ? 0.0 : 4.0 * a[i] * a[i] * a[i] * s[i];
+    }
+    eg_plane *pa = mk(r, &ta, N, a), *px = mk(r, &tx, N, x),
+             *py = mk(r, &ty, N, y), *pz = mk(r, &tz, N, z),
+             *ps  = mk(r, &ts, N, s);
+    eg_plane *pga = mk(r, &tga, N, ga), *pgx = mk(r, &tgx, N, gx),
+             *pm        = mk_i32(r, &tm, N, map),
+             *pl        = mk_typed(r, &tl, 1, live, kDLUInt, 32);
+    eg_unit *square     = load(r, "square", 0x12),
+            *square_vjp = load(r, "square_vjp", 0x13),
+            *set        = load(r, "sset", 0x34);
+    eg_unit* set_vjp
+        = load(r, which == SET_VJP_READS_NO_SET ? "sset_plain_vjp" : "sset_vjp",
+            which == SET_VJP_READS_NO_SET ? 0x36 : 0x35);
+    eg_plane *a1[] = { pa, py }, *a2[] = { px, py, pm, pl }, *a3[] = { py, pz };
+    eg_plan *f1 = plan_with(r, square, 2, a1, NULL),
+            *f2 = plan_with(r, set, 4, a2, NULL),
+            *f3 = plan_with(r, square, 2, a3, NULL);
+    const struct eg_node_vjp vjps[]
+        = { { 0, square_vjp }, { 1, set_vjp }, { 2, square_vjp } };
+    eg_graph* g = NULL;
+    up(r);
+    int ok = f1 && f2 && f3 && eg_record_begin(ctx) == EG_OK
+        && eg_launch(ctx, f1, NULL) == EG_OK
+        && eg_launch(ctx, f2, NULL) == EG_OK
+        && eg_launch(ctx, f3, NULL) == EG_OK;
+    if (which == SET_VJP_READS_NO_SET) {
+        ok = ok
+            && refused(end_diff(ctx, 3, vjps, &g), EG_BAD_REQUEST, ctx,
+                "ran over a set of samples")
+            && eg_record_end(ctx, NULL, &g) == EG_OK;
+        down(r);
+    } else {
+        eg_plane *in[] = { px, pa }, *gr[] = { pgx, pga };
+        ok = ok && end_diff(ctx, 3, vjps, &g) == EG_OK
+            && eg_graph_launch(ctx, g) == EG_OK
+            && reverse(ctx, g, pz, ps, 2, in, gr) == EG_OK;
+        down(r);
+        ok = ok && close_to(gx, want_x, N) && close_to(ga, want_a, N);
+    }
+    verdict(r, ok, what);
+    if (g)
+        eg_graph_free(ctx, g);
+    eg_plan_free(ctx, f1);
+    eg_plan_free(ctx, f2);
+    eg_plan_free(ctx, f3);
+    release(r);
+}
+
+static void set_rows(struct rig* r)
+{
+    set_row(r, SET_LISTED,
+        "a launch over an unordered index set between two plain launches: the "
+        "vjp runs the listed samples and the adjoint of the unlisted ones "
+        "passes to the earlier launch");
+    set_row(r, SET_EMPTY,
+        "a launch over an empty index set reverses as no launch: every adjoint "
+        "passes to the earlier one");
+    set_row(r, SET_VJP_READS_NO_SET,
+        "a vjp that reads no set where its launch ran over one is refused "
+        "BAD_REQUEST by name");
+}
+
 /* A reverse that is a split unit and reads the plane the launch finished (FINISHED): kset stores y[key[i]] = 2 x[i] with lanes that share a
  * key, and its reverse is two stages over a plane eagle makes, the first claiming each element for the lowest lane whose value has the
  * bits of the element as kset left it, the second giving only that lane the element's cotangent. A unit that gives every lane that names the
@@ -4218,8 +4308,110 @@ static void value_gradient_rows(struct rig* r, const struct units* u)
     value_refusal_rows(r, u);
 }
 
+static eg_status end_diff_constants(eg_ctx* ctx, int32_t n,
+    const struct eg_node_vjp* v, int32_t n_constants, const int32_t* constants,
+    eg_graph** g)
+{
+    struct eg_record_end_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.flags       = EG_RECORD_DIFF;
+    d.n_vjps      = n;
+    d.vjps        = v;
+    d.n_constants = n_constants;
+    d.constants   = constants;
+    return eg_record_end(ctx, &d, g);
+}
+
+/* y = w x, z = y^2 (held constant), u = z y with J = sum u. The reverse treats
+ * z as a constant of the forward pass: dJ/dy = z = y^2, so dJ/dx = w^3 x^2 and
+ * dJ/dw = w^2 sum x^3; the full chain u = y^3 gives three times each. A DEVICE
+ * graph refuses the list by name. */
+static void constant_row(struct rig* r, const struct units* u)
+{
+    eg_ctx* ctx = r->ctx;
+    double x[N], y[N], z[N], v[N], w[1], one[N], gx[N], gw[1];
+    struct tensor tx, ty, tz, tv, tw, t1, tgx, tgw;
+    fill(x, w, 0.5);
+    for (int i = 0; i < N; ++i)
+        one[i] = 1.0;
+    eg_plane* px  = mk(r, &tx, N, x);
+    eg_plane* py  = mk(r, &ty, N, y);
+    eg_plane* pz  = mk(r, &tz, N, z);
+    eg_plane* pv  = mk(r, &tv, N, v);
+    eg_plane* pw  = mk(r, &tw, 1, w);
+    eg_plane* p1  = mk(r, &t1, N, one);
+    eg_plane* pgx = mk(r, &tgx, N, gx);
+    eg_plane* pgw = mk(r, &tgw, 1, gw);
+    eg_plane* a[] = { px, pw, py };
+    eg_plane* b[] = { py, pz };
+    eg_plane* c[] = { pz, py, pv };
+    eg_plan* f    = plan_with(r, u->scale, 3, a, NULL);
+    eg_plan* g    = plan_with(r, u->square, 2, b, NULL);
+    eg_plan* h    = plan_with(r, u->mul2, 3, c, NULL);
+    const struct eg_node_vjp vjps[]
+        = { { 0, u->scale_vjp }, { 1, u->square_vjp }, { 2, u->mul2_vjp } };
+    const int32_t middle[] = { 1 };
+    eg_graph* graph        = NULL;
+    up(r);
+    int ok = f && g && h && eg_record_begin(ctx) == EG_OK
+        && eg_launch(ctx, f, NULL) == EG_OK && eg_launch(ctx, g, NULL) == EG_OK
+        && eg_launch(ctx, h, NULL) == EG_OK;
+    if (r->device) {
+        verdict(r,
+            ok
+                && refused(end_diff_constants(ctx, 2, vjps, 1, middle, &graph),
+                    EG_NOT_WRITTEN, ctx,
+                    "held constant is not written in a DEVICE"),
+            "eg_record_end_desc.constants on a DEVICE graph is refused "
+            "NOT_WRITTEN by name");
+        eg_record_abort(ctx);
+    } else {
+        const int32_t twice[] = { 1, 1 }, outside[] = { 3 };
+        const struct eg_node_vjp all[]
+            = { { 0, u->scale_vjp }, { 1, u->square_vjp }, { 2, u->mul2_vjp } };
+        verdict(r,
+            ok
+                && refused(end_diff_constants(ctx, 3, all, 1, middle, &graph),
+                    EG_BAD_REQUEST, ctx, "also listed in constants")
+                && refused(end_diff_constants(ctx, 2, vjps, 2, twice, &graph),
+                    EG_BAD_REQUEST, ctx, "given twice")
+                && refused(end_diff_constants(ctx, 2, vjps, 1, outside, &graph),
+                    EG_BAD_REQUEST, ctx, "out of range"),
+            "eg_record_end constants: a launch with a vjp too, a launch given "
+            "twice and an ordinal out of range are refused by name");
+        const struct eg_node_vjp rest[]
+            = { { 0, u->scale_vjp }, { 2, u->mul2_vjp } };
+        ok = ok && end_diff_constants(ctx, 2, rest, 1, middle, &graph) == EG_OK
+            && eg_graph_launch(ctx, graph) == EG_OK;
+        eg_plane* in[] = { px, pw };
+        eg_plane* gr[] = { pgx, pgw };
+        ok             = ok && reverse(ctx, graph, pv, p1, 2, in, gr) == EG_OK;
+        down(r);
+        double want_x[N], want_w[1] = { 0.0 }, full_x[N], full_w[1] = { 0.0 };
+        for (int i = 0; i < N; ++i) {
+            want_x[i] = w[0] * w[0] * w[0] * x[i] * x[i];
+            want_w[0] += w[0] * w[0] * x[i] * x[i] * x[i];
+            full_x[i] = 3.0 * want_x[i];
+            full_w[0] += 3.0 * w[0] * w[0] * x[i] * x[i] * x[i];
+        }
+        verdict(r, ok && close_to(gx, want_x, N) && close_to(gw, want_w, 1),
+            "eg_graph_reverse of y = w x, z = y^2 held constant, u = z y: "
+            "dJ/dx and dJ/dw are the closed form with z a constant");
+        verdict(r, !close_to(gx, full_x, N) && !close_to(gw, full_w, 1),
+            "the gradient with the middle launch held constant differs from "
+            "the full chain's closed form (3 w^3 x^2, 3 w^2 sum x^3)");
+        eg_graph_free(ctx, graph);
+    }
+    eg_plan_free(ctx, f);
+    eg_plan_free(ctx, g);
+    eg_plan_free(ctx, h);
+    release(r);
+}
+
 static void gradient_rows(struct rig* r, const struct units* u) {
     chain_row(r, u);
+    constant_row(r, u);
     overwrite_row(r, u);
     shared_read_row(r, u);
     vector_row(r, u, 0);
@@ -4249,6 +4441,7 @@ int main(int argc, char** argv) {
     leaf_rows(&host, &u);
     int_read_rows(&host, &u);
     partial_store_rows(&host);
+    set_rows(&host);
     finished_winner_row(&host, 0);
     finished_winner_row(&host, 1);
     add_rows(&host, &u);

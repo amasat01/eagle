@@ -123,7 +123,7 @@ LIB := $(OUT)/libeagle_door.$(SOEXT)
 FIXTURE := $(OUT)/libfixture_unit.so
 TEST := $(OUT)/door_test
 
-.PHONY: all lib symbols confined test check-inputs check-cuda pairs pair-reverse pair-reverse-active pair-reverse-timed pair-reverse-ps pair-reverse-fused pair-reverse-kstep pair-reverse-kstep-auto pair-reverse-param pair-device-reverse-param pair-reverse-kstep3 pair-reverse-kstep7 pair-reverse-kstep8 pair-reverse-reorder pair-reverse-t0 pair-reverse-counter pair-refine pair-refine-reverse pair-refine-graph pair-device-refine-graph pair-refine-pend pair-refine-reverse-pend pair-refine-reverse-grid pair-refine-reverse-grid-refused pair-status-grid pair-status-tangent pair-status-two device pair-device-reverse pair-device-refine pair-device-refine-reverse $(PAIR_UNITS:%=pair-%) $(PAIR_DEVICE_UNITS:%=pair-device-%)
+.PHONY: all lib symbols confined test check-inputs check-cuda pairs pair-reverse pair-reverse-active pair-reverse-timed pair-reverse-ps pair-reverse-fused pair-reverse-kstep pair-reverse-kstep-auto pair-reverse-param pair-device-reverse-param pair-reverse-kstep3 pair-reverse-kstep7 pair-reverse-kstep8 pair-reverse-reorder pair-reverse-counter pair-refine pair-refine-reverse pair-refine-graph pair-device-refine-graph pair-refine-pend pair-refine-reverse-pend pair-refine-reverse-grid pair-refine-reverse-grid-refused pair-status-grid pair-status-tangent pair-status-two device pair-device-reverse pair-device-refine pair-device-refine-reverse $(PAIR_UNITS:%=pair-%) $(PAIR_DEVICE_UNITS:%=pair-device-%)
 all: test
 
 check-inputs:
@@ -341,7 +341,6 @@ REV_RENAME = -Deagle_abi_tag=$(1)_abi_tag -Deagle_layout_sizes=$(1)_layout_sizes
 # The derived records the door loaded, stated by hand until the library emits them.
 META_reverse ?= test/derived/rr_pend_meta.c
 META_act ?= test/derived/pend_body_meta.c
-META_act_t0 ?= test/derived/pend_body_time0_meta.c
 META_act_counter ?= test/derived/pend_body_counter_meta.c
 META_timed ?= test/derived/timed_meta.c
 META_auto ?= test/derived/rr_pend_auto_meta.c
@@ -362,7 +361,6 @@ $(eval $(call REV_RULES,reverse,reverse,rr_pend))
 $(eval $(call REV_RULES,act,reverse_active,pend_body))
 $(eval $(call REV_RULES,timed,reverse_timed,timed))
 $(eval $(call REV_RULES,auto,reverse_auto,rr_pend_auto))
-$(eval $(call REV_RULES,act_t0,reverse_t0,pend_body))
 $(eval $(call REV_RULES,act_counter,reverse_counter,pend_body))
 
 pair-reverse: symbols $(OUT)/libpair_reverse.so $(REV_TEST)
@@ -496,11 +494,6 @@ pair-reverse-kstep-auto: symbols $(OUT)/libpair_kstep.so $(REV_TEST)
 pair-reverse-reorder: symbols $(OUT)/libpair_reverse_active.so $(REV_TEST)
 	$(REV_TEST) $(REV_FIXTURE) $(OUT)/libpair_reverse_active.so $(ORACLE_reorder) $(DIGEST_pend_body) $(DIGEST_pend_body_tape) \
 	  $(DIGEST_pend_body_step_vjp) 4 _pend_body 4096
-
-# pair-reverse-t0: the reordering run of a twin that holds a start copy is refused by name (no old-path oracle).
-pair-reverse-t0: symbols $(OUT)/libpair_reverse_t0.so $(REV_TEST)
-	$(REV_TEST) $(REV_FIXTURE) $(OUT)/libpair_reverse_t0.so $(ORACLE_reorder) $(DIGEST_pend_body) $(DIGEST_pend_body_tape) \
-	  $(DIGEST_pend_body_step_vjp) 4 _pend_body 4096 refuse
 
 # pair-reverse-counter: a link on the twin's finish counter (eagle's own slot) is refused by name.
 pair-reverse-counter: symbols $(OUT)/libpair_reverse_counter.so $(REV_TEST)

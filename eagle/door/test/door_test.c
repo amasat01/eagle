@@ -447,14 +447,14 @@ static void check_stage_once(eg_ctx* ctx) {
           "stage once: the split unit with a stage that runs once loads");
     const char* const bad[2] = { "oncebad", "onceflag" };
     const uint8_t bad_digest[2] = { 0xC4, 0xC5 };
-    const char* const why[2] = { "runs once and has a team", "has the flag once 2" };
+    const char* const why[2] = { "ranges over the run and has a team", "has the space 3" };
     for (int k = 0; k < 2; ++k) {
         memset(&ref, 0, sizeof(ref));
         ref.struct_size = sizeof(ref);
         ref.name = bad[k];
         memset(ref.digest, bad_digest[k], EG_DIGEST_BYTES);
         check(eg_unit_load(ctx, &d, &refused) == EG_BAD_REQUEST && reason_has(ctx, why[k]),
-              "stage once: a once stage that contradicts itself is refused at load, by name");
+              "stage once: a stage over the run that contradicts itself is refused at load, by name");
     }
     if (split == NULL) return;
     const eg_structure structures[2] = { EG_STRUCTURE_HOST_SERIAL, EG_STRUCTURE_HOST_TEAM };
@@ -501,6 +501,85 @@ static void check_stage_once(eg_ctx* ctx) {
         }
     check(eg_unit_free(ctx, split) == EG_OK && eg_unit_free(ctx, stages[0]) == EG_OK && eg_unit_free(ctx, stages[1]) == EG_OK,
           "stage once: the split unit and its stages freed");
+}
+
+/* ---- a stage that ranges over the keys ------------------------------------ */
+
+/* "keyssplit": the sample stage doubles x, then the stage over the 4 keys of its keyed record stores 10 * key + 4 into t[key], whatever the
+ * structure and the sample count (a run of no sample stores them too). "keysbad" and "keysteam" state a stage over keys that contradicts itself
+ * and are refused at load. */
+static void check_stage_keys(eg_ctx* ctx) {
+    eg_unit *stages[2] = { NULL, NULL }, *split = NULL, *refused = NULL;
+    struct eg_unit_ref ref;
+    struct eg_unit_load_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.path = library_path;
+    d.unit = &ref;
+    d.deps = stages;
+    d.n_deps = 2;
+    const char* const names[3] = { "keyssplit", "keysbad", "keysteam" };
+    const uint8_t digests[3] = { 0xCB, 0xCC, 0xCD };
+    check(load(ctx, "oncea", 0xC1, &stages[0]) == EG_OK && load(ctx, "keysb", 0xCA, &stages[1]) == EG_OK,
+          "stage keys: the stages load");
+    const char* const why[3] = { "", "outside the keyed table", "ranges over the keys and has a team" };
+    for (int k = 0; k < 3; ++k) {
+        memset(&ref, 0, sizeof(ref));
+        ref.struct_size = sizeof(ref);
+        ref.name = names[k];
+        memset(ref.digest, digests[k], EG_DIGEST_BYTES);
+        if (k == 0) {
+            check(eg_unit_load(ctx, &d, &split) == EG_OK && split != NULL, "stage keys: the split unit with a stage over keys loads");
+        } else {
+            check(eg_unit_load(ctx, &d, &refused) == EG_BAD_REQUEST && reason_has(ctx, why[k]),
+                  "stage keys: a stage over keys that contradicts itself is refused at load, by name");
+        }
+    }
+    if (split == NULL) return;
+    const eg_structure structures[2] = { EG_STRUCTURE_HOST_SERIAL, EG_STRUCTURE_HOST_TEAM };
+    const int64_t sizes[2] = { 0, 37 };
+    for (int si = 0; si < 2; ++si)
+        for (int ni = 0; ni < 2; ++ni) {
+            const int64_t n = sizes[ni];
+            double* x = calloc((size_t)n + 1, sizeof(double));
+            double* y = calloc((size_t)n + 1, sizeof(double));
+            double t[4] = { -1.0, -1.0, -1.0, -1.0 };
+            for (int64_t i = 0; i < n; ++i) x[i] = (double)i - 3.5;
+            struct tensor tx, ty, tt;
+            tensor_init(&tx, x, n, 64);
+            tensor_init(&ty, y, n, 64);
+            tensor_init(&tt, t, 4, 64);
+            eg_plane *px = NULL, *py = NULL, *pt = NULL;
+            eg_plan* p = NULL;
+            const int32_t plane_slots[3] = { 0, 1, 2 };
+            eg_status s = eg_plane_wrap(ctx, &tx.managed, &px);
+            if (s == EG_OK) s = eg_plane_wrap(ctx, &ty.managed, &py);
+            if (s == EG_OK) s = eg_plane_wrap(ctx, &tt.managed, &pt);
+            if (s == EG_OK) s = plan(ctx, split, structures[si], n, 0, NULL, NULL, &p);
+            eg_plane* const bound[3] = { py, px, pt };
+            struct eg_bind_desc b;
+            memset(&b, 0, sizeof(b));
+            b.struct_size = sizeof(b);
+            b.n_planes = 3;
+            b.plane_slots = plane_slots;
+            b.planes = bound;
+            uint64_t tiles = 0;
+            if (s == EG_OK) s = eg_bind(ctx, p, &b);
+            if (s == EG_OK) s = eg_launch(ctx, p, &tiles);
+            int doubled = 1;
+            for (int64_t i = 0; i < n; ++i) doubled = doubled && y[i] == 2.0 * x[i];
+            char what[160];
+            snprintf(what, sizeof(what), "stage keys: %s n=%lld: the sample stage ran over the lanes and the stage over keys stored each key",
+                     structures[si] == EG_STRUCTURE_HOST_SERIAL ? "HOST_SERIAL" : "HOST_TEAM", (long long)n);
+            check(s == EG_OK && doubled && t[0] == 4.0 && t[1] == 14.0 && t[2] == 24.0 && t[3] == 34.0, what);
+            eg_plane_free(ctx, px);
+            eg_plane_free(ctx, py);
+            eg_plane_free(ctx, pt);
+            eg_plan_free(ctx, p);
+            free(x), free(y);
+        }
+    check(eg_unit_free(ctx, split) == EG_OK && eg_unit_free(ctx, stages[0]) == EG_OK && eg_unit_free(ctx, stages[1]) == EG_OK,
+          "stage keys: the split unit and its stages freed");
 }
 
 /* ---- refusals ------------------------------------------------------------ */
@@ -2170,17 +2249,150 @@ static int count_edges(const struct eg_graph_description* d, eg_gedge_kind kind)
     return n;
 }
 
+/* eg_graph_describe of the recording still open. Oracle: the edges of each
+ * recording written out by hand from its calls; the built graph of the same
+ * calls is the reference for what the open recording must state, minus the
+ * schedule. */
+static void check_graph_describe_recording(eg_ctx* ctx)
+{
+    int32_t v[5] = { 11, 22, 0, 0, 0 }, cell = 1;
+    struct tensor t[5], tc;
+    eg_plane* p[5];
+    int ok = 1;
+    for (int i = 0; i < 5; ++i)
+        ok = ok && (p[i] = cell_at(ctx, &t[i], &v[i]));
+    eg_plane* pc = cell_at(ctx, &tc, &cell);
+    if (!ok || !pc) {
+        check(0, "describe-recording planes wrapped");
+        return;
+    }
+    eg_graph* g = NULL;
+    struct eg_graph_description open, built;
+    memset(&open, 0, sizeof(open));
+    open.struct_size = sizeof(open);
+    built            = open;
+    check(eg_graph_describe(ctx, NULL, &open) == EG_BAD_REQUEST
+            && reason_has(ctx, "no recording is open"),
+        "eg_graph_describe with a NULL graph and no recording open is refused "
+        "BAD_REQUEST by name");
+
+    /* two launches-in-the-sense-of-calls sharing a plane: p0 -> p2 then p2 ->
+     * p3, one RAW edge on p2, before the end and after it */
+    ok = eg_record_begin(ctx) == EG_OK && eg_copy(ctx, p[0], p[2]) == EG_OK
+        && eg_copy(ctx, p[2], p[3]) == EG_OK
+        && eg_graph_describe(ctx, NULL, &open) == EG_OK;
+    ok = ok && open.flags == EG_DESCRIBE_RECORDING && open.n_nodes == 2
+        && open.n_levels == -1 && open.nodes[0].level == -1
+        && open.nodes[1].level == -1 && open.n_edges == 1
+        && edge_at(&open, EG_GEDGE_RAW, 0, 1) >= 0
+        && open.edges[0].plane == p[2];
+    check(ok,
+        "the open recording of two copies sharing a plane states two nodes and "
+        "the RAW edge on that plane, and no schedule: flags, n_levels and "
+        "every level say so");
+    ok = ok && eg_record_end(ctx, NULL, &g) == EG_OK
+        && eg_graph_describe(ctx, g, &built) == EG_OK && built.flags == 0
+        && built.n_levels == 2 && built.n_nodes == open.n_nodes
+        && built.n_edges == open.n_edges
+        && edge_at(&built, EG_GEDGE_RAW, 0, 1) >= 0
+        && built.edges[0].plane == p[2];
+    check(ok && eg_graph_free(ctx, g) == EG_OK,
+        "the same two copies after the end: the same nodes and the same edge, "
+        "now with the schedule");
+
+    /* describing changes nothing: the recording goes on and ends as if it had
+     * not been asked */
+    ok = eg_record_begin(ctx) == EG_OK && eg_copy(ctx, p[0], p[2]) == EG_OK
+        && eg_graph_describe(ctx, NULL, &open) == EG_OK
+        && eg_copy(ctx, p[2], p[3]) == EG_OK
+        && eg_graph_describe(ctx, NULL, &open) == EG_OK && open.n_nodes == 2
+        && open.n_edges == 1 && eg_record_end(ctx, NULL, &g) == EG_OK
+        && eg_graph_describe(ctx, g, &built) == EG_OK && built.n_nodes == 2
+        && built.n_edges == 1;
+    check(ok && eg_graph_free(ctx, g) == EG_OK,
+        "a description asked in the middle of a recording changes nothing: the "
+        "next call and the end behave as without it");
+
+    /* a conditional and a loop, as recorded */
+    struct eg_cond_desc cd;
+    memset(&cd, 0, sizeof(cd));
+    cd.struct_size = sizeof(cd);
+    cd.kind        = EG_COND_IF_ELSE;
+    cd.cell        = pc;
+    ok             = eg_record_begin(ctx) == EG_OK
+        && eg_record_cond_begin(ctx, &cd) == EG_OK
+        && eg_copy(ctx, p[0], p[2]) == EG_OK && eg_record_cond_arm(ctx) == EG_OK
+        && eg_copy(ctx, p[1], p[2]) == EG_OK
+        && eg_record_cond_end(ctx) == EG_OK;
+    cd.kind      = EG_COND_WHILE;
+    cd.max_iters = 4;
+    ok           = ok && eg_record_cond_begin(ctx, &cd) == EG_OK
+        && eg_copy(ctx, p[2], p[3]) == EG_OK && eg_record_cond_end(ctx) == EG_OK
+        && eg_graph_describe(ctx, NULL, &open) == EG_OK;
+    static const eg_gnode_kind kinds[7]
+        = { EG_GNODE_COND, EG_GNODE_ARM, EG_GNODE_COPY, EG_GNODE_ARM,
+              EG_GNODE_COPY, EG_GNODE_COND, EG_GNODE_ARM };
+    ok = ok && open.n_nodes == 8 && open.nodes[7].kind == EG_GNODE_COPY;
+    for (int i = 0; ok && i < 7; ++i)
+        ok = open.nodes[i].kind == kinds[i];
+    ok = ok && open.nodes[0].arm == EG_COND_IF_ELSE && open.nodes[1].arm == 0
+        && open.nodes[3].arm == 1 && open.nodes[5].arm == EG_COND_WHILE
+        && open.nodes[5].max_iters == 4 && open.nodes[2].parent == 1
+        && open.nodes[4].parent == 3 && open.nodes[7].parent == 6;
+    check(ok,
+        "an open recording with an IF_ELSE and a WHILE of at most 4 states the "
+        "tests, their arms, the body and its cap as recorded");
+    ok = ok && eg_record_end(ctx, NULL, &g) == EG_OK
+        && eg_graph_describe(ctx, g, &built) == EG_OK
+        && built.n_nodes == open.n_nodes && built.n_edges == open.n_edges;
+    for (int i = 0; ok && i < open.n_edges; ++i)
+        ok = built.edges[i].from == open.edges[i].from
+            && built.edges[i].to == open.edges[i].to
+            && built.edges[i].kind == open.edges[i].kind
+            && built.edges[i].plane == open.edges[i].plane;
+    check(ok && eg_graph_free(ctx, g) == EG_OK,
+        "the same recording after the end: every edge equals the open "
+        "recording's, in the same order");
+
+    /* the open recording of a fork not yet closed is described as far as it has
+     * gone */
+    ok = eg_record_begin(ctx) == EG_OK && eg_record_fork_begin(ctx) == EG_OK
+        && eg_copy(ctx, p[0], p[2]) == EG_OK
+        && eg_graph_describe(ctx, NULL, &open) == EG_OK && open.n_nodes == 3
+        && open.nodes[0].kind == EG_GNODE_FORK
+        && open.nodes[1].kind == EG_GNODE_BRANCH
+        && open.nodes[2].kind == EG_GNODE_COPY && eg_record_abort(ctx) == EG_OK;
+    check(ok && eg_graph_describe(ctx, NULL, &open) == EG_BAD_REQUEST,
+        "a fork still open is described as far as it has gone, and an aborted "
+        "recording is no longer described");
+    for (int i = 0; i < 5; ++i)
+        eg_plane_free(ctx, p[i]);
+    eg_plane_free(ctx, pc);
+}
+
 /* eg_graph_describe. Oracle: the nodes, parents, levels and edges of each recording written out by hand from its calls. */
-/* A kDLCUDAHost tensor is page-locked memory of a device context: a host-only context refuses it by name. */
-static void check_cuda_host_tensor_refused(eg_ctx* ctx) {
-    double v[4] = { 1, 2, 3, 4 };
-    struct tensor t;
+/* A kDLCUDAHost tensor is page-locked host memory: a host-only context wraps it
+ * as a host plane and reads it as one. Oracle: the four values written into the
+ * tensor, read back through a copy into a plain host plane. */
+static void check_cuda_host_tensor_wrapped(eg_ctx* ctx)
+{
+    double v[4] = { 1, 2, 3, 4 }, copied[4] = { 0, 0, 0, 0 };
+    struct tensor t, plain;
     tensor_init(&t, v, 4, 64);
     t.managed.dl_tensor.device.device_type = kDLCUDAHost;
-    eg_plane* p = NULL;
-    check(eg_plane_wrap(ctx, &t.managed, &p) == EG_NOT_WRITTEN && p == NULL && reason_has(ctx, "device type 3") && reason_has(ctx, "host-only context") &&
-              t.deleted == 0,
-          "eg_plane_wrap of a kDLCUDAHost tensor on a host-only context is refused NOT_WRITTEN by name, the tensor left to its owner");
+    tensor_init(&plain, copied, 4, 64);
+    eg_plane *pinned = NULL, *host = NULL;
+    int ok = eg_plane_wrap(ctx, &t.managed, &pinned) == EG_OK && pinned != NULL
+        && eg_plane_wrap(ctx, &plain.managed, &host) == EG_OK;
+    ok = ok && eg_copy(ctx, pinned, host) == EG_OK
+        && memcmp(v, copied, sizeof(v)) == 0;
+    check(ok,
+        "eg_plane_wrap of a kDLCUDAHost tensor on a host-only context takes it "
+        "as a host plane that a copy reads");
+    if (pinned != NULL)
+        eg_plane_free(ctx, pinned);
+    if (host != NULL)
+        eg_plane_free(ctx, host);
 }
 
 static void check_graph_describe(eg_ctx* ctx) {
@@ -3240,6 +3452,77 @@ static void check_free_with_exports(void) {
     if (ok) ea->deleter(ea);
     ok = ok && eg_ctx_free(ctx) == EG_OK && ta.deleted == 1;
     check(ok, "eg_ctx_free with every export already released frees at once, as without exports");
+}
+
+/* ---- caller code runs outside the context's lock -------------------------- */
+
+/* A lock of the caller's, taken by its deleters and releases and held by a thread that calls the door. */
+static pthread_mutex_t callers_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void delete_under_callers_lock(struct DLManagedTensorVersioned* self) {
+    pthread_mutex_lock(&callers_lock);
+    ((struct tensor*)self->manager_ctx)->deleted += 1;
+    pthread_mutex_unlock(&callers_lock);
+}
+
+static void release_under_callers_lock(void* user) {
+    pthread_mutex_lock(&callers_lock);
+    ++((struct host_log*)user)->released;
+    pthread_mutex_unlock(&callers_lock);
+}
+
+struct lock_order {
+    eg_ctx* ctx;
+    volatile int stop;
+    volatile int failed;
+};
+
+/* A caller thread that keeps its own lock across every door call, as a Python thread keeps the interpreter lock. */
+static void* call_door_holding_callers_lock(void* arg) {
+    struct lock_order* s = arg;
+    while (!s->stop) {
+        struct eg_ctx_info info;
+        memset(&info, 0, sizeof(info));
+        info.struct_size = sizeof(info);
+        pthread_mutex_lock(&callers_lock);
+        if (eg_ctx_info(s->ctx, &info) != EG_OK) s->failed = 1;
+        pthread_mutex_unlock(&callers_lock);
+        sched_yield();
+    }
+    return NULL;
+}
+
+/* The deleter of a plane and the release of a host node take a lock that another thread holds while it waits for the context:
+ * were they run under the context's lock, each side would wait for the other. A deadlock ends the run by the alarm. */
+static void check_callers_code_runs_outside_the_lock(void) {
+    enum { ROUNDS = 20000 };
+    static double v = 1.0;
+    struct tensor t;
+    struct host_log log = { 0 };
+    struct lock_order order = { make_ctx(), 0, 0 };
+    pthread_t thread;
+    int ok = order.ctx != NULL && pthread_create(&thread, NULL, call_door_holding_callers_lock, &order) == 0;
+    const int started = ok;
+    alarm(60);
+    for (int i = 0; ok && i < ROUNDS; ++i) {
+        eg_plane* plane = wrap(order.ctx, &t, &v, 1, kDLFloat, 64);
+        struct eg_host_node_desc d;
+        memset(&d, 0, sizeof(d));
+        d.struct_size = sizeof(d);
+        d.name = "released";
+        d.fn = host_shift;
+        d.user = &log;
+        d.release = release_under_callers_lock;
+        eg_host_node* node = NULL;
+        t.managed.deleter = delete_under_callers_lock;
+        ok = plane != NULL && eg_host_node_new(order.ctx, &d, &node) == EG_OK && eg_plane_free(order.ctx, plane) == EG_OK && t.deleted == 1 &&
+             eg_host_node_free(order.ctx, node) == EG_OK && log.released == i + 1;
+    }
+    alarm(0);
+    order.stop = 1;
+    if (started) pthread_join(thread, NULL);
+    check(ok && !order.failed && eg_ctx_free(order.ctx) == EG_OK,
+          "a plane's deleter and a host node's release take a lock another thread holds across its door calls: neither waits under the context's lock");
 }
 
 static void check_free_with_graph(void) {
@@ -8913,30 +9196,53 @@ static void check_team_stage_cell(eg_ctx* ctx) {
 }
 
 static void check_segmented_members(eg_ctx* ctx) {
-    eg_unit *k1 = NULL, *sweep = NULL, *badsweep = NULL, *sk1 = NULL, *cls = NULL, *split = NULL, *boxed = NULL;
-    check(load(ctx, "dgs__k1", 0x78, &k1) == EG_OK && load(ctx, "dgs__sweep", 0x79, &sweep) == EG_OK && load(ctx, "badgrid__sweep", 0xA4, &badsweep) == EG_OK &&
-              load(ctx, "sg__k1", 0xE3, &sk1) == EG_OK && load(ctx, "sg__cls", 0xE1, &cls) == EG_OK && load(ctx, "badsplit__cls", 0xA6, &split) == EG_OK &&
-              load(ctx, "badbox__cls", 0xA8, &boxed) == EG_OK,
-          "eg_unit_load of the members of the groups that are refused");
+    eg_unit *k1 = NULL, *sweep = NULL, *badsweep = NULL, *sk1 = NULL,
+            *cls = NULL, *split = NULL, *boxed = NULL, *run = NULL,
+            *keys = NULL;
+    check(load(ctx, "dgs__k1", 0x78, &k1) == EG_OK
+            && load(ctx, "dgs__sweep", 0x79, &sweep) == EG_OK
+            && load(ctx, "badgrid__sweep", 0xA4, &badsweep) == EG_OK
+            && load(ctx, "sg__k1", 0xE3, &sk1) == EG_OK
+            && load(ctx, "sg__cls", 0xE1, &cls) == EG_OK
+            && load(ctx, "badsplit__cls", 0xA6, &split) == EG_OK
+            && load(ctx, "badbox__cls", 0xA8, &boxed) == EG_OK
+            && load(ctx, "badrun__cls", 0x86, &run) == EG_OK
+            && load(ctx, "badkeys__cls", 0x88, &keys) == EG_OK,
+        "eg_unit_load of the members of the groups that are refused");
     const struct {
         const char* head;
         uint8_t byte;
         eg_unit* deps[2];
         const char* reason;
     } bad[] = {
-        { "badbranch__k0", 0xA2, { k1, sweep }, "the branch 'badbranch__k0' of dispatch group 'dgs' is a team stage" },
-        { "badgrid__k0", 0xA3, { k1, badsweep }, "the sweep unit 'badgrid__sweep' of dispatch group 'dgs' is a team stage over a grid that is not the lanes'" },
-        { "badsplit__k0", 0xA5, { sk1, split }, "the classify unit 'badsplit__cls' of dispatch group 'sg' is split" },
-        { "badbox__k0", 0xA7, { sk1, boxed }, "the classify unit 'badbox__cls' of dispatch group 'sg' has a thread box" },
+        { "badbranch__k0", 0xA2, { k1, sweep },
+            "the branch 'badbranch__k0' of dispatch group 'dgs' is a team "
+            "stage" },
+        { "badgrid__k0", 0xA3, { k1, badsweep },
+            "the sweep unit 'badgrid__sweep' of dispatch group 'dgs' is a team "
+            "stage over a grid that is not the lanes'" },
+        { "badsplit__k0", 0xA5, { sk1, split },
+            "the classify unit 'badsplit__cls' of dispatch group 'sg' is "
+            "split" },
+        { "badbox__k0", 0xA7, { sk1, boxed },
+            "the classify unit 'badbox__cls' of dispatch group 'sg' has a "
+            "thread box" },
+        { "badrun__k0", 0x85, { sk1, run },
+            "the classify unit 'badrun__cls' of dispatch group 'sg' runs once "
+            "per run" },
+        { "badkeys__k0", 0x87, { sk1, keys },
+            "the classify unit 'badkeys__cls' of dispatch group 'sg' runs once "
+            "per key" },
     };
-    for (int b = 0; b < 4; ++b) {
+    for (int b = 0; b < 6; ++b) {
         eg_unit* out = NULL;
         char what[240];
         snprintf(what, sizeof(what), "eg_unit_load of a SEGMENTED group refused NOT_WRITTEN: %s", bad[b].reason);
         check(load_with(ctx, bad[b].head, bad[b].byte, bad[b].deps, 2, &out) == EG_NOT_WRITTEN && out == NULL && reason_has(ctx, bad[b].reason), what);
     }
     eg_unit_free(ctx, k1), eg_unit_free(ctx, sweep), eg_unit_free(ctx, badsweep), eg_unit_free(ctx, sk1);
-    eg_unit_free(ctx, cls), eg_unit_free(ctx, split), eg_unit_free(ctx, boxed);
+    eg_unit_free(ctx, cls), eg_unit_free(ctx, split), eg_unit_free(ctx, boxed),
+        eg_unit_free(ctx, run), eg_unit_free(ctx, keys);
 }
 
 static void check_segmented_runner(eg_ctx* ctx) {
@@ -10371,6 +10677,7 @@ int main(int argc, char** argv) {
     check_fresh_load(ctx);
     check_stage_vector(ctx);
     check_stage_once(ctx);
+    check_stage_keys(ctx);
     check_stage_partial(ctx);
     check_made(ctx);
     check_alloc(ctx, unit);
@@ -10414,8 +10721,9 @@ int main(int argc, char** argv) {
     check_while_control(ctx);
     check_fork_join(ctx);
     check_record_abort(ctx);
-    check_cuda_host_tensor_refused(ctx);
+    check_cuda_host_tensor_wrapped(ctx);
     check_graph_describe(ctx);
+    check_graph_describe_recording(ctx);
     check_graph_switch(ctx);
     check_runner_graph(ctx);
     {
@@ -10438,6 +10746,7 @@ int main(int argc, char** argv) {
     }
     check_free_with_graph();
     check_free_with_exports();
+    check_callers_code_runs_outside_the_lock();
     check_settings();
     check_door_version();
     check_error_protocol(ctx);

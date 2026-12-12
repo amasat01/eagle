@@ -113,10 +113,28 @@ eg_status ctx_new(const eg_ctx_settings* settings, eg_ctx** out) noexcept {
     return status;
 }
 
+void Owed::run() noexcept {
+    for (eg_plane_s* plane = planes; plane != nullptr;) {
+        eg_plane_s* const next = plane->owed_next;
+        plane->tensor->deleter(plane->tensor);
+        delete plane;
+        plane = next;
+    }
+    for (eg_host_node_s* node = nodes; node != nullptr;) {
+        eg_host_node_s* const next = node->owed_next;
+        node->release(node->user);
+        delete node;
+        node = next;
+    }
+    planes = nullptr;
+    nodes = nullptr;
+}
+
 /**
  * @brief Free every handle still made from @p ctx: graphs and any open recording first, then runners (they hold
  * plan references), then plans (they hold plane and unit references), then
- * planes, then units, then the device. In a forked child no deleter runs, no
+ * planes, then units, then the device. The deleters and releases of what is freed are owed to the caller (``Owed``):
+ * the caller's call runs them after the unlock. In a forked child no deleter runs, no
  * library is closed and no device call is made: only eagle's own memory is freed.
  */
 void ctx_free_all(eg_ctx& ctx) {
@@ -133,17 +151,17 @@ void ctx_free_all(eg_ctx& ctx) {
     fft_free_all(ctx);
     for (eg_gemm_s* gemm : ctx.gemms) delete gemm;
     ctx.gemms.clear();
-    for (eg_host_node_s* node : ctx.host_nodes) {    // a node still referenced at the close releases its user data here, once
-        if (!child && node->release != nullptr) node->release(node->user);
-        delete node;
+    for (eg_host_node_s* node : ctx.host_nodes) {    // a node still referenced at the close releases its user data, once
+        if (!child && node->release != nullptr) ctx.owed.add(node);
+        else delete node;
     }
     ctx.host_nodes.clear();
     for (eg_event_s* event : ctx.events) delete event;
     ctx.events.clear();
     for (eg_plane_s* plane : ctx.planes) {
         if (!child && plane->source == nullptr && plane->tensor != nullptr && plane->tensor->deleter != nullptr)
-            plane->tensor->deleter(plane->tensor);
-        delete plane;
+            ctx.owed.add(plane);
+        else delete plane;
     }
     ctx.planes.clear();
     for (eg_unit_s* unit : ctx.units) {

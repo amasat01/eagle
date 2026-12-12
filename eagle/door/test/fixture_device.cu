@@ -546,6 +546,20 @@ extern "C" __global__ void dteam(ScalarHandle x, ScalarHandle cross, long long b
         static_cast<double*>(cross.data)[j] = 2.0 * static_cast<const double*>(x.data)[j];
 }
 
+// donca: y = 2 x over the range.
+extern "C" __global__ void donca(ScalarHandle y, ScalarHandle x, long long base, long long count, long long nSamples) {
+    (void)nSamples;
+    const long long flat = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (flat >= count) return;
+    static_cast<double*>(y.data)[base + flat] = 2.0 * static_cast<const double*>(x.data)[base + flat];
+}
+
+// doncb: a stage that runs once, one lane over the range (0, 1): t[0] = the sample count + 100, whatever the count.
+extern "C" __global__ void doncb(ScalarHandle t, long long base, long long count, long long nSamples) {
+    if (base != 0 || count != 1) return;
+    static_cast<double*>(t.data)[0] = static_cast<double>(nSamples) + 100.0;
+}
+
 // dsum: the row of 4 samples a lane leads holds the sum of cross over the row (tot, no compensation).
 extern "C" __global__ void dsum(ScalarHandle tot, ScalarHandle comp, ScalarHandle cross, long long base, long long count,
                                 long long nSamples) {

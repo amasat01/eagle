@@ -1132,8 +1132,8 @@ void bind_raw(eg_plan_s& plan, int slot, void* data, std::uint64_t count) {
 void launch_with_block(eg_ctx& ctx, eg_plan_s* plan, std::uint32_t block, std::uint64_t* tiles) {
     check_handle(ctx.plans, plan, "plan");
     const eg_unit_s& u = *plan->unit;
-    const std::string who = "eg_launch_block of unit '" + u.name + "': ";
-    if (plan->structure != EG_STRUCTURE_DEVICE) refuse(EG_NOT_WRITTEN, who + "a host launch has no block");
+    const std::string who = "launch of unit '" + u.name + "' with a block of its own: ";
+    if (plan->structure != EG_STRUCTURE_DEVICE) refuse(EG_NOT_WRITTEN, who + "a host launch has no block: it runs in tiles the library sizes, so there is nothing to set; the partitions it runs over are stated when the plan is made");
     if (block == 0 || block > static_cast<std::uint32_t>(u.max_threads))
         refuse(EG_BAD_REQUEST, who + "block " + std::to_string(block) + " is outside 1 .. " + std::to_string(u.max_threads) + ", the most threads the unit's kernel launches with");
     if (!u.stages.empty() || u.group_record.present || gemm_routed(*plan))
@@ -1149,7 +1149,7 @@ void launch_with_block(eg_ctx& ctx, eg_plan_s* plan, std::uint32_t block, std::u
 void plan_device_capacity(eg_ctx& ctx, const eg_plan_s* plan, std::int64_t* resident, std::int64_t* wave) {
     check_handle(ctx.plans, plan, "plan");
     if (resident == nullptr || wave == nullptr) refuse(EG_BAD_REQUEST, "eg_plan_device_capacity: resident or wave is NULL");
-    if (plan->structure != EG_STRUCTURE_DEVICE) refuse(EG_NOT_WRITTEN, "eg_plan_device_capacity: a host plan has no device capacity");
+    if (plan->structure != EG_STRUCTURE_DEVICE) refuse(EG_NOT_WRITTEN, "a host plan has no device capacity, which is a read of a device plan; a host plan is sized by the samples it was bound over, its partitions and the tiles one launch runs");
     device_capacity(*plan, resident, wave);
 }
 

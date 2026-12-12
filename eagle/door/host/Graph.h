@@ -133,6 +133,8 @@ struct DiffNode {
     std::vector<int> valued;                    ///< the reads whose values the reverse needs: a launch's reads, a product's A and B
     std::vector<int> finished;                  ///< the planes the launch writes whose finished values its vjp reads (FINISHED_PLANE links)
     eg_unit_s* vjp = nullptr;                   ///< a launch: a reference is held; null: no gradient flows through the node
+    bool constant = false; ///< held constant: its reads are not tracked, the
+                           ///< adjoint of its writes is dropped
     std::vector<VjpLink> links;
     host::ReduceOp reduce;                      ///< a reduce
     host::ScanOp scan;                          ///< a real scan

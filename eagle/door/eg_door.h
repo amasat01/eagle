@@ -23,7 +23,9 @@
  *    built for in ``eg_ctx_settings``; another major is refused.
  *  - No callbacks, except the ones a caller hands over on purpose: a host node's ``eg_host_fn`` and ``eg_host_vjp_fn``
  *    (see ``eg_host_node_new``) and its release function, and a plane's deleter. Every callback runs on the thread that
- *    made the door call that reached it, inside that call. A binding may release its interpreter lock around every call.
+ *    made the door call that reached it, before that call returns. A binding may release its interpreter lock around every call.
+ *    A host node's function and vjp run while the context's lock is held; a plane's deleter and a host node's release function
+ *    run after the call has released it, so they may take any lock and call the door on that context.
  *  - No global mutable state: everything lives in a context. The one process
  *    resource is the host worker pool, shared by all contexts; each context
  *    states its own thread count, which is passed per launch. A context and
@@ -31,7 +33,7 @@
  *    run one at a time, a second thread waiting until the running call returns
  *    (no order between waiting threads). ``eg_error`` reports the reason of the
  *    CALLING thread's own last non-OK call, so another thread's call never
- *    overwrites it. A plane's deleter runs inside a call and must not call the
+ *    overwrites it. A host node's function must not call the
  *    door on that context (it is refused BAD_REQUEST, not waited for).
  *    Different contexts run concurrently.
  *  - Fork: a context belongs to the process that made it. In a forked child
@@ -220,15 +222,21 @@ struct eg_unit_ref {
     uint8_t digest[EG_DIGEST_BYTES];
 };
 
+/** What the unit of a stage ranges over (``eg_unit_stage.space``). */
+#define EG_STAGE_LANES 0 /**< the lanes of the launch */
+#define EG_STAGE_RUN 1   /**< the run: one call, after the stages before it folded their cells (no team) */
+#define EG_STAGE_KEYS 2  /**< the keys of the keyed record ``keyed``: one call over the keys, after the stages before it folded the keyed plane (no team) */
+
 /** One stage of a split unit: the stage unit by reference, its cells and team. */
 struct eg_unit_stage {
     uint32_t struct_size;
     int32_t n_cells_in, n_cells_out;
-    int32_t once;    /**< 1: the stage runs once per run, over no samples, after the stages before it folded their cells (no team); else 0 */
+    int32_t space;   /**< EG_STAGE_*; a stage that ranges over the run or the keys has no team */
     const struct eg_unit_ref* unit;
     const char* const* cells_in;
     const char* const* cells_out;
     const struct eg_unit_team* team; /**< NULL: no team */
+    int32_t keyed;   /**< space KEYS: the record in the unit's keyed table whose keys the stage ranges over; else -1 */
 };
 
 /** One unit of the library. */
@@ -1564,7 +1572,7 @@ typedef int32_t (*eg_host_vjp_fn)(void* user, int32_t n, struct DLManagedTensorV
                                   struct DLManagedTensorVersioned* const* adjoints_in, struct DLManagedTensorVersioned* const* adjoints_out);
 
 /** Called once with ``user`` when the last reference to the host node drops (see ``eg_host_node_free``), on the thread that drops
- *  it, or at ``eg_ctx_free`` for a node still alive then. It must not call the door on this context. */
+ *  it, or at ``eg_ctx_free`` for a node still alive then; after that call has released the context's lock. */
 typedef void (*eg_host_release_fn)(void* user);
 
 /** How ``eg_host_call`` declares a plane: the access is the hazard the door orders the node by. READ|WRITE is read, then written in place. */
@@ -1643,8 +1651,7 @@ eg_status eg_host_call(eg_ctx* ctx, eg_host_node* node, int32_t n_planes, eg_pla
  * run, so each launch runs the batch from its start and, for an EG_RUN_RECORD runner, keeps its own record.
  * A DEVICE plan of a split unit, or of a unit with companions or cells, is captured with its stages and folds; each replay adds
  * into the companion the plan holds, and an ordered scatter's dropped adds fail the replay as a host node's failure does.
- * NOT_WRITTEN by name: cells over a set with a map or over no lanes; an ordered scatter inside a conditional; at
- * ``eg_record_end`` a split or cell unit with EG_RECORD_DIFF (the recording stays open). At ``eg_graph_launch``
+ * NOT_WRITTEN by name: cells over a set with a map or over no lanes; an ordered scatter inside a conditional. At ``eg_graph_launch``
  * a rebound split plan or a rebound cell is BAD_REQUEST: record again.
  * The ``eg_run`` of a DEVICE runner on a device context is not a host node: the capture ends there, and ``eg_graph_launch`` replays the graph as
  * its captures and those runs in the order recorded, each run eagerly on the context's stream (it reads back and synchronizes, which a captured
@@ -1710,6 +1717,10 @@ eg_status eg_record_fork_end(eg_ctx* ctx);
  */
 eg_status eg_record_wait(eg_ctx* ctx, int32_t n_planes, eg_plane* const* planes);
 
+/** ``eg_graph_description.flags`` of the description of a recording that is
+ * still open (``eg_graph_describe`` with a NULL graph). */
+#define EG_DESCRIBE_RECORDING (1u << 1)
+
 #define EG_RECORD_DIFF                                                         \
     (1u << 0) /**< plan the recording for ``eg_graph_reverse`` (launches,      \
                  copies, reduces, scans, reorders, transforms and products) */
@@ -1737,8 +1748,16 @@ eg_status eg_record_wait(eg_ctx* ctx, int32_t n_planes, eg_plane* const* planes)
  * nothing else, and what is left passes to the earlier writers and to the value
  * before the graph, which is then an input. A launch may leave elements
  * unstored when its unit has a TERMINATED slot or stores through a PLANE_OUT
- * slot that is not zeroed (a gemm unit stores whole): without ADJOINT_OUT such
+ * slot that is not zeroed (a gemm unit stores whole) or runs over an index set
+ * or an active set (it leaves the unlisted samples): without ADJOINT_OUT such
  * a store is refused by ``eg_graph_reverse`` where the value before it matters.
+ *
+ * A launch over an index set or a caller's active set (host) is reversed over
+ * the samples its map listed at the launch: the vjp reads the same form of set
+ * (BAD_REQUEST by name when it reads a set the launch did not, or none), its
+ * map and count slots take no link and are bound to the launch's own planes,
+ * which the tape keeps as they were at the launch like any plane a vjp reads by
+ * value. In a graph on a DEVICE context this is NOT_WRITTEN by name.
  *
  * ``vjp`` is a unit of the SAME library as the launch: the derived record names
  * its primal by index in its own library's table, so a vjp of another library
@@ -1755,14 +1774,35 @@ struct eg_record_end_desc {
     uint32_t flags;                    /**< EG_RECORD_DIFF, or 0 */
     int32_t n_vjps;                    /**< EG_RECORD_DIFF: one per recorded launch a gradient flows through */
     const struct eg_node_vjp* vjps;
+    /* appended: a struct_size that ends before a member leaves it zero */
+    int32_t n_constants; /**< EG_RECORD_DIFF: the entries of ``constants`` */
+    const int32_t* constants; /**< the launches held constant, see below */
 };
+
+/** ``eg_record_end_desc.constants``: launch ordinals (as
+ * ``eg_node_vjp.launch``) that run in the forward pass and that the reverse
+ * does not differentiate, a constant of the forward pass as a step size a
+ * controller picks is. What a constant launch READS receives no adjoint from it
+ * and is not kept for it. What it WRITES: the adjoint that reaches a plane it
+ * stores is dropped, and the store ends it as for any overwrite, so the earlier
+ * writers of that plane and its value before the graph get nothing through it;
+ * a launch that only adds into a plane (a zeroed slot) passes the adjoint on to
+ * them as any adding launch does. The adjoint at its output is still what a
+ * caller asks of that plane at its last write. A launch that may leave elements
+ * of a plane it stores as they were is refused NOT_WRITTEN by
+ * ``eg_graph_reverse`` where those elements' adjoint matters. A launch listed
+ * here and in ``vjps``, an ordinal out of range or listed twice, or a list
+ * without EG_RECORD_DIFF is BAD_REQUEST. A DEVICE graph refuses the list
+ * NOT_WRITTEN.
+ * ``eg_graph_reverse_desc.value_launches`` cannot name a constant launch
+ * (BAD_REQUEST). A launch in neither list is refused by
+ * ``eg_graph_reverse`` where a gradient flows through it. */
 
 /** End recording; ``*out`` replays it. ``desc`` NULL: a plain graph. With
  * EG_RECORD_DIFF every recorded call must be an
  *  ``eg_launch`` on a plan with no index-set or active-set unit (a SEGMENTED,
  * dispatch or cell unit and a unit with companion planes are taken, the last
- * outside a WHILE body; a DEVICE graph also refuses a split, SEGMENTED or cell
- * unit), an ``eg_copy``, ``eg_reduce``, ``eg_fft_run`` or
+ * outside a WHILE body; a DEVICE graph also refuses a SEGMENTED unit), an ``eg_copy``, ``eg_reduce``, ``eg_fft_run`` or
  *  ``eg_gemm_run``, an ``eg_run`` of an EG_RUN_RECORD runner (refine or not),
  * or a fork, an IF, IF_ELSE or SWITCH around them, or a WHILE around the
  * others; these are the leaves. The reverse runs over the leaves in reverse
@@ -1987,23 +2027,47 @@ struct eg_graph_edge {
 /** OUTPUT of ``eg_graph_describe``. */
 struct eg_graph_description {
     uint32_t struct_size;
-    uint32_t flags;                        /**< EG_RECORD_DIFF when the graph was ended so, else 0 */
+    uint32_t flags; /**< EG_RECORD_DIFF when the graph was ended so;
+                       EG_DESCRIBE_RECORDING when it describes a recording still
+                       open; else 0 */
     int32_t n_nodes;
     const struct eg_graph_node* nodes;     /**< recording order: a node's parent and every edge point to lower indices */
     int32_t n_edges;
     const struct eg_graph_edge* edges;
-    int32_t n_levels;                      /**< 0 for an empty graph, else the highest ``level`` plus one */
+    int32_t n_levels; /**< 0 for an empty graph, else the highest ``level`` plus
+                         one; -1 for a recording still open, whose nodes then
+                         all have ``level`` -1 */
     uint32_t node_size;                    /**< the door's ``sizeof(struct eg_graph_node)``: step ``nodes`` by this, not by the caller's own size */
     uint32_t edge_size;                    /**< the door's ``sizeof(struct eg_graph_edge)``: step ``edges`` by this */
 };
 
 /**
- * Describe a recorded graph for drawing: its nodes (a fork, its branches and join, a conditional and its arms, every recorded
- * call), the hazard, wait, join and order edges, and the schedule level of each node (the longest path from a root). The same
- * description is kept for a host and a device graph: the door builds it at record time, it is not read back from a driver.
- * Read-only and callback-free; the arrays are the door's and stay valid until ``eg_graph_free`` of the graph or the next
- * ``eg_graph_describe`` of it, so a caller copies what it keeps. Node indices are the ordinals a race refusal names. A node or edge struct grows by appended members, so step the arrays by ``node_size`` and ``edge_size``. A host graph replays in recording order, which respects every
- * level. Status: OK; BAD_REQUEST (a NULL, freed or foreign graph; ``out`` NULL or with a ``struct_size`` below the door's ``sizeof(struct eg_graph_description)``).
+ * Describe a recorded graph for drawing, or the recording still open (``graph``
+ * NULL, between ``eg_record_begin`` and ``eg_record_end``): its nodes (a fork,
+ * its branches and join, a conditional and its arms, every recorded call), the
+ * hazard, wait, join and order edges, and the schedule level of each node (the
+ * longest path from a root). The same description is kept for a host and a
+ * device graph: the door builds it at record time, it is not read back from a
+ * driver. Read-only and callback-free; the arrays are the door's and stay valid
+ * until ``eg_graph_free`` of the graph or the next
+ * ``eg_graph_describe`` of it, so a caller copies what it keeps. Node indices
+ * are the ordinals a race refusal names. A node or edge struct grows by
+ * appended members, so step the arrays by ``node_size`` and ``edge_size``. A
+ * host graph replays in recording order, which respects every level. The open
+ * recording is described as far as it has gone, nothing is ended or changed by
+ * asking: its nodes, and the hazard, wait, join and order edges the planes they
+ * touch give so far (a fork or conditional not yet closed has no join or arm
+ * end). What only a built graph states is absent: ``flags`` has
+ * EG_DESCRIBE_RECORDING and not EG_RECORD_DIFF, ``n_levels`` and every
+ * ``level`` are -1 (the schedule is the replay's), and a graph handle exists
+ * for nothing else (``eg_graph_member_nodes``, the switches and the host table
+ * refuse a NULL graph). The arrays stay valid until the next description of the
+ * recording or until it ends or is aborted. A device context's open recording
+ * is refused NOT_WRITTEN. Status: OK; BAD_REQUEST (a freed or foreign graph; a
+ * NULL graph with no recording open; ``out`` NULL or with a ``struct_size``
+ * below the door's
+ * ``sizeof(struct eg_graph_description)``); NOT_WRITTEN (a NULL graph on a
+ * device context).
  */
 eg_status eg_graph_describe(eg_ctx* ctx, const eg_graph* graph, struct eg_graph_description* out);
 

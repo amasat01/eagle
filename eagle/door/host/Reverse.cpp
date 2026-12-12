@@ -626,8 +626,10 @@ void record_new(eg_ctx& ctx, eg_runner_s& runner, const eg_runner_desc& d) {
     const bool ev = d.events == EG_EVENTS_REFINE, rec = (d.flags & EG_RUN_RECORD) != 0;
     const bool refine = ev && !rec;    // events refine without a record
     const bool rrefine = ev && rec;    // events refine, recorded: the reverse of a refined run
-    if (ev && runner.active)
-        refuse(EG_NOT_WRITTEN, "events REFINE with an active set: no old-path test in this build of the door");
+    if (ev && runner.active && runner.dev.ctx != nullptr)
+        refuse(EG_NOT_WRITTEN,
+            "events REFINE with an active set on a DEVICE runner is not "
+            "written in this build of the door");
     if (runner.active && runner.act.group != 1)
         refuse(EG_NOT_WRITTEN, "EG_RUN_RECORD with a grouped active set is not written in this build of the door");
     if (d.n_plans != 1)
@@ -660,9 +662,12 @@ void record_new(eg_ctx& ctx, eg_runner_s& runner, const eg_runner_desc& d) {
     if (runner.active != (twin->active_map_slot >= 0) || (twin->active_map_slot >= 0) != (twin->active_count_slot >= 0))
         refuse(EG_BAD_REQUEST, "unit '" + twin->name + "': the taping twin reads an active set (map and count slots) exactly "
                "when the runner's plans do");
-    if (runner.active && runner.act.reorder && twin->derived.time0_slot != -1)
-        refuse(EG_NOT_WRITTEN, "EG_RUN_RECORD with EG_RUN_REORDER with a start copy (time0_slot): no old-path oracle in this "
-               "build of the door");
+    if (runner.active && runner.act.reorder && runner.dev.ctx != nullptr
+        && twin->derived.time0_slot != -1)
+        refuse(EG_NOT_WRITTEN,
+            "EG_RUN_RECORD with EG_RUN_REORDER with a start copy (time0_slot) "
+            "on a DEVICE runner is not written in this "
+            "build of the door");
     if (vjp != nullptr && vjp->active_map_slot >= 0) refuse(EG_BAD_REQUEST, "unit '" + vjp->name + "': a step vjp reads no active set");
     for (const eg_unit_s* u : { twin, vjp, fvjp, newton, guard, rvjp })
         if (u != nullptr && (u->derived.of_unit != pu.index || u->library != pu.library))
@@ -1277,6 +1282,12 @@ void record_forward(eg_ctx& ctx, eg_runner_s& runner, eg_run_report* report) {
         owned.push_back({ r.steps.data(), 8 });
         for (Carried& c : r.reads)
             if (c.kind == Carried::START) owned.push_back({ c.own.data(), c.bytes });
+        // a refined run keeps the start of each stop step in the
+        // one-row-per-sample tape: it moves with the samples it belongs to
+        for (std::int64_t row = 0; refine && row < r.width; ++row)
+            owned.push_back(
+                { r.tape.data() + static_cast<std::size_t>(row * n) * r.scalar,
+                    r.scalar });
     }
     r.epochs.clear();
     r.epoch_spans.clear();

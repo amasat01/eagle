@@ -34,9 +34,14 @@
  * zeroed 31 kset_vjp  bar_x[i] = 2 bar_y[key[i]], kept zeroed at the keys
  * 32 retire  for a sample whose mask is clear: left -= 1, and the mask is set
  * once left <= 0
- * 33 kset_split_vjp  kset_vjp as a split unit: stage ksw 34 ksw  claims each element for the lowest lane whose value has
- * the bits of the element as kset left it (FINISHED), into eagle's winner plane "win" 35 ksb  bar_x[i] = 2 bar_y[key[i]]
- * for the lane that won its element, else 0; kept zeroed at the keys
+ * 33 kset_split_vjp  kset_vjp as a split unit: stage ksw 34 ksw  claims each
+ * element for the lowest lane whose value has the bits of the element as kset
+ * left it (FINISHED), into eagle's winner plane "win" 35 ksb  bar_x[i] = 2
+ * bar_y[key[i]] for the lane that won its element, else 0; kept zeroed at the
+ * keys 36 sset  y[map[t]] = 2 x[map[t]] for the first count positions t of an
+ * index set (map, count: lookups of its own) 37 sset_vjp  bar_x[map[t]] = 2
+ * bar_y[map[t]], kept zeroed at the listed lanes; its set slots are the
+ * launch's own 38 sset_plain_vjp  sset_vjp that reads no set
  *
  * Slots of scale: x, w, y. vjp of scale: x, w, bar_y, bar_x, bar_w.
  */
@@ -83,6 +88,12 @@ EXPORT void tick_host(void* const* params, int64_t base, int64_t count, int64_t 
 EXPORT void cscale_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EXPORT void cscale_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EXPORT void iscale_host(void* const* params, int64_t base, int64_t count, int64_t n);
+EXPORT void sset_host(
+    void* const* params, int64_t base, int64_t count, int64_t n);
+EXPORT void sset_vjp_host(
+    void* const* params, int64_t base, int64_t count, int64_t n);
+EXPORT void sset_plain_vjp_host(
+    void* const* params, int64_t base, int64_t count, int64_t n);
 EXPORT void mscale_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EXPORT void mscale_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EXPORT void mscale_open_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n);
@@ -230,6 +241,36 @@ void mscale_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n
 void mscale_open_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n) {
     (void)n;
     for (int64_t i = base; i < base + count; ++i) H(2)[i] = MASK(0)[i] ? 0.0 : 2.0 * H(1)[i];
+}
+/* slots: x, y, map, count; the entry maps the positions of the set to lanes
+ * itself */
+void sset_host(void* const* params, int64_t base, int64_t count, int64_t n)
+{
+    (void)n;
+    for (int64_t t = base; t < base + count; ++t) {
+        const int64_t i = I32(2)[t];
+        H(1)[i]         = 2.0 * H(0)[i];
+    }
+}
+/* slots: bar_y, bar_x, kept, map, count */
+void sset_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n)
+{
+    (void)n;
+    for (int64_t t = base; t < base + count; ++t) {
+        const int64_t i = I32(3)[t];
+        H(1)[i]         = 2.0 * H(0)[i];
+        H(2)[i]         = 0.0;
+    }
+}
+/* slots: bar_y, bar_x, kept */
+void sset_plain_vjp_host(
+    void* const* params, int64_t base, int64_t count, int64_t n)
+{
+    (void)n;
+    for (int64_t i = base; i < base + count; ++i) {
+        H(1)[i] = 2.0 * H(0)[i];
+        H(2)[i] = 0.0;
+    }
 }
 /* slots: x, key, y */
 void kset_host(void* const* params, int64_t base, int64_t count, int64_t n) {
@@ -446,6 +487,12 @@ SLOT(s_kept, EG_ROLE_OUT, "kept");
 SLOT(s_ky, EG_ROLE_PLANE_OUT, "y");
 SLOT(s_kbar, EG_ROLE_LOOKUP, "bar_y");
 SLOT(s_kkept, EG_ROLE_PLANE_OUT, "kept");
+SLOT_T(s_map, EG_ROLE_LOOKUP, EG_DTYPE_INT32, "active_map");
+SLOT_T(s_live, EG_ROLE_LOOKUP, EG_DTYPE_UINT32, "active_count");
+static const struct eg_unit_slot* const sset_slots[]
+    = { &s_x, &s_ky, &s_map, &s_live };
+static const struct eg_unit_slot* const sset_vjp_slots[]
+    = { &s_bar_y, &s_bar_x, &s_kept, &s_map, &s_live };
 static const struct eg_unit_slot* const mscale_slots[] = { &s_x, &s_t, &s_y };
 static const struct eg_unit_slot* const mscale_vjp_slots[] = { &s_t, &s_bar_y, &s_bar_x, &s_kept };
 static const struct eg_unit_slot* const kset_slots[] = { &s_x, &s_at, &s_ky };
@@ -462,6 +509,9 @@ static const struct eg_unit_slot* const cscale_vjp_slots[] = { &s_cnt, &s_bar_y,
 BODY(cscale_body, cscale_slots, 3);
 BODY(cscale_vjp_body, cscale_vjp_slots, 3);
 BODY(iscale_body, iscale_slots, 3);
+BODY(sset_body, sset_slots, 4);
+BODY(sset_vjp_body, sset_vjp_slots, 5);
+BODY(sset_plain_vjp_body, sset_vjp_slots, 3);
 BODY(mscale_body, mscale_slots, 3);
 BODY(mscale_vjp_body, mscale_vjp_slots, 4);
 BODY(mscale_open_vjp_body, mscale_vjp_slots, 3);
@@ -548,6 +598,13 @@ LINK(sv_by, 2, PRIMAL_SLOT, ADJOINT_IN, 2, 0);
 LINK(sv_bx, 3, PRIMAL_SLOT, GRAD, 0, 0);
 LINK(sv_bw, 4, PRIMAL_SLOT, GRAD, 1, 1);
 LINK(sv_x_tape, 0, TAPE_ROW, VALUE, 0, 0);
+/* sset_vjp: bar_y, bar_x, kept (the set slots are the runtime's own and take no
+ * link) */
+LINK(ss_by, 0, PRIMAL_SLOT, ADJOINT_IN, 1, 0);
+LINK(ss_bx, 1, PRIMAL_SLOT, GRAD, 0, 0);
+LINK(ss_kept, 2, PRIMAL_SLOT, ADJOINT_OUT, 1, 0);
+static const struct eg_unit_link* const sset_vjp_links[]
+    = { &ss_by, &ss_bx, &ss_kept };
 /* mscale_vjp: t, bar_y, bar_x, kept; kset_vjp: key, bar_y, bar_x, kept (one table: the same slots in the same forms) */
 LINK(xv_t, 0, PRIMAL_SLOT, VALUE, 1, 0);
 LINK(xv_by, 1, PRIMAL_SLOT, ADJOINT_IN, 2, 0);
@@ -614,6 +671,7 @@ static const struct eg_unit_link* const norm2_vjp_links[] = { &nv_v, &nv_bo, &nv
                                                 .steps_slot = -1, .tape_on_slot = -1, .time0_slot = -1,                  \
                                                 .fused_steps_slot = -1, .n_links = n_, .taped = NULL, .links = links_ }
 VJP_OF(d_scale_vjp, 0, 5, scale_vjp_links);
+VJP_OF(d_sset_vjp, 36, 3, sset_vjp_links);
 VJP_OF(d_iscale_vjp, 16, 3, iscale_vjp_links);
 VJP_OF(d_mscale_vjp, 27, 4, partial_vjp_links);
 VJP_OF(d_mscale_open_vjp, 27, 3, partial_vjp_links);
@@ -687,6 +745,44 @@ UNIT(u_mscale_open_vjp, "mscale_open_vjp", 0x2d, "mscale_open_vjp_host", mscale_
     IMAGE("mscale_open_vjp"));
 UNIT(u_kset, "kset", 0x2e, "kset_host", kset_body, NULL, IMAGE("kset"));
 UNIT(u_kset_vjp, "kset_vjp", 0x2f, "kset_vjp_host", kset_vjp_body, &d_kset_vjp, IMAGE("kset_vjp"));
+static const struct eg_unit_launch set_launch
+    = { .struct_size         = sizeof(struct eg_unit_launch),
+          .n_lane_axes       = 0,
+          .block             = 0,
+          .active_map_slot   = -1,
+          .active_count_slot = -1,
+          .index_map_slot    = 2,
+          .index_count_slot  = 3,
+          .n_plane_axes      = 0,
+          .group             = 1 };
+static const struct eg_unit_launch set_vjp_launch
+    = { .struct_size         = sizeof(struct eg_unit_launch),
+          .n_lane_axes       = 0,
+          .block             = 0,
+          .active_map_slot   = -1,
+          .active_count_slot = -1,
+          .index_map_slot    = 3,
+          .index_count_slot  = 4,
+          .n_plane_axes      = 0,
+          .group             = 1 };
+#define SET_UNIT(var, name_, byte, entry, body_, launch_, derived_)            \
+    static const struct eg_unit_meta var                                       \
+        = { .struct_size   = sizeof(struct eg_unit_meta),                      \
+              .name        = name_,                                            \
+              .digest      = DIGEST(byte),                                     \
+              .pattern     = EG_PATTERN_PURE,                                  \
+              .scalar_type = EG_SCALAR_FLOAT64,                                \
+              .host_entry  = entry,                                            \
+              NO_IMAGE,                                                        \
+              .body    = &body_,                                               \
+              .launch  = &launch_,                                             \
+              .finish  = NULL,                                                 \
+              .derived = derived_ }
+SET_UNIT(u_sset, "sset", 0x34, "sset_host", sset_body, set_launch, NULL);
+SET_UNIT(u_sset_vjp, "sset_vjp", 0x35, "sset_vjp_host", sset_vjp_body,
+    set_vjp_launch, &d_sset_vjp);
+SET_UNIT(u_sset_plain_vjp, "sset_plain_vjp", 0x36, "sset_plain_vjp_host",
+    sset_plain_vjp_body, launch, &d_sset_vjp);
 UNIT(u_retire, "retire", 0x30, "retire_host", retire_body, NULL, IMAGE("retire"));
 
 /* the split reverse of kset: the two stages are units of their own over the slots they name, "win" the plane eagle makes beside the
@@ -717,13 +813,13 @@ static const struct eg_unit_meta* const units[] = { &u_scale, &u_scale_vjp,
     &u_scale_tape_vjp, &u_scale_open_vjp, &u_fan, &u_fan_vjp, &u_norm2,
     &u_norm2_vjp, &u_tick, &u_scale_scatter_vjp, &u_iscale, &u_iscale_vjp,
     &u_scale_vjp_comp, &u_cscale, &u_cscale_vjp, &u_kadd, &u_kadd_vjp,
-    &u_kadd_plain, &u_kadd_plain_vjp, &u_kadd_two, &u_kadd_two_vjp,
-    &u_mscale, &u_mscale_vjp, &u_mscale_open_vjp, &u_kset, &u_kset_vjp,
-    &u_retire, &u_ksw, &u_ksb, &u_kset_split_vjp };
+    &u_kadd_plain, &u_kadd_plain_vjp, &u_kadd_two, &u_kadd_two_vjp, &u_mscale,
+    &u_mscale_vjp, &u_mscale_open_vjp, &u_kset, &u_kset_vjp, &u_retire, &u_ksw,
+    &u_ksb, &u_kset_split_vjp, &u_sset, &u_sset_vjp, &u_sset_plain_vjp };
 static const struct eg_library_meta library
     = { .struct_size    = sizeof(struct eg_library_meta),
           .schema_major = EG_META_SCHEMA_MAJOR,
           .schema_minor = 0,
-          .n_units      = 36,
+          .n_units      = 39,
           .units        = units };
 const struct eg_library_meta* eg_unit_library_meta(void) { return &library; }

@@ -56,8 +56,8 @@ void host_node_new(eg_ctx& ctx, const eg_host_node_desc* desc, eg_host_node** ou
 void host_node_release(eg_ctx& ctx, eg_host_node_s* node) {
     if (--node->refs > 0) return;
     ctx.host_nodes.erase(node);
-    const std::unique_ptr<eg_host_node_s> gone(node);
-    if (gone->release != nullptr) gone->release(gone->user);
+    if (node->release != nullptr) ctx.owed.add(node);    // its release runs after the call's unlock (``eg_ctx_s::lock``)
+    else delete node;
 }
 
 std::string host_node_label(const Node& n) { return "host node '" + n.host->name + "'"; }

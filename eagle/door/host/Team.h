@@ -119,10 +119,19 @@ inline std::uint64_t run_split(const eg_plan_s& plan, int threads) {
                 params[j] = &n32;
             }
         }
-        if (st.once) {    // a run-wide value: one call, after the folds of the stages before it, whatever the sample count (a call
-                          // of count 0 is not made, so the one call is stated as a range of one)
+        if (st.space == EG_STAGE_RUN) {    // a run-wide value: one call, after the folds of the stages before it, whatever the sample count (a call
+                                           // of count 0 is not made, so the one call is stated as a range of one)
             exec::HostTeam::run_serial(st.unit->host_entry, params.data(), exec::Partition{ 0, 1, plan.n_samples });
             ++tiles;
+            continue;
+        }
+        if (st.space == EG_STAGE_KEYS) {    // a value per key: one serial call over the keys of the keyed plane, whose index is the key's, after its fold
+            const std::int64_t keys = key_count(*plan.unit, plan.unit->keyed[static_cast<std::size_t>(st.keyed)], plan.n_samples);
+            n32 = static_cast<std::uint32_t>(keys);
+            if (keys > 0) {
+                exec::HostTeam::run_serial(st.unit->host_entry, params.data(), exec::Partition{ 0, keys, keys });
+                ++tiles;
+            }
             continue;
         }
         if (st.team) {

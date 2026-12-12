@@ -257,10 +257,10 @@ struct StageFacts {
     bool held = false;                        ///< a reference to ``unit`` is held (a dep)
     std::string ref_name;                     ///< the stage reference, resolved against deps at load
     std::array<std::uint8_t, EG_DIGEST_BYTES> ref_digest{};
-    bool once = false;                        ///< the stage runs once per run, over no samples, after the cells of the stages before it are folded
+    std::int32_t space = EG_STAGE_LANES;      ///< what the stage ranges over: the lanes, the run (one call after the folds before it) or the keys of ``keyed``
     bool team = false;
     std::int32_t grid = 0, threads = 1, warps = 1, lanes = 1, groups = 1;
-    std::int32_t keyed = -1;                  ///< grid KEYS: the record in the source unit's keyed table, else -1
+    std::int32_t keyed = -1;                  ///< grid KEYS or space KEYS: the record in the source unit's keyed table, else -1
     std::int32_t of_slot = -1;                ///< grids CHUNKS, TARGETS: the source slot the ordered scatter adds into, else -1
     std::int32_t status_plane = -1;           ///< grid CHUNKS: the team plane of out-of-range flags checked after a launch, else -1
     std::vector<std::int32_t> source_of;      ///< per stage slot: the source slot it joins, else -1
@@ -427,6 +427,7 @@ struct eg_plane_s {
     bool pinned = false;                      ///< eagle-made page-locked host memory: the tensor says kDLCPU, an export kDLCUDAHost
     eg_plane_s* source = nullptr;             ///< a handle wrapped from this context's own export: the plane it holds a reference
                                               ///< of and whose tensor it shares; the deleter is that plane's to call
+    eg_plane_s* owed_next = nullptr;          ///< while the plane waits in ``eagle::door::Owed`` for its deleter to run
 };
 
 namespace eagle {
@@ -613,7 +614,8 @@ struct DeviceRun {
     std::size_t rscratch_bytes = 0;           ///< the bytes rscratch holds (a recorded run grows it for its own planes)
     std::uint64_t map = 0, scratch = 0;       ///< an active set's device live-slot map (int32) and its compaction scratch
     double build_s = 0.0;                     ///< the capture's wall
-    int mode = EG_MODE_BAND;                  ///< steps AUTO: EG_MODE_FUSED_ONE or EG_MODE_PERSIST (no graph)
+    int mode = EG_MODE_BAND;                  ///< steps AUTO: EG_MODE_FUSED_ONE, EG_MODE_PERSIST (no graph) or EG_MODE_BAND with ``paced``
+    bool paced = false;                       ///< steps AUTO over a batch above one wave with no persist entry: one host-paced launch of the fused entry per band
     bool stepped = false;                     ///< a SEGMENTED group: no captured loop, one host-driven launch of the group per step
     unsigned block = 0, grid = 0, chunk = 0;  ///< the persist launch
     double fill = -1.0;                       ///< the step fill the persist launch was sized for; -1: none
@@ -772,10 +774,28 @@ struct eg_host_node_s {
     eg_host_release_fn release = nullptr;     ///< called once with ``user`` when the last reference drops
     int refs = 1;                             ///< the caller's reference plus one per recorded graph that runs it
     bool caller_ref = true;
+    eg_host_node_s* owed_next = nullptr;      ///< while the node waits in ``eagle::door::Owed`` for its ``release`` to run
 };
 
 namespace eagle {
 namespace door {
+/**
+ * @brief The foreign code a call owes, kept until the context's lock is open.
+ *
+ * What the caller handed the door (a plane's DLPack deleter, a host node's ``release``) is code the door does not know:
+ * it may take any lock, among them one that a thread waiting for this context's lock holds. A call that drops the last
+ * reference to such a thing links it here (no allocation, so it cannot fail), and ``Hold`` runs it after the unlock.
+ */
+struct Owed {
+    eg_plane_s* planes = nullptr;
+    eg_host_node_s* nodes = nullptr;
+
+    void add(eg_plane_s* plane) noexcept { plane->owed_next = planes, planes = plane; }
+    void add(eg_host_node_s* node) noexcept { node->owed_next = nodes, nodes = node; }
+    /** @brief Run every deleter and release, then free the plane and node records. The context's lock must not be held. */
+    void run() noexcept;
+};
+
 /** @brief The last non-OK reason of one calling thread; @c lost when its text could not be stored (out of memory). */
 struct Reason {
     std::string text;
@@ -787,7 +807,13 @@ struct Reason {
 /** @brief All door state of one caller. */
 struct eg_ctx_s {
     long pid = 0;                             ///< the process that made the context
-    std::mutex lock;                          ///< one call runs at a time; a second thread waits here (never taken in a forked child)
+    /// One call runs at a time; a second thread waits here (never taken in a forked child).
+    ///
+    /// The lock rule, stated once: the door never runs code a caller gave it while it holds `lock`, except the callback
+    /// of a host node, which is the work of the call that runs it. A deleter or a ``release`` is not work of the call: it
+    /// is linked into `owed` and run by `Hold` after the unlock. A thread that waits for `lock` may hold any lock the
+    /// caller's code takes (the interpreter lock of a Python caller), and the deleter may wait for exactly that lock.
+    std::mutex lock;
     std::atomic<std::thread::id> holder;      ///< the thread inside `lock`, else the null id: a re-entry on that thread is refused, not waited for
     eg_status refused = EG_OK;                ///< a refused eg_ctx_new: every call returns it
     std::int32_t host_threads = 0;            ///< 0: the default budget
@@ -803,6 +829,7 @@ struct eg_ctx_s {
     std::unordered_set<eg_host_node_s*> host_nodes;
     std::unordered_set<eg_event_s*> events;
     const std::string* in_host_node = nullptr;   ///< the name of the host node whose callback is running on this context, else null
+    eagle::door::Owed owed;                   ///< deleters and releases to run once `lock` is open; changed under `lock`
     int exports = 0;                          ///< the DLPack exports (eg_plane_dlpack) not yet released by their consumers; changed under `lock`
     bool closed = false;                      ///< eg_ctx_free ran with exports outstanding: the last export's release frees the context
     eg_recording_s* rec = nullptr;            ///< between eg_record_begin and eg_record_end
@@ -843,7 +870,7 @@ inline bool forked(const eg_ctx& ctx) { return ctx.pid != static_cast<long>(::ge
 /**
  * @brief The context's call lock, held for a scope. A forked child holds nothing: it has one thread, and a lock
  * that another thread of the parent held at the fork would never open. A thread that already holds the lock (a
- * caller's deleter, run inside a call, calling the door again) is not waited for: it would wait on itself, so
+ * host node's callback calling the door again) is not waited for: it would wait on itself, so
  * `reentered()` is true and the lock is neither taken nor released here.
  */
 class Hold {
@@ -864,12 +891,14 @@ public:
     Hold& operator=(const Hold&) = delete;
     /** @brief True when this thread already held the context's lock. */
     bool reentered() const { return reentered_; }
-    /** @brief Release before the context may be freed. */
+    /** @brief Release before the context may be freed, then run what the call owes (the lock rule at ``eg_ctx_s::lock``). */
     void release() {
         if (!held_) return;
         held_ = false;
+        Owed owed = std::exchange(ctx_.owed, Owed{});
         ctx_.holder.store(std::thread::id{}, std::memory_order_relaxed);
         ctx_.lock.unlock();
+        owed.run();
     }
 
 private:
@@ -896,7 +925,7 @@ eg_status call(eg_ctx* ctx, F&& body, bool in_child = false, bool in_refused = f
         if (ctx->in_host_node != nullptr)
             ctx->set_reason(("this context is busy inside the callback of host node '" + *ctx->in_host_node + "': a host node's callback must not call the door on its context").c_str());
         else
-            ctx->set_reason("this context is already inside a call on this thread (a plane's deleter must not call the door)");
+            ctx->set_reason("this context is already inside a call on this thread");
     } else if (!in_child && forked(*ctx)) {
         status = EG_BAD_REQUEST;
         ctx->set_reason("this context belongs to another process: a forked child may only call "
