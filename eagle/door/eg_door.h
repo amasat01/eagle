@@ -1727,9 +1727,10 @@ struct eg_record_end_desc {
 
 /** End recording; ``*out`` replays it. ``desc`` NULL: a plain graph. With
  * EG_RECORD_DIFF every recorded call must be an
- *  ``eg_launch`` on a plan with no split, SEGMENTED, cell, index-set or
- * active-set unit (a unit with companion planes is taken, outside a WHILE
- * body), an ``eg_copy``, ``eg_reduce``, ``eg_fft_run`` or
+ *  ``eg_launch`` on a plan with no index-set or active-set unit (a SEGMENTED,
+ * dispatch or cell unit and a unit with companion planes are taken, the last
+ * outside a WHILE body; a DEVICE graph also refuses a split, SEGMENTED or cell
+ * unit), an ``eg_copy``, ``eg_reduce``, ``eg_fft_run`` or
  *  ``eg_gemm_run``, an ``eg_run`` of an EG_RUN_RECORD runner (refine or not),
  * or a fork, an IF, IF_ELSE or SWITCH around them, or a WHILE around the
  * others; these are the leaves. The reverse runs over the leaves in reverse

@@ -8474,6 +8474,114 @@ static void check_segmented_threads(void) {
     }
 }
 
+/* ---- a recorded graph over a SEGMENTED group and over cells
+ * ----------------------------------------------------------------------------------------------
+ */
+
+/* A graph ended with EG_RECORD_DIFF takes a launch of a SEGMENTED group and of
+ * a unit with cells: its replay stores what the direct launch of the same plan
+ * stores, bit for bit, and a second replay over changed samples again equals a
+ * second direct launch. */
+static void check_recorded_segmented_and_cells(void)
+{
+    struct eg_record_end_desc diff;
+    memset(&diff, 0, sizeof(diff));
+    diff.struct_size = sizeof(diff);
+    diff.flags       = EG_RECORD_DIFF;
+    eg_ctx* ctx      = make_ctx();
+    {
+        static struct seg_set direct, recorded;
+        eg_unit* group = seg_group(ctx, 0);
+        eg_graph* g    = NULL;
+        seg_inputs(&direct, 0);
+        seg_inputs(&recorded, 0);
+        int ok = group != NULL && seg_plan(ctx, group, &direct, 0)
+            && seg_plan(ctx, group, &recorded, 0);
+        ok = ok && eg_launch(ctx, direct.plan, NULL) == EG_OK
+            && eg_record_begin(ctx) == EG_OK
+            && eg_launch(ctx, recorded.plan, NULL) == EG_OK
+            && eg_record_end(ctx, &diff, &g) == EG_OK && g != NULL;
+        ok = ok && eg_graph_launch(ctx, g) == EG_OK
+            && seg_same(&direct, &recorded, 0) && direct.k[0] != 0.0;
+        ok = ok && eg_launch(ctx, direct.plan, NULL) == EG_OK
+            && eg_graph_launch(ctx, g) == EG_OK
+            && seg_same(&direct, &recorded, 0);
+        check(ok,
+            "a SEGMENTED group launched inside an EG_RECORD_DIFF recording: "
+            "the record is accepted and each replay equals the direct launch "
+            "bitwise");
+        if (g)
+            eg_graph_free(ctx, g);
+        if (direct.plan)
+            eg_plan_free(ctx, direct.plan);
+        if (recorded.plan)
+            eg_plan_free(ctx, recorded.plan);
+    }
+    {
+        static double x[10], tot[2],
+            mx[2]; /* [0]: the direct launch, [1]: the replay */
+        eg_unit* cells = NULL;
+        struct tensor tx, tt[2], tm[2];
+        eg_plane *px    = wrap(ctx, &tx, x, 10, kDLFloat, 64),
+                 *pt[2] = { NULL, NULL }, *pm[2] = { NULL, NULL };
+        eg_plan* p[2]          = { NULL, NULL };
+        const int32_t slots[3] = { 2, 0, 1 };
+        int ok = px != NULL && load(ctx, "cells", 0x67, &cells) == EG_OK;
+        for (int i = 0; i < 2 && ok; ++i) {
+            pt[i]               = wrap(ctx, &tt[i], &tot[i], 1, kDLFloat, 64);
+            pm[i]               = wrap(ctx, &tm[i], &mx[i], 1, kDLFloat, 64);
+            eg_plane* planes[3] = { px, pt[i], pm[i] };
+            struct eg_bind_desc bd;
+            memset(&bd, 0, sizeof(bd));
+            bd.struct_size = sizeof(bd);
+            bd.n_planes    = 3;
+            bd.plane_slots = slots;
+            bd.planes      = planes;
+            ok             = pt[i] && pm[i]
+                && plan(ctx, cells, EG_STRUCTURE_HOST_TEAM, 10, 0, NULL, NULL,
+                       &p[i])
+                    == EG_OK
+                && eg_bind(ctx, p[i], &bd) == EG_OK;
+        }
+        eg_graph* g = NULL;
+        for (int i = 0; i < 10; ++i)
+            x[i] = (double)(i + 1);
+        tot[0] = tot[1] = mx[0] = mx[1] = -1.0;
+        ok = ok && eg_launch(ctx, p[0], NULL) == EG_OK
+            && eg_record_begin(ctx) == EG_OK
+            && eg_launch(ctx, p[1], NULL) == EG_OK
+            && eg_record_end(ctx, &diff, &g) == EG_OK && g != NULL;
+        ok = ok && eg_graph_launch(ctx, g) == EG_OK
+            && memcmp(&tot[0], &tot[1], sizeof(double)) == 0
+            && memcmp(&mx[0], &mx[1], sizeof(double)) == 0 && tot[1] == 1.0
+            && mx[1] == 10.0;
+        for (int i = 0; i < 10; ++i)
+            x[i] = (double)(2 * i + 2);
+        ok = ok && eg_launch(ctx, p[0], NULL) == EG_OK
+            && eg_graph_launch(ctx, g) == EG_OK
+            && memcmp(&tot[0], &tot[1], sizeof(double)) == 0
+            && memcmp(&mx[0], &mx[1], sizeof(double)) == 0 && tot[1] == 2.0
+            && mx[1] == 20.0;
+        check(ok,
+            "a unit with cells launched inside an EG_RECORD_DIFF recording: "
+            "the record is accepted and each replay folds the cells as the "
+            "direct launch does, bitwise");
+        if (g)
+            eg_graph_free(ctx, g);
+        for (int i = 0; i < 2; ++i) {
+            if (p[i])
+                eg_plan_free(ctx, p[i]);
+            if (pt[i])
+                eg_plane_free(ctx, pt[i]);
+            if (pm[i])
+                eg_plane_free(ctx, pm[i]);
+        }
+        if (px)
+            eg_plane_free(ctx, px);
+    }
+    eg_ctx_free(ctx);
+}
+
 /* ---- an AUTO group that names its segmented set ---------------------------- */
 
 /* The planes of one run of the "sga" group: k, limit, mask and how (the path each step took: 1 segmented, 1000 fused) over SGN samples, wrapped and bound to
@@ -10085,6 +10193,7 @@ int main(int argc, char** argv) {
     check_segmented_drift(ctx);
     check_slot_names(ctx);
     check_segmented_threads();
+    check_recorded_segmented_and_cells();
     check_active_set(ctx);
     check_auto(ctx);
     check_auto_several_active(ctx);

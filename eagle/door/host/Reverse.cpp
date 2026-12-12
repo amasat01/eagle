@@ -211,56 +211,30 @@ void run_on(eg_plan_s& plan, int threads, std::int64_t count, std::int64_t of) {
 
 }  // namespace
 
-/** @brief A plan of a derived unit over eagle's memory: one whole partition of @p n samples. */
+/** @brief A plan of a derived unit over eagle's memory: one whole partition of
+ * @p n samples, made by ``plan_new`` as a caller's plan is, so it owns every
+ * plane its unit needs (cell rows, mix counters, segment state, key order, team
+ * scratch). */
 eg_plan_s* inner_plan(eg_ctx& ctx, eg_unit_s* unit, eg_structure structure, std::int64_t n) {
-    if (!unit->stages.empty()) {    // a split unit: the plan makes the scratch its launches share, as every plan of one does
-        eg_plan_desc desc{};
-        desc.struct_size = sizeof(desc);
-        desc.unit = unit;
-        desc.structure = structure;
-        desc.policy = EG_REDUCE_FIXED;
-        desc.n_samples = n;
-        eg_plan* made = nullptr;
-        plan_new(ctx, &desc, &made);
-        eg_plan_s* split = reinterpret_cast<eg_plan_s*>(made);
-        split->caller_ref = false;
-        return split;
-    }
-    auto* p = new eg_plan_s;
-    p->ctx = &ctx;
-    p->unit = unit;
-    p->structure = structure;
-    p->n_samples = n;
-    p->parts = { exec::Partition::whole(n) };
-    p->bindings.resize(unit->slots.size());
-    p->params.resize(unit->slots.size());
-    p->caller_ref = false;
-    if (unit->finish.present && structure == EG_STRUCTURE_DEVICE) {   // the finished counter: a device cell
-        device_plan_cells(*p);
-        bind_raw(*p, unit->finish.counter_slot, reinterpret_cast<void*>(p->device_counter), 1);
-    } else if (unit->finish.present) {
-        bind_raw(*p, unit->finish.counter_slot, &p->finished, 1);
-    }
-    for (std::size_t i = 0; i < unit->slots.size(); ++i)
-        if (unit->slots[i].role == EG_ROLE_NSAMPLES) {
-            const std::uint32_t n32 = static_cast<std::uint32_t>(n);
-            std::memcpy(p->bindings[i].value, &n32, sizeof(n32));
-            p->bindings[i].bound = true;
-            p->params[i] = p->bindings[i].value;
-        }
-    ++unit->refs;
-    return p;
+    eg_plan_desc desc{ };
+    desc.struct_size = sizeof(desc);
+    desc.unit        = unit;
+    desc.structure   = structure;
+    desc.policy      = EG_REDUCE_FIXED;
+    desc.n_samples   = n;
+    eg_plan* made    = nullptr;
+    plan_new(ctx, &desc, &made);
+    eg_plan_s* plan  = reinterpret_cast<eg_plan_s*>(made);
+    plan->caller_ref = false;
+    return plan;
 }
 void inner_free(eg_ctx& ctx, eg_plan_s*& p) {
     if (p == nullptr) return;
-    if (!p->unit->stages.empty()) {    // made by plan_new: it frees what it made
-        plan_free(ctx, p);
-        p = nullptr;
-        return;
-    }
-    unit_release(ctx, p->unit);
-    device_plan_free(*p);
-    delete p;
+    for (eg_plan_s::Binding& b :
+        p->bindings) // a derived plan binds raw memory and borrowed views,
+                     // never a plane it holds a reference to
+        b.plane = nullptr;
+    plan_free(ctx, p);
     p = nullptr;
 }
 void bind_value(eg_plan_s& p, int slot, const void* value, std::size_t bytes) {
