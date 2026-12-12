@@ -206,13 +206,34 @@ int main(int argc, char** argv) {
         bad.derived_units = &unit;
         check(eg_runner_new(ctx, &bad, &none) == EG_BAD_REQUEST && reason_has(ctx, "has no derived record"),
               "automatic unit: EG_RUN_RECORD over a unit with no derived record refused BAD_REQUEST by name");
-        struct run_planes two;
+        /* a plan of two partitions is paced band by band over its partitions: its planes are those of the one-partition plan, bitwise */
+        struct run_planes two, one;
         eg_plan* halves = planes_new(ctx, &two, 1000, n) ? plan_bound(ctx, unit, 1000, 2, &two) : NULL;
-        bad = runner_desc(&halves, max_steps);
-        check(halves != NULL && eg_runner_new(ctx, &bad, &none) == EG_NOT_WRITTEN && reason_has(ctx, "automatic band loop"),
-              "automatic unit over two partitions: the policy band loop refused NOT_WRITTEN by name");
+        eg_plan* whole = planes_new(ctx, &one, 1000, n) ? plan_bound(ctx, unit, 1000, 0, &one) : NULL;
+        eg_runner *rh = NULL, *rw = NULL;
+        struct eg_runner_desc hd = runner_desc(&halves, max_steps), wd = runner_desc(&whole, max_steps);
+        struct eg_run_report ph, pw;
+        ok = halves != NULL && whole != NULL && eg_runner_new(ctx, &hd, &rh) == EG_OK && eg_runner_new(ctx, &wd, &rw) == EG_OK &&
+             run(ctx, rh, &ph) && run(ctx, rw, &pw);
+        check(ok && ph.mode == EG_MODE_BAND && ph.finished == 1000 && (ph.flags & EG_REPORT_DONE) && ph.launches > 0,
+              "automatic unit over two partitions: run by the band loop, every sample finished");
+        for (int i = 0; ok && i < nspecs; ++i) {
+            const size_t bytes = 1000 * (size_t)specs[i].bits / 8;
+            void* a = malloc(bytes);
+            void* b = malloc(bytes);
+            snprintf(what, sizeof(what), "automatic unit over two partitions: %s bitwise equal to the one-partition plan", specs[i].name);
+            check(a && b && cudaMemcpy(a, two.d[i], bytes, cudaMemcpyDeviceToHost) == cudaSuccess &&
+                      cudaMemcpy(b, one.d[i], bytes, cudaMemcpyDeviceToHost) == cudaSuccess && memcmp(a, b, bytes) == 0,
+                  what);
+            free(a);
+            free(b);
+        }
+        eg_runner_free(ctx, rh);
+        eg_runner_free(ctx, rw);
         eg_plan_free(ctx, halves);
+        eg_plan_free(ctx, whole);
         planes_free(ctx, &two);
+        planes_free(ctx, &one);
         /* the size rule between the sure sizes: at most one wave fused-one, above it persist */
         const int64_t sizes[2] = { 1000, 5000 }, modes[2] = { EG_MODE_FUSED_ONE, EG_MODE_PERSIST };
         for (int s = 0; s < 2; ++s) {

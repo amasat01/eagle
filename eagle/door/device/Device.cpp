@@ -2028,9 +2028,6 @@ void fast_runner_setup(eg_ctx& ctx, const eg_runner_desc& d, eg_runner_s& runner
     if (u.active_map_slot >= 0)
         refuse(EG_NOT_WRITTEN, who + "an active set with an automatic step count on a device is not written in this build "
                "of the door");
-    if (plan.parts.size() != 1)
-        refuse(EG_NOT_WRITTEN, who + "a plan of " + std::to_string(plan.parts.size()) + " partitions runs the automatic "
-               "band loop (the per-launch step policy), which is not written in this build of the door");
     if (u.range_fn != 0)
         refuse(EG_NOT_WRITTEN, who + "the range entry '_range' (a unit built with the fast entries) is not written in this "
                "build of the door");
@@ -2045,10 +2042,11 @@ void fast_runner_setup(eg_ctx& ctx, const eg_runner_desc& d, eg_runner_s& runner
     } else if (wave > 0 && n * kPickFusedDivisor <= wave) {
         mode = EG_MODE_FUSED_ONE;
     }
+    if (plan.parts.size() != 1) mode = 0;    // the fused and persist entries are one launch over the batch: a partitioned plan is paced, each band over its partitions
     if (mode == 0 && wave <= 0)
         refuse(EG_NOT_WRITTEN, who + "the fused entry needs more registers than one block of this device holds, so no wave of it is "
                "resident: the batch of " + std::to_string(n) + " samples has no entry to run");
-    if (mode == 0) {    // above one wave and no persist entry: the fused entry is launched over the batch once per band
+    if (mode == 0) {    // above one wave with no persist entry, or partitioned: the fused entry is launched over the partitions once per band
         runner.dev.mode = EG_MODE_BAND;
         runner.dev.paced = true;
         write_budget(dev, plan, std::min(d.max_steps, kBandK0));
