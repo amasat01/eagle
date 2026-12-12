@@ -183,6 +183,7 @@ gate-cpp-cuda:
 	      -DEAGLE_BUILD_TESTS=ON -DEAGLE_TEST_REPORT=ON -DEAGLE_DEBUG_MODE=ON -DEAGLE_WARN_AS_ERR=ON -DEAGLE_CUDA_ARCHS=native .
 	cmake --build "$(GD)/cuda" -j$(GATE_JOBS)
 	$(GPU_RUN) tests/check_gate.sh cuda "$(GD)/cuda/tests/eagle_tests"
+	AETHER_SRC="$(AETHER_SRC)" AETHER_FACTS_DIR="$(CARDS)/cuda" NVCC="$(NVCC)" CUDAHOSTCXX="$(CXX)" tests/packaging/check_consumer_flags_cuda.sh
 
 # ======================================================================================================================
 # The CI-only jobs. CI calls these; they are not part of `gate`. The commands are the ones the workflow carried.
