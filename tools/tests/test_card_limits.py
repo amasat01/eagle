@@ -45,9 +45,10 @@ def test_a_child_with_no_progress_is_killed_alone(cc, monkeypatch, tmp_path):
 
 
 def test_a_child_that_reports_progress_runs_to_its_end(cc, monkeypatch, tmp_path):
-    monkeypatch.setattr(cc, "BUILD_S", 1.0)
+    """The stall rule alone: each beat comes a third of STALL_S after the last and the run outlasts STALL_S, so the child is not
+    killed. The start-up limit is the default one, which a slow interpreter start never reaches."""
     monkeypatch.setattr(cc, "STALL_S", 3.0)
-    code = f"import sys,time; sys.path.insert(0, {str(_BENCH)!r}); import _card_common as c\nfor _ in range(4): time.sleep(1.5); c.heartbeat()\nprint('done')"
+    code = f"import sys,time; sys.path.insert(0, {str(_BENCH)!r}); import _card_common as c\nfor _ in range(4): time.sleep(1.0); c.heartbeat()\nprint('done')"
     done = cc.run_watched([sys.executable, "-c", code], timeout=60, progress=tmp_path / "alive")
     assert done.stdout.strip() == "done"
 

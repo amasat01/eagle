@@ -1434,7 +1434,8 @@ void resolve_segmented(eg_ctx& ctx, const eg_unit_load_desc& d, eg_unit_s& unit)
                 if (m != &unit && sl.like >= 0)
                     refuse(EG_NOT_WRITTEN, "unit '" + unit.name + "': the " + what + " '" + m->name + "' of dispatch group '" + group->name +
                            "' has the slot '" + sl.name + "' sized like another slot: not written in a SEGMENTED group");
-            if (!m->companions.empty() || !m->cells.empty() || m->derived.present || m->index_count_slot >= 0 || m->finish.steps_slot >= 0)
+            // the planned unit alone may be a derived unit: the group's other units are the plan's own, never a unit of a runner
+            if (!m->companions.empty() || !m->cells.empty() || (m != &unit && m->derived.present) || m->index_count_slot >= 0 || m->finish.steps_slot >= 0)
                 refuse(EG_NOT_WRITTEN, "unit '" + unit.name + "': the " + what + " '" + m->name + "' of dispatch group '" + group->name +
                        "' has cells, companions, a derived role, an index set or a steps word: not written in a SEGMENTED group");
             if (m != &unit && (m->box_t > 0 || m->dev_box_t > 0))    // the group's own box is refused with its plan; a member's is read by no launcher
@@ -1650,7 +1651,8 @@ void unit_load(eg_ctx& ctx, const eg_unit_load_desc* desc, eg_unit** out) {
         void* sym = ::dlsym(library, EG_UNIT_LIBRARY_META_SYMBOL);
         if (sym == nullptr)
             refuse(EG_FAULT, std::string("the unit library '") + desc->path + "' lacks " +
-                   EG_UNIT_LIBRARY_META_SYMBOL);
+                   EG_UNIT_LIBRARY_META_SYMBOL +
+                   ": it was built by an earlier release; build it again with this release");
         const eg_library_meta* lib = reinterpret_cast<eg_unit_library_meta_fn>(sym)();
         std::int32_t index = -1;
         const eg_unit_meta m = find_unit(lib, ref, index);

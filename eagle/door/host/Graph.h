@@ -91,10 +91,22 @@ struct Bytes {
 
 /** @brief How a slot of a launch's vjp reads the launch (one per vjp slot that is not the sample count). */
 struct VjpLink {
-    /** What the vjp's slot is bound to; ADJOINT_OUT: a copy of the adjoint of a plane the launch stores, which the vjp zeroes at the
-     *  elements the launch stored; what is left is the plane's adjoint before the launch. FINISHED_PLANE: the plane a launch writes
-     *  as the launch left it, which the vjp's own launches read. */
-    enum Kind { VALUE_PLANE, VALUE_UNIFORM, ADJOINT_IN, ADJOINT_OUT, GRAD, FINISHED_PLANE } kind = VALUE_PLANE;
+    /** What the vjp's slot is bound to; ADJOINT_OUT: a copy of the adjoint of a
+     * plane the launch stores, which the vjp zeroes at the elements the launch
+     * stored; what is left is the plane's adjoint before the launch.
+     * FINISHED_PLANE: the plane a launch writes as the launch left it, which
+     * the vjp's own launches read. GRAD_VALUE: the gradient of a by-value
+     * uniform, one row per sample in the vjp's plane, summed over the samples
+     * when the vjp has run (it has no graph plane: ``plane`` stays -1). */
+    enum Kind {
+        VALUE_PLANE,
+        VALUE_UNIFORM,
+        ADJOINT_IN,
+        ADJOINT_OUT,
+        GRAD,
+        GRAD_VALUE,
+        FINISHED_PLANE
+    } kind       = VALUE_PLANE;
     int slot = -1;                              ///< the vjp's slot
     int primal = -1;                            ///< the launch's slot it names
     int plane = -1;                             ///< index in GraphDiff::planes (not for a uniform)

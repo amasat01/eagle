@@ -603,6 +603,32 @@ TEST(DispatchPolicy, ResolveCarriesTheStateThroughTheBand)
     EXPECT_EQ(resolve(probe(), m, host(), w, s), Policy::Segmented);
 }
 
+TEST(DispatchPolicy, AnUnpricedBranchMakesTheGroupUnpricedWhateverTheMix)
+{
+    // the probe pair splits for sure at this mix when it is priced (the look
+    // would enter the split form)
+    const Weights w   = syntheticWeights(Target::Host);
+    const Mix m       = probeMix(50, Target::Host);
+    CostVector priced = probe();
+    ASSERT_TRUE(eagle::policy::priced(priced));
+    ASSERT_GE(predictedGain(priced, m, host(), w), ENTER_GAIN);
+    HysteresisState state;
+    EXPECT_EQ(resolve(priced, m, host(), w, state), Policy::Segmented);
+    // the same counts with one branch stated unpriced: the group is not priced,
+    // and no mix or state moves it
+    CostVector unpriced         = priced;
+    unpriced.branch[1].unpriced = true;
+    EXPECT_FALSE(eagle::policy::priced(unpriced));
+    EXPECT_EQ(resolve(unpriced, m, host(), w, state), Policy::Unpriced);
+    state.current = Policy::Segmented;
+    EXPECT_EQ(
+        resolve(unpriced, mix({ 50, 50 }), host(), w, state), Policy::Unpriced);
+    // a branch past the group's count does not price the group
+    unpriced.branch[1].unpriced              = false;
+    unpriced.branch[unpriced.count].unpriced = true;
+    EXPECT_TRUE(eagle::policy::priced(unpriced));
+}
+
 TEST(DispatchPolicy, LooksComeEverySixteenSteps)
 {
     HysteresisState s;

@@ -52,6 +52,12 @@ const DLTensor& tensor(const eg_plane_s& p) { return p.tensor->dl_tensor; }
 char* live(const eg_plane_s& p) { return static_cast<char*>(tensor(p).data) + tensor(p).byte_offset; }
 std::size_t element_bytes(const eg_plane_s& p) { return static_cast<std::size_t>(tensor(p).dtype.bits / 8); }
 std::size_t byte_count(const eg_plane_s& p) { return static_cast<std::size_t>(elements(tensor(p))) * element_bytes(p); }
+/** @brief The bytes of one real of @p u: what its vjp writes a by-value
+ * uniform's per-sample gradient rows in. */
+std::size_t scalar_bytes(const eg_unit_s& u)
+{
+    return u.scalar_type == EG_SCALAR_FLOAT32 ? 4 : 8;
+}
 
 /** @brief Refuse a unit that runs over an index set or an active set: the live
  * count of the set is read at each launch and is not a value the tape keeps, so
@@ -107,10 +113,19 @@ std::vector<VjpLink> link_vjp(const GraphDiff& d, const DiffNode& node, const eg
         k.slot = l.slot;
         k.primal = l.of_slot;
         const auto is = [&](const std::vector<int>& slots_of_node) { return std::find(slots_of_node.begin(), slots_of_node.end(), k.plane) != slots_of_node.end(); };
-        if (l.form == EG_FORM_GRAD && ps.role == EG_ROLE_UNIFORM)
-            refuse(EG_NOT_WRITTEN, where + ": the gradient of the by-value uniform '" + ps.name + "' is not written; pass the parameter in a one-cell plane");
         if (l.form == EG_FORM_VALUE && ps.role == EG_ROLE_UNIFORM) {
             k.kind = VjpLink::VALUE_UNIFORM;
+        } else if (l.form == EG_FORM_GRAD && ps.role == EG_ROLE_UNIFORM) {
+            if (l.reduced == 0)
+                refuse(EG_BAD_REQUEST,
+                    where + ": the gradient of the by-value uniform '" + ps.name
+                        + "' is summed over samples (reduced 1)");
+            if (zeroed_out(vjp.slots[static_cast<std::size_t>(l.slot)]))
+                refuse(EG_BAD_REQUEST,
+                    where + ": the gradient of the by-value uniform '" + ps.name
+                        + "' is one row per sample, not a zeroed plane");
+            k.kind    = VjpLink::GRAD_VALUE;
+            k.reduced = true;
         } else {
             const eg_plane_s* bound = plan.bindings[static_cast<std::size_t>(l.of_slot)].plane;
             k.plane = bound == nullptr ? -1 : find_plane(d, bound);
@@ -817,6 +832,9 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
             refuse(EG_BAD_REQUEST, at + ": the dtype or element count differs from the graph plane");
     };
     std::vector<std::vector<Contribution>> pending(d.planes.size());
+    std::vector<std::vector<Contribution>>
+        value_pending; // per entry of ``values``: what each launch of its node
+                       // added
     std::vector<char> written(d.planes.size(), 0);
     for (const DiffNode& n : d.nodes)
         for (int p : n.writes) written[static_cast<std::size_t>(p)] = 1;
@@ -848,7 +866,80 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
         same_shape(*d.planes[static_cast<std::size_t>(p)], *r.grads[k], "eg_graph_reverse_desc.grads[" + std::to_string(k) + "]");
         wanted.push_back(p);
     }
+    // The gradients of by-value parameters: entry k is the by-value slot
+    // ``slot`` of launch ``node``, whose gradient goes into the one-cell plane
+    // ``out``. Entries that name one plane add up there; ``leader`` is the
+    // first of them.
+    struct ValueGrad {
+        int node, slot;
+        eg_plane_s* out;
+        std::size_t leader;
+    };
+    std::vector<ValueGrad> values;
+    if (r.n_value_grads < 0
+        || (r.n_value_grads > 0
+            && (r.value_launches == nullptr || r.value_slots == nullptr
+                || r.value_grads == nullptr)))
+        refuse(EG_BAD_REQUEST,
+            "eg_graph_reverse_desc: n_value_grads without its arrays");
+    for (std::int32_t k = 0; k < r.n_value_grads; ++k) {
+        const std::string at = "eg_graph_reverse_desc.value_launches["
+            + std::to_string(k) + "] / value_slots / value_grads";
+        const int node = r.value_launches[k], slot = r.value_slots[k];
+        if (node < 0 || static_cast<std::size_t>(node) >= d.nodes.size()
+            || d.nodes[static_cast<std::size_t>(node)].kind != Node::Launch)
+            refuse(EG_BAD_REQUEST,
+                at + ": launch " + std::to_string(node)
+                    + " is not a launch of the graph");
+        const DiffNode& dn  = d.nodes[static_cast<std::size_t>(node)];
+        const eg_unit_s& pu = *dn.plan->unit;
+        if (slot < 0 || static_cast<std::size_t>(slot) >= pu.slots.size()
+            || pu.slots[static_cast<std::size_t>(slot)].role != EG_ROLE_UNIFORM)
+            refuse(EG_BAD_REQUEST,
+                at + ": slot " + std::to_string(slot) + " of launch "
+                    + std::to_string(node) + " (unit '" + pu.name
+                    + "') is not a by-value uniform");
+        const std::string named = at + ": '"
+            + pu.slots[static_cast<std::size_t>(slot)].name + "' of launch "
+            + std::to_string(node) + " (unit '" + pu.name + "')";
+        if (dn.vjp == nullptr)
+            refuse(EG_BAD_REQUEST, named + ": the launch has no vjp");
+        if (std::none_of(
+                dn.links.begin(), dn.links.end(), [&](const VjpLink& l) {
+                    return l.kind == VjpLink::GRAD_VALUE && l.primal == slot;
+                }))
+            refuse(EG_BAD_REQUEST,
+                named + ": the vjp '" + dn.vjp->name
+                    + "' states no gradient of it");
+        if (std::any_of(values.begin(), values.end(), [&](const ValueGrad& v) {
+                return v.node == node && v.slot == slot;
+            }))
+            refuse(EG_BAD_REQUEST, named + " is given twice");
+        eg_plane_s* out = r.value_grads[k];
+        if (!from_step)
+            check_handle(ctx.planes, out, "eg_graph_reverse_desc.value_grads");
+        host::check_access(*out, true, at.c_str());
+        if (tensor(*out).dtype.code != kDLFloat
+            || tensor(*out).dtype.bits != 8 * scalar_bytes(*dn.vjp)
+            || elements(tensor(*out)) != 1)
+            refuse(EG_BAD_REQUEST,
+                named
+                    + ": its gradient goes into a one-element float plane of "
+                      "the unit's width ("
+                    + std::to_string(8 * scalar_bytes(*dn.vjp)) + " bits)");
+        if (D == nullptr && !is_host(*out))
+            refuse(EG_BAD_REQUEST,
+                named + ": a host graph takes a host plane for its gradient");
+        std::size_t leader = values.size();
+        for (std::size_t j = 0; j < values.size(); ++j)
+            if (values[j].out == out) {
+                leader = values[j].leader;
+                break;
+            }
+        values.push_back({ node, slot, out, leader });
+    }
 
+    value_pending.resize(values.size());
     // The adjoint a plane has accumulated: the seed first, then the nodes in node order; none: nullopt-like empty vector.
     // @p origin gets the first scatter-add launch ordinal among the contributions, or -1.
     const auto collect = [&](int p, bool& any, int& origin) {
@@ -1357,6 +1448,13 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
                     bind_value(*vp, l.slot, primal.bindings[static_cast<std::size_t>(l.primal)].value, sizeof(primal.bindings[0].value));
                     continue;
                 }
+                if (l.kind
+                    == VjpLink::GRAD_VALUE) { // one row per sample, summed once
+                                              // the vjp has run
+                    grads[k] = Bytes(n * scalar_bytes(*node.vjp), D);
+                    bind_raw(*vp, l.slot, grads[k].data(), n);
+                    continue;
+                }
                 const eg_plane_s& plane = *d.planes[static_cast<std::size_t>(l.plane)];
                 char* data = nullptr;
                 if (l.kind == VjpLink::VALUE_PLANE) {
@@ -1381,6 +1479,9 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
                 }
                 bind_raw(*vp, l.slot, data, l.kind == VjpLink::GRAD && l.reduced ? n : bound_count(*vp, l.slot, tensor(plane)));
                 renew_target_scratch(ctx, *vp, l.slot, tensor(plane));
+                // the plane over the tape's memory: a SEGMENTED vjp sorts by its planes, as the re-run of a launch does
+                owned_views.push_back(std::make_unique<View>(plane, data));
+                vp->bindings[static_cast<std::size_t>(l.slot)].plane = owned_views.back()->get();
             }
             for (const CompanionFacts& c : node.vjp->companions) {    // the plane the fold reads its size from, and a zeroed companion of the same shape
                 const auto target = std::find_if(node.links.begin(), node.links.end(), [&](const VjpLink& l) { return l.slot == c.target; });
@@ -1407,6 +1508,23 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
                 kept.bytes = std::move(grads[k]);
                 pending[static_cast<std::size_t>(l.plane)].push_back(std::move(kept));
             }
+            if (l.kind == VjpLink::GRAD_VALUE) {
+                const auto asked = std::find_if(
+                    values.begin(), values.end(), [&](const ValueGrad& v) {
+                        return v.node == d.plan.leaves[i].node
+                            && v.slot == l.primal;
+                    });
+                if (asked == values.end())
+                    continue;
+                Contribution c;
+                c.node  = static_cast<int>(i);
+                c.taint = incoming;
+                c.bytes = sum_over_samples(D, grads[k], primal.n_samples,
+                    scalar_bytes(*node.vjp), threads);
+                value_pending[static_cast<std::size_t>(asked - values.begin())]
+                    .push_back(std::move(c));
+                continue;
+            }
             if (l.kind != VjpLink::GRAD) continue;
             const eg_plane_s& plane = *d.planes[static_cast<std::size_t>(l.plane)];
             Contribution c;
@@ -1417,6 +1535,22 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
         }
     }
     for (LoopTape& tape : d.loops) write_counter(tape, tape.final_count);    // the counter reads the forward's count again
+    // Under EG_REVERSE_STRICT a gradient a not bit-reproducible node feeds is
+    // refused by name; ``what`` names the gradient asked.
+    const auto refuse_taint = [&](int origin, const std::string& what,
+                                  const std::string& bitwise) {
+        const DiffNode& source  = d.nodes[static_cast<std::size_t>(origin)];
+        const std::string where = source.kind == Node::Host
+            ? "the reverse of host node '" + source.host->name
+                + "', declared not bit-reproducible"
+            : "a cross-sample scatter-add in the vjp of launch "
+                + std::to_string(origin) + ", whose summing order is not fixed";
+        refuse(EG_BAD_REQUEST,
+            "eg_graph_reverse: EG_REVERSE_STRICT, but the gradient of " + what
+                + " comes through " + where
+                + "; drop EG_REVERSE_STRICT to accept it (" + bitwise
+                + " is 0)");
+    };
     std::vector<Bytes> result;                  // every gradient is known before any is written, so a refusal writes none
     std::vector<int> taints;
     for (std::int32_t k = 0; k < r.n_grads; ++k) {
@@ -1431,18 +1565,55 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
             result.push_back(collect(p, any, origin));
         }
         taints.push_back(origin);
-        if (origin >= 0 && (r.flags & EG_REVERSE_STRICT) != 0) {
-            const DiffNode& source = d.nodes[static_cast<std::size_t>(origin)];
-            const std::string where = source.kind == Node::Host
-                ? "the reverse of host node '" + source.host->name + "', declared not bit-reproducible"
-                : "a cross-sample scatter-add in the vjp of launch " + std::to_string(origin) + ", whose summing order is not fixed";
-            refuse(EG_BAD_REQUEST, "eg_graph_reverse: EG_REVERSE_STRICT, but the gradient of inputs[" + std::to_string(k) + "] comes through " + where
-                   + "; drop EG_REVERSE_STRICT to accept it (bitwise[" + std::to_string(k) + "] is 0)");
-        }
+        if (origin >= 0 && (r.flags & EG_REVERSE_STRICT) != 0)
+            refuse_taint(origin, "inputs[" + std::to_string(k) + "]",
+                "bitwise[" + std::to_string(k) + "]");
+    }
+    // A by-value parameter's gradient: what its launches added, summed in leaf
+    // order (the plane gradients' order), into the cell of the first entry that
+    // names the plane.
+    std::vector<Bytes> value_result(values.size());
+    std::vector<int> value_taints(values.size(), -1);
+    for (std::size_t k = 0; k < values.size(); ++k) {
+        for (const Contribution& c : value_pending[k])
+            if (value_taints[k] < 0)
+                value_taints[k] = c.taint;
+        if (value_taints[k] >= 0 && (r.flags & EG_REVERSE_STRICT) != 0)
+            refuse_taint(value_taints[k],
+                "value_grads[" + std::to_string(k) + "]",
+                "value_bitwise[" + std::to_string(k) + "]");
+    }
+    for (std::size_t k = 0; k < values.size(); ++k) {
+        if (values[k].leader != k)
+            continue;
+        const std::size_t width = scalar_bytes(
+            *d.nodes[static_cast<std::size_t>(values[k].node)].vjp);
+        std::vector<Contribution> all;
+        for (std::size_t j = k; j < values.size(); ++j)
+            if (values[j].leader == k)
+                for (Contribution& c : value_pending[j])
+                    all.push_back(std::move(c));
+        std::stable_sort(all.begin(), all.end(),
+            [](const Contribution& a, const Contribution& b) {
+                return a.node < b.node;
+            });
+        if (all.empty())
+            value_result[k] = Bytes(width, D);
+        else if (all.size() == 1)
+            value_result[k] = std::move(all.front().bytes);
+        else
+            value_result[k] = ordered_sum(D, all, 1, width);
     }
     for (std::int32_t k = 0; k < r.n_grads; ++k) {
         cross(dev_of(*r.grads[k]), dev_of(*d.planes[static_cast<std::size_t>(wanted[static_cast<std::size_t>(k)])]), live(*r.grads[k]), result[static_cast<std::size_t>(k)].data(), byte_count(*r.grads[k]));
         if (r.bitwise != nullptr) r.bitwise[k] = taints[static_cast<std::size_t>(k)] < 0;
+    }
+    for (std::size_t k = 0; k < values.size(); ++k) {
+        if (values[k].leader == k)
+            cross(dev_of(*values[k].out), D, live(*values[k].out),
+                value_result[k].data(), byte_count(*values[k].out));
+        if (r.value_bitwise != nullptr)
+            r.value_bitwise[k] = value_taints[k] < 0;
     }
     if (r.passes != nullptr) *r.passes = 1;
     if (D != nullptr) device_sync(ctx);     // the gradients land before eg_graph_reverse returns

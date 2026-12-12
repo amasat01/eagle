@@ -477,11 +477,18 @@ struct eg_runner_desc {
 #define EG_REPORT_DONE (1u << 0)        /**< finished == n */
 #define EG_REPORT_EXACT_STEPS (1u << 1) /**< ``steps`` is exact */
 #define EG_REPORT_SLOT_FILL (1u << 4)   /**< ``slot_fill`` is set: the run launched the persistent entry under EG_RUN_SLOT_FILL */
-#define EG_REPORT_DISPATCH (1u << 5)    /**< the run decided an AUTO dispatch group: ``dispatch_policy`` and ``dispatch_gain`` are set */
+#define EG_REPORT_DISPATCH                                                     \
+    (1u << 5) /**< the run decided an AUTO dispatch group, or found it         \
+                 unpriced: ``dispatch_policy``, ``dispatch_gain``,             \
+                 ``dispatch_mix``, ``dispatch_entries`` and                    \
+                 ``dispatch_leaves`` are set (all 0 but the policy for an      \
+                 unpriced group) */
 
 /** The policy an AUTO dispatch group runs under (``eg_run_report.dispatch_policy``). */
 #define EG_DISPATCH_POLICY_SWITCH 0     /**< the fused unit: every sample takes its branch inside one launch */
 #define EG_DISPATCH_POLICY_SEGMENTED 1  /**< the samples sorted by branch, one launch per branch */
+#define EG_DISPATCH_POLICY_UNPRICED 2   /**< a branch is EG_BRANCH_UNPRICED: the fused unit ran and the group was not looked at; the gain,
+                                             mix, entries and leaves read 0 and no sort was made */
 
 /** Bins of ``eg_run_report.launches_by_k``: bin i counts the launches that advanced k steps with 2^i <= k < 2^(i+1), i = 0..31; a k of 2^32 or
  *  more is in bin 31. A fixed-step runner puts all its launches in the bin of its steps per launch (per compaction interval with an active set);
@@ -509,10 +516,24 @@ struct eg_run_report {
     /* appended: a struct_size that ends before a member reads 0 */
     int32_t dispatch_policy; /**< with EG_REPORT_DISPATCH: the policy in force at the end, EG_DISPATCH_POLICY_* (``dispatch`` of Python's RunReport) */
     int32_t reserved1;
-    double dispatch_gain;    /**< with EG_REPORT_DISPATCH: the predicted gain of splitting at the last look; above 1 the split wins */
+    double dispatch_gain;    /**< with EG_REPORT_DISPATCH: the predicted gain of
+                                splitting at the last look only; above 1 the split
+                                wins */
     int64_t class_sorts;     /**< sorts of the samples by branch a segmented run made (``class_sorts``); 0 for a run that never ran segmented */
     int64_t launches_by_k[EG_K_BINS]; /**< launches by steps per launch, see EG_K_BINS (``launches_by_k``); they sum to ``launches`` */
-    int64_t dispatch_mix[EG_DISPATCH_MAX_BRANCHES]; /**< with EG_REPORT_DISPATCH: the samples live in each branch of the group at the last look, 0 past the group's branches */
+    int64_t
+        dispatch_mix[EG_DISPATCH_MAX_BRANCHES]; /**< with EG_REPORT_DISPATCH:
+                                                   the samples live in each
+                                                   branch of the group at the
+                                                   last look only, 0 past the
+                                                   group's branches */
+    int64_t dispatch_entries; /**< with EG_REPORT_DISPATCH: the looks of the run
+                                 that changed the policy into the split form
+                                 (EG_DISPATCH_POLICY_SEGMENTED); the look at
+                                 step 0 counts when it enters */
+    int64_t dispatch_leaves;  /**< with EG_REPORT_DISPATCH: the looks of the run
+                                 that changed the policy out of the split form; a
+                                 run that never left reads 0 */
 };
 
 /** OUTPUT of ``eg_runner_figures``. ``block``, ``chunk`` and ``grid`` are -1 where the runner has no such launch. */
@@ -1693,25 +1714,36 @@ eg_status eg_record_wait(eg_ctx* ctx, int32_t n_planes, eg_plane* const* planes)
     (1u << 0) /**< plan the recording for ``eg_graph_reverse`` (launches,      \
                  copies, reduces, scans, reorders, transforms and products) */
 
-/** One recorded launch a gradient flows through, and the vjp unit that reverses it. ``launch`` is the 0-based ordinal of the
- *  ``eg_launch`` inside the recording (a plan launched twice is two ordinals). The vjp is a unit of the launch's library whose
- *  derived record (``eg_unit_derived``, ``of_unit`` the launch's unit) links each of its slots to a slot of the launch:
- *  (PRIMAL_SLOT, VALUE) the primal value, (PRIMAL_SLOT, ADJOINT_IN) the cotangent of a written plane, (PRIMAL_SLOT, ADJOINT_OUT)
- *  what is left of that cotangent before the launch, (PRIMAL_SLOT, GRAD) the gradient of a read (``reduced`` 1: a one-cell shared
- *  parameter plane, summed over samples), (PRIMAL_SLOT, FINISHED) the plane as the launch left it (the value the launch finished,
- *  not the one it read; in a WHILE, as that pass left it). The links decide; no other link (a tape row, a step plane, a time
- *  start copy) and no by-value uniform gradient is written. The vjp may be a split unit (its stages in ``deps``): eagle makes the
- *  planes its stages share.
+/** One recorded launch a gradient flows through, and the vjp unit that reverses
+ * it. ``launch`` is the 0-based ordinal of the ``eg_launch`` inside the
+ * recording (a plan launched twice is two ordinals). The vjp is a unit of the
+ * launch's library whose derived record (``eg_unit_derived``, ``of_unit`` the
+ * launch's unit) links each of its slots to a slot of the launch:
+ * (PRIMAL_SLOT, VALUE) the primal value, (PRIMAL_SLOT, ADJOINT_IN) the
+ * cotangent of a written plane, (PRIMAL_SLOT, ADJOINT_OUT) what is left of that
+ * cotangent before the launch, (PRIMAL_SLOT, GRAD) the gradient of a read
+ * (``reduced`` 1: a one-cell shared parameter plane, summed over samples; of a
+ * by-value uniform ``reduced`` is 1 and the slot holds one row per sample,
+ * which ``eg_graph_reverse`` sums when the caller asks the parameter in
+ * ``value_grads``), (PRIMAL_SLOT, FINISHED) the plane as the launch left it
+ * (the value the launch finished, not the one it read; in a WHILE, as that pass
+ * left it). The links decide; no other link (a tape row, a step plane, a time
+ * start copy) is written. The vjp may be a split unit (its stages in ``deps``):
+ * eagle makes the planes its stages share.
  *
- *  A store ends the adjoint of its plane, unless the vjp links ADJOINT_OUT of it: eagle binds that slot (a store target, not
- *  zeroed) to a copy of the adjoint, the vjp stores zero at exactly the elements the launch stored and nothing else, and what is
- *  left passes to the earlier writers and to the value before the graph, which is then an input. A launch may leave elements
- *  unstored when its unit has a TERMINATED slot or stores through a PLANE_OUT slot that is not zeroed (a gemm unit stores
- *  whole): without ADJOINT_OUT such a store is refused by ``eg_graph_reverse`` where the value before it matters.
+ * A store ends the adjoint of its plane, unless the vjp links ADJOINT_OUT of
+ * it: eagle binds that slot (a store target, not zeroed) to a copy of the
+ * adjoint, the vjp stores zero at exactly the elements the launch stored and
+ * nothing else, and what is left passes to the earlier writers and to the value
+ * before the graph, which is then an input. A launch may leave elements
+ * unstored when its unit has a TERMINATED slot or stores through a PLANE_OUT
+ * slot that is not zeroed (a gemm unit stores whole): without ADJOINT_OUT such
+ * a store is refused by ``eg_graph_reverse`` where the value before it matters.
  *
- *  ``vjp`` is a unit of
- *  the SAME library as the launch: the derived record names its primal by index in its own library's table, so a vjp of another
- *  library has no identity to check and is refused. Put a kernel and its vjp in one library bundle. */
+ * ``vjp`` is a unit of the SAME library as the launch: the derived record names
+ * its primal by index in its own library's table, so a vjp of another library
+ * has no identity to check and is refused. Put a kernel and its vjp in one
+ * library bundle. */
 struct eg_node_vjp {
     int32_t launch;
     eg_unit* vjp;
@@ -1828,6 +1860,23 @@ struct eg_graph_reverse_desc {
     /* appended: a struct_size that ends before a member leaves it unwritten */
     uint8_t* bitwise;                  /**< OUT, ``n_grads`` entries, or NULL: 1 when no cross-sample scatter-add feeds grads[i], else 0 */
     int32_t* passes;                   /**< OUT, or NULL: the memory passes the reverse ran in; 1 (a graph has no memory budget) */
+    int32_t n_value_grads; /**< the by-value parameters whose gradient is asked,
+                              one entry per launch that reads each */
+    const int32_t* value_launches; /**< the launch ordinal of entry i, as
+                                      ``eg_node_vjp.launch`` counts launches */
+    const int32_t* value_slots;    /**< the by-value (uniform) slot of that
+                                      launch's unit that entry i names */
+    eg_plane* const*
+        value_grads; /**< dJ/d(that parameter) is written into the one-element
+                        float plane value_grads[i], of the unit's real width:
+                        the sum over the samples and over every run of the
+                        launch (a WHILE body, an arm). Entries that name one
+                        plane add, in leaf order: one parameter that several
+                        launches read is asked with one plane. A launch with no
+                        vjp, or whose vjp states no gradient of the slot, is
+                        refused by name. */
+    uint8_t* value_bitwise; /**< OUT, ``n_value_grads`` entries, or NULL: as
+                               ``bitwise``, for the entry's launch */
 };
 
 /** Reverse the graph's LAST ``eg_graph_launch``, eagerly on the host. The sum

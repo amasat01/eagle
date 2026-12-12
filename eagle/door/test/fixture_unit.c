@@ -1468,6 +1468,7 @@ AUTO_SET(rare, 0xC4);
 AUTO_SET(even, 0xC5);
 AUTO_SET(scalar, 0xC6);
 AUTO_SET(heavy, 0xC7);
+AUTO_SET(unpriced, 0xC8);
 
 
 /* AUTO records that contradict themselves (eg_unit_load refuses each by name): branches without a classify unit, a classify unit without branches, a sweep,
@@ -1957,7 +1958,7 @@ static const struct eg_unit_meta* const units[] = { &unit_axpb, &unit_wait, &uni
                                                     &unit_sg_cls, &unit_sg_k0, &unit_sg_k1, &unit_sgf, &unit_dg_k0, &unit_dg_k1, &unit_dg_sweep, &unit_dgf,
                                                     &unit_dgs_k0, &unit_dgs_k1, &unit_dgs_sweep, &unit_badbranch_k0, &unit_badgrid_k0, &unit_badgrid_sweep,
                                                     &unit_badsplit_k0, &unit_badsplit_cls, &unit_badbox_k0, &unit_badbox_cls, &unit_badteamcell,
-                                                    &unit_sga_cls, &unit_sga_k0, &unit_sga_k1, &unit_sga_rare, &unit_sga_even, &unit_sga_scalar, &unit_sga_heavy,
+                                                    &unit_sga_cls, &unit_sga_k0, &unit_sga_k1, &unit_sga_rare, &unit_sga_even, &unit_sga_scalar, &unit_sga_heavy, &unit_sga_unpriced,
                                                     &unit_auto_nocls, &unit_auto_nobr, &unit_auto_sweep, &unit_auto_nocost, &unit_auto_group, &unit_auto_steps, &unit_auto_k3,
                                                     &unit_vecw, &unit_vecr, &unit_vecsplit, &unit_oncea, &unit_onceb, &unit_oncesplit, &unit_oncebad, &unit_onceflag, &unit_partw, &unit_partr, &unit_bsplit, &unit_bsplit64, &unit_actrow, &unit_gathl, &unit_gathls, &unit_scat, &unit_scatp,
                                                     &unit_scat_badshape, &unit_scat_badrole, &unit_scat_badslot, &unit_scat_badindex,

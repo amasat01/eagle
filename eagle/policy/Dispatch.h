@@ -7,6 +7,9 @@
 //              correct, and the default.
 //   segmented  samples are sorted into K runs by branch and each run executes
 //              one branch alone, so no lane pays for a branch it does not take.
+//   unpriced   a branch holds a loop whose trip count is not known, so the
+//              counts are no price: the group stays a switch and is not looked
+//              at.
 //
 // The rule compares the predicted time of the two over the branch mix actually
 // seen (`Mix`) and the structural cost of each branch (`CostVector`, counted
@@ -55,7 +58,7 @@ inline constexpr int WARP_LANES = 32;
 /// 8 is the knee measured on a P2000 (1:32 FP64 rate).
 inline constexpr int ISSUE_KNEE_WARPS = 8;
 
-enum class Policy { Switch, Segmented };
+enum class Policy { Switch, Segmented, Unpriced };
 enum class Target { Host, Device };
 
 /** @brief Work of one branch, per sample: counts of operations by class. */
@@ -73,6 +76,9 @@ struct BranchCost {
     bool vectorised = false;    ///< a host loop over samples running only this branch is vectorised
     /// plane elements written; negative: not counted, and every plane read is taken to be written too
     double stores = -1;
+    /// the counts leave out a loop whose trip count is a run-time value with no
+    /// stated maximum: they are not a price
+    bool unpriced = false;
 };
 
 /** @brief The branches of one dispatch group, as counted from its IR. */
@@ -86,6 +92,14 @@ struct CostVector {
     int regsPerThread = 0;  ///< registers the compiled kernel needs per thread; 0 when unknown (full rate)
     std::array<BranchCost, MAX_BRANCHES> branch{};
 };
+
+/** @brief Whether every branch of @p cost is priced: a group with an unpriced
+ * branch is not looked at. */
+inline bool priced(const CostVector& cost)
+{
+    return std::none_of(cost.branch.begin(), cost.branch.begin() + cost.count,
+        [](const BranchCost& b) { return b.unpriced; });
+}
 
 /** @brief How many samples took each branch (exact integer counts), and the run around them. */
 struct Mix {
@@ -356,9 +370,12 @@ inline Policy decide(double gain, Policy current) {
 }
 
 /** @brief The policy for this mix: `predictedGain` through the hysteresis band
- *         (an empty mix says nothing, so the current policy stays). */
+ *         (an empty mix says nothing, so the current policy stays); a group
+ *         that is not priced is Unpriced whatever the mix. */
 inline Policy resolve(const CostVector& cost, const Mix& mix, const DeviceProps& props,
                       const Weights& w, const HysteresisState& state) {
+    if (!priced(cost))
+        return Policy::Unpriced;
     if (mix.total(cost.count) <= 0) return state.current;
     return decide(predictedGain(cost, mix, props, w), state.current);
 }

@@ -420,7 +420,7 @@ static void vector_row(struct rig* r, const struct units* u, int overwrite) {
 
 static void refusal_rows(struct rig* r, const struct units* u) {
     eg_ctx* ctx = r->ctx;
-    double x[N], y[N], z[N], w[1], one[N], gx[N], k = 2.0;
+    double x[N], y[N], z[N], w[1], one[N], gx[N];
     struct tensor tx, ty, tz, tw, t1, tgx;
     fill(x, w, 0.5);
     for (int i = 0; i < N; ++i) one[i] = 1.0;
@@ -491,16 +491,6 @@ static void refusal_rows(struct rig* r, const struct units* u) {
           "eg_graph_reverse and eg_graph_launch of a graph whose plan was rebound: refused BAD_REQUEST by name");
     eg_graph_free(ctx, partial);
 
-    /* the units no vjp may cover */
-    eg_plane* ua[] = { px, NULL, py };
-    eg_plan* uf = plan_with(r, u->uscale, 3, ua, &k);
-    const struct eg_node_vjp uv[] = { { 0, u->uscale_vjp } };
-    ok = uf && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, uf, NULL) == EG_OK;
-    check(ok && refused(end_diff(ctx, 1, uv, &none), EG_NOT_WRITTEN, ctx, "by-value uniform"),
-          "eg_record_end with a vjp that takes the gradient of a by-value uniform: refused NOT_WRITTEN by name");
-    eg_record_end(ctx, NULL, &none);
-    eg_graph_free(ctx, none);
-    eg_plan_free(ctx, uf);
     eg_graph_free(ctx, plain);
     eg_graph_free(ctx, graph);
     eg_plan_free(ctx, f);
@@ -3191,12 +3181,12 @@ static void host_copy_row(struct rig* r, const struct units* u) {
 /* The planes and plans of those rows. y = w x (f) is recorded first and v = w y
  * (h) after the refusal, so v = w^2 x shows both replayed, in order. */
 struct opened {
-    double x[N], w[1], y[N], z[N], v[N], t[N], k;
+    double x[N], w[1], y[N], z[N], v[N], t[N];
     double* pinned; /* the host plane of the host-call row (device contexts) */
     int32_t ni[N], nj[N], order[N], on[N];
     struct tensor tx, tw, ty, tz, tv, tt, tni, tnj, torder, ton, tpinned;
     eg_plane *px, *pw, *py, *pz, *pv, *pt, *pni, *pnj, *porder, *pon, *phost;
-    eg_plan *f, *g, *h, *uni, *twice, *ints;
+    eg_plan *f, *g, *h, *twice, *ints;
     eg_host_node* node;
 };
 
@@ -3213,10 +3203,6 @@ struct tape_refusal {
 static int record_square(eg_ctx* ctx, struct opened* s)
 {
     return eg_launch(ctx, s->g, NULL) == EG_OK;
-}
-static int record_uniform(eg_ctx* ctx, struct opened* s)
-{
-    return eg_launch(ctx, s->uni, NULL) == EG_OK;
 }
 static int record_one_plane_twice(eg_ctx* ctx, struct opened* s)
 {
@@ -3310,7 +3296,6 @@ static void opened_up(struct rig* r, const struct units* u, struct opened* s)
 {
     memset(s, 0, sizeof(*s));
     fill(s->x, s->w, 0.5);
-    s->k = 2.0;
     for (int i = 0; i < N; ++i) {
         s->on[i]    = 1;
         s->order[i] = i;
@@ -3324,21 +3309,17 @@ static void opened_up(struct rig* r, const struct units* u, struct opened* s)
     s->pon        = mk_i32(r, &s->ton, N, s->on);
     eg_plane *a[] = { s->px, s->pw, s->py }, *b[] = { s->py, s->pz },
              *c[] = { s->py, s->pw, s->pv };
-    eg_plane *d[] = { s->px, NULL, s->pz }, *e[] = { s->pz, s->pw, s->pz },
-             *f[] = { s->px, s->pni, s->pt };
+    eg_plane *e[] = { s->pz, s->pw, s->pz }, *f[] = { s->px, s->pni, s->pt };
     s->f          = plan_with(r, u->scale, 3, a, NULL);
     s->g          = plan_with(r, u->square, 2, b, NULL);
     s->h          = plan_with(r, u->scale, 3, c, NULL);
-    if (!r->device)
-        s->uni = plan_with(
-            r, u->uscale, 3, d, &s->k); /* the unit has no device image */
     s->twice = plan_with(r, u->scale, 3, e, NULL);
     s->ints  = plan_with(r, u->iscale, 3, f, NULL);
 }
 
 static void opened_down(struct rig* r, struct opened* s)
 {
-    eg_plan* const all[] = { s->f, s->g, s->h, s->uni, s->twice, s->ints };
+    eg_plan* const all[] = { s->f, s->g, s->h, s->twice, s->ints };
     for (size_t i = 0; i < sizeof(all) / sizeof(all[0]); ++i)
         if (all[i])
             eg_plan_free(r->ctx, all[i]);
@@ -3349,7 +3330,7 @@ static void tape_refusal_rows(struct rig* r, const struct units* u)
 {
     struct opened s;
     opened_up(r, u, &s);
-    verdict(r, s.f && s.g && s.h && (r->device || s.uni) && s.twice && s.ints,
+    verdict(r, s.f && s.g && s.h && s.twice && s.ints,
         "the plans of the refused tape plan rows are made");
     const struct eg_node_vjp past[]
         = { { 0, u->scale_vjp }, { 7, u->square_vjp } };
@@ -3357,44 +3338,38 @@ static void tape_refusal_rows(struct rig* r, const struct units* u)
         = { { 0, u->scale_vjp }, { 0, u->scale_vjp } };
     const struct eg_node_vjp tape[]      = { { 0, u->tape_vjp } },
                              unlinked[]  = { { 0, u->open_vjp } };
-    const struct eg_node_vjp by_value[]  = { { 1, u->uscale_vjp } },
-                             reads_int[] = { { 1, u->iscale_vjp } };
+    const struct eg_node_vjp reads_int[] = { { 1, u->iscale_vjp } };
     const struct tape_refusal cases[]    = {
         { record_square, 1, NULL, EG_BAD_REQUEST, "without vjps",
-               "a count of vjps with no vjps" },
+            "a count of vjps with no vjps" },
         { record_square, 2, past, EG_BAD_REQUEST, "out of range",
-               "a vjp of a launch ordinal out of range" },
+            "a vjp of a launch ordinal out of range" },
         { record_square, 2, doubled, EG_BAD_REQUEST, "given twice",
-               "a launch ordinal given twice" },
+            "a launch ordinal given twice" },
         { record_square, 1, tape, EG_BAD_REQUEST, "no tape slot",
-               "a vjp that links a tape row" },
+            "a vjp that links a tape row" },
         { record_square, 1, unlinked, EG_BAD_REQUEST, "has no link",
-               "a vjp with an unlinked slot" },
+            "a vjp with an unlinked slot" },
         { record_one_plane_twice, 0, NULL, EG_BAD_REQUEST, "name one plane",
-               "a launch whose two slots name one plane" },
+            "a launch whose two slots name one plane" },
         { record_untracked_int, 0, NULL, EG_NOT_WRITTEN,
-               "not a real plane the tape tracks",
-               "a WHILE whose launch binds an int plane the tape does not track" },
+            "not a real plane the tape tracks",
+            "a WHILE whose launch binds an int plane the tape does not track" },
         { record_while_copy, 1, reads_int, EG_NOT_WRITTEN,
-               "overwrites an int plane a vjp reads",
-               "a WHILE whose copy overwrites an int plane a vjp reads" },
-        /* the rest are recorded on a host context only: the uniform unit has no
-         * device image, a device context refuses a scan's winner plane at the
-         * call, and a device capture of a reorder inside a WHILE fails with or
-         * without the tape */
+            "overwrites an int plane a vjp reads",
+            "a WHILE whose copy overwrites an int plane a vjp reads" },
+        /* the rest are recorded on a host context only: a device context
+         * refuses a scan's winner plane at the call, and a device capture of a
+         * reorder inside a WHILE fails with or without the tape */
         { record_while_winners, 0, NULL, EG_NOT_WRITTEN,
-               "writes a winner plane",
-               "a WHILE holding a scan that writes its winners" },
+            "writes a winner plane",
+            "a WHILE holding a scan that writes its winners" },
         { record_while_reorder, 0, NULL, EG_NOT_WRITTEN,
-               "moves an integer plane",
-               "a WHILE holding a reorder of an int plane" },
-        { record_uniform, 1, by_value, EG_NOT_WRITTEN, "by-value uniform",
-               "a vjp that takes the gradient of a by-value uniform" }, /* host
-                                                                     only:
-                                                                     last */
+            "moves an integer plane",
+            "a WHILE holding a reorder of an int plane" },
     };
     for (size_t i = 0;
-        i + (r->device ? 3 : 0) < sizeof(cases) / sizeof(cases[0]); ++i)
+        i + (r->device ? 2 : 0) < sizeof(cases) / sizeof(cases[0]); ++i)
         opened_case(r, &s, &cases[i]);
     opened_down(r, &s);
 }
@@ -3926,6 +3901,323 @@ static void finished_winner_row(struct rig* r, int in_loop) {
     release(r);
 }
 
+/* ---- the gradient of a by-value parameter (host: the unit that takes one has
+ * no device image) ------------------------------------ */
+
+/* The by-value slot of the uscale unit (y = k x). */
+#define UNIFORM_SLOT 1
+
+/* One eg_graph_reverse that seeds @p n_seeds outputs and asks the by-value
+ * parameters named by @p launches and @p slots, each into the one-element plane
+ * of @p cells at its place; @p bitwise receives the report of each entry. */
+static eg_status reverse_values(eg_ctx* ctx, eg_graph* g, int32_t n_seeds,
+    eg_plane* const* outputs, eg_plane* const* seeds, int32_t n_values,
+    const int32_t* launches, const int32_t* slots, eg_plane* const* cells,
+    uint8_t* bitwise, uint32_t flags)
+{
+    struct eg_graph_reverse_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size    = sizeof(d);
+    d.flags          = flags;
+    d.n_seeds        = n_seeds;
+    d.outputs        = outputs;
+    d.seeds          = seeds;
+    d.n_value_grads  = n_values;
+    d.value_launches = launches;
+    d.value_slots    = slots;
+    d.value_grads    = cells;
+    d.value_bitwise  = bitwise;
+    return eg_graph_reverse(ctx, g, &d);
+}
+
+/* J(k) = sum z for y = k x, z = y^2, run outside any graph on planes of its
+ * own. */
+static double square_of_scaled(struct rig* r, const struct units* u,
+    eg_plane* px, eg_plane* py, eg_plane* pz, double k, const double* z)
+{
+    eg_plane* a[] = { px, NULL, py };
+    eg_plane* b[] = { py, pz };
+    eg_plan* f    = plan_with(r, u->uscale, 3, a, &k);
+    eg_plan* g    = plan_with(r, u->square, 2, b, NULL);
+    double sum    = 0.0;
+    if (f && g && eg_launch(r->ctx, f, NULL) == EG_OK
+        && eg_launch(r->ctx, g, NULL) == EG_OK && eg_sync(r->ctx) == EG_OK)
+        for (int i = 0; i < N; ++i)
+            sum += z[i];
+    if (f)
+        eg_plan_free(r->ctx, f);
+    if (g)
+        eg_plan_free(r->ctx, g);
+    return sum;
+}
+
+/* y = k x (k by value), z = y^2 with J = sum z: dJ/dk = sum 2 k x^2 and dJ/dx =
+ * 2 k^2 x in closed form, and dJ/dk by central differences of J over k, the
+ * parameter's gradient asked beside an array's. The launch's report says the
+ * sum over samples is reproducible. */
+static void value_chain_row(struct rig* r, const struct units* u)
+{
+    eg_ctx* ctx    = r->ctx;
+    const double k = 1.3, h = 1e-3;
+    double x[N], y[N], z[N], w[1], one[N], gx[N],
+        cell[1] = { -1.0 }, y2[N], z2[N], want_x[N], want_k = 0.0;
+    struct tensor tx, ty, tz, t1, tgx, tc, ty2, tz2;
+    fill(x, w, 0.5);
+    for (int i = 0; i < N; ++i) {
+        one[i]    = 1.0;
+        want_x[i] = 2.0 * k * k * x[i];
+        want_k += 2.0 * k * x[i] * x[i];
+    }
+    eg_plane *px = mk(r, &tx, N, x), *py = mk(r, &ty, N, y),
+             *pz = mk(r, &tz, N, z), *p1 = mk(r, &t1, N, one),
+             *pgx = mk(r, &tgx, N, gx);
+    eg_plane *pc = mk(r, &tc, 1, cell), *py2 = mk(r, &ty2, N, y2),
+             *pz2 = mk(r, &tz2, N, z2);
+    eg_plane* a[] = { px, NULL, py };
+    eg_plane* b[] = { py, pz };
+    eg_plan* f    = plan_with(r, u->uscale, 3, a, &k);
+    eg_plan* g    = plan_with(r, u->square, 2, b, NULL);
+    const struct eg_node_vjp vjps[]
+        = { { 0, u->uscale_vjp }, { 1, u->square_vjp } };
+    eg_graph* graph = NULL;
+    int ok          = f && g && eg_record_begin(ctx) == EG_OK
+        && eg_launch(ctx, f, NULL) == EG_OK && eg_launch(ctx, g, NULL) == EG_OK
+        && end_diff(ctx, 2, vjps, &graph) == EG_OK
+        && eg_graph_launch(ctx, graph) == EG_OK;
+    const int32_t launch = 0, slot = UNIFORM_SLOT;
+    eg_plane *in[] = { px }, *gr[] = { pgx };
+    uint8_t bitwise = 0;
+    struct eg_graph_reverse_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size      = sizeof(d);
+    d.n_seeds          = 1;
+    d.outputs          = &pz;
+    d.seeds            = &p1;
+    d.n_grads          = 1;
+    d.inputs           = in;
+    d.grads            = gr;
+    d.n_value_grads    = 1;
+    d.value_launches   = &launch;
+    d.value_slots      = &slot;
+    d.value_grads      = &pc;
+    d.value_bitwise    = &bitwise;
+    ok                 = ok && eg_graph_reverse(ctx, graph, &d) == EG_OK;
+    const double slope = (square_of_scaled(r, u, px, py2, pz2, k + h, z2)
+                             - square_of_scaled(r, u, px, py2, pz2, k - h, z2))
+        / (2.0 * h);
+    verdict(r,
+        ok && close_to(gx, want_x, N) && close_to(cell, &want_k, 1)
+            && fabs(cell[0] - slope) <= 1e-8 * fabs(slope) && bitwise == 1,
+        "eg_graph_reverse of y = k x, z = y^2 with k by value: dJ/dk matches "
+        "the closed form and central differences in k, dJ/dx the closed form, "
+        "and the parameter's sum over samples is reported bitwise");
+    eg_graph_free(ctx, graph);
+    eg_plan_free(ctx, f);
+    eg_plan_free(ctx, g);
+    release(r);
+}
+
+/* y = k1 x, z = k2 y (two launches of the by-value unit, k1 and k2 by value):
+ * dJ/dk1 = k2 sum x and dJ/dk2 = k1 sum x for J = sum z. Asked with one plane
+ * for both launches, the gradient is the two contributions added, bitwise as
+ * the sum of the two planes asked apart. */
+static void value_two_launches_row(struct rig* r, const struct units* u)
+{
+    eg_ctx* ctx     = r->ctx;
+    const double k1 = 2.0, k2 = 3.0;
+    double x[N], y[N], z[N], w[1], one[N],
+        shared[1] = { -1.0 }, first[1] = { -1.0 }, second[1] = { -1.0 },
+        sum_x = 0.0, want[1];
+    struct tensor tx, ty, tz, t1, ts, tf, tt;
+    fill(x, w, 0.5);
+    for (int i = 0; i < N; ++i) {
+        one[i] = 1.0;
+        sum_x += x[i];
+    }
+    eg_plane *px = mk(r, &tx, N, x), *py = mk(r, &ty, N, y),
+             *pz = mk(r, &tz, N, z), *p1 = mk(r, &t1, N, one);
+    eg_plane *ps = mk(r, &ts, 1, shared), *pf = mk(r, &tf, 1, first),
+             *pt  = mk(r, &tt, 1, second);
+    eg_plane* a[] = { px, NULL, py };
+    eg_plane* b[] = { py, NULL, pz };
+    eg_plan* f    = plan_with(r, u->uscale, 3, a, &k1);
+    eg_plan* g    = plan_with(r, u->uscale, 3, b, &k2);
+    const struct eg_node_vjp vjps[]
+        = { { 0, u->uscale_vjp }, { 1, u->uscale_vjp } };
+    eg_graph* graph = NULL;
+    int ok          = f && g && eg_record_begin(ctx) == EG_OK
+        && eg_launch(ctx, f, NULL) == EG_OK && eg_launch(ctx, g, NULL) == EG_OK
+        && end_diff(ctx, 2, vjps, &graph) == EG_OK
+        && eg_graph_launch(ctx, graph) == EG_OK;
+    const int32_t launches[] = { 0, 1 },
+                  slots[]    = { UNIFORM_SLOT, UNIFORM_SLOT };
+    eg_plane* together[]     = { ps, ps };
+    eg_plane* apart[]        = { pf, pt };
+    uint8_t bitwise[2]       = { 0, 0 };
+    ok                       = ok
+        && reverse_values(ctx, graph, 1, &pz, &p1, 2, launches, slots, together,
+               bitwise, 0)
+            == EG_OK;
+    ok = ok
+        && reverse_values(
+               ctx, graph, 1, &pz, &p1, 2, launches, slots, apart, NULL, 0)
+            == EG_OK;
+    want[0]                  = k2 * sum_x;
+    const double want_second = k1 * sum_x;
+    verdict(r,
+        ok && close_to(first, want, 1) && close_to(second, &want_second, 1)
+            && shared[0] == first[0] + second[0] && bitwise[0] == 1
+            && bitwise[1] == 1,
+        "eg_graph_reverse of y = k1 x, z = k2 y with both parameters by value: "
+        "each gradient matches the closed form, and two launches asked with "
+        "one plane give the sum of the two asked apart, bit for bit");
+    eg_graph_free(ctx, graph);
+    eg_plan_free(ctx, f);
+    eg_plan_free(ctx, g);
+    release(r);
+}
+
+/* y1 = k1 x always, y2 = k2 x under a test on a flag: the arm's parameter has a
+ * gradient when the arm ran, and none (zero) when it did not. */
+static void value_if_row(struct rig* r, const struct units* u)
+{
+    eg_ctx* ctx     = r->ctx;
+    const double k1 = 2.0, k2 = -0.7;
+    double x[N], y1[N], y2[N], w[1], one[N], c1[1], c2[1], sum_x = 0.0,
+                                                           want1[1], want2[1];
+    int32_t flags[4] = { 7, 7, 0, 7 };
+    struct tensor tx, t1, t2, tone, ta, tb, tf;
+    fill(x, w, 0.5);
+    for (int i = 0; i < N; ++i) {
+        one[i] = 1.0;
+        sum_x += x[i];
+    }
+    eg_plane *px = mk(r, &tx, N, x), *py1 = mk(r, &t1, N, y1),
+             *py2 = mk(r, &t2, N, y2), *p1 = mk(r, &tone, N, one);
+    eg_plane *pc1 = mk(r, &ta, 1, c1), *pc2 = mk(r, &tb, 1, c2),
+             *pf  = mk_i32(r, &tf, 4, flags);
+    eg_plane* a[] = { px, NULL, py1 };
+    eg_plane* b[] = { px, NULL, py2 };
+    eg_plan* f1   = plan_with(r, u->uscale, 3, a, &k1);
+    eg_plan* f2   = plan_with(r, u->uscale, 3, b, &k2);
+    const struct eg_node_vjp vjps[]
+        = { { 0, u->uscale_vjp }, { 1, u->uscale_vjp } };
+    eg_graph* graph = NULL;
+    int ok          = f1 && f2 && pf && eg_record_begin(ctx) == EG_OK
+        && eg_launch(ctx, f1, NULL) == EG_OK
+        && cond_open(ctx, EG_COND_IF, 0, pf, 2, 0) == EG_OK
+        && eg_launch(ctx, f2, NULL) == EG_OK && eg_record_cond_end(ctx) == EG_OK
+        && end_diff(ctx, 2, vjps, &graph) == EG_OK;
+    eg_plane* outputs[]      = { py1, py2 };
+    eg_plane* seeds[]        = { p1, p1 };
+    const int32_t launches[] = { 0, 1 },
+                  slots[]    = { UNIFORM_SLOT, UNIFORM_SLOT };
+    eg_plane* cells[]        = { pc1, pc2 };
+    for (int lane = 1; ok && lane >= 0; --lane) {
+        flags[2] = lane;
+        ok       = eg_graph_launch(ctx, graph) == EG_OK && eg_sync(ctx) == EG_OK
+            && reverse_values(ctx, graph, 2, outputs, seeds, 2, launches, slots,
+                   cells, NULL, 0)
+                == EG_OK;
+        want1[0] = sum_x;
+        want2[0] = lane ? sum_x : 0.0;
+        ok       = ok && close_to(c1, want1, 1) && close_to(c2, want2, 1);
+    }
+    verdict(r, ok,
+        "eg_graph_reverse of a by-value parameter read inside an IF: its "
+        "gradient is the closed form when the arm ran and zero when it did "
+        "not");
+    eg_graph_free(ctx, graph);
+    eg_plan_free(ctx, f1);
+    eg_plan_free(ctx, f2);
+    release(r);
+}
+
+/* What a request for the gradient of a by-value parameter refuses, by name. */
+static void value_refusal_rows(struct rig* r, const struct units* u)
+{
+    eg_ctx* ctx    = r->ctx;
+    const double k = 1.3;
+    double x[N], y[N], w[1], one[N], c[1], c2[1], wide[N];
+    struct tensor tx, ty, t1, tc, tc2, tw;
+    fill(x, w, 0.5);
+    for (int i = 0; i < N; ++i)
+        one[i] = 1.0;
+    eg_plane *px = mk(r, &tx, N, x), *py = mk(r, &ty, N, y),
+             *p1 = mk(r, &t1, N, one), *pc = mk(r, &tc, 1, c),
+             *pc2                       = mk(r, &tc2, 1, c2);
+    eg_plane* pwide                     = mk(r, &tw, N, wide);
+    eg_plane* a[]                       = { px, NULL, py };
+    eg_plan *f                          = plan_with(r, u->uscale, 3, a, &k),
+            *f_bare                     = plan_with(r, u->uscale, 3, a, &k);
+    const struct eg_node_vjp with_vjp[] = { { 0, u->uscale_vjp } };
+    eg_graph *graph = NULL, *bare = NULL;
+    int ok = f && eg_record_begin(ctx) == EG_OK
+        && eg_launch(ctx, f, NULL) == EG_OK
+        && end_diff(ctx, 1, with_vjp, &graph) == EG_OK
+        && eg_graph_launch(ctx, graph) == EG_OK;
+    ok = ok && f_bare && eg_record_begin(ctx) == EG_OK
+        && eg_launch(ctx, f_bare, NULL) == EG_OK
+        && end_diff(ctx, 0, NULL, &bare) == EG_OK
+        && eg_graph_launch(ctx, bare) == EG_OK;
+    const int32_t launch[] = { 0, 0 }, slot[] = { UNIFORM_SLOT, UNIFORM_SLOT },
+                  past[] = { 3 }, array_slot[] = { 0 };
+    eg_plane* cells[]     = { pc, pc2 };
+    eg_plane* wide_cell[] = { pwide };
+    verdict(r,
+        ok
+            && refused(reverse_values(ctx, graph, 1, &py, &p1, 1, past, slot,
+                           cells, NULL, 0),
+                EG_BAD_REQUEST, ctx, "is not a launch of the graph"),
+        "eg_graph_reverse asking a by-value parameter of a launch ordinal the "
+        "graph does not have: refused BAD_REQUEST by name");
+    verdict(r,
+        ok
+            && refused(reverse_values(ctx, graph, 1, &py, &p1, 1, launch,
+                           array_slot, cells, NULL, 0),
+                EG_BAD_REQUEST, ctx, "is not a by-value uniform"),
+        "eg_graph_reverse asking the gradient of a plane slot through "
+        "value_slots: refused BAD_REQUEST by name");
+    verdict(r,
+        ok
+            && refused(reverse_values(ctx, graph, 1, &py, &p1, 2, launch, slot,
+                           cells, NULL, 0),
+                EG_BAD_REQUEST, ctx, "is given twice"),
+        "eg_graph_reverse asking one parameter of one launch twice: refused "
+        "BAD_REQUEST by name");
+    verdict(r,
+        ok
+            && refused(reverse_values(ctx, graph, 1, &py, &p1, 1, launch, slot,
+                           wide_cell, NULL, 0),
+                EG_BAD_REQUEST, ctx, "one-element float plane"),
+        "eg_graph_reverse writing a by-value parameter's gradient into a plane "
+        "of several elements: refused BAD_REQUEST by name");
+    verdict(r,
+        ok
+            && refused(reverse_values(ctx, bare, 1, &py, &p1, 1, launch, slot,
+                           cells, NULL, 0),
+                EG_BAD_REQUEST, ctx, "the launch has no vjp"),
+        "eg_graph_reverse asking a by-value parameter of a launch with no vjp: "
+        "refused BAD_REQUEST by name");
+    if (graph)
+        eg_graph_free(ctx, graph);
+    if (bare)
+        eg_graph_free(ctx, bare);
+    if (f)
+        eg_plan_free(ctx, f);
+    if (f_bare)
+        eg_plan_free(ctx, f_bare);
+    release(r);
+}
+
+static void value_gradient_rows(struct rig* r, const struct units* u)
+{
+    value_chain_row(r, u);
+    value_two_launches_row(r, u);
+    value_if_row(r, u);
+    value_refusal_rows(r, u);
+}
+
 static void gradient_rows(struct rig* r, const struct units* u) {
     chain_row(r, u);
     overwrite_row(r, u);
@@ -3950,6 +4242,7 @@ int main(int argc, char** argv) {
     struct rig host = { .ctx = ctx, .lib = argv[1], .run_lib = argv[2] };
     const struct units u = load_units(&host);
     gradient_rows(&host, &u);
+    value_gradient_rows(&host, &u);
     refusal_rows(&host, &u);
     conditional_rows(&host, &u);
     option_rows(&host, &u);

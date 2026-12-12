@@ -8616,6 +8616,113 @@ static int auto_plan(eg_ctx* ctx, eg_unit* unit, struct auto_set* q, int with_ho
     return s == EG_OK;
 }
 
+/* The samples of class 0 and of class 1 still live after @p steps steps of the
+ * group auto_fill makes: class 0 sample i finishes after its limit, a class 1
+ * sample after half of its limit rounded up (auto_how). The oracle for the mix
+ * at a look, counted from the limits and not from the door. */
+static void auto_live_after(int n1, int l1, int steps, long long live[2])
+{
+    double limit[SGN], k[SGN], how[SGN];
+    unsigned char mask[SGN];
+    auto_fill(k, limit, how, mask, n1, l1);
+    live[0] = live[1] = 0;
+    for (int i = 0; i < SGN; ++i)
+        live[i < SGN - n1 ? 0 : 1]
+            += (i < SGN - n1 ? (int)limit[i] : ((int)limit[i] + 1) / 2) > steps;
+}
+
+/* A group with an unpriced branch is never looked at: the runner runs the fused
+ * unit, makes no segmented plan and no sort, and the report says unpriced. The
+ * same counts with the loop stated at its maximum ("sga_heavy": the heavy
+ * branch priced at its trips) are looked at on the same inputs. */
+static void check_auto_unpriced(eg_ctx* ctx)
+{
+    eg_unit *cls = NULL, *k1 = NULL, *k0 = NULL, *unpriced = NULL,
+            *stated = NULL, *fused = NULL;
+    check(load(ctx, "sga__cls", 0xC1, &cls) == EG_OK
+            && load(ctx, "sga__k1", 0xC3, &k1) == EG_OK
+            && load(ctx, "sgf", 0xE4, &fused) == EG_OK,
+        "eg_unit_load of the group's classify and second branch units and the "
+        "fused unit");
+    eg_unit* sdeps[2] = { k1, cls };
+    check(cls && k1 && load_with(ctx, "sga__k0", 0xC2, sdeps, 2, &k0) == EG_OK,
+        "eg_unit_load of the first branch unit with the group's units in deps");
+    eg_unit* adeps[3] = { k0, k1, cls };
+    check(
+        k0 && load_with(ctx, "sga_unpriced", 0xC8, adeps, 3, &unpriced) == EG_OK
+            && load_with(ctx, "sga_heavy", 0xC7, adeps, 3, &stated) == EG_OK,
+        "eg_unit_load of the AUTO unit with an unpriced branch and of the same "
+        "group with its loop stated");
+    if (unpriced == NULL || stated == NULL)
+        return;
+    /* the runs of test/auto_decisions.txt where the priced group splits at step
+     * 0 and stays split to the end: "heavy 20 20 4 4 4" and the two beside it
+     */
+    const int rows[3][3] = { { 20, 20, 4 }, { 20, 20, 64 }, { 2, 20, 64 } };
+    int unpriced_ok = 0, values_ok = 0, stated_ok = 0;
+    for (int i = 0; i < 3; ++i) {
+        const int n1 = rows[i][0], l1 = rows[i][1], max_steps = rows[i][2];
+        static struct auto_set q, ref, sq;
+        auto_inputs(&q, n1, l1), auto_inputs(&ref, n1, l1),
+            auto_inputs(&sq, n1, l1);
+        eg_runner *r = NULL, *rf = NULL, *rs = NULL;
+        struct eg_run_report rep, rep_ref, rep_stated;
+        memset(&rep, 0, sizeof(rep)), memset(&rep_ref, 0, sizeof(rep_ref)),
+            memset(&rep_stated, 0, sizeof(rep_stated));
+        rep.struct_size = rep_ref.struct_size = rep_stated.struct_size
+            = sizeof(rep);
+        int ok = auto_plan(ctx, unpriced, &q, 1)
+            && auto_plan(ctx, fused, &ref, 0) && auto_plan(ctx, stated, &sq, 1);
+        struct eg_runner_desc d  = runner_desc(&q.plan, 1, max_steps),
+                              dr = runner_desc(&ref.plan, 1, max_steps),
+                              ds = runner_desc(&sq.plan, 1, max_steps);
+        ok                       = ok && eg_runner_new(ctx, &d, &r) == EG_OK
+            && eg_run(ctx, r, &rep) == EG_OK
+            && eg_runner_new(ctx, &dr, &rf) == EG_OK
+            && eg_run(ctx, rf, &rep_ref) == EG_OK
+            && eg_runner_new(ctx, &ds, &rs) == EG_OK
+            && eg_run(ctx, rs, &rep_stated) == EG_OK;
+        /* the unpriced run is the fused run: the same planes bitwise (how holds
+         * 1000 a fused step, 1 a segmented one), launches and steps */
+        int same = ok && memcmp(q.k, ref.k, sizeof(q.k)) == 0
+            && memcmp(q.mask, ref.mask, sizeof(q.mask)) == 0
+            && rep.launches == rep_ref.launches && rep.steps == rep_ref.steps
+            && rep.finished == rep_ref.finished && rep.mapped == rep_ref.mapped;
+        for (int s = 0; same && s < SGN; ++s)
+            same = q.how[s] == auto_how(q.limit, s, n1, 0, (int)rep.steps);
+        values_ok += same;
+        long long mix_sum = 0;
+        for (int j = 0; j < EG_DISPATCH_MAX_BRANCHES; ++j)
+            mix_sum += rep.dispatch_mix[j];
+        unpriced_ok += ok && (rep.flags & EG_REPORT_DISPATCH) != 0
+            && rep.dispatch_policy == EG_DISPATCH_POLICY_UNPRICED
+            && rep.dispatch_gain == 0.0 && rep.dispatch_entries == 0
+            && rep.dispatch_leaves == 0 && rep.class_sorts == 0 && mix_sum == 0;
+        /* the priced group on the same inputs: looked at, split at step 0, one
+         * sort per segmented launch */
+        stated_ok += ok && (rep_stated.flags & EG_REPORT_DISPATCH) != 0
+            && rep_stated.dispatch_policy == EG_DISPATCH_POLICY_SEGMENTED
+            && rep_stated.dispatch_entries == 1 && rep_stated.class_sorts > 0
+            && rep_stated.dispatch_gain >= 1.15;
+        eg_runner_free(ctx, r), eg_runner_free(ctx, rf),
+            eg_runner_free(ctx, rs);
+        eg_plan_free(ctx, q.plan), eg_plan_free(ctx, ref.plan),
+            eg_plan_free(ctx, sq.plan);
+    }
+    check(unpriced_ok == 3,
+        "an AUTO group with an unpriced branch reports the policy unpriced "
+        "with gain, mix, entries, leaves and class sorts all 0");
+    check(values_ok == 3,
+        "an AUTO group with an unpriced branch runs the fused path: its "
+        "planes, launches and steps equal the plain fused unit's bitwise");
+    check(stated_ok == 3,
+        "the same group with the loop stated at its maximum is priced: looked "
+        "at, entered at step 0, sorted, its gain at or above the entry gain");
+    eg_unit_free(ctx, unpriced), eg_unit_free(ctx, stated),
+        eg_unit_free(ctx, fused), eg_unit_free(ctx, k0), eg_unit_free(ctx, k1),
+        eg_unit_free(ctx, cls);
+}
+
 static void check_auto_look(eg_ctx* ctx) {
     eg_unit *cls = NULL, *k1 = NULL, *k0 = NULL, *auto_unit[4] = { NULL, NULL, NULL, NULL }, *fused = NULL;
     const char* names[4] = { "sga_rare", "sga_even", "sga_scalar", "sga_heavy" };
@@ -8636,7 +8743,9 @@ static void check_auto_look(eg_ctx* ctx) {
     FILE* f = fopen(path, "r");
     check(f != NULL, "the recorded decisions of the old stack are present");
     char line[256];
-    int rows = 0, agree = 0, switched = 0, fused_from_start = 0, segmented_to_end = 0, dispatch_agree = 0;
+    int rows = 0, agree = 0, switched = 0, fused_from_start = 0,
+        segmented_to_end = 0, dispatch_agree = 0, counts_agree = 0,
+        left_rows = 0, left_empty_class = 0;
     while (f != NULL && fgets(line, sizeof(line), f) != NULL) {
         char name[32];
         int n1, l1, max_steps, want_seg, want_total;
@@ -8672,6 +8781,31 @@ static void check_auto_look(eg_ctx* ctx) {
             printf("      case %s n1 %d l1 %d: flags %x policy %d gain %g sorts %lld (old stack segmented %d of %d)\n", name, n1, l1, rep.flags,
                    rep.dispatch_policy, rep.dispatch_gain, (long long)rep.class_sorts, want_seg, want_total);
         dispatch_agree += dispatch_ok;
+        /* the changes of policy: a run that never pays enters nothing; one that
+         * splits at step 0 enters once; one that goes back to fused at a look
+         * (it was segmented for want_seg steps, then fused) leaves once, and
+         * the mix of that look is the live count of the classes after want_seg
+         * steps */
+        const int want_in  = want_seg > 0,
+                  want_out = want_seg > 0 && want_seg < want_total;
+        long long live[2];
+        auto_live_after(n1, l1, want_seg, live);
+        const int counts_ok = rep.dispatch_entries == want_in
+            && rep.dispatch_leaves == want_out
+            && (!want_out
+                || (rep.dispatch_mix[0] == live[0]
+                    && rep.dispatch_mix[1] == live[1]));
+        if (!counts_ok)
+            printf("      case %s n1 %d l1 %d: entries %lld leaves %lld mix "
+                   "%lld %lld (want %d %d, live %lld %lld)\n",
+                name, n1, l1, (long long)rep.dispatch_entries,
+                (long long)rep.dispatch_leaves, (long long)rep.dispatch_mix[0],
+                (long long)rep.dispatch_mix[1], want_in, want_out, live[0],
+                live[1]);
+        counts_agree += counts_ok;
+        left_rows += want_out;
+        left_empty_class
+            += want_out && rep.dispatch_mix[0] == 0 && live[0] == 0;
         ++rows;
         agree += ok;
         switched += want_seg > 0 && want_seg < want_total;
@@ -8697,6 +8831,10 @@ static void check_auto_look(eg_ctx* ctx) {
         ok = ok && eg_runner_new(ctx, &da, &ra) == EG_OK && eg_run(ctx, ra, &rep_a) == EG_OK && eg_runner_new(ctx, &db, &rb) == EG_OK && eg_run(ctx, rb, &rep_b) == EG_OK;
         ok = ok && memcmp(a.k, b.k, sizeof(a.k)) == 0 && memcmp(a.mask, b.mask, sizeof(a.mask)) == 0 && rep_a.launches == rep_b.launches && rep_a.finished == SGN;
         check(ok, "an AUTO run equals the same group forced segmented (the branch unit's runner): planes bitwise, same launches");
+        check(rep_b.mapped > 0 && (rep_b.flags & EG_REPORT_DISPATCH) == 0
+                && rep_b.dispatch_entries == 0 && rep_b.dispatch_leaves == 0,
+            "a forced split run counts no entry and no leave (a forced form is "
+            "not a look)");
         memcpy(&first, &a, sizeof(a));
         auto_inputs(&a, 20, 100);
         ok = eg_runner_reset(ctx, ra) == EG_OK && eg_run(ctx, ra, &rep2) == EG_OK && memcmp(a.k, first.k, sizeof(a.k)) == 0 &&
@@ -8709,6 +8847,12 @@ static void check_auto_look(eg_ctx* ctx) {
     snprintf(what, sizeof(what), "the AUTO runner takes the old stack's decision in all %d recorded runs (%d fused from the start, %d segmented to the end, %d switched to fused at a look), "
              "its values equal the plain fused unit's bitwise", rows, fused_from_start, segmented_to_end, switched);
     check(rows == 36 && agree == rows && fused_from_start > 0 && segmented_to_end > 0 && switched > 0, what);
+    check(rows == 36 && counts_agree == rows && left_rows > 0
+            && left_empty_class == left_rows,
+        "the AUTO runs count their changes of policy: 0 and 0 where the split "
+        "never pays, 1 and 0 where it stays to the end, 1 and 1 where a look "
+        "leaves it (and then the last look's mix has no live light class, as "
+        "the limits say)");
     check(rows == 36 && dispatch_agree == rows,
           "the AUTO runs report the decided policy (segmented only where the old stack stayed segmented to the end), a gain above 0, one class sort per segmented launch and the live mix of the last look");
     /* the refusals of a runner over an AUTO group with a segmented set */
@@ -10187,6 +10331,7 @@ int main(int argc, char** argv) {
     check_weight_row(ctx);
     check_member_id(ctx);
     check_auto_look(ctx);
+    check_auto_unpriced(ctx);
     check_segmented_members(ctx);
     check_team_stage_cell(ctx);
     check_segmented_runner(ctx);

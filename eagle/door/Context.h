@@ -645,6 +645,10 @@ struct AutoLook {
     eagle::policy::HysteresisState state;     ///< the policy in force; fused again after a look that leaves the band
     double gain = 1.0;                        ///< the gain of the last look
     std::int64_t looks = 0;                   ///< looks made in the last run
+    std::int64_t entries = 0; ///< looks of the last run that changed the policy
+                              ///< into the segmented form
+    std::int64_t leaves = 0;  ///< looks of the last run that changed the policy
+                              ///< out of the segmented form
 };
 
 }  // namespace door

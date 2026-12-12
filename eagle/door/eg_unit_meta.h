@@ -297,6 +297,9 @@ struct eg_unit_dispatch {
 #define EG_BRANCH_VECTORISED (1u << 0)   /**< eg_branch_cost.flags: this branch's host loop vectorises */
 #define EG_BRANCH_HAS_STORES (1u << 1)   /**< eg_branch_cost.flags: ``stores`` is stated */
 #define EG_BRANCH_VECTOR_STATED (1u << 2) /**< eg_branch_cost.flags: EG_BRANCH_VECTORISED is a verdict, not unknown */
+#define EG_BRANCH_UNPRICED (1u << 3)     /**< eg_branch_cost.flags: the branch holds a loop with a run-time bound and no maximum; the counts
+                                              leave that loop out and are not a price. A group with such a branch is never looked at: it runs
+                                              the fused unit and reports EG_DISPATCH_POLICY_UNPRICED */
 #define EG_DISPATCH_FUSED_VECTORISED (1u << 0) /**< eg_unit_dispatch.cost_flags: the fused host loop vectorises */
 #define EG_DISPATCH_VECTOR_STATED (1u << 1)    /**< eg_unit_dispatch.cost_flags: EG_DISPATCH_FUSED_VECTORISED is a verdict, not unknown */
 
@@ -661,7 +664,11 @@ struct eg_unit_link {
 /** What a derived unit is to its primal (eg_unit_meta.derived). In 0.8.0 the
  *  caller states these facts and the library range-checks them; eagle checks
  *  the role against the runner's need, every index, ``of_unit`` and every link
- *  against EG_LINK_RULES. Slots are in THIS unit unless stated; -1: absent. A
+ *  against EG_LINK_RULES. Slots are in THIS unit unless stated; -1: absent. The
+ *  unit of a segmented group that is planned (the first branch) may carry the
+ *  record, and its slots, and those of the primal it is of, are the table the
+ *  group joins to that unit at load: its own slots, then each other member's
+ *  slot that no earlier slot names. A
  *  taping twin builds its record window into its code: the tape slot's declared
  *  rows are window * tape_rows, and eg_runner_new refuses another ``window``
  *  (0 included) BAD_REQUEST; a recorded refine run takes window 1 only. */

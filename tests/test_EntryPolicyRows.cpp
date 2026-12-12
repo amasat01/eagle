@@ -7,6 +7,8 @@
  * a clock or a step cost instead of a number. CUDA-free; compiled by CXX in BOTH build modes. */
 #include <gtest/gtest.h>
 
+#include <algorithm>
+
 #include "eagle/policy/Launch.h"
 
 namespace eagle_tests {
@@ -74,6 +76,33 @@ TEST(EntryPolicyRows, TheBlockOfAnUnstatedLaunchGrowsWithTheBatchAndIsNarrowedTo
     EXPECT_EQ(resolvedBlock(a100, 1024, 0, 100), 256);
     EXPECT_EQ(resolvedBlock(a100, 0, 32, 100), 256);
     EXPECT_EQ(resolvedBlock(LaunchDevice{}, 1024, 32, 100), 256);
+}
+
+TEST(EntryPolicyRows, TheBlockOfAnUnstatedLaunchIsTheLargestWarpMultipleThatAnSmHoldsWithinTheSizingRuleOverAGrid)
+{
+    // The property over devices, register counts, batch sizes and thread limits: the block is a warp multiple within [32, 256]
+    // and the function's limit; one block fits an SM at those registers; and the next warp multiple is either past the sizing
+    // rule's ideal (32 * ceil(n / (2 * SMs * 32))) or past what the SM holds. A warp of up to 255 registers a thread always
+    // fits, so the fallback 256 of a missing fact is not reached here.
+    // The occupancy calculator behind residentBlocks is pinned against the CUDA calculator in test_Residency.cpp.
+    const int ccs[][2] = { { 6, 1 }, { 8, 0 }, { 8, 9 }, { 9, 0 } };
+    for (const auto& cc : ccs) {
+        const LaunchDevice dev = { { cc[0], cc[1], 65536, cc[0] == 8 && cc[1] == 9 ? 1536 : 2048 }, 108, 2, 1410000 };
+        for (const int maxThreads : { 64, 96, 1024 })
+            for (int regs = 16; regs <= 255; regs += 13)
+                for (const long long n : { 1LL, 100LL, 6913LL, 1000000LL }) {
+                    const int block = resolvedBlock(dev, maxThreads, regs, n);
+                    const int upper = std::min(256, maxThreads / 32 * 32);
+                    const long long ideal = 32 * ((n + 2 * 108 * 32 - 1) / (2 * 108 * 32));
+                    const int wanted = static_cast<int>(std::min<long long>(std::max<long long>(ideal, 32), upper));
+                    const bool fits = residentBlocks(dev.residency, regs, block) >= 1;
+                    ASSERT_EQ(block % 32, 0) << "cc " << cc[0] << "." << cc[1] << " regs " << regs << " n " << n;
+                    ASSERT_TRUE(fits) << "cc " << cc[0] << "." << cc[1] << " regs " << regs << " n " << n;
+                    ASSERT_LE(block, wanted);
+                    ASSERT_TRUE(block + 32 > wanted || residentBlocks(dev.residency, regs, block + 32) < 1)
+                        << "cc " << cc[0] << "." << cc[1] << " regs " << regs << " n " << n << ": " << block + 32 << " also fits";
+                }
+    }
 }
 
 }  // namespace EntryPolicyRowsTest

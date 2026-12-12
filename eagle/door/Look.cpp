@@ -32,6 +32,7 @@ pol::CostVector cost_of(const DispatchFacts& g) {
         out.chain32 = b.chain32, out.chain64 = b.chain64, out.chainSpecial32 = b.chain_special32, out.chainSpecial64 = b.chain_special64;
         out.vectorised = all_stated ? (b.flags & EG_BRANCH_VECTORISED) != 0 : c.fusedVectorised;
         out.stores = (b.flags & EG_BRANCH_HAS_STORES) != 0 ? b.stores : -1.0;
+        out.unpriced = (b.flags & EG_BRANCH_UNPRICED) != 0;
     }
     return c;
 }
@@ -133,31 +134,37 @@ void look_check(const eg_ctx& ctx, const eg_runner_desc& desc) {
 void look_attach(eg_ctx& ctx, eg_runner_s& runner) {
     eg_plan_s& first = *runner.plans[0];
     if (first.unit->auto_seg == nullptr) return;
+    auto* look  = new AutoLook;
+    look->group = &group_of(*first.unit);
+    look->cost  = cost_of(*look->group);
+    runner.look = look;
+    if (!pol::priced(
+            look->cost)) { // never looked at: no segmented plan is made for it
+        look->state.current = pol::Policy::Unpriced;
+        return;
+    }
     eg_plan_desc d{};
     d.struct_size = sizeof(d);
     d.unit = first.unit->auto_seg;
     d.structure = first.structure;
     d.n_samples = first.n_samples;
-    eg_plan* seg = nullptr;
-    plan_new(ctx, &d, &seg);
-    auto* look = new AutoLook;
-    look->seg = seg;
-    look->group = &group_of(*first.unit);
-    look->cost = cost_of(*look->group);
-    runner.look = look;
+    plan_new(ctx, &d, &look->seg);
 }
 
 void look_reset(eg_ctx& ctx, eg_runner_s& runner) {
     AutoLook& L = *runner.look;
-    L.state = pol::HysteresisState{};
     L.gain = 1.0;
-    L.looks = 0;
+    L.looks = L.entries = L.leaves = 0;
+    if (L.seg == nullptr)
+        return; // an unpriced group keeps its policy
+    L.state = pol::HysteresisState{ };
     seg_reset(ctx, *L.seg);
 }
 
 void look_free(eg_ctx& ctx, eg_runner_s& runner) {
     if (runner.look == nullptr) return;
-    plan_release(ctx, runner.look->seg);
+    if (runner.look->seg != nullptr)
+        plan_release(ctx, runner.look->seg);
     delete runner.look;
     runner.look = nullptr;
 }
@@ -167,20 +174,39 @@ void look_run(eg_ctx& ctx, eg_runner_s* runner, eg_run_report* report) {
     for (const eg_plan_s* p : runner->plans) check_bound(*p);
     AutoLook& L = *runner->look;
     eg_plan_s& first = *runner->plans[0];
-    eg_plan_s& seg = *L.seg;
     const bool device = first.structure == EG_STRUCTURE_DEVICE;
+    if (L.seg == nullptr) { // an unpriced group: the fused plan runs as for any
+                            // runner, and the report says why no look was made
+        eg_run_report rep{ };
+        rep.struct_size = sizeof(rep);
+        if (device)
+            device_run(ctx, runner, &rep);
+        else
+            run_loop(ctx, runner, &rep);
+        rep.flags |= EG_REPORT_DISPATCH;
+        rep.dispatch_policy = EG_DISPATCH_POLICY_UNPRICED;
+        if (report != nullptr)
+            write_report(report, rep);
+        return;
+    }
+    eg_plan_s& seg       = *L.seg;
     const FinishFacts& f = first.unit->finish;
     const std::int64_t n = first.n_samples, K = f.steps, total = runner->max_steps;
     sync_bindings(ctx, first, seg);
     pol::Mix mix;
     mix.fusedSteps = K;
     L.state = pol::HysteresisState{};
-    L.looks = 0;
+    L.looks = L.entries = L.leaves = 0;
     const auto look = [&](std::int64_t steps_done, bool classify) {
         live_mix(ctx, first, seg, device, classify, mix);
         mix.remainingSteps = total - steps_done;
         L.gain = pol::predictedGain(L.cost, mix, ctx.props, ctx.weights);
-        L.state.current = pol::decide(L.gain, L.state.current);
+        const pol::Policy before = L.state.current;
+        L.state.current          = pol::decide(L.gain, before);
+        L.entries += L.state.current == pol::Policy::Segmented
+            && before != pol::Policy::Segmented;
+        L.leaves += L.state.current != pol::Policy::Segmented
+            && before == pol::Policy::Segmented;
         ++L.looks;
     };
     std::int64_t steps = 0, launches = 0;
@@ -248,10 +274,13 @@ void look_run(eg_ctx& ctx, eg_runner_s* runner, eg_run_report* report) {
     rep.steps += steps;
     rep.mapped += launches * n;
     note_launches_by_k(rep, K, launches);
-    if (L.looks > 0) {    // the run decided the group: the policy in force at the end and the gain of the last look
+    if (L.looks > 0) { // the run decided the group: the policy at the end, the
+                       // gain and mix of the last look, the changes of policy
         rep.flags |= EG_REPORT_DISPATCH;
         rep.dispatch_policy = L.state.current == pol::Policy::Segmented ? EG_DISPATCH_POLICY_SEGMENTED : EG_DISPATCH_POLICY_SWITCH;
         rep.dispatch_gain = L.gain;
+        rep.dispatch_entries = L.entries;
+        rep.dispatch_leaves  = L.leaves;
         rep.class_sorts = seg.seg.sorts - sorts0;
         for (std::int32_t j = 0; j < L.group->k; ++j) rep.dispatch_mix[j] = mix.counts[static_cast<std::size_t>(j)];
     }

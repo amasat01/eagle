@@ -17,3 +17,8 @@
 #define AUTO_FLAGS_heavy 3u
 #define AUTO_COST_heavy_0 7u, 0, 4, 0, 0, 2, 0, 0, 0, 0, 0, 2
 #define AUTO_COST_heavy_1 7u, 0, 40, 0, 300000, 2, 0, 0, 0, 0, 0, 2
+/* "unpriced" is "heavy" with the loop of its heavy branch left out of the counts and EG_BRANCH_UNPRICED (8u) set on the branch, as the library
+ * states a branch holding a loop with a run-time bound and no maximum; "heavy" is the same kernel with the maximum stated, priced at its trips. */
+#define AUTO_FLAGS_unpriced 3u
+#define AUTO_COST_unpriced_0 7u, 0, 4, 0, 0, 2, 0, 0, 0, 0, 0, 2
+#define AUTO_COST_unpriced_1 15u, 0, 40, 0, 0, 2, 0, 0, 0, 0, 0, 2
