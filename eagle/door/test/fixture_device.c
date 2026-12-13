@@ -360,28 +360,17 @@ SEG_UNIT(unit_sga_cls, "dsga__cls", 0x91, "sgCls", sga_cls_body, launch_any, NUL
 SEG_UNIT(unit_sga_k0, "dsga__k0", 0x92, "sgaK0", sga_branch_body, launch_any, &finish_one);
 SEG_UNIT(unit_sga_k1, "dsga__k1", 0x93, "sgaK1", sga_branch_body, launch_any, &finish_one);
 #define COST(var, ...) static const struct eg_branch_cost var = { sizeof(struct eg_branch_cost), __VA_ARGS__ }
-#define AUTO_SET(name_, byte)                                                  \
-    COST(cost_##name_##_0, AUTO_COST_##name_##_0);                             \
-    COST(cost_##name_##_1, AUTO_COST_##name_##_1);                             \
-    static const struct eg_branch_cost* const costs_##name_[]                  \
-        = { &cost_##name_##_0, &cost_##name_##_1 };                            \
-    static const struct eg_unit_dispatch disp_sga_##name_                      \
-        = { .struct_size    = sizeof(struct eg_unit_dispatch),                 \
-              .strategy     = EG_DISPATCH_AUTO,                                \
-              .mix_slot     = 4,                                               \
-              .class_slot   = -1,                                              \
-              .stale_slot   = -1,                                              \
-              .offsets_slot = -1,                                              \
-              .classify     = &ref_sga_cls,                                    \
-              .name         = "dsga",                                          \
-              .k            = 2,                                               \
-              .branches     = sga_branches,                                    \
-              .branch_costs = costs_##name_ };                                 \
-    static const struct eg_unit_dispatch* const sga_##name_##_list[]           \
-        = { &disp_sga_##name_ };                                               \
-    SEG_BODY(sga_##name_##_body, sga_auto_slots, 6, sga_##name_##_list);       \
-    SEG_UNIT(unit_sga_##name_, "dsga_" #name_, byte, "sga",                    \
-        sga_##name_##_body, launch_any, &finish_one)
+#define AUTO_SET(name_, byte)                                                                                            \
+    COST(cost_##name_##_0, AUTO_COST_##name_##_0);                                                                       \
+    COST(cost_##name_##_1, AUTO_COST_##name_##_1);                                                                       \
+    static const struct eg_branch_cost* const costs_##name_[] = { &cost_##name_##_0, &cost_##name_##_1 };                 \
+    static const struct eg_unit_dispatch disp_sga_##name_ = { .struct_size = sizeof(struct eg_unit_dispatch),           \
+        .strategy = EG_DISPATCH_AUTO, .mix_slot = 4, .class_slot = -1, .stale_slot = -1, .offsets_slot = -1,           \
+        .classify = &ref_sga_cls, .name = "dsga", .k = 2, .branches = sga_branches, .branch_costs = costs_##name_,      \
+        .cost_flags = AUTO_FLAGS_##name_ };                                                                              \
+    static const struct eg_unit_dispatch* const sga_##name_##_list[] = { &disp_sga_##name_ };                            \
+    SEG_BODY(sga_##name_##_body, sga_auto_slots, 6, sga_##name_##_list);                                                 \
+    SEG_UNIT(unit_sga_##name_, "dsga_" #name_, byte, "sga", sga_##name_##_body, launch_any, &finish_one)
 AUTO_SET(rare, 0x94);
 AUTO_SET(even, 0x95);
 AUTO_SET(scalar, 0x96);

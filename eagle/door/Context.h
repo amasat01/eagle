@@ -290,6 +290,7 @@ struct DispatchFacts {
     RefFacts classify, sweep;
     bool has_classify = false, has_sweep = false;
     std::vector<eg_branch_cost> costs;        ///< AUTO: the cost of each branch (k entries), or empty: not stated
+    std::uint32_t cost_flags = 0;             ///< AUTO: EG_DISPATCH_FUSED_VECTORISED, EG_DISPATCH_VECTOR_STATED
     bool names_set = false;                   ///< AUTO: the record names its segmented set (``branches`` and ``classify``)
 };
 

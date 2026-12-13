@@ -291,13 +291,17 @@ struct eg_unit_dispatch {
                                           in deps; the set eagle fills each step); else NULL. A branch record is static (stale_slot -1,
                                           classify set, sweep NULL) or dynamic (stale_slot and sweep set, classify NULL); any other mix is refused */
     const struct eg_branch_cost* const* branch_costs; /**< AUTO: k entries, branches[j]'s cost; NULL: not stated (AUTO runs as built) */
+    uint32_t cost_flags;      /**< EG_DISPATCH_FUSED_VECTORISED, EG_DISPATCH_VECTOR_STATED; 0: none stated */
 };
 
-#define EG_BRANCH_VECTORISED (1u << 0) /**< eg_branch_cost.flags: this branch's unit alone as a host loop vectorises; else scalar or unstated */
+#define EG_BRANCH_VECTORISED (1u << 0)   /**< eg_branch_cost.flags: this branch's host loop vectorises */
 #define EG_BRANCH_HAS_STORES (1u << 1)   /**< eg_branch_cost.flags: ``stores`` is stated */
+#define EG_BRANCH_VECTOR_STATED (1u << 2) /**< eg_branch_cost.flags: EG_BRANCH_VECTORISED is a verdict, not unknown */
 #define EG_BRANCH_UNPRICED (1u << 3)     /**< eg_branch_cost.flags: the branch holds a loop with a run-time bound and no maximum; the counts
                                               leave that loop out and are not a price. A group with such a branch is never looked at: it runs
                                               the fused unit and reports EG_DISPATCH_POLICY_UNPRICED */
+#define EG_DISPATCH_FUSED_VECTORISED (1u << 0) /**< eg_unit_dispatch.cost_flags: the fused host loop vectorises */
+#define EG_DISPATCH_VECTOR_STATED (1u << 1)    /**< eg_unit_dispatch.cost_flags: EG_DISPATCH_FUSED_VECTORISED is a verdict, not unknown */
 
 /** One branch's operation counts per sample, as the library counts them: the inputs of the run-time dispatch
  *  decision. The counts are per step of the branch; the weights that price them are not kernel facts and are not here. */
