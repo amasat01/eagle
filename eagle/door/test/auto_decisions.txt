@@ -1,4 +1,4 @@
-# host: runs decided the same on every machine of the grid (recorded once from the old stack, eagle 0.7.5; frozen); unit n1 l1 max_steps seg_steps total_steps
+# host: runs decided the same on every machine of the grid; unit n1 l1 max_steps seg_steps total_steps. The scalar rows were recorded once from the old stack (eagle 0.7.5; frozen); the heavy and even rows state the decision of the look that reads each branch's own vectorisation verdict (a fused host loop is a scalar switch), so a heavy run stays split to the end and an even run (two equal heavy branches) still leaves the split at a look
 scalar 2 20 4 0 4
 scalar 2 20 64 0 10
 scalar 2 20 400 0 10
@@ -21,17 +21,21 @@ heavy 2 20 4 4 4
 heavy 2 20 64 10 10
 heavy 2 20 400 10 10
 heavy 2 100 4 4 4
-heavy 2 100 64 16 50
-heavy 2 100 400 16 50
+heavy 2 100 64 50 50
+heavy 2 100 400 50 50
 heavy 20 20 4 4 4
 heavy 20 20 64 10 10
 heavy 20 20 400 10 10
 heavy 20 100 4 4 4
-heavy 20 100 64 16 50
-heavy 20 100 400 16 50
+heavy 20 100 64 50 50
+heavy 20 100 400 50 50
 heavy 100 20 4 4 4
 heavy 100 20 64 10 10
 heavy 100 20 400 10 10
 heavy 100 100 4 4 4
-heavy 100 100 64 16 50
-heavy 100 100 400 16 50
+heavy 100 100 64 50 50
+heavy 100 100 400 50 50
+even 2 100 64 16 50
+even 2 100 400 16 50
+even 20 100 64 16 50
+even 20 100 400 16 50

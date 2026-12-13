@@ -9006,6 +9006,58 @@ static void check_auto_unpriced(eg_ctx* ctx)
         eg_unit_free(ctx, cls);
 }
 
+/* The look reads each branch's own vectorisation verdict: "sga_heavy" and
+ * "sga_blind" state the same counts and differ only in the branches'
+ * EG_BRANCH_VECTORISED bit. On a host the branches that vectorise are priced
+ * faster as a split run, so the gain of the stated group is the larger, and it
+ * is the one that enters the split on the run of the recorded row "heavy 20 20
+ * 64". */
+static void check_auto_verdicts(eg_ctx* ctx)
+{
+    eg_unit *cls = NULL, *k1 = NULL, *k0 = NULL, *stated = NULL, *blind = NULL;
+    check(load(ctx, "sga__cls", 0xC1, &cls) == EG_OK
+            && load(ctx, "sga__k1", 0xC3, &k1) == EG_OK,
+        "eg_unit_load of the group's classify and second branch units");
+    eg_unit* sdeps[2] = { k1, cls };
+    check(cls && k1 && load_with(ctx, "sga__k0", 0xC2, sdeps, 2, &k0) == EG_OK,
+        "eg_unit_load of the first branch unit with the group's units in deps");
+    eg_unit* adeps[3] = { k0, k1, cls };
+    check(k0 && load_with(ctx, "sga_heavy", 0xC7, adeps, 3, &stated) == EG_OK
+            && load_with(ctx, "sga_blind", 0xC9, adeps, 3, &blind) == EG_OK,
+        "eg_unit_load of the AUTO unit that states its branches vectorised and "
+        "of the one that leaves them unstated");
+    if (stated == NULL || blind == NULL)
+        return;
+    double gain[2]    = { 0.0, 0.0 };
+    int policy[2]     = { -1, -1 };
+    eg_unit* units[2] = { stated, blind };
+    for (int i = 0; i < 2; ++i) {
+        static struct auto_set q;
+        auto_inputs(&q, 20, 20);
+        eg_runner* r = NULL;
+        struct eg_run_report rep;
+        memset(&rep, 0, sizeof(rep));
+        rep.struct_size         = sizeof(rep);
+        int ok                  = auto_plan(ctx, units[i], &q, 1);
+        struct eg_runner_desc d = runner_desc(&q.plan, 1, 64);
+        ok                      = ok && eg_runner_new(ctx, &d, &r) == EG_OK
+            && eg_run(ctx, r, &rep) == EG_OK;
+        if (ok) {
+            gain[i]   = rep.dispatch_gain;
+            policy[i] = (int)rep.dispatch_policy;
+        }
+        eg_runner_free(ctx, r), eg_plan_free(ctx, q.plan);
+    }
+    check(policy[0] == EG_DISPATCH_POLICY_SEGMENTED && gain[0] >= 1.15,
+        "an AUTO group whose branches state themselves vectorised is looked at "
+        "and enters the split");
+    check(gain[1] > 0.0 && gain[1] < gain[0],
+        "the same counts with the branches' verdict unstated price the split "
+        "lower: the look reads the bit");
+    eg_unit_free(ctx, stated), eg_unit_free(ctx, blind), eg_unit_free(ctx, k0),
+        eg_unit_free(ctx, k1), eg_unit_free(ctx, cls);
+}
+
 static void check_auto_look(eg_ctx* ctx) {
     eg_unit *cls = NULL, *k1 = NULL, *k0 = NULL, *auto_unit[4] = { NULL, NULL, NULL, NULL }, *fused = NULL;
     const char* names[4] = { "sga_rare", "sga_even", "sga_scalar", "sga_heavy" };
@@ -9018,9 +9070,14 @@ static void check_auto_look(eg_ctx* ctx) {
         check(load_with(ctx, names[u], (uint8_t)(0xC4 + u), adeps, 3, &auto_unit[u]) == EG_OK, "eg_unit_load of an AUTO unit naming its segmented set");
     if (k0 == NULL || auto_unit[3] == NULL) return;
 
-    /* The runs of test/auto_decisions.txt are the ones the old stack (eagle 0.7.5; recorded once, frozen) decides the same way on every machine of a grid of core counts and
-     * cache sizes, so no machine's weights enter the expectation: the segmented steps and the total steps of each run, and so the path of each step in how.
-     * The old stack's decision on any weights is proved equal to Dispatch.h's by tests/test_DispatchPolicy.cpp. */
+    /* The runs of test/auto_decisions.txt are the ones decided the same way on
+     * every machine of a grid of core counts and cache sizes, so no machine's
+     * weights enter the expectation: the segmented steps and the total steps of
+     * each run, and so the path of each step in how. The scalar rows were
+     * recorded once from the old stack (eagle 0.7.5; frozen); the heavy and
+     * even rows state the decision of the look that reads each branch's own
+     * vectorisation verdict, and tests/test_DispatchPolicy.cpp proves
+     * Dispatch.h's decision on inputs of its own. */
     char path[512];
     snprintf(path, sizeof(path), "%s/auto_decisions.txt", EG_TEST_DIR);
     FILE* f = fopen(path, "r");
@@ -9127,17 +9184,25 @@ static void check_auto_look(eg_ctx* ctx) {
         eg_plan_free(ctx, a.plan), eg_plan_free(ctx, b.plan);
     }
     char what[400];
-    snprintf(what, sizeof(what), "the AUTO runner takes the old stack's decision in all %d recorded runs (%d fused from the start, %d segmented to the end, %d switched to fused at a look), "
-             "its values equal the plain fused unit's bitwise", rows, fused_from_start, segmented_to_end, switched);
-    check(rows == 36 && agree == rows && fused_from_start > 0 && segmented_to_end > 0 && switched > 0, what);
-    check(rows == 36 && counts_agree == rows && left_rows > 0
+    snprintf(what, sizeof(what),
+        "the AUTO runner takes the recorded decision in all %d recorded runs "
+        "(%d fused from the start, %d segmented to the end, %d switched to "
+        "fused at a look), "
+        "its values equal the plain fused unit's bitwise",
+        rows, fused_from_start, segmented_to_end, switched);
+    check(rows == 40 && agree == rows && fused_from_start > 0
+            && segmented_to_end > 0 && switched > 0,
+        what);
+    check(rows == 40 && counts_agree == rows && left_rows > 0
             && left_empty_class == left_rows,
         "the AUTO runs count their changes of policy: 0 and 0 where the split "
         "never pays, 1 and 0 where it stays to the end, 1 and 1 where a look "
         "leaves it (and then the last look's mix has no live light class, as "
         "the limits say)");
-    check(rows == 36 && dispatch_agree == rows,
-          "the AUTO runs report the decided policy (segmented only where the old stack stayed segmented to the end), a gain above 0, one class sort per segmented launch and the live mix of the last look");
+    check(rows == 40 && dispatch_agree == rows,
+        "the AUTO runs report the decided policy (segmented only where the "
+        "recorded run stayed segmented to the end), a gain above 0, one class "
+        "sort per segmented launch and the live mix of the last look");
     /* the refusals of a runner over an AUTO group with a segmented set */
     {
         eg_unit *steps_auto = NULL, *k3 = NULL;
@@ -10638,6 +10703,7 @@ int main(int argc, char** argv) {
     check_member_id(ctx);
     check_auto_look(ctx);
     check_auto_unpriced(ctx);
+    check_auto_verdicts(ctx);
     check_segmented_members(ctx);
     check_team_stage_cell(ctx);
     check_segmented_runner(ctx);

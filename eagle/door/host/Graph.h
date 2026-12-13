@@ -219,6 +219,7 @@ void step_tape_restore(eg_ctx& ctx, eg_graph_s* graph, const StepTape& tape);
 struct StepPlane {
     eg_plane_s* plane = nullptr;
     bool input = false, written = false;
+    std::string unreversed;     ///< the name of a host node that writes the plane and declares no reverse; empty if none
 };
 std::vector<StepPlane> step_graph_planes(eg_ctx& ctx, eg_graph_s* graph);
 /** @brief A float plane with a running adjoint (@p adjoint, the plane's element count of floats of the plane's width, in the plane's own sample order). */

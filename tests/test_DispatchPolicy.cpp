@@ -67,15 +67,17 @@ BranchCost heavy64() { BranchCost b; b.special64 = 30; return b; }
 BranchCost probeCheap() { BranchCost b; b.arith64 = 2; b.loads = 1; b.vectorised = true; return b; }
 BranchCost probeHeavy() { BranchCost b; b.arith64 = 5; b.special64 = 5; b.loads = 1; b.vectorised = true; return b; }
 
-CostVector costs(std::initializer_list<BranchCost> list, bool fusedVectorised = false)
+CostVector costs(std::initializer_list<BranchCost> list)
 {
     CostVector c;
-    c.fusedVectorised = fusedVectorised;
     for (const BranchCost& b : list) c.branch[c.count++] = b;
     return c;
 }
 
-CostVector probe() { return costs({probeCheap(), probeHeavy()}, true); }
+CostVector probe()
+{
+    return costs({ probeCheap(), probeHeavy() });
+}
 
 Mix mix(std::initializer_list<std::int64_t> counts, std::int64_t fusedSteps = 1,
         std::int64_t remainingSteps = DECISION_EVERY)
@@ -118,12 +120,6 @@ TEST(DispatchPolicy, DecisionTable)
     const Policy sw = Policy::Switch, sg = Policy::Segmented;
     const Target H = Target::Host, D = Target::Device;
     const std::vector<Row> table = {
-        // measured, host (fused loop vectorised: it costs both branches at any mix)
-        { "measured host 0% heavy",            H, &host(), probe(), probeMix(0, H), sw, sg },
-        { "measured host 1% heavy",            H, &host(), probe(), probeMix(1, H), sw, sg },
-        { "measured host 5% heavy",            H, &host(), probe(), probeMix(5, H), sw, sg },
-        { "measured host 50% heavy",           H, &host(), probe(), probeMix(50, H), sw, sg },
-        { "measured host 100% heavy",          H, &host(), probe(), probeMix(100, H), sg, sw },
         // measured, device (a warp pays for every branch any lane takes)
         { "measured device 0% heavy",          D, &p2000(), probe(), probeMix(0, D), sg, sw },
         { "measured device 1% heavy",          D, &p2000(), probe(), probeMix(1, D), sw, sg },
@@ -153,7 +149,6 @@ namespace {
 /// One look of 0.7.5's dispatch rule, with every input it used and its answer (recorded once from the old stack; frozen).
 struct Recorded075 {
     const char* target;
-    int fusedVectorised;
     double branch[2][12];   ///< arith32, arith64, special32, special64, loads, gathers, chain32, chain64, chainSpecial32, chainSpecial64, stores, vectorised
     std::int64_t counts[2];
     std::int64_t fusedSteps, remainingSteps;
@@ -175,7 +170,6 @@ TEST(DispatchPolicy, EveryLookRecordedFromTheOldStackGivesTheSameGainAndPolicy)
     for (const Recorded075& r : kRecorded075) {
         CostVector cost;
         cost.count = 2;
-        cost.fusedVectorised = r.fusedVectorised != 0;
         for (int j = 0; j < 2; ++j) {
             const double* b = r.branch[j];
             cost.branch[j] = BranchCost{ b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[11] != 0, b[10] };
@@ -257,18 +251,13 @@ TEST(DispatchPolicy, TheRowsScaleTheHostRatesByThePhysicalCores)
     EXPECT_DOUBLE_EQ(eight.cacheBytes, 12.7e6) << "the cache is the machine's, not the row's";
 }
 
-TEST(DispatchPolicy, VectorisedFusedHostCostIsMixIndependent)
+TEST(DispatchPolicy, TheFusedHostLoopIsASwitchThatRunsEachSamplesOwnBranch)
 {
     const Weights w = syntheticWeights(Target::Host);
     const double rare = predictedSeconds(probe(), probeMix(1, Target::Host), host(), w).fused;
     const double all = predictedSeconds(probe(), probeMix(100, Target::Host), host(), w).fused;
-    EXPECT_DOUBLE_EQ(rare, all) << "the vectorised fused loop evaluates both branches at any mix";
-    CostVector scalar = probe();
-    scalar.fusedVectorised = false;
-    const double scalarRare = predictedSeconds(scalar, probeMix(1, Target::Host), host(), w).fused;
-    const double scalarAll = predictedSeconds(scalar, probeMix(100, Target::Host), host(), w).fused;
-    EXPECT_LT(scalarRare, 0.5 * rare) << "a scalar switch loop runs each sample's own branch";
-    EXPECT_GT(scalarAll, scalarRare);
+    EXPECT_LT(rare, 0.5 * all)
+        << "the heavy branch is paid only by the samples that take it";
 }
 
 TEST(DispatchPolicy, ADependentChainBoundsHostComputeButNotTheDevice)

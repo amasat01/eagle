@@ -2007,8 +2007,8 @@ static int lin_planes(struct rig* r, const struct run_units* ru, struct lin* l, 
 }
 
 /* The runner over the lin plan: recorded with @p twin (its tape window @p window) or plain, with @p step as its step graph when given. */
-static int lin_runner(struct rig* r, const struct run_units* ru, struct lin* l, int recorded, eg_unit* twin, int64_t window, eg_graph* step) {
-    struct eg_runner_desc d = runner_desc(&l->plan, LSTEPS);
+static int lin_runner_steps(struct rig* r, const struct run_units* ru, struct lin* l, int recorded, eg_unit* twin, int64_t window, eg_graph* step, int64_t steps) {
+    struct eg_runner_desc d = runner_desc(&l->plan, steps);
     const eg_derived_role roles[2] = { EG_DERIVED_TAPE, EG_DERIVED_STEP_VJP };
     eg_unit* const units[2] = { twin, ru->vjp };
     if (recorded) {
@@ -2022,6 +2022,10 @@ static int lin_runner(struct rig* r, const struct run_units* ru, struct lin* l, 
     if (ru->active) d.every = 4;
     if (ru->reorder) d.flags |= EG_RUN_REORDER, d.reorder_theta = 0.5;
     return eg_runner_new(r->ctx, &d, &l->runner) == EG_OK;
+}
+
+static int lin_runner(struct rig* r, const struct run_units* ru, struct lin* l, int recorded, eg_unit* twin, int64_t window, eg_graph* step) {
+    return lin_runner_steps(r, ru, l, recorded, twin, window, step, LSTEPS);
 }
 
 static void lin_free(struct rig* r, struct lin* l) {
@@ -2622,6 +2626,8 @@ static void step_cplane_case(struct rig* r, const struct units* u, const struct 
     r->n_samples = 0;
 }
 
+static void host_overwrite_rows(struct rig* r, const struct units* u);
+
 static void step_reverse_rows(struct rig* r, const struct units* u, const struct run_units* ru) {
     eg_unit* twin3 = r->device ? NULL : load_run_unit(r, "lin", 0xE3);    /* the three-row twin has no device image: a device run keeps one-step windows */
     eg_unit* const wide = twin3 != NULL ? twin3 : ru->twin;
@@ -2650,6 +2656,7 @@ static void step_reverse_rows(struct rig* r, const struct units* u, const struct
               "two step graphs of a recorded run that both write a plane which is no carried state: refused NOT_WRITTEN by name at eg_runner_new", LN);
     step_add_case(r, u, ru);
     step_cplane_case(r, u, ru);
+    host_overwrite_rows(r, u);
     if (!r->device) {   /* a runner that reads an active set, then one that also reorders (over 4100 samples, above the reorder threshold) */
         static double ga_[LNMAX], gb_[LNMAX];
         double a_, b_;
@@ -3135,6 +3142,180 @@ static void host_node_rows(struct rig* r, const struct units* u) {
     host_int_row(r);
     host_no_vjp_row(r, u);
     host_segment_row(r, u);
+}
+
+/* ---- a host step that overwrites a plane the run takes a gradient of ----------------------------------------------------------------------- */
+
+#define OVERWRITE_K 0.25    /* the host step's scale: c <- K x + P c */
+#define OVERWRITE_P 0.5     /* the share of the plane's previous value a reading host step keeps */
+
+/* c <- K x over planes {x READ, c WRITE}; with @p keep, c <- K x + P c over {x READ, c READ|WRITE}. */
+static int32_t overwrite_run(void* user, int32_t n, struct DLManagedTensorVersioned* const* planes, int keep) {
+    double x[LN], c[LN];
+    ++((struct host_state*)user)->calls;
+    if (n != 2) return 1;
+    view_copy(planes[0], x, sizeof(x), 0);
+    if (keep) view_copy(planes[1], c, sizeof(c), 0);
+    for (int i = 0; i < LN; ++i) c[i] = OVERWRITE_K * x[i] + (keep ? OVERWRITE_P * c[i] : 0.0);
+    view_copy(planes[1], c, sizeof(c), 1);
+    return 0;
+}
+static int32_t hn_overwrite(void* user, int32_t n, struct DLManagedTensorVersioned* const* planes) { return overwrite_run(user, n, planes, 0); }
+static int32_t hn_overwrite_keep(void* user, int32_t n, struct DLManagedTensorVersioned* const* planes) { return overwrite_run(user, n, planes, 1); }
+/* Their reverse: dx = K dc, and with @p keep the plane's own adjoint, dc_in = P dc. */
+static int32_t overwrite_vjp(void* user, int32_t n, struct DLManagedTensorVersioned* const* adjoints_in, struct DLManagedTensorVersioned* const* adjoints_out, int keep) {
+    double dc[LN], dx[LN], dp[LN];
+    ++((struct host_state*)user)->vjp_calls;
+    if (n != 2 || !adjoints_in[1] || !adjoints_out[0] || (keep && !adjoints_out[1])) return 1;
+    view_copy(adjoints_in[1], dc, sizeof(dc), 0);
+    for (int i = 0; i < LN; ++i) dx[i] = OVERWRITE_K * dc[i], dp[i] = OVERWRITE_P * dc[i];
+    view_copy(adjoints_out[0], dx, sizeof(dx), 1);
+    if (keep) view_copy(adjoints_out[1], dp, sizeof(dp), 1);
+    return 0;
+}
+static int32_t hn_overwrite_vjp(void* user, int32_t n, struct DLManagedTensorVersioned* const* primals, struct DLManagedTensorVersioned* const* adjoints_in,
+                                struct DLManagedTensorVersioned* const* adjoints_out) {
+    (void)primals;
+    return overwrite_vjp(user, n, adjoints_in, adjoints_out, 0);
+}
+static int32_t hn_overwrite_keep_vjp(void* user, int32_t n, struct DLManagedTensorVersioned* const* primals, struct DLManagedTensorVersioned* const* adjoints_in,
+                                     struct DLManagedTensorVersioned* const* adjoints_out) {
+    (void)primals;
+    return overwrite_vjp(user, n, adjoints_in, adjoints_out, 1);
+}
+
+/* The steps sample i takes: all of them, or with @p stopping the T_i of lin_restart, the host step still running on the samples that have stopped. */
+static int overwrite_steps(int i, int steps, int stopping) { return stopping && 1 + (i * 7) % LSTEPS < steps ? 1 + (i * 7) % LSTEPS : steps; }
+
+/* The model of the run: per step the host step sets c <- K x (+ P c), then the unit x <- a x + b + c; J = sum of the final x. Returns J and each sample's final x. */
+static double overwrite_j(const double* x0, const double* c0, double a, double b, int steps, int stopping, int keep, double* xend) {
+    double j = 0.0;
+    for (int i = 0; i < LN; ++i) {
+        double x = x0[i], c = c0[i];
+        for (int k = 0; k < overwrite_steps(i, steps, stopping); ++k) {
+            c = OVERWRITE_K * x + (keep ? OVERWRITE_P * c : 0.0);
+            x = a * x + b + c;
+        }
+        if (xend) xend[i] = x;
+        j += x;
+    }
+    return j;
+}
+
+/* One recorded run of @p steps steps whose step graph is one host node over {x READ, c W (or R|W with @p keep)}, c the plane the unit reads and the run takes
+ * a gradient of; with @p stopping the samples stop after 1 to 10 steps. With @p refused, the runner is expected to be refused NOT_WRITTEN with @p refused in
+ * the reason. Else the final state and every gradient against central differences of the model above (dJ/dx0, dJ/dc0, dJ/da, dJ/db) and, when the plane is
+ * only written, its closed form: dJ/dx0 = m^n, dJ/dc0 = 0, dJ/db = (m^n - 1) / (m - 1) per sample, with m = a + K. */
+static void host_overwrite_case(struct rig* r, const struct run_units* rc, int steps, int stopping, int keep, eg_host_vjp_fn vjp, const char* refused, const char* what) {
+    eg_ctx* ctx = r->ctx;
+    struct lin l;
+    double seed[LN], cvals[LN], c0[LN], gx[LN], gc[LN], ga = 0.0, gb = 0.0;
+    struct tensor tseed, tc, tgx, tgc, tga, tgb;
+    for (int i = 0; i < LN; ++i) seed[i] = 1.0, cvals[i] = c0[i] = 0.1 * (i + 1);
+    r->n_samples = LN;
+    int ok = lin_planes(r, rc, &l, 7);
+    for (int i = 0; i < LN && !stopping; ++i) l.T[i] = 1000.0;
+    eg_plane *ps = mk(r, &tseed, LN, seed), *pc = mk(r, &tc, LN, cvals);
+    eg_plane *pgx = mk(r, &tgx, LN, gx), *pgc = mk(r, &tgc, LN, gc), *pga = mk(r, &tga, 1, &ga), *pgb = mk(r, &tgb, 1, &gb);
+    const int32_t cslot = 7;
+    eg_plane* const cplanes[] = { pc };
+    struct eg_bind_desc b;
+    memset(&b, 0, sizeof(b));
+    b.struct_size = sizeof(b);
+    b.n_planes = 1;
+    b.plane_slots = &cslot;
+    b.planes = cplanes;
+    ok = ok && eg_bind(ctx, l.plan, &b) == EG_OK;
+    struct host_state st = { 0 };
+    eg_host_node* node = host_node(ctx, "overwrite", keep ? hn_overwrite_keep : hn_overwrite, vjp, &st);
+    eg_plane* decl[] = { l.px, pc };
+    const uint32_t access[] = { R_, keep ? RW_ : W_ };
+    eg_graph* g = NULL;
+    ok = ok && node && eg_record_begin(ctx) == EG_OK && host_call(ctx, node, 2, decl, access) == EG_OK && end_diff(ctx, 0, NULL, &g) == EG_OK;
+    if (refused != NULL) {
+        struct eg_runner_desc d = runner_desc(&l.plan, steps);
+        const eg_derived_role roles[2] = { EG_DERIVED_TAPE, EG_DERIVED_STEP_VJP };
+        eg_unit* const units[2] = { rc->twin, rc->vjp };
+        d.flags = EG_RUN_RECORD, d.n_derived = 2, d.derived_roles = roles, d.derived_units = units, d.window = 1;
+        d.step_graphs = &(struct eg_step_graph){ g, 0, 0 }, d.n_step_graphs = 1;
+        eg_runner* none = NULL;
+        verdict(r, ok && eg_runner_new(ctx, &d, &none) == EG_NOT_WRITTEN && none == NULL && reason_has(ctx, refused), what);
+        goto cleanup;
+    }
+    ok = ok && lin_runner_steps(r, rc, &l, 1, rc->twin, 1, g, steps);
+    struct eg_run_report rep;
+    memset(&rep, 0, sizeof(rep));
+    rep.struct_size = sizeof(rep);
+    up(r);
+    ok = ok && eg_run(ctx, l.runner, &rep) == EG_OK;
+    const int32_t sslot[] = { 0 }, gslot[] = { 0, 7, 5, 6 };
+    eg_plane* const sp[] = { ps };
+    eg_plane* const gp[] = { pgx, pgc, pga, pgb };
+    struct eg_bind_desc sd, gd;
+    memset(&sd, 0, sizeof(sd)), memset(&gd, 0, sizeof(gd));
+    sd.struct_size = gd.struct_size = sizeof(sd);
+    sd.n_planes = 1, sd.plane_slots = sslot, sd.planes = sp;
+    gd.n_planes = 4, gd.plane_slots = gslot, gd.planes = gp;
+    ok = ok && eg_reverse(ctx, l.runner, &sd, &gd) == EG_OK;
+    down(r);
+    double xend[LN];
+    overwrite_j(l.x0, c0, LA, LB, steps, stopping, keep, xend);
+    int good = ok && st.calls == 2 * steps && st.vjp_calls == steps;    /* the run, then the reverse's recomputation of each step */
+    for (int i = 0; good && i < LN; ++i) good = fabs(l.x[i] - xend[i]) <= 1e-11 * (1.0 + fabs(xend[i]));
+    verdict(r, good, "the host step ran once per step in the run and once per step in the reverse's recomputation, the reverse once per step, and the run's final state is the model's");
+    int closed = good && !keep;
+    for (int i = 0; closed && i < LN; ++i) {
+        const double m = LA + OVERWRITE_K, mn = pow(m, overwrite_steps(i, steps, stopping));
+        closed = fabs(gx[i] - mn) <= 1e-12 * mn && gc[i] == 0.0;
+    }
+    if (!keep) {
+        double want_gb = 0.0;
+        for (int i = 0; i < LN; ++i) want_gb += (pow(LA + OVERWRITE_K, overwrite_steps(i, steps, stopping)) - 1.0) / (LA + OVERWRITE_K - 1.0);
+        closed = closed && fabs(gb - want_gb) <= 1e-11 * (1.0 + want_gb);
+        verdict(r, closed, what);
+    }
+    const double h = 1e-6;
+    double xp[LN], xm[LN], cp[LN], cm[LN];
+    int fd = good && fabs(ga - (overwrite_j(l.x0, c0, LA * (1 + h), LB, steps, stopping, keep, NULL) - overwrite_j(l.x0, c0, LA * (1 - h), LB, steps, stopping, keep, NULL)) / (2.0 * h * LA)) <= 1e-6 * (1.0 + fabs(ga)) &&
+             fabs(gb - (overwrite_j(l.x0, c0, LA, LB * (1 + h), steps, stopping, keep, NULL) - overwrite_j(l.x0, c0, LA, LB * (1 - h), steps, stopping, keep, NULL)) / (2.0 * h * LB)) <= 1e-6 * (1.0 + fabs(gb));
+    for (int i = 0; fd && i < LN; i += 4) {
+        memcpy(xp, l.x0, sizeof(xp)), memcpy(xm, l.x0, sizeof(xm)), memcpy(cp, c0, sizeof(cp)), memcpy(cm, c0, sizeof(cm));
+        xp[i] += h, xm[i] -= h, cp[i] += h, cm[i] -= h;
+        fd = fabs(gx[i] - (overwrite_j(xp, c0, LA, LB, steps, stopping, keep, NULL) - overwrite_j(xm, c0, LA, LB, steps, stopping, keep, NULL)) / (2.0 * h)) <= 1e-6 * (1.0 + fabs(gx[i])) &&
+             fabs(gc[i] - (overwrite_j(l.x0, cp, LA, LB, steps, stopping, keep, NULL) - overwrite_j(l.x0, cm, LA, LB, steps, stopping, keep, NULL)) / (2.0 * h)) <= 1e-6 * (1.0 + fabs(gc[i]));
+    }
+    if (!fd) printf("      dJ/dx0[0] %.10g, dJ/dc0[0] %.10g, dJ/da %.10g, dJ/db %.10g\n", gx[0], gc[0], ga, gb);
+    verdict(r, fd, keep ? what : "the same gradients dJ/dx0, dJ/dc0, dJ/da and dJ/db equal central differences of the run");
+cleanup:
+    if (l.runner) eg_runner_free(ctx, l.runner);
+    if (g) eg_graph_free(ctx, g);
+    if (node) eg_host_node_free(ctx, node);
+    eg_plan_free(ctx, l.plan);
+    release(r);
+    r->n_samples = 0;
+}
+
+static void host_overwrite_rows(struct rig* r, const struct units* u) {
+    (void)u;
+    if (r->device) return;    /* the read-plane units carry no device image */
+    struct run_units rc = { load_run_unit(r, "linc", 0xB0), load_run_unit(r, "linc", 0xB1), load_run_unit(r, "linc_vjp", 0xB2), 0, 0 };
+    verdict(r, rc.lin && rc.twin && rc.vjp, "the read-plane runner fixture's step, taping twin and step vjp load, for the host step that overwrites it");
+    if (!(rc.lin && rc.twin && rc.vjp)) return;
+    host_overwrite_case(r, &rc, 1, 0, 0, hn_overwrite_vjp, NULL,
+                        "a host step that fills the plane the unit reads and the run takes a gradient of, one step: dJ/dx0 = a + K, dJ/dc0 = 0 (the start value is overwritten), dJ/db, the closed form");
+    host_overwrite_case(r, &rc, LSTEPS, 0, 0, hn_overwrite_vjp, NULL,
+                        "the same host step in a counted run of 10 steps: dJ/dx0 = (a + K)^10, dJ/dc0 = 0, dJ/db, the closed form");
+    host_overwrite_case(r, &rc, LSTEPS, 1, 0, hn_overwrite_vjp, NULL,
+                        "the same host step over samples that stop after 1 to 10 steps (it keeps running on the stopped ones): each sample's gradients are those of its own steps, the closed form");
+    host_overwrite_case(r, &rc, LSTEPS, 0, 1, hn_overwrite_keep_vjp, NULL,
+                        "a host step that reads the plane before it writes it (c <- K x + P c): the plane's adjoint passes from each step to the one before, and dJ/dc0 is not zero, against central differences");
+    host_overwrite_case(r, &rc, LSTEPS, 1, 1, hn_overwrite_keep_vjp, NULL,
+                        "the reading host step over samples that stop after 1 to 10 steps: the gradients equal central differences");
+    host_overwrite_case(r, &rc, LSTEPS, 0, 0, NULL, "declares no reverse",
+                        "a host step with no reverse that overwrites a plane the run takes a gradient of: refused NOT_WRITTEN by name at eg_runner_new, advising to declare it");
+    eg_unit_free(r->ctx, rc.lin);
+    eg_unit_free(r->ctx, rc.twin);
+    eg_unit_free(r->ctx, rc.vjp);
 }
 
 #ifdef EG_TEST_CUDA

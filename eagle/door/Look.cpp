@@ -17,20 +17,18 @@ namespace {
 
 namespace pol = eagle::policy;
 
-/** @brief The cost vector the rule reads from an AUTO record: the branch costs as stated; a branch whose vectorisation is not stated takes the fused loop's. */
+/** @brief The cost vector the rule reads from an AUTO record: the branch costs
+ * as stated, each with its unit's own vectorisation verdict. */
 pol::CostVector cost_of(const DispatchFacts& g) {
     pol::CostVector c;
     c.count = g.k;
-    c.fusedVectorised = (g.cost_flags & EG_DISPATCH_FUSED_VECTORISED) != 0;
-    bool all_stated = true;
-    for (const eg_branch_cost& b : g.costs) all_stated = all_stated && (b.flags & EG_BRANCH_VECTOR_STATED) != 0;
     for (std::int32_t j = 0; j < g.k; ++j) {
         const eg_branch_cost& b = g.costs[static_cast<std::size_t>(j)];
         pol::BranchCost& out = c.branch[static_cast<std::size_t>(j)];
         out.arith32 = b.arith32, out.arith64 = b.arith64, out.special32 = b.special32, out.special64 = b.special64;
         out.loads = b.loads, out.gathers = b.gathers;
         out.chain32 = b.chain32, out.chain64 = b.chain64, out.chainSpecial32 = b.chain_special32, out.chainSpecial64 = b.chain_special64;
-        out.vectorised = all_stated ? (b.flags & EG_BRANCH_VECTORISED) != 0 : c.fusedVectorised;
+        out.vectorised = (b.flags & EG_BRANCH_VECTORISED) != 0;
         out.stores = (b.flags & EG_BRANCH_HAS_STORES) != 0 ? b.stores : -1.0;
         out.unpriced = (b.flags & EG_BRANCH_UNPRICED) != 0;
     }

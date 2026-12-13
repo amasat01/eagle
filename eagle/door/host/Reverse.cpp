@@ -87,7 +87,9 @@ struct Grad {
     std::int64_t rows = 1;
     int fold = -1;                  ///< a per-sample gradient of the time start copy: the taped state it is added into
     bool plane = false;             ///< the gradient of a per-sample read (reduced 0): one value per sample, in sample order, unsummed
+    bool overwritten = false;       ///< a step graph writes the plane before every step: the vjp's share goes into the graph's reverse, not into acc
     Buf grad, acc;
+    Buf carry;                      ///< overwritten: the plane's adjoint in the caller's sample order, as the step graphs last left it (it ends as the plane's start gradient)
 };
 
 /** @brief How a vjp slot is bound in a launch. */
@@ -614,6 +616,7 @@ std::vector<StepPlane> step_planes(eg_ctx& ctx, const eg_runner_s& runner) {
             } else {
                 at->input = at->input || sp.input;
                 at->written = at->written || sp.written;
+                if (at->unreversed.empty()) at->unreversed = sp.unreversed;
             }
         }
     return out;
@@ -944,9 +947,9 @@ void record_new(eg_ctx& ctx, eg_runner_s& runner, const eg_runner_desc& d) {
                 const bool graded = std::any_of(r->grads.begin(), r->grads.end(), [&](const Grad& g) { return g.primal_slot == static_cast<int>(s); });
                 if (carried || !graded) continue;
                 const Grad& g = *std::find_if(r->grads.begin(), r->grads.end(), [&](const Grad& x) { return x.primal_slot == static_cast<int>(s); });
-                if (sp.written)
-                    refuse(EG_NOT_WRITTEN, "step_graphs: the plane bound to slot " + std::to_string(s) + " ('" + pu.slots[s].name + "') takes a gradient in this run and the graph "
-                           "overwrites it; reversing that is not written in this build of the door");
+                if (sp.written && !sp.unreversed.empty())
+                    refuse(EG_NOT_WRITTEN, "step_graphs: host step '" + sp.unreversed + "' overwrites the plane bound to slot " + std::to_string(s) + " ('" + pu.slots[s].name +
+                           "'), which takes a gradient in this run, and declares no reverse; declare its reverse, or ask no gradient of that plane");
                 if (runner.active && runner.act.reorder)
                     refuse(EG_NOT_WRITTEN, "step_graphs: the plane bound to slot " + std::to_string(s) + " ('" + pu.slots[s].name + "') takes a gradient the graph adds to, in a run with "
                            "EG_RUN_REORDER; reversing that is not written in this build of the door");
@@ -1420,6 +1423,16 @@ void put(eg_ctx* dev, char* dst, std::int64_t n, const char* src, std::int64_t m
     else put_columns(dst, n, src, m, cols, count, rows, bytes);
 }
 
+/** @brief dst += src over the whole buffer, elements of @p width bytes (8: double, else float): on the host, or queued on the device of @p dst. */
+void add_into(Buf& dst, Buf& src, std::size_t width) {
+    const std::size_t elems = dst.size_bytes() / width;
+    if (dst.dev) device_columns(*dst.ctx, 1, dst.data(), static_cast<std::int64_t>(elems), src.data(), static_cast<std::int64_t>(elems), nullptr, static_cast<std::int64_t>(elems), 1, static_cast<unsigned>(width), 0);
+    else if (width == 8)
+        for (std::size_t e = 0; e < elems; ++e) reinterpret_cast<double*>(dst.data())[e] += reinterpret_cast<const double*>(src.data())[e];
+    else
+        for (std::size_t e = 0; e < elems; ++e) reinterpret_cast<float*>(dst.data())[e] += reinterpret_cast<const float*>(src.data())[e];
+}
+
 template <class T>
 void accumulate(Grad& g, std::int64_t m, std::int64_t count, int threads) {
     if (g.acc.dev) {   // a DEVICE record: one queued accumulate over the rows
@@ -1816,6 +1829,17 @@ void reverse(eg_ctx& ctx, eg_runner_s* runner, const eg_bind_desc* seeds_in, con
             if (c.kind == Carried::PLANE) keep(c.src, static_cast<std::size_t>(c.rows * n) * c.bytes);
         for (const StepPlane& sp : step_planes(ctx, *runner)) keep(plane_bytes(*sp.plane), static_cast<std::size_t>(elements(sp.plane->tensor->dl_tensor)) * elem_bytes(sp.plane->tensor->dl_tensor));
         keep(r.steps.data(), static_cast<std::size_t>(n) * 8);
+        for (const StepPlane& sp : step_planes(ctx, *runner)) {    // a plane the graph overwrites that takes a gradient: the kernel's share goes into the graph's reverse
+            if (!sp.written) continue;
+            for (std::size_t s = 0; s < primal.bindings.size(); ++s) {
+                if (primal.bindings[s].plane != sp.plane) continue;
+                const bool carried_slot = std::any_of(r.taped.begin(), r.taped.end(), [&](const TapedState& x) { return x.primal_slot == static_cast<int>(s); });
+                for (Grad& g : r.grads)
+                    if (g.primal_slot == static_cast<int>(s) && g.fold < 0 && !carried_slot) g.overwritten = true;
+            }
+        }
+        for (Grad& g : r.grads)
+            if (g.overwritten) g.carry.resize(static_cast<std::size_t>(g.rows * n) * r.scalar, D);
         for (const StepPlane& sp : step_planes(ctx, *runner)) {    // a plane the graph reads that takes a gradient of its own: the graph's share joins it
             if (!sp.input) continue;
             for (std::size_t s = 0; s < primal.bindings.size(); ++s) {
@@ -1823,7 +1847,7 @@ void reverse(eg_ctx& ctx, eg_runner_s* runner, const eg_bind_desc* seeds_in, con
                 for (std::size_t gi = 0; gi < r.grads.size(); ++gi)
                     if (r.grads[gi].primal_slot == static_cast<int>(s) && r.grads[gi].fold < 0) {
                         const bool carried_slot = std::any_of(r.taped.begin(), r.taped.end(), [&](const TapedState& x) { return x.primal_slot == static_cast<int>(s); });
-                        if (carried_slot) continue;
+                        if (carried_slot || r.grads[gi].overwritten) continue;
                         shares.emplace_back();
                         shares.back().grad = gi;
                         shares.back().plane = sp.plane;
@@ -1982,6 +2006,7 @@ void reverse(eg_ctx& ctx, eg_runner_s* runner, const eg_bind_desc* seeds_in, con
                     run_on(vjp, threads, count, m);
                     chain.flip();
                     for (Grad& g : r.grads) {
+                        if (g.overwritten) continue;    // the graph wrote the plane: this step's share is the seed of the graph's reverse below
                         if (r.scalar == 8) accumulate<double>(g, m, count, threads);
                         else accumulate<float>(g, m, count, threads);
                     }
@@ -1994,6 +2019,14 @@ void reverse(eg_ctx& ctx, eg_runner_s* runner, const eg_bind_desc* seeds_in, con
                             put(D, caller[k].data(), n, x.adj[chain.cur].data(), m, idx_of(j), cnt, x.rows, r.scalar);
                             adjoints.push_back({ primal.bindings[static_cast<std::size_t>(x.primal_slot)].plane, caller[k].data() });
                         }
+                        for (Grad& g : r.grads) {    // the kernel's share of this step joins the plane's adjoint, which the graph's reverse takes in and leaves as its input's
+                            if (!g.overwritten) continue;
+                            Buf share;
+                            share.resize(g.carry.size_bytes(), D);
+                            put(D, share.data(), n, g.grad.data(), m, idx_of(j), count, g.rows, r.scalar);
+                            add_into(g.carry, share, r.scalar);
+                            adjoints.push_back({ primal.bindings[static_cast<std::size_t>(g.primal_slot)].plane, g.carry.data() });
+                        }
                         std::vector<Buf> step_share(shares.size());
                         for (std::size_t q = 0; q < shares.size(); ++q) {
                             step_share[q].resize(shares[q].total.size_bytes(), D);
@@ -2005,13 +2038,7 @@ void reverse(eg_ctx& ctx, eg_runner_s* runner, const eg_bind_desc* seeds_in, con
                             graph_reverse_step(ctx, runner->step_graphs[gi].graph, adjoints, graph_info);
                         }
                         for (std::size_t q = 0; q < shares.size(); ++q) {    // the graph's share of this step, added to the running one
-                            const std::size_t elems = shares[q].total.size_bytes() / r.scalar;
-                            if (D != nullptr) device_columns(*D, 1, shares[q].total.data(), static_cast<std::int64_t>(elems), step_share[q].data(), static_cast<std::int64_t>(elems), nullptr,
-                                                             static_cast<std::int64_t>(elems), 1, static_cast<unsigned>(r.scalar), 0);
-                            else if (r.scalar == 8)
-                                for (std::size_t e = 0; e < elems; ++e) reinterpret_cast<double*>(shares[q].total.data())[e] += reinterpret_cast<const double*>(step_share[q].data())[e];
-                            else
-                                for (std::size_t e = 0; e < elems; ++e) reinterpret_cast<float*>(shares[q].total.data())[e] += reinterpret_cast<const float*>(step_share[q].data())[e];
+                            add_into(shares[q].total, step_share[q], r.scalar);
                         }
                         for (std::size_t k = 0; k < r.taped.size(); ++k) {
                             TapedState& x = r.taped[k];
@@ -2079,6 +2106,8 @@ void reverse(eg_ctx& ctx, eg_runner_s* runner, const eg_bind_desc* seeds_in, con
         else if (tk >= 0)
             for (std::int64_t i = 0; i < n; ++i) reinterpret_cast<float*>(out_state[static_cast<std::size_t>(tk)].data())[i] += reinterpret_cast<const float*>(extra.t0.data())[i];
     }
+    for (Grad& g : r.grads)   // an overwritten plane's adjoint at the run's start: what the first step's graph passed on to the plane's start value
+        if (g.overwritten) extra.planes.emplace_back(g.primal_slot, std::move(g.carry));
     for (GraphShare& gs : shares) {   // the step graph's share of a plane's gradient: per sample, or summed into the parameter's one value
         const Grad& g = r.grads[gs.grad];
         if (g.plane) {

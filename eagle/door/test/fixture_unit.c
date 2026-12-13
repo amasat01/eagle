@@ -1460,22 +1460,34 @@ SEG_UNIT(unit_sga_k0, "sga__k0", 0xC2, "sga_k0_host", sga_branch_body, launch, &
 SEG_UNIT(unit_sga_k1, "sga__k1", 0xC3, "sga_k1_host", sga_branch_body, launch, &finish1);
 
 #define COST(var, ...) static const struct eg_branch_cost var = { sizeof(struct eg_branch_cost), __VA_ARGS__ }
-#define AUTO_SET(name_, byte)                                                                                            \
-    COST(cost_##name_##_0, AUTO_COST_##name_##_0);                                                                       \
-    COST(cost_##name_##_1, AUTO_COST_##name_##_1);                                                                       \
-    static const struct eg_branch_cost* const costs_##name_[] = { &cost_##name_##_0, &cost_##name_##_1 };                 \
-    static const struct eg_unit_dispatch disp_sga_##name_ = { .struct_size = sizeof(struct eg_unit_dispatch),           \
-        .strategy = EG_DISPATCH_AUTO, .mix_slot = 4, .class_slot = -1, .stale_slot = -1, .offsets_slot = -1,           \
-        .classify = &ref_sga_cls, .name = "sga", .k = 2, .branches = sga_branches, .branch_costs = costs_##name_,       \
-        .cost_flags = AUTO_FLAGS_##name_ };                                                                              \
-    static const struct eg_unit_dispatch* const sga_##name_##_list[] = { &disp_sga_##name_ };                            \
-    SEG_BODY(sga_##name_##_body, sga_auto_slots, 6, sga_##name_##_list);                                                 \
-    SEG_UNIT(unit_sga_##name_, "sga_" #name_, byte, "sga_host", sga_##name_##_body, launch, &finish1)
+#define AUTO_SET(name_, byte)                                                  \
+    COST(cost_##name_##_0, AUTO_COST_##name_##_0);                             \
+    COST(cost_##name_##_1, AUTO_COST_##name_##_1);                             \
+    static const struct eg_branch_cost* const costs_##name_[]                  \
+        = { &cost_##name_##_0, &cost_##name_##_1 };                            \
+    static const struct eg_unit_dispatch disp_sga_##name_                      \
+        = { .struct_size    = sizeof(struct eg_unit_dispatch),                 \
+              .strategy     = EG_DISPATCH_AUTO,                                \
+              .mix_slot     = 4,                                               \
+              .class_slot   = -1,                                              \
+              .stale_slot   = -1,                                              \
+              .offsets_slot = -1,                                              \
+              .classify     = &ref_sga_cls,                                    \
+              .name         = "sga",                                           \
+              .k            = 2,                                               \
+              .branches     = sga_branches,                                    \
+              .branch_costs = costs_##name_ };                                 \
+    static const struct eg_unit_dispatch* const sga_##name_##_list[]           \
+        = { &disp_sga_##name_ };                                               \
+    SEG_BODY(sga_##name_##_body, sga_auto_slots, 6, sga_##name_##_list);       \
+    SEG_UNIT(unit_sga_##name_, "sga_" #name_, byte, "sga_host",                \
+        sga_##name_##_body, launch, &finish1)
 AUTO_SET(rare, 0xC4);
 AUTO_SET(even, 0xC5);
 AUTO_SET(scalar, 0xC6);
 AUTO_SET(heavy, 0xC7);
 AUTO_SET(unpriced, 0xC8);
+AUTO_SET(blind, 0xC9);
 
 
 /* AUTO records that contradict themselves (eg_unit_load refuses each by name): branches without a classify unit, a classify unit without branches, a sweep,
@@ -1500,14 +1512,24 @@ BAD_AUTO(auto_group, "auto_group", 0xB5, "sga", &ref_sg_cls_a, sg_branches_a, co
 
 /* AUTO units the runner refuses: one with steps AUTO, one that steps 3 a launch where its segmented set steps 1 (both name the set of "sga"). */
 static const struct eg_unit_slot* const sga_steps_slots[] = { &slot_k, &slot_limit, &slot_mask, &slot_finished, &slot_steps, &slot_sga_mix, &slot_how };
-#define OTHER_AUTO(var, name_, byte, slots_, n_, mix_, finish_)                                                           \
-    static const struct eg_unit_dispatch disp_##var = { .struct_size = sizeof(struct eg_unit_dispatch),                \
-        .strategy = EG_DISPATCH_AUTO, .mix_slot = mix_, .class_slot = -1, .stale_slot = -1, .offsets_slot = -1,         \
-        .classify = &ref_sga_cls, .name = "sga", .k = 2, .branches = sga_branches, .branch_costs = costs_rare,           \
-        .cost_flags = AUTO_FLAGS_rare };                                                                                 \
-    static const struct eg_unit_dispatch* const var##_list[] = { &disp_##var };                                           \
-    SEG_BODY(var##_body, slots_, n_, var##_list);                                                                         \
-    SEG_UNIT(unit_##var, name_, byte, "sga_host", var##_body, launch_auto_active_none, &finish_)
+#define OTHER_AUTO(var, name_, byte, slots_, n_, mix_, finish_)                \
+    static const struct eg_unit_dispatch disp_##var                            \
+        = { .struct_size    = sizeof(struct eg_unit_dispatch),                 \
+              .strategy     = EG_DISPATCH_AUTO,                                \
+              .mix_slot     = mix_,                                            \
+              .class_slot   = -1,                                              \
+              .stale_slot   = -1,                                              \
+              .offsets_slot = -1,                                              \
+              .classify     = &ref_sga_cls,                                    \
+              .name         = "sga",                                           \
+              .k            = 2,                                               \
+              .branches     = sga_branches,                                    \
+              .branch_costs = costs_rare };                                    \
+    static const struct eg_unit_dispatch* const var##_list[]                   \
+        = { &disp_##var };                                                     \
+    SEG_BODY(var##_body, slots_, n_, var##_list);                              \
+    SEG_UNIT(unit_##var, name_, byte, "sga_host", var##_body,                  \
+        launch_auto_active_none, &finish_)
 static const struct eg_unit_launch launch_auto_active_none = { .struct_size = sizeof(struct eg_unit_launch), .group = 1, .active_map_slot = -1,
     .active_count_slot = -1, .index_map_slot = -1, .index_count_slot = -1 };
 OTHER_AUTO(auto_steps, "auto_steps", 0xB6, sga_steps_slots, 7, 5, finish_auto);
@@ -2038,10 +2060,10 @@ static const struct eg_unit_meta* const units[] = { &unit_axpb, &unit_wait,
     &unit_badrun_k0, &unit_badrun_cls, &unit_badkeys_k0, &unit_badkeys_cls,
     &unit_badteamcell, &unit_sga_cls, &unit_sga_k0, &unit_sga_k1,
     &unit_sga_rare, &unit_sga_even, &unit_sga_scalar, &unit_sga_heavy,
-    &unit_sga_unpriced, &unit_auto_nocls, &unit_auto_nobr, &unit_auto_sweep,
-    &unit_auto_nocost, &unit_auto_group, &unit_auto_steps, &unit_auto_k3,
-    &unit_vecw, &unit_vecr, &unit_vecsplit, &unit_oncea, &unit_onceb,
-    &unit_oncesplit, &unit_oncebad, &unit_onceflag, &unit_keysb,
+    &unit_sga_unpriced, &unit_sga_blind, &unit_auto_nocls, &unit_auto_nobr,
+    &unit_auto_sweep, &unit_auto_nocost, &unit_auto_group, &unit_auto_steps,
+    &unit_auto_k3, &unit_vecw, &unit_vecr, &unit_vecsplit, &unit_oncea,
+    &unit_onceb, &unit_oncesplit, &unit_oncebad, &unit_onceflag, &unit_keysb,
     &unit_keyssplit, &unit_keysbad, &unit_keysteam, &unit_partw, &unit_partr,
     &unit_bsplit, &unit_bsplit64, &unit_actrow, &unit_gathl, &unit_gathls,
     &unit_scat, &unit_scatp, &unit_scat_badshape, &unit_scat_badrole,

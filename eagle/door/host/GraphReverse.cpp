@@ -1778,8 +1778,10 @@ std::vector<StepPlane> step_graph_planes(eg_ctx& ctx, eg_graph_s* graph) {
         out[i].input = input[i] != 0;
     }
     for (const DiffNode& n : d.nodes)
-        for (int p : n.writes)
+        for (int p : n.writes) {
             out[static_cast<std::size_t>(p)].written = true;
+            if (n.kind == Node::Host && n.host->vjp == nullptr) out[static_cast<std::size_t>(p)].unreversed = n.host->name;
+        }
     return out;
 }
 

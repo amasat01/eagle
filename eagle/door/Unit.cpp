@@ -316,7 +316,6 @@ void read_dispatch(const eg_unit_body& body, eg_unit_s& unit) {
             f.classify = ref_of(d.classify);
             f.has_classify = true;
             f.names_set = true;
-            f.cost_flags = d.cost_flags;
         }
         if (d.strategy == EG_DISPATCH_AUTO) {    // fused; the counters are eagle's unless the caller binds some
             SlotFacts& m = unit.slots[static_cast<std::size_t>(d.mix_slot)];

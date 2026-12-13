@@ -84,11 +84,6 @@ struct BranchCost {
 /** @brief The branches of one dispatch group, as counted from its IR. */
 struct CostVector {
     int count = 0;
-    /// The fused host loop is vectorised: it evaluates every branch and selects,
-    /// so it costs the sum of the branches whatever the mix (and its chain is the
-    /// longest branch's: the branches are independent). Otherwise it is a scalar
-    /// switch that runs each sample's own branch.
-    bool fusedVectorised = false;
     int regsPerThread = 0;  ///< registers the compiled kernel needs per thread; 0 when unknown (full rate)
     std::array<BranchCost, MAX_BRANCHES> branch{};
 };
@@ -298,15 +293,15 @@ struct PathSeconds { double fused; double split; };
  * @brief Predicted seconds per step of the fused `switch` kernel and of the
  *        split one for this mix.
  *
- * A launch takes the slowest of its arithmetic, its dependent chain (host only) and
- * its memory traffic, plus the launch itself. Per sample and step, in lane operations and bytes:
+ * A launch takes the slowest of its arithmetic, its dependent chain (host only)
+ * and its memory traffic, plus the launch itself. Per sample and step, in lane
+ * operations and bytes:
  * - fused: one kernel of `fusedSteps` steps. Its carried planes are read and
  *   written once per launch, so their traffic is divided by `fusedSteps`;
  *   gathered reads cost every step, at memory speed or, when the gathered plane
  *   fits the cache, at the cache's. On a device a 32-lane group pays for every
- *   branch any of its lanes takes (warpShare); a vectorised host loop
- *   evaluates every branch and selects, so it costs the sum whatever the mix; a
- *   scalar one runs each sample's own branch.
+ *   branch any of its lanes takes (warpShare); on a host the fused loop is a
+ *   scalar switch and a sample runs only its own branch.
  * - split: one launch per branch over its own samples, every step, state
  *   traffic included, plus `splitSeconds` per sample and one class sort paid
  *   over the remaining steps.
@@ -333,12 +328,14 @@ inline PathSeconds predictedSeconds(const CostVector& cost, const Mix& mix, cons
     for (int j = 0; j < cost.count; ++j) {
         const double p = static_cast<double>(mix.counts[j]) / static_cast<double>(total);
         const detail::Work work = detail::branchWork(cost.branch[j], w, props, cost.branch[j].vectorised);
-        // The fused loop has one width for every branch: its own flag, not the branch's.
-        const detail::Work inFused = detail::branchWork(cost.branch[j], w, props, cost.fusedVectorised);
-        const double share = w.target == Target::Device ? warpShare(p, mix.mixed32)
-                           : cost.fusedVectorised ? 1.0 : p;
+        // The fused loop is a switch: scalar, and a host sample runs only its
+        // own branch.
+        const detail::Work inFused
+            = detail::branchWork(cost.branch[j], w, props, false);
+        const double share
+            = w.target == Target::Device ? warpShare(p, mix.mixed32) : p;
         fused.ops += share * inFused.ops;
-        fused.chain = cost.fusedVectorised ? std::max(fused.chain, inFused.chain) : fused.chain + share * inFused.chain;
+        fused.chain += share * inFused.chain;
         fused.stateBytes += share * inFused.stateBytes;
         fused.gatherBytes += share * inFused.gatherBytes;
         const detail::ByteRates own = detail::byteRates(p * n, props, w);
