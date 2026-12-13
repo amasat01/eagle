@@ -350,6 +350,9 @@ inline bool compact(const DLTensor& t) {
 struct eg_unit_s {
     eg_ctx* ctx = nullptr;
     void* library = nullptr;                  ///< dlopen handle, closed when ``refs`` drops to 0
+    eg_unit_s* owed_next
+        = nullptr; ///< while the unit waits in ``eagle::door::Owed`` for its
+                   ///< library to be closed
     eagle::exec::HostEntryV2 host_entry = nullptr;
     std::string name;
     std::string path;                         ///< the library file the unit was loaded from, named by a refusal of its device image
@@ -782,17 +785,26 @@ namespace door {
 /**
  * @brief The foreign code a call owes, kept until the context's lock is open.
  *
- * What the caller handed the door (a plane's DLPack deleter, a host node's ``release``) is code the door does not know:
- * it may take any lock, among them one that a thread waiting for this context's lock holds. A call that drops the last
- * reference to such a thing links it here (no allocation, so it cannot fail), and ``Hold`` runs it after the unlock.
+ * What the caller handed the door (a plane's DLPack deleter, a host node's
+ * ``release``) and what a unit library runs when it is unloaded (its static
+ * destructors) is code the door does not know: it may take any lock, among them
+ * one that a thread waiting for this context's lock holds. A call that drops
+ * the last reference to such a thing links it here (no allocation, so it cannot
+ * fail), and ``Hold`` runs it after the unlock.
  */
 struct Owed {
     eg_plane_s* planes = nullptr;
     eg_host_node_s* nodes = nullptr;
+    eg_unit_s* units      = nullptr;
 
     void add(eg_plane_s* plane) noexcept { plane->owed_next = planes, planes = plane; }
     void add(eg_host_node_s* node) noexcept { node->owed_next = nodes, nodes = node; }
-    /** @brief Run every deleter and release, then free the plane and node records. The context's lock must not be held. */
+    void add(eg_unit_s* unit) noexcept
+    {
+        unit->owed_next = units, units = unit;
+    }
+    /** @brief Run every deleter and release, close every library, then free the
+     * plane, node and unit records. The context's lock must not be held. */
     void run() noexcept;
 };
 

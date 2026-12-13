@@ -126,8 +126,15 @@ void Owed::run() noexcept {
         delete node;
         node = next;
     }
+    for (eg_unit_s* unit = units; unit != nullptr;) {
+        eg_unit_s* const next = unit->owed_next;
+        close_library(unit->library);
+        delete unit;
+        unit = next;
+    }
     planes = nullptr;
     nodes = nullptr;
+    units  = nullptr;
 }
 
 /**
@@ -166,8 +173,10 @@ void ctx_free_all(eg_ctx& ctx) {
     ctx.planes.clear();
     for (eg_unit_s* unit : ctx.units) {
         if (!child) device_unit_free(*unit);
-        if (!child && unit->library != nullptr) close_library(unit->library);
-        delete unit;
+        if (!child && unit->library != nullptr)
+            ctx.owed.add(unit);
+        else
+            delete unit;
     }
     ctx.units.clear();
     if (!child) device_close(ctx);

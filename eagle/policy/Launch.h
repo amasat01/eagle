@@ -171,6 +171,10 @@ inline int persistChunk(const LaunchDevice& dev, bool fp64, double ops, double m
     return chunk;
 }
 
+/** @brief The steps of the first paced launch of a banded run and the fewest of
+ * any but the last: the host loop's and the device's. */
+inline constexpr std::int64_t kBandK0 = 16, kBandKMin = 8;
+
 /**
  * @brief Steps to the next compaction of a banded run: the power of two nearest
  *        sqrt(2R / h), held inside [@p kMin, @p kMax].

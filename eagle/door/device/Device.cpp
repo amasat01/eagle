@@ -1988,8 +1988,6 @@ namespace {
 /** @brief The old path's entry-pick constants (``_until_done``): PICK_FUSED_DIVISOR, PICK_PERSIST_MULTIPLE,
  *  ``_launch_policy.W_KNEE_DEFAULT`` and AUTO_STEP_OPS. */
 constexpr std::int64_t kPickFusedDivisor = 4, kPickPersistMultiple = 8, kWKnee = 8, kAutoStepOps = 33;
-/** @brief The steps of the first paced launch and the fewest of any but the last: the host band loop's (host/Runner.cpp kAutoK0, kAutoKMin). */
-constexpr std::int64_t kBandK0 = 16, kBandKMin = 8;
 
 /** @brief The persistent entry's device cells in uint32 words: the fetch counter, the longest trip, then (8-byte aligned) its slot fill as
  *  two uint64, lane-steps run and slots offered. */
@@ -2067,7 +2065,7 @@ void fast_runner_setup(eg_ctx& ctx, const eg_runner_desc& d, eg_runner_s& runner
     if (mode == 0) {    // above one wave with no persist entry, or partitioned: the fused entry is launched over the partitions once per band
         runner.dev.mode = EG_MODE_BAND;
         runner.dev.paced = true;
-        write_budget(dev, plan, std::min(d.max_steps, kBandK0));
+        write_budget(dev, plan, std::min(d.max_steps, policy::kBandK0));
         return;
     }
     runner.dev.mode = mode;
@@ -2177,7 +2175,8 @@ void paced_run(eg_ctx& ctx, eg_runner_s* runner, eg_run_report* report) {
         return static_cast<std::int64_t>(count);
     };
     eg_run_report out{};
-    std::int64_t fin = finished_now(), k = kBandK0, done = 0, launches = 0;
+    std::int64_t fin = finished_now(), k = policy::kBandK0, done = 0,
+                 launches = 0;
     double rate = 0.0;
     bool go = fin != n && cap > 0;
     while (go) {
@@ -2190,7 +2189,8 @@ void paced_run(eg_ctx& ctx, eg_runner_s* runner, eg_run_report* report) {
         out.mapped += n - fin;
         note_launches_by_k(out, word, 1);
         rate = policy::bandRate(card, fp64, n - after, ops);
-        k = policy::bandK(rate, after - fin, n - after, k, k_max, kBandKMin);
+        k    = policy::bandK(
+            rate, after - fin, n - after, k, k_max, policy::kBandKMin);
         fin = after;
         go = fin != n && cap - done > 0;
         runner->band = BandFigures{ rate, k, fin, done, cap, go ? 1 : 0 };

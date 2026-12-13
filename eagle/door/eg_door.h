@@ -1920,27 +1920,30 @@ struct eg_graph_reverse_desc {
                                ``bitwise``, for the entry's launch */
 };
 
-/** Reverse the graph's LAST ``eg_graph_launch``, eagerly on the host. The sum
- * over samples of a shared parameter's gradient (a reduced GRAD link) is always
- * the compensated pair in sample order, on the host and on a device: the same
- * bits on every run, every thread count and both targets, so there is no policy
- * member and such a gradient is bitwise. A gradient is not bitwise when a
- *  cross-sample scatter-add feeds it: a vjp slot that is a zeroed PLANE_OUT
- * taints the adjoint it writes, and the taint passes through every earlier leaf
- * that reads a tainted adjoint, through arms and WHILE copies; ``bitwise[i]``
- * is then 0, and under EG_REVERSE_STRICT the call is refused by name (the input
- * and the launch ordinal of the tainting vjp) before any gradient is written.
- * An input that is not a float plane is refused by name. Leaves run in reverse
- * order (see ``eg_record_end``); a leaf that did not run, an arm not taken or a
- * WHILE iteration that did not happen, is the identity: what it would write
- * keeps its adjoint for the earlier writer or the input plane, and it adds
- * nothing to what it only reads. A leaf only adds into a plane through a
- * launch's EG_SLOT_ZEROED slot or an EG_GEMM_ACCUMULATE product: the plane's
- * adjoint passes such a leaf to the earlier writers; every other write of a
- * leaf ends it. A plane read by several leaves gets its adjoints summed in leaf
- * order, the seed (or what a later adding leaf passed on) first. The caller's
- * promise: no plane the record reads live was changed since that launch, except
- * through the graph's own plans (which the door checks: see below). Status: OK;
+/** Reverse the graph's LAST ``eg_graph_launch``, eagerly on the host. The door
+ * counts no launches of a graph: after two launches the reverse is the
+ * second's, and telling a caller's record of the first from it is the caller's
+ * (hawk refuses a stale record by name). The sum over samples of a shared
+ * parameter's gradient (a reduced GRAD link) is always the compensated pair in
+ * sample order, on the host and on a device: the same bits on every run, every
+ * thread count and both targets, so there is no policy member and such a
+ * gradient is bitwise. A gradient is not bitwise when a cross-sample
+ * scatter-add feeds it: a vjp slot that is a zeroed PLANE_OUT taints the
+ * adjoint it writes, and the taint passes through every earlier leaf that reads
+ * a tainted adjoint, through arms and WHILE copies; ``bitwise[i]`` is then 0,
+ * and under EG_REVERSE_STRICT the call is refused by name (the input and the
+ * launch ordinal of the tainting vjp) before any gradient is written. An input
+ * that is not a float plane is refused by name. Leaves run in reverse order
+ * (see ``eg_record_end``); a leaf that did not run, an arm not taken or a WHILE
+ * iteration that did not happen, is the identity: what it would write keeps its
+ * adjoint for the earlier writer or the input plane, and it adds nothing to
+ * what it only reads. A leaf only adds into a plane through a launch's
+ * EG_SLOT_ZEROED slot or an EG_GEMM_ACCUMULATE product: the plane's adjoint
+ * passes such a leaf to the earlier writers; every other write of a leaf ends
+ * it. A plane read by several leaves gets its adjoints summed in leaf order,
+ * the seed (or what a later adding leaf passed on) first. The caller's promise:
+ * no plane the record reads live was changed since that launch, except through
+ * the graph's own plans (which the door checks: see below). Status: OK;
  *  BAD_REQUEST (graph not ended with EG_RECORD_DIFF, never launched, a call
  * while recording, a plan of the graph rebound (eg_bind, eg_clear) or launched
  * outside the graph since its last launch, a launch with a gradient flowing

@@ -12,10 +12,12 @@
 #include "eagle/filtering/ReorderClasses.h"
 #include "eagle/policy/Dispatch.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <initializer_list>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace eagle_tests {
@@ -638,6 +640,196 @@ TEST(DispatchPolicy, LooksComeEverySixteenSteps)
     EXPECT_FALSE(due(s, DECISION_EVERY - 1));
     EXPECT_TRUE(due(s, 1));
     EXPECT_TRUE(due(s, 3 * DECISION_EVERY));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// The rule against two measured tables of the split form on a host. Every cell
+// is one batch size, one heavy share and one weight of the heavy branch, run as
+// the forced switch and the forced split, interleaved, and the measured gain is
+// the switch's wall time over the split's. The cost vectors are what the
+// lowering states for those kernels today: counts only, no branch stated
+// vectorised (a host loop is priced scalar), because a stated per-branch
+// verdict put the model on the wrong side of the entry threshold on a second
+// machine.
+
+/** One cell of the Apple M4 Pro table: 48 cells, 9 interleaved rounds, median
+ * seconds per step of each arm, 16 steps a run, 14 cores. */
+struct GridCell {
+    std::int64_t n;
+    double heavyShare;
+    int weight; ///< index into gridKernel: 0 light, 1 a loop of 16 trips, 2 a
+                ///< loop of 160 trips
+    double switchSeconds;
+    double splitSeconds;
+};
+
+// Source: grid.md of the idle-Mac verdict grid of 2026-12-13 (columns n, heavy
+// share, weight, switch s/step, split s/step).
+const GridCell kAppleGrid[] = {
+    { 256, 0.03, 0, 6.615e-07, 7.456e-06 },
+    { 256, 0.25, 0, 6.667e-07, 7.417e-06 },
+    { 256, 0.5, 0, 6.771e-07, 7.471e-06 },
+    { 256, 0.75, 0, 6.589e-07, 7.466e-06 },
+    { 4096, 0.03, 0, 4.396e-06, 1.021e-04 },
+    { 4096, 0.25, 0, 4.450e-06, 1.034e-04 },
+    { 4096, 0.5, 0, 4.354e-06, 1.015e-04 },
+    { 4096, 0.75, 0, 4.336e-06, 1.044e-04 },
+    { 65536, 0.03, 0, 6.633e-05, 1.645e-03 },
+    { 65536, 0.25, 0, 6.430e-05, 1.635e-03 },
+    { 65536, 0.5, 0, 2.310e-05, 1.647e-03 },
+    { 65536, 0.75, 0, 6.600e-05, 1.671e-03 },
+    { 1048576, 0.03, 0, 1.664e-04, 2.585e-02 },
+    { 1048576, 0.25, 0, 1.704e-04, 2.554e-02 },
+    { 1048576, 0.5, 0, 1.697e-04, 2.566e-02 },
+    { 1048576, 0.75, 0, 1.673e-04, 2.573e-02 },
+    { 256, 0.03, 1, 1.846e-06, 9.617e-06 },
+    { 256, 0.25, 1, 8.185e-06, 1.606e-05 },
+    { 256, 0.5, 1, 1.569e-05, 2.336e-05 },
+    { 256, 0.75, 1, 2.288e-05, 3.083e-05 },
+    { 4096, 0.03, 1, 2.252e-05, 1.372e-04 },
+    { 4096, 0.25, 1, 3.697e-05, 1.734e-04 },
+    { 4096, 0.5, 1, 8.754e-05, 1.877e-04 },
+    { 4096, 0.75, 1, 1.045e-04, 2.572e-04 },
+    { 65536, 0.03, 1, 5.130e-05, 1.969e-03 },
+    { 65536, 0.25, 1, 2.310e-04, 2.142e-03 },
+    { 65536, 0.5, 1, 4.458e-04, 2.350e-03 },
+    { 65536, 0.75, 1, 6.332e-04, 2.512e-03 },
+    { 1048576, 0.03, 1, 6.463e-04, 3.067e-02 },
+    { 1048576, 0.25, 1, 3.360e-03, 3.299e-02 },
+    { 1048576, 0.5, 1, 6.537e-03, 3.618e-02 },
+    { 1048576, 0.75, 1, 9.580e-03, 3.943e-02 },
+    { 256, 0.03, 2, 1.649e-05, 2.433e-05 },
+    { 256, 0.25, 2, 1.255e-04, 1.341e-04 },
+    { 256, 0.5, 2, 2.510e-04, 2.593e-04 },
+    { 256, 0.75, 2, 3.765e-04, 3.850e-04 },
+    { 4096, 0.03, 2, 6.748e-05, 3.596e-04 },
+    { 4096, 0.25, 2, 3.282e-04, 7.116e-04 },
+    { 4096, 0.5, 2, 5.997e-04, 7.363e-04 },
+    { 4096, 0.75, 2, 9.086e-04, 1.008e-03 },
+    { 65536, 0.03, 2, 4.230e-04, 2.550e-03 },
+    { 65536, 0.25, 2, 3.212e-03, 5.367e-03 },
+    { 65536, 0.5, 2, 6.339e-03, 8.298e-03 },
+    { 65536, 0.75, 2, 9.456e-03, 1.132e-02 },
+    { 1048576, 0.03, 2, 6.252e-03, 3.622e-02 },
+    { 1048576, 0.25, 2, 4.979e-02, 8.031e-02 },
+    { 1048576, 0.5, 2, 9.961e-02, 1.296e-01 },
+    { 1048576, 0.75, 2, 1.494e-01, 1.797e-01 },
+};
+
+/** The two-branch kernel of the grid: a cheap branch and a heavy one of the
+ * given weight (0 light, 1 sixteen trips of sin, 2 a hundred and sixty). */
+CostVector gridKernel(int weight)
+{
+    BranchCost cheapBranch, heavyBranch;
+    cheapBranch.loads = 2;
+    if (weight == 0) {
+        heavyBranch.arith64 = 2;
+        heavyBranch.loads   = 2;
+        heavyBranch.chain64 = 2;
+    } else {
+        const double trips         = weight == 1 ? 16 : 160;
+        heavyBranch.arith32        = 2;
+        heavyBranch.arith64        = 2 * trips;
+        heavyBranch.special64      = trips;
+        heavyBranch.loads          = 3;
+        heavyBranch.chain32        = 2;
+        heavyBranch.chain64        = 2 * trips;
+        heavyBranch.chainSpecial64 = trips;
+    }
+    return costs({ cheapBranch, heavyBranch });
+}
+
+/** One cell of the x86 table: the kernel `grow` (three branches, the middle one
+ * sixteen trips of sin) of the adaptive dispatch tests, 40 steps, 4 cores,
+ * g++ 14.2 with AVX-512. Source: the Xeon W-2125 measurement of 2026-12-13, 9
+ * interleaved rounds, idle machine (switch time over split time, as the table
+ * states it). */
+struct X86Cell {
+    std::int64_t n;
+    double measuredGain;
+};
+const X86Cell kXeonCells[]
+    = { { 256, 0.965 }, { 4096, 0.954 }, { 65536, 0.904 }, { 1048576, 0.569 } };
+
+CostVector growKernel()
+{
+    BranchCost plain, loop, tripled;
+    plain.loads         = 3;
+    loop.arith64        = 32;
+    loop.special64      = 16;
+    loop.loads          = 3;
+    loop.chain64        = 32;
+    loop.chainSpecial64 = 16;
+    tripled.arith64     = 1;
+    tripled.loads       = 3;
+    tripled.chain64     = 1;
+    return costs({ plain, loop, tripled });
+}
+
+/** Predicted over measured gain, or its inverse when that is larger: how many
+ * times off the number is. */
+double factorOff(double predicted, double measured)
+{
+    return std::max(predicted / measured, measured / predicted);
+}
+
+// Why the numbers are far off on the Apple machine (the sides are right): the
+// split form re-gathers every plane it reads into the sorted order and scatters
+// back every plane it writes at each step, on one thread, and the row prices a
+// split step at a fixed 0.35 ns a sample; the grid shows about 25 ns a sample a
+// step. The row's memory rate is the Xeon's, a fourth of the Apple machine's.
+// Neither term is fitted here, so the bound below is the factor the tables
+// show, not an accuracy the model has.
+constexpr double kXeonFactor  = 2.0;
+constexpr double kAppleFactor = 60.0;
+
+TEST(DispatchPolicy,
+    TheRuleStaysFusedOnEveryCellOfTheAppleGridWhereTheSplitMeasuredSlower)
+{
+    const Weights w
+        = weightsOfRow(syntheticRow(Target::Host), Machine{ 14, 0 });
+    EXPECT_EQ(sizeof(kAppleGrid) / sizeof(kAppleGrid[0]), 48u);
+    for (const GridCell& cell : kAppleGrid) {
+        const std::int64_t heavy = static_cast<std::int64_t>(
+            std::llround(cell.heavyShare * static_cast<double>(cell.n)));
+        Mix m                  = mix({ cell.n - heavy, heavy }, 1);
+        m.remainingSteps       = 16;
+        const CostVector c     = gridKernel(cell.weight);
+        const double measured  = cell.switchSeconds / cell.splitSeconds;
+        const double predicted = predictedGain(c, m, host(), w);
+        const std::string at   = "n " + std::to_string(cell.n) + " share "
+            + std::to_string(cell.heavyShare) + " weight "
+            + std::to_string(cell.weight);
+        EXPECT_LT(measured, ENTER_GAIN) << at;
+        EXPECT_LT(predicted, ENTER_GAIN) << at;
+        EXPECT_EQ(resolve(c, m, host(), w, HysteresisState{ }), Policy::Switch)
+            << at;
+        EXPECT_LT(factorOff(predicted, measured), kAppleFactor)
+            << at << " predicted " << predicted << " measured " << measured;
+    }
+}
+
+TEST(DispatchPolicy,
+    TheRuleStaysFusedOnEveryCellOfTheXeonTableWhereTheSplitMeasuredSlower)
+{
+    const Weights w = syntheticWeights(Target::Host);
+    for (const X86Cell& cell : kXeonCells) {
+        // the classes of the test are drawn evenly over three: the counts of
+        // the 256 samples are 86, 83 and 87
+        const std::int64_t third = cell.n / 3;
+        Mix m                    = mix({ third, third, cell.n - 2 * third }, 1);
+        m.remainingSteps         = 40;
+        const CostVector c       = growKernel();
+        const double predicted   = predictedGain(c, m, host(), w);
+        const std::string at     = "n " + std::to_string(cell.n);
+        EXPECT_LT(cell.measuredGain, ENTER_GAIN) << at;
+        EXPECT_LT(predicted, ENTER_GAIN) << at;
+        EXPECT_EQ(resolve(c, m, host(), w, HysteresisState{ }), Policy::Switch)
+            << at;
+        EXPECT_LT(factorOff(predicted, cell.measuredGain), kXeonFactor)
+            << at << " predicted " << predicted << " measured "
+            << cell.measuredGain;
+    }
 }
 
 }  // namespace DispatchPolicyTest

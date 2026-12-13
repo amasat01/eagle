@@ -271,6 +271,48 @@ static eg_status launch_axpb4(eg_ctx* ctx, eg_unit* unit, double* y) {
 
 /* Library A is loaded from a path, then another library (same unit name, other digest, other values) replaces the file
  * there by rename: a second load from that path reads the new file, and the first unit keeps its own library. */
+/* What the destructor of a unit library finds when it runs: the status of a door call made on the context it was freed on. */
+struct unload_probe {
+    eg_ctx* ctx;
+    eg_status status;
+};
+
+static void unload_hook(void* user) {
+    struct unload_probe* probe = (struct unload_probe*)user;
+    struct eg_ctx_info info;
+    memset(&info, 0, sizeof(info));
+    info.struct_size = sizeof(info);
+    probe->status = eg_ctx_info(probe->ctx, &info);
+}
+
+/* The lock rule: a unit library's static destructor runs after the context's lock is open, so it may call the door. */
+static void check_unload_outside_lock(eg_ctx* ctx) {
+    struct unload_probe probe = { ctx, EG_FAULT };
+    eg_unit* unit = NULL;
+    char dir[] = "/tmp/eg_door_unload_XXXXXX";                   // a copy of its own: no other unit of the test keeps the library open
+    char copy[256];
+    check(mkdtemp(dir) != NULL, "unload: a temporary directory");
+    snprintf(copy, sizeof(copy), "%s/lib.so", dir);
+    check(copy_file(library_path, copy), "unload: a copy of the fixture library");
+    const char* saved = library_path;
+    library_path = copy;
+    check(load(ctx, "axpb", 0xA1, &unit) == EG_OK && unit != NULL, "unload: the unit loads");
+    void* held = dlopen(library_path, RTLD_LAZY | RTLD_NOLOAD);
+    void (**hook)(void*) = held ? (void (**)(void*))dlsym(held, "fixture_unload_hook") : NULL;
+    void** arg = held ? (void**)dlsym(held, "fixture_unload_arg") : NULL;
+    check(hook != NULL && arg != NULL, "unload: the loaded library exports its destructor's hook");
+    if (hook != NULL && arg != NULL) {
+        *hook = unload_hook;
+        *arg = &probe;
+    }
+    if (held != NULL) dlclose(held);
+    eg_unit_free(ctx, unit);
+    check(probe.status == EG_OK, "unload: a unit library's destructor runs with the context's lock open (a door call from it is served)");
+    library_path = saved;
+    remove(copy);
+    rmdir(dir);
+}
+
 static void check_fresh_load(eg_ctx* ctx) {
     char dir[] = "/tmp/eg_door_fresh_XXXXXX";
     char alt[4096], live[256], next[256], same[256];
@@ -10675,6 +10717,7 @@ int main(int argc, char** argv) {
     check_box(ctx);
     check_even_split(ctx);
     check_fresh_load(ctx);
+    check_unload_outside_lock(ctx);
     check_stage_vector(ctx);
     check_stage_once(ctx);
     check_stage_keys(ctx);

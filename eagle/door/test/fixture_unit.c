@@ -357,6 +357,16 @@ void tick_host(void* const* params, int64_t base, int64_t count, int64_t n) {
 
 EG_FIXTURE_EXPORT int64_t fixture_spans[64];
 EG_FIXTURE_EXPORT int64_t fixture_span_n;
+
+/* The library's static destructor, foreign code that runs when its last unit is freed: it calls the hook the test set, if any. */
+EG_FIXTURE_EXPORT void (*fixture_unload_hook)(void*);
+EG_FIXTURE_EXPORT void* fixture_unload_arg;
+void (*fixture_unload_hook)(void*);
+void* fixture_unload_arg;
+
+__attribute__((destructor)) static void fixture_unload(void) {
+    if (fixture_unload_hook != NULL) fixture_unload_hook(fixture_unload_arg);
+}
 int64_t fixture_spans[64];
 int64_t fixture_span_n;
 

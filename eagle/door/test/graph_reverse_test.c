@@ -270,6 +270,48 @@ static void chain_row(struct rig* r, const struct units* u) {
     release(r);
 }
 
+/* The door counts no generation: after two launches of one graph the reverse is that of the LAST one, the caller's to track (hawk
+ * refuses a stale record by name). The same chain as chain_row, launched on x, then on x + 5 after the caller changed it. */
+static void relaunch_row(struct rig* r, const struct units* u) {
+    eg_ctx* ctx = r->ctx;
+    double x[N], y[N], z[N], w[1], one[N], gx[N], gw[1], wx[N], ww[1];
+    struct tensor tx, ty, tz, tw, t1, tgx, tgw;
+    fill(x, w, 0.5);
+    for (int i = 0; i < N; ++i) one[i] = 1.0;
+    eg_plane* px = mk(r, &tx, N, x);
+    eg_plane* py = mk(r, &ty, N, y);
+    eg_plane* pz = mk(r, &tz, N, z);
+    eg_plane* pw = mk(r, &tw, 1, w);
+    eg_plane* p1 = mk(r, &t1, N, one);
+    eg_plane* pgx = mk(r, &tgx, N, gx);
+    eg_plane* pgw = mk(r, &tgw, 1, gw);
+    eg_plane* a[] = { px, pw, py };
+    eg_plane* b[] = { py, pz };
+    eg_plan* f = plan_with(r, u->scale, 3, a, NULL);
+    eg_plan* g = plan_with(r, u->square, 2, b, NULL);
+    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp }, { 1, u->square_vjp } };
+    eg_graph* graph = NULL;
+    up(r);
+    int ok = f && g && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, f, NULL) == EG_OK && eg_launch(ctx, g, NULL) == EG_OK &&
+             end_diff(ctx, 2, vjps, &graph) == EG_OK && eg_graph_launch(ctx, graph) == EG_OK;
+    for (int i = 0; i < N; ++i) x[i] += 5.0;
+    ok = ok && eg_graph_launch(ctx, graph) == EG_OK;
+    eg_plane* in[] = { px, pw };
+    eg_plane* gr[] = { pgx, pgw };
+    ok = ok && reverse(ctx, graph, pz, p1, 2, in, gr) == EG_OK;
+    down(r);
+    ww[0] = 0.0;
+    for (int i = 0; i < N; ++i) {
+        wx[i] = 2.0 * w[0] * w[0] * x[i];
+        ww[0] += 2.0 * w[0] * x[i] * x[i];
+    }
+    verdict(r, ok && close_to(gx, wx, N) && close_to(gw, ww, 1), "eg_graph_reverse after two launches of one graph is the reverse of the last launch: no generation is kept at the door");
+    eg_graph_free(ctx, graph);
+    eg_plan_free(ctx, f);
+    eg_plan_free(ctx, g);
+    release(r);
+}
+
 /* y = w x, then x <- y^2 in place: node 0 reads x, node 1 overwrites it. J = sum x_new = sum y^2. */
 static void overwrite_row(struct rig* r, const struct units* u) {
     eg_ctx* ctx = r->ctx;
@@ -4689,6 +4731,7 @@ static void constant_row(struct rig* r, const struct units* u)
 
 static void gradient_rows(struct rig* r, const struct units* u) {
     chain_row(r, u);
+    relaunch_row(r, u);
     constant_row(r, u);
     overwrite_row(r, u);
     shared_read_row(r, u);

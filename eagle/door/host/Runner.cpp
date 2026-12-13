@@ -20,8 +20,6 @@ namespace door {
 
 namespace {
 
-constexpr std::int64_t kAutoKMin = 8;            ///< AUTO: the fewest steps of a launch but the last, and the compaction cadence
-constexpr std::int64_t kAutoK0 = 16;             ///< AUTO: the steps of the first launch
 constexpr double kAutoRate = 8.0;                ///< AUTO: a compaction's cost in full-live steps on the host
 
 /** @brief The mask plane: elements of any width, set when any byte is nonzero. */
@@ -158,19 +156,22 @@ struct AutoOut {
     std::int64_t steps = 0, mapped = 0, word = 0;
 };
 
-/** @brief The band pacing of a unit with steps AUTO (``_host_loop.py``'s non-measured branch and
- *  ``_until_done._host_policy``): the first launch takes kAutoK0 steps, each next one the power-of-two
- *  band of the finishing rate, the last cut to the steps left; with an active set each launch is
- *  followed by its compaction (and reorder). The planes equal every other pacing's. */
+/** @brief The band pacing of a unit with steps AUTO (``_host_loop.py``'s
+ * non-measured branch and
+ *  ``_until_done._host_policy``): the first launch takes kBandK0 steps, each
+ * next one the power-of-two band of the finishing rate, the last cut to the
+ * steps left; with an active set each launch is followed by its compaction (and
+ * reorder). The planes equal every other pacing's. */
 void run_auto(eg_runner_s& runner, int threads, std::int64_t& iterations, std::int64_t& compactions,
               std::int64_t& reorders, AutoOut& out, eg_run_report& report) {
     eg_plan_s& first = *runner.plans[0];
     const FinishFacts& f = first.unit->finish;
     const std::int64_t n = first.n_samples, cap = runner.max_steps;
-    const std::int64_t cap_iterations = (cap + kAutoKMin - 1) / kAutoKMin + 1;
-    std::int64_t k = kAutoK0, fin_at = first.finished, done = 0;
+    const std::int64_t cap_iterations
+        = (cap + eagle::policy::kBandKMin - 1) / eagle::policy::kBandKMin + 1;
+    std::int64_t k = eagle::policy::kBandK0, fin_at = first.finished, done = 0;
     std::int64_t& word = *static_cast<std::int64_t*>(steps_cell(first));
-    word = std::min(kAutoK0, cap);
+    word               = std::min(eagle::policy::kBandK0, cap);
     bool go = static_cast<std::int64_t>(first.finished) != n && cap > 0;
     ActiveState& a = runner.act;
     std::vector<Owned> owned;
@@ -204,7 +205,8 @@ void run_auto(eg_runner_s& runner, int threads, std::int64_t& iterations, std::i
         note_launches_by_k(report, word, 1);
         done += word;
         out.mapped += n - fin_at;
-        const std::int64_t next = eagle::policy::bandK(kAutoRate, fin - fin_at, n - fin, k, f.steps_max, kAutoKMin);
+        const std::int64_t next = eagle::policy::bandK(kAutoRate, fin - fin_at,
+            n - fin, k, f.steps_max, eagle::policy::kBandKMin);
         fin_at = fin;
         k = next;
         const std::int64_t left = cap - done;
@@ -275,7 +277,8 @@ void runner_new(eg_ctx& ctx, const eg_runner_desc* desc, eg_runner** out) {
             ActiveState& a = runner->act;
             a.n = n;
             a.group = d.plans[0]->unit->group;
-            a.every_steps = k == EG_STEPS_AUTO ? kAutoKMin : active_every_steps(d);
+            a.every_steps    = k == EG_STEPS_AUTO ? eagle::policy::kBandKMin
+                                                  : active_every_steps(d);
             a.every_launches = k == EG_STEPS_AUTO ? 1 : a.every_steps / k;
             a.reorder = (d.flags & EG_RUN_REORDER) != 0 && n >= kMinReorderSpan;
             a.theta = d.reorder_theta;

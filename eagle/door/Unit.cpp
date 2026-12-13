@@ -15,6 +15,7 @@
 #include <cstring>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <memory>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -1659,7 +1660,12 @@ void unit_load(eg_ctx& ctx, const eg_unit_load_desc* desc, eg_unit** out) {
     if (out == nullptr) refuse(EG_BAD_REQUEST, "eg_unit_load: out is NULL");
     *out = nullptr;
     const eg_unit_ref ref = read_desc(read_input(desc, "eg_unit_load_desc"));
+    // The unit record is made before the library is opened: a failed load owes
+    // the library's close through it (``Owed``).
+    std::unique_ptr<eg_unit_s> unit(new eg_unit_s);
+    unit->ctx     = &ctx;
     void* library = open_library(desc->path);
+    unit->library = library;
     try {
         void* sym = ::dlsym(library, EG_UNIT_LIBRARY_META_SYMBOL);
         if (sym == nullptr)
@@ -1669,27 +1675,20 @@ void unit_load(eg_ctx& ctx, const eg_unit_load_desc* desc, eg_unit** out) {
         const eg_library_meta* lib = reinterpret_cast<eg_unit_library_meta_fn>(sym)();
         std::int32_t index = -1;
         const eg_unit_meta m = find_unit(lib, ref, index);
-        auto* unit = new eg_unit_s;
-        unit->ctx = &ctx;
-        unit->library = library;
         unit->name = ref.name;
         unit->path = desc->path;
         unit->index = index;
         std::memcpy(unit->digest.data(), m.digest, EG_DIGEST_BYTES);
-        try {
-            read_unit(m, library, *unit);
-            if (!unit->stages.empty()) resolve_stages(ctx, read_input(desc, "eg_unit_load_desc"), *unit);
-            resolve_segmented(ctx, read_input(desc, "eg_unit_load_desc"), *unit);
-            resolve_auto(ctx, read_input(desc, "eg_unit_load_desc"), *unit);
-            ctx.units.insert(unit);
-        } catch (...) {
-            device_unit_free(*unit);
-            delete unit;
-            throw;
-        }
-        *out = unit;
+        read_unit(m, library, *unit);
+        if (!unit->stages.empty())
+            resolve_stages(ctx, read_input(desc, "eg_unit_load_desc"), *unit);
+        resolve_segmented(ctx, read_input(desc, "eg_unit_load_desc"), *unit);
+        resolve_auto(ctx, read_input(desc, "eg_unit_load_desc"), *unit);
+        ctx.units.insert(unit.get());
+        *out = unit.release();
     } catch (...) {
-        close_library(library);
+        device_unit_free(*unit);
+        ctx.owed.add(unit.release());
         throw;
     }
 }
@@ -1765,7 +1764,8 @@ void unit_slot_names(eg_ctx& ctx, const eg_unit_s* unit, std::int32_t cap,
         names[i] = unit->slots[static_cast<std::size_t>(i)].name.c_str();
 }
 
-/** @brief Drop one reference to @p unit; the last one closes its library. */
+/** @brief Drop one reference to @p unit; the last one owes the close of its
+ * library (``Owed``). */
 void unit_release(eg_ctx& ctx, eg_unit_s* unit) {
     if (--unit->refs > 0) return;
     ctx.units.erase(unit);
@@ -1774,8 +1774,8 @@ void unit_release(eg_ctx& ctx, eg_unit_s* unit) {
     for (eg_unit_s* h : unit->seg.held) unit_release(ctx, h);
     if (unit->auto_seg != nullptr) unit_release(ctx, unit->auto_seg);
     device_unit_free(*unit);
-    close_library(unit->library);
-    delete unit;
+    ctx.owed.add(unit); // the library's static destructors are foreign code:
+                        // closed once the lock is open
 }
 
 }  // namespace door
