@@ -125,12 +125,12 @@ static eg_unit* load(struct rig* r, const char* name, uint8_t byte) {
 }
 
 /* A plan of @p unit with the planes @p p bound at the slots 0 .. n_planes - 1 (a slot given NULL is skipped). */
-static eg_plan* plan_with(struct rig* r, eg_unit* unit, int32_t n_slots, eg_plane* const* p, const double* uniform_k) {
+static eg_plan* plan_in(struct rig* r, eg_structure structure, eg_unit* unit, int32_t n_slots, eg_plane* const* p, const double* uniform_k) {
     struct eg_plan_desc d;
     memset(&d, 0, sizeof(d));
     d.struct_size = sizeof(d);
     d.unit = unit;
-    d.structure = r->device ? EG_STRUCTURE_DEVICE : EG_STRUCTURE_HOST_SERIAL;
+    d.structure = structure;
     d.policy = EG_REDUCE_COMPENSATED;
     d.n_samples = r->n_samples != 0 ? r->n_samples : N;
     eg_plan* plan = NULL;
@@ -157,6 +157,10 @@ static eg_plan* plan_with(struct rig* r, eg_unit* unit, int32_t n_slots, eg_plan
         b.uniform_values = &uvalue;
     }
     return eg_bind(r->ctx, plan, &b) == EG_OK ? plan : NULL;
+}
+
+static eg_plan* plan_with(struct rig* r, eg_unit* unit, int32_t n_slots, eg_plane* const* p, const double* uniform_k) {
+    return plan_in(r, r->device ? EG_STRUCTURE_DEVICE : EG_STRUCTURE_HOST_SERIAL, unit, n_slots, p, uniform_k);
 }
 
 static int refused(eg_status got, eg_status want, eg_ctx* ctx, const char* part) { return got == want && reason_has(ctx, part); }
@@ -3173,6 +3177,118 @@ static void host_copy_row(struct rig* r, const struct units* u) {
     cudaFreeHost(hx);
     cudaFreeHost(hy);
 }
+
+/* y = w1 x (a DEVICE launch), z = w2 y (a HOST launch over host planes), o = w3 z (a DEVICE launch), the data crossing memory by copies, J = sum o. The
+ * launches are numbered in call order whatever their structure: the host launch is 1 and the DEVICE launch after it is 2. dJ/dx = w1 w2 w3, dJ/dw1 =
+ * w2 w3 sum x, dJ/dw2 = w1 w3 sum x, dJ/dw3 = w1 w2 sum x. With @p with_after false the recording ends with the host launch and J = sum z. */
+static void host_launch_row(struct rig* r, const struct units* u, int with_after) {
+    eg_ctx* ctx = r->ctx;
+    double *hx = NULL, *hy = NULL, *hz = NULL;
+    int ok = cudaMallocHost((void**)&hx, N * sizeof(double)) == cudaSuccess && cudaMallocHost((void**)&hy, N * sizeof(double)) == cudaSuccess &&
+             cudaMallocHost((void**)&hz, N * sizeof(double)) == cudaSuccess;
+    double x0[N], w1[1], w2[1] = { 1.5 }, w3[1] = { 0.75 }, dxd[N], dyd[N], dzd[N], dod[N], one[N], gx[N], g1[1] = { 0.0 }, g2[1] = { 0.0 }, g3[1] = { 0.0 };
+    fill(x0, w1, 0.5);
+    double sum_x = 0.0;
+    for (int i = 0; i < N; ++i) one[i] = 1.0, hx[i] = x0[i], hy[i] = hz[i] = 0.0, dxd[i] = dyd[i] = dzd[i] = dod[i] = 0.0, sum_x += x0[i];
+    struct tensor thone, thx, thy, thz, tdx, tdy, tdz, tdo, tw1, tw2, tw3, tg1, tg2, tg3, tone, tgx;
+    eg_plane *phx = ok ? host_plane(ctx, &thx, N, hx) : NULL, *phy = ok ? host_plane(ctx, &thy, N, hy) : NULL, *phz = ok ? host_plane(ctx, &thz, N, hz) : NULL;
+    eg_plane *pdx = mk(r, &tdx, N, dxd), *pdy = mk(r, &tdy, N, dyd), *pdz = mk(r, &tdz, N, dzd), *pdo = mk(r, &tdo, N, dod);
+    eg_plane *pw1 = mk(r, &tw1, 1, w1), *pw3 = mk(r, &tw3, 1, w3), *pg1 = mk(r, &tg1, 1, g1), *pg3 = mk(r, &tg3, 1, g3), *pseed = mk(r, &tone, N, one);
+    eg_plane *phone = host_plane(ctx, &thone, N, one), *pw2 = host_plane(ctx, &tw2, 1, w2), *pg2 = host_plane(ctx, &tg2, 1, g2), *pgx = host_plane(ctx, &tgx, N, gx);
+    eg_plane *a1[] = { pdx, pw1, pdy }, *a2[] = { phy, pw2, phz }, *a3[] = { pdz, pw3, pdo };
+    eg_plan* f1 = plan_with(r, u->scale, 3, a1, NULL);
+    eg_plan* f2 = plan_in(r, EG_STRUCTURE_HOST_SERIAL, u->scale, 3, a2, NULL);
+    eg_plan* f3 = plan_with(r, u->scale, 3, a3, NULL);
+    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp }, { 1, u->scale_vjp }, { 2, u->scale_vjp } };
+    eg_graph* graph = NULL;
+    up(r);
+    ok = ok && phx && phy && phz && phone && pw2 && pg2 && pgx && f1 && f2 && f3 && eg_record_begin(ctx) == EG_OK && eg_copy(ctx, phx, pdx) == EG_OK &&
+         eg_launch(ctx, f1, NULL) == EG_OK && eg_copy(ctx, pdy, phy) == EG_OK && eg_launch(ctx, f2, NULL) == EG_OK;
+    if (with_after)
+        ok = ok && eg_copy(ctx, phz, pdz) == EG_OK && eg_launch(ctx, f3, NULL) == EG_OK;
+    ok = ok && end_diff(ctx, with_after ? 3 : 2, vjps, &graph) == EG_OK && eg_graph_launch(ctx, graph) == EG_OK && eg_sync(ctx) == EG_OK;
+    eg_plane *in[] = { phx, pw1, pw2, pw3 }, *gr[] = { pgx, pg1, pg2, pg3 };
+    ok = ok && reverse(ctx, graph, with_after ? pdo : phz, with_after ? pseed : phone, with_after ? 4 : 3, in, gr) == EG_OK;
+    down(r);
+    int forward = ok;
+    for (int i = 0; i < N; ++i) forward = forward && hz[i] == w2[0] * (w1[0] * x0[i]);
+    double want_gx[N], want_g[3];
+    for (int i = 0; i < N; ++i) want_gx[i] = w1[0] * w2[0] * (with_after ? w3[0] : 1.0);
+    want_g[0] = w2[0] * (with_after ? w3[0] : 1.0) * sum_x;
+    want_g[1] = w1[0] * (with_after ? w3[0] : 1.0) * sum_x;
+    want_g[2] = w1[0] * w2[0] * sum_x;
+    double got_g[3] = { g1[0], g2[0], g3[0] };
+    verdict(r, ok && forward && close_to(gx, want_gx, N) && close_to(got_g, want_g, with_after ? 3 : 2),
+            with_after ? "eg_graph_reverse through a DEVICE launch, a HOST launch and a DEVICE launch (vjps by call order 0, 1, 2): dJ/dx and the three dJ/dw match the closed form"
+                       : "eg_graph_reverse through a DEVICE launch and a HOST launch of a device recording: dJ/dx and dJ/dw match the closed form");
+    if (graph) eg_graph_free(ctx, graph);
+    if (f1) eg_plan_free(ctx, f1);
+    if (f2) eg_plan_free(ctx, f2);
+    if (f3) eg_plan_free(ctx, f3);
+    if (phx) eg_plane_free(ctx, phx);
+    if (phy) eg_plane_free(ctx, phy);
+    if (phz) eg_plane_free(ctx, phz);
+    if (pw2) eg_plane_free(ctx, pw2);
+    if (pg2) eg_plane_free(ctx, pg2);
+    if (pgx) eg_plane_free(ctx, pgx);
+    if (phone) eg_plane_free(ctx, phone);
+    release(r);
+    cudaFreeHost(hx);
+    cudaFreeHost(hy);
+    cudaFreeHost(hz);
+}
+
+/* A host plane a HOST launch reads is written again by a later copy: the tape keeps its first contents (in host memory, by a host node of the capture) and the
+ * reverse reads them. y = w1 x (DEVICE), hy <- y, z = w2 hy (HOST), then hy <- v where v = w3 x (a second DEVICE launch) overwrites hy; J = sum z, so
+ * dJ/dx = w1 w2, dJ/dw1 = w2 sum x, dJ/dw2 = w1 sum x, and dJ/dw3 = 0. A tape that missed the copy would give dJ/dw2 = w3 sum x. */
+static void host_overwrite_row(struct rig* r, const struct units* u) {
+    eg_ctx* ctx = r->ctx;
+    double *hx = NULL, *hy = NULL, *hz = NULL;
+    int ok = cudaMallocHost((void**)&hx, N * sizeof(double)) == cudaSuccess && cudaMallocHost((void**)&hy, N * sizeof(double)) == cudaSuccess &&
+             cudaMallocHost((void**)&hz, N * sizeof(double)) == cudaSuccess;
+    double x0[N], w1[1], w2[1] = { 1.5 }, w3[1] = { 0.25 }, dxd[N], dyd[N], dvd[N], one[N], gx[N], g1[1] = { 0.0 }, g2[1] = { 0.0 }, sum_x = 0.0;
+    fill(x0, w1, 0.5);
+    for (int i = 0; i < N; ++i) one[i] = 1.0, hx[i] = x0[i], hy[i] = hz[i] = 0.0, dxd[i] = dyd[i] = dvd[i] = 0.0, sum_x += x0[i];
+    struct tensor thone, thx, thy, thz, tdx, tdy, tdv, tw1, tw2, tw3, tg1, tg2, tgx;
+    eg_plane *phx = ok ? host_plane(ctx, &thx, N, hx) : NULL, *phy = ok ? host_plane(ctx, &thy, N, hy) : NULL, *phz = ok ? host_plane(ctx, &thz, N, hz) : NULL;
+    eg_plane *pdx = mk(r, &tdx, N, dxd), *pdy = mk(r, &tdy, N, dyd), *pdv = mk(r, &tdv, N, dvd);
+    eg_plane *pw1 = mk(r, &tw1, 1, w1), *pw3 = mk(r, &tw3, 1, w3), *pg1 = mk(r, &tg1, 1, g1);
+    eg_plane *phone = host_plane(ctx, &thone, N, one), *pw2 = host_plane(ctx, &tw2, 1, w2), *pg2 = host_plane(ctx, &tg2, 1, g2), *pgx = host_plane(ctx, &tgx, N, gx);
+    eg_plane *a1[] = { pdx, pw1, pdy }, *a2[] = { phy, pw2, phz }, *a3[] = { pdx, pw3, pdv };
+    eg_plan* f1 = plan_with(r, u->scale, 3, a1, NULL);
+    eg_plan* f2 = plan_in(r, EG_STRUCTURE_HOST_SERIAL, u->scale, 3, a2, NULL);
+    eg_plan* f3 = plan_with(r, u->scale, 3, a3, NULL);
+    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp }, { 1, u->scale_vjp }, { 2, u->scale_vjp } };
+    eg_graph* graph = NULL;
+    up(r);
+    ok = ok && phx && phy && phz && phone && pw2 && pg2 && pgx && f1 && f2 && f3 && eg_record_begin(ctx) == EG_OK && eg_copy(ctx, phx, pdx) == EG_OK &&
+         eg_launch(ctx, f1, NULL) == EG_OK && eg_copy(ctx, pdy, phy) == EG_OK && eg_launch(ctx, f2, NULL) == EG_OK && eg_launch(ctx, f3, NULL) == EG_OK &&
+         eg_copy(ctx, pdv, phy) == EG_OK && end_diff(ctx, 3, vjps, &graph) == EG_OK && eg_graph_launch(ctx, graph) == EG_OK && eg_sync(ctx) == EG_OK;
+    eg_plane *in[] = { phx, pw1, pw2 }, *gr[] = { pgx, pg1, pg2 };
+    ok = ok && reverse(ctx, graph, phz, phone, 3, in, gr) == EG_OK;
+    down(r);
+    int forward = ok;
+    for (int i = 0; i < N; ++i) forward = forward && hz[i] == w2[0] * (w1[0] * x0[i]) && hy[i] == w3[0] * x0[i];
+    double want_gx[N], want_g[2] = { w2[0] * sum_x, w1[0] * sum_x }, got_g[2] = { g1[0], g2[0] };
+    for (int i = 0; i < N; ++i) want_gx[i] = w1[0] * w2[0];
+    verdict(r, ok && forward && close_to(gx, want_gx, N) && close_to(got_g, want_g, 2),
+            "eg_graph_reverse through a HOST launch whose host input a later copy overwrites: the tape's host copy gives dJ/dx, dJ/dw1 and dJ/dw2 of the first contents");
+    if (graph) eg_graph_free(ctx, graph);
+    if (f1) eg_plan_free(ctx, f1);
+    if (f2) eg_plan_free(ctx, f2);
+    if (f3) eg_plan_free(ctx, f3);
+    if (phx) eg_plane_free(ctx, phx);
+    if (phy) eg_plane_free(ctx, phy);
+    if (phz) eg_plane_free(ctx, phz);
+    if (pw2) eg_plane_free(ctx, pw2);
+    if (pg2) eg_plane_free(ctx, pg2);
+    if (pgx) eg_plane_free(ctx, pgx);
+    if (phone) eg_plane_free(ctx, phone);
+    release(r);
+    cudaFreeHost(hx);
+    cudaFreeHost(hy);
+    cudaFreeHost(hz);
+}
 #endif
 
 /* ---- every other refusal of a tape plan leaves the recording open
@@ -3383,11 +3499,6 @@ static int record_two_whiles(eg_ctx* ctx, struct opened* s)
 {
     return in_while(ctx, s, record_inner_while);
 }
-static int record_host_square(eg_ctx* ctx, struct opened* s)
-{
-    const uint32_t access[] = { RW_ };
-    return host_call(ctx, s->node, 1, &s->phost, access) == EG_OK;
-}
 
 /* What only a DEVICE recording refuses when its tape is planned. */
 static void device_tape_refusal_rows(struct rig* r, const struct units* u)
@@ -3408,9 +3519,6 @@ static void device_tape_refusal_rows(struct rig* r, const struct units* u)
     const struct tape_refusal cases[] = {
         { record_two_whiles, 0, NULL, EG_NOT_WRITTEN, "two nested WHILE loops",
             "a launch inside two nested WHILE loops" },
-        { record_host_square, 0, NULL, EG_NOT_WRITTEN,
-            "the tape's copy of a host plane",
-            "a host node that overwrites the host plane it reads" },
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i)
         opened_case(r, &s, &cases[i]);
@@ -4325,8 +4433,8 @@ static eg_status end_diff_constants(eg_ctx* ctx, int32_t n,
 
 /* y = w x, z = y^2 (held constant), u = z y with J = sum u. The reverse treats
  * z as a constant of the forward pass: dJ/dy = z = y^2, so dJ/dx = w^3 x^2 and
- * dJ/dw = w^2 sum x^3; the full chain u = y^3 gives three times each. A DEVICE
- * graph refuses the list by name. */
+ * dJ/dw = w^2 sum x^3; the full chain u = y^3 gives three times each, on the
+ * host and on a DEVICE graph. */
 static void constant_row(struct rig* r, const struct units* u)
 {
     eg_ctx* ctx = r->ctx;
@@ -4357,52 +4465,41 @@ static void constant_row(struct rig* r, const struct units* u)
     int ok = f && g && h && eg_record_begin(ctx) == EG_OK
         && eg_launch(ctx, f, NULL) == EG_OK && eg_launch(ctx, g, NULL) == EG_OK
         && eg_launch(ctx, h, NULL) == EG_OK;
-    if (r->device) {
-        verdict(r,
-            ok
-                && refused(end_diff_constants(ctx, 2, vjps, 1, middle, &graph),
-                    EG_NOT_WRITTEN, ctx,
-                    "held constant is not written in a DEVICE"),
-            "eg_record_end_desc.constants on a DEVICE graph is refused "
-            "NOT_WRITTEN by name");
-        eg_record_abort(ctx);
-    } else {
-        const int32_t twice[] = { 1, 1 }, outside[] = { 3 };
-        const struct eg_node_vjp all[]
-            = { { 0, u->scale_vjp }, { 1, u->square_vjp }, { 2, u->mul2_vjp } };
-        verdict(r,
-            ok
-                && refused(end_diff_constants(ctx, 3, all, 1, middle, &graph),
-                    EG_BAD_REQUEST, ctx, "also listed in constants")
-                && refused(end_diff_constants(ctx, 2, vjps, 2, twice, &graph),
-                    EG_BAD_REQUEST, ctx, "given twice")
-                && refused(end_diff_constants(ctx, 2, vjps, 1, outside, &graph),
-                    EG_BAD_REQUEST, ctx, "out of range"),
-            "eg_record_end constants: a launch with a vjp too, a launch given "
-            "twice and an ordinal out of range are refused by name");
-        const struct eg_node_vjp rest[]
-            = { { 0, u->scale_vjp }, { 2, u->mul2_vjp } };
-        ok = ok && end_diff_constants(ctx, 2, rest, 1, middle, &graph) == EG_OK
-            && eg_graph_launch(ctx, graph) == EG_OK;
-        eg_plane* in[] = { px, pw };
-        eg_plane* gr[] = { pgx, pgw };
-        ok             = ok && reverse(ctx, graph, pv, p1, 2, in, gr) == EG_OK;
-        down(r);
-        double want_x[N], want_w[1] = { 0.0 }, full_x[N], full_w[1] = { 0.0 };
-        for (int i = 0; i < N; ++i) {
-            want_x[i] = w[0] * w[0] * w[0] * x[i] * x[i];
-            want_w[0] += w[0] * w[0] * x[i] * x[i] * x[i];
-            full_x[i] = 3.0 * want_x[i];
-            full_w[0] += 3.0 * w[0] * w[0] * x[i] * x[i] * x[i];
-        }
-        verdict(r, ok && close_to(gx, want_x, N) && close_to(gw, want_w, 1),
-            "eg_graph_reverse of y = w x, z = y^2 held constant, u = z y: "
-            "dJ/dx and dJ/dw are the closed form with z a constant");
-        verdict(r, !close_to(gx, full_x, N) && !close_to(gw, full_w, 1),
-            "the gradient with the middle launch held constant differs from "
-            "the full chain's closed form (3 w^3 x^2, 3 w^2 sum x^3)");
-        eg_graph_free(ctx, graph);
+    const int32_t twice[] = { 1, 1 }, outside[] = { 3 };
+    const struct eg_node_vjp all[]
+        = { { 0, u->scale_vjp }, { 1, u->square_vjp }, { 2, u->mul2_vjp } };
+    verdict(r,
+        ok
+            && refused(end_diff_constants(ctx, 3, all, 1, middle, &graph),
+                EG_BAD_REQUEST, ctx, "also listed in constants")
+            && refused(end_diff_constants(ctx, 2, vjps, 2, twice, &graph),
+                EG_BAD_REQUEST, ctx, "given twice")
+            && refused(end_diff_constants(ctx, 2, vjps, 1, outside, &graph),
+                EG_BAD_REQUEST, ctx, "out of range"),
+        "eg_record_end constants: a launch with a vjp too, a launch given "
+        "twice and an ordinal out of range are refused by name");
+    const struct eg_node_vjp rest[]
+        = { { 0, u->scale_vjp }, { 2, u->mul2_vjp } };
+    ok = ok && end_diff_constants(ctx, 2, rest, 1, middle, &graph) == EG_OK
+        && eg_graph_launch(ctx, graph) == EG_OK;
+    eg_plane* in[] = { px, pw };
+    eg_plane* gr[] = { pgx, pgw };
+    ok             = ok && reverse(ctx, graph, pv, p1, 2, in, gr) == EG_OK;
+    down(r);
+    double want_x[N], want_w[1] = { 0.0 }, full_x[N], full_w[1] = { 0.0 };
+    for (int i = 0; i < N; ++i) {
+        want_x[i] = w[0] * w[0] * w[0] * x[i] * x[i];
+        want_w[0] += w[0] * w[0] * x[i] * x[i] * x[i];
+        full_x[i] = 3.0 * want_x[i];
+        full_w[0] += 3.0 * w[0] * w[0] * x[i] * x[i] * x[i];
     }
+    verdict(r, ok && close_to(gx, want_x, N) && close_to(gw, want_w, 1),
+        "eg_graph_reverse of y = w x, z = y^2 held constant, u = z y: "
+        "dJ/dx and dJ/dw are the closed form with z a constant");
+    verdict(r, !close_to(gx, full_x, N) && !close_to(gw, full_w, 1),
+        "the gradient with the middle launch held constant differs from "
+        "the full chain's closed form (3 w^3 x^2, 3 w^2 sum x^3)");
+    eg_graph_free(ctx, graph);
     eg_plan_free(ctx, f);
     eg_plan_free(ctx, g);
     eg_plan_free(ctx, h);
@@ -4471,6 +4568,9 @@ int main(int argc, char** argv) {
         host_node_rows(&dev, &du);
 #ifdef EG_TEST_CUDA
         host_copy_row(&dev, &du);
+        host_launch_row(&dev, &du, 0);
+        host_launch_row(&dev, &du, 1);
+        host_overwrite_row(&dev, &du);
 #endif
         device_host_scope_row(&dev, &du);
         tape_refusal_rows(&dev, &du);

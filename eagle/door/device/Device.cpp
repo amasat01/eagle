@@ -143,6 +143,8 @@ void device_record_launch(eg_ctx&, eg_plan_s&) {}
 void device_record_run(eg_ctx&, eg_runner_s*) {}
 void device_record_host_node(eg_ctx&, Node&&) {}
 void device_record_host_step(eg_ctx&, void (*)(void*, StepFailure&) noexcept, void*, void (*)(eg_ctx&, void*)) {}
+void device_refuse_host_in_body(eg_ctx&, const std::string&) {}
+void device_note_host_launch(eg_ctx&, eg_plan_s&) {}
 void device_record_end(eg_ctx&, const eg_record_end_desc*, eg_graph**) {}
 void device_record_abort(eg_ctx&) {}
 void device_record_cond_begin(eg_ctx&, const eg_cond_desc*) {}
@@ -388,7 +390,7 @@ constexpr unsigned kRecordStreams = 32, kRecordEvents = 128;
 
 /** @brief One call a recording kept to capture again: a launch, a copy, reduce, transform or product (``leaf``), or a structure call (with its description). */
 struct Op {
-    enum Kind { Launch, Leaf, CondBegin, CondArm, CondEnd, ForkBegin, ForkBranch, ForkEnd, Wait } kind = Launch;
+    enum Kind { Launch, Leaf, CondBegin, CondArm, CondEnd, ForkBegin, ForkBranch, ForkEnd, Wait, HostLaunch } kind = Launch;
     eg_plan_s* plan = nullptr;
     eg_cond_desc cond{};
     std::vector<eg_plane_s*> planes;
@@ -413,6 +415,7 @@ struct LeafCopy {
     void* const* table = nullptr;
     unsigned capacity = 0;
     unsigned window = 1;                                ///< a table copy happens at the iterations that are multiples of this, into ``table[iteration / window]``
+    bool host = false;                                  ///< ``plane`` and ``direct`` are host memory: a host node of the capture makes the copy
 };
 
 /** @brief What the second capture of a EG_RECORD_DIFF recording adds: the saved tests by conditional ordinal and the copies in front of each launch. */
@@ -437,6 +440,7 @@ struct DeviceRecording {
     std::vector<std::size_t> plan_piece;                ///< per recorded launch (as ``plans``): the index in ``pieces`` its capture will have
     std::vector<Frame> frames;                          ///< the open conditionals and forks, outermost first
     GraphShape shape;                                   ///< the nodes, forks and conditionals recorded: races, waits and the description
+    DescribeStore described;                            ///< the arrays of the last description of the open recording
     void* loop_cells = nullptr;                         ///< kRecordedLoops pairs of device words
     DevicePool* pool = nullptr;                         ///< the arm and branch streams and the events of its forks
     unsigned loops = 0;                                 ///< the pairs used
@@ -451,6 +455,7 @@ struct DeviceRecording {
     std::uint64_t stream = 0;                           ///< the stream captured, in scope while recording
     std::uint64_t scope = 0;                            ///< the stream in scope before and after (capture_stream)
     std::vector<eg_plan_s*> plans;
+    std::vector<eg_plan_s*> launch_order;    ///< every launch in call order, host ones included: the launch ordinal a vjp and a tape index name
     std::vector<eg_fft_s*> ffts;    ///< the transform plans run while capturing, one reference each
     std::vector<std::vector<unsigned char>> bound;
     std::vector<std::function<void()>> later;
@@ -886,9 +891,6 @@ void device_plan_check(const eg_ctx& ctx, const eg_unit_s& unit) {
     const std::string who = "unit '" + unit.name + "' on DEVICE: ";
     if (unit.stages.empty() && unit.function == 0) refuse(EG_NOT_WRITTEN, who + "the unit has no device image");
     for (const StageFacts& st : unit.stages)
-        if (st.space == EG_STAGE_KEYS)
-            refuse(EG_NOT_WRITTEN, who + "the stage '" + st.ref_name + "' ranges over the keys of a keyed plane and the device does not launch such a stage yet; run the kernel on the host");
-    for (const StageFacts& st : unit.stages)
         if (st.unit->function == 0) refuse(EG_NOT_WRITTEN, who + "the stage '" + st.ref_name + "' has no device image");
     for (const CompanionFacts& c : unit.companions)
         if (c.device_fold == 0)
@@ -1062,6 +1064,13 @@ void launch_split(const eg_plan_s& plan) {
             params.push_back(&count);
             params.push_back(&n);
             check(cuLaunchKernel_(fn, 1, 1, 1, 1, 1, 1, 0, s, params.data(), nullptr), "unit '" + su.name + "': the once stage launch");
+            continue;
+        }
+        if (st.space == EG_STAGE_KEYS) {    // a value per key: one lane per key of the keyed plane, whose index is the key's, after its fold
+            const std::int64_t keys = key_count(u, u.keyed[static_cast<std::size_t>(st.keyed)], plan.n_samples);
+            n32 = static_cast<std::uint32_t>(keys);
+            if (keys > 0) run_kernel(su, fn, params, exec::Partition{ 0, keys, keys }, s,
+                                  su.block > 0 ? static_cast<unsigned>(su.block) : resolved_block(d, su, keys));
             continue;
         }
         if (st.team) {
@@ -2571,11 +2580,29 @@ const Frame* innermost_loop(const DeviceRecording& rec) {
     return nullptr;
 }
 
+/** @brief A host plane's bytes copied to the tape's host buffer by a host node of the capture. */
+struct HostCopy {
+    void* dst;
+    const void* src;
+    std::size_t bytes;
+};
+
+void run_host_copy(void* user, StepFailure&) noexcept {
+    const HostCopy* c = static_cast<const HostCopy*>(user);
+    std::memcpy(c->dst, c->src, c->bytes);
+}
+
+void release_host_copy(eg_ctx&, void* user) { delete static_cast<HostCopy*>(user); }
+
 /** @brief The second capture of a EG_RECORD_DIFF recording: capture the copies the tape keeps in front of launch @p launch. */
 void diff_copies(eg_ctx& ctx, const DeviceRecording& rec, std::size_t launch) {
     if (launch >= rec.dp->before.size()) return;
     for (const LeafCopy& c : rec.dp->before[launch]) {
-        if (c.direct != nullptr) {
+        if (c.host) {
+            auto copy = std::make_unique<HostCopy>(HostCopy{ c.direct, c.plane, c.bytes });
+            device_record_host_step(ctx, run_host_copy, copy.get(), release_host_copy);
+            copy.release();    // the graph owns it from here
+        } else if (c.direct != nullptr) {
             copy_step(ctx.dev.stream, c.direct, c.plane, c.bytes);
         } else {
             const Frame* loop = innermost_loop(rec);
@@ -2650,6 +2677,23 @@ void identity_rows(const eg_plan_s& plan, std::uint64_t stream) {
 
 }  // namespace
 
+void device_refuse_host_in_body(eg_ctx& ctx, const std::string& what) {
+    const auto& frames = ctx.dev_rec->frames;
+    if (std::any_of(frames.begin(), frames.end(), [](const Frame& f) { return f.weave != nullptr || f.iteration != nullptr; }))
+        refuse(EG_NOT_WRITTEN, "recording " + what + " inside a conditional arm or a WHILE body of a device recording: a host step cannot be a node of the "
+               "body graph of a conditional or a loop (a limit of CUDA graphs); move the step out of the body, or run the loop on the host");
+}
+
+/** @brief eg_launch of a HOST plan in a device recording: it runs as a host node of the capture (host/Record.cpp), and is logged here as the next launch, so that the
+ *  tape of a EG_RECORD_DIFF recording and the caller's vjps count it in call order. */
+void device_note_host_launch(eg_ctx& ctx, eg_plan_s& plan) {
+    DeviceRecording& rec = *ctx.dev_rec;
+    Current current(ctx.dev);
+    if (rec.dp != nullptr) diff_copies(ctx, rec, rec.launch_order.size());
+    rec.log.push_back(Op{ Op::HostLaunch, &plan, {}, {} });
+    rec.launch_order.push_back(&plan);
+}
+
 /** @brief eg_launch of a DEVICE plan while recording: its launches captured on the recording's stream. An index set's grid is
  *  its partition (the capacity) and its kernel reads the count plane at each replay, so a replay runs at the count last
  *  written; the plain launch's host read of the count (check_index_live) cannot be made inside a capture. */
@@ -2671,8 +2715,9 @@ void device_record_launch(eg_ctx& ctx, eg_plan_s& plan) {
     facts.lanes = plan.n_samples;
     const int shape_node = note_node(ctx, EG_GNODE_LAUNCH, "eg_launch of unit '" + u.name + "'", std::move(uses), u.name, facts);
     Current current(ctx.dev);
-    if (rec.dp != nullptr) diff_copies(ctx, rec, rec.plans.size());
+    if (rec.dp != nullptr) diff_copies(ctx, rec, rec.launch_order.size());
     rec.log.push_back(Op{ Op::Launch, &plan, {}, {} });
+    rec.launch_order.push_back(&plan);
     rec.bound.push_back(binding_bytes(plan));
     rec.plans.push_back(&plan);
     ++plan.refs;
@@ -2976,13 +3021,21 @@ bool device_cond_arms_supported() { return cond_arms_supported(); }
 /** @brief The shape of the device recording in progress (device/Seam.h): the host calls a device recording keeps as nodes add themselves to it. */
 GraphShape& device_shape(eg_ctx& ctx) { return recording_of(ctx).shape; }
 
-/** @brief eg_graph_describe of a device graph: the description built at record time. */
-void device_graph_describe(eg_ctx&, const eg_graph* handle, eg_graph_description* out) {
-    const auto* graph = reinterpret_cast<const DeviceGraph*>(handle);
+/** @brief eg_graph_describe of a device graph (the description built at record time), or with a NULL @p handle of the recording in progress,
+ *  as far as it has gone and without a schedule. */
+void device_graph_describe(eg_ctx& ctx, const eg_graph* handle, eg_graph_description* out) {
     if (out == nullptr) refuse(EG_BAD_REQUEST, "eg_graph_describe: out is NULL");
-    if (out->struct_size < 2 * sizeof(std::uint32_t)) refuse(EG_BAD_REQUEST, "eg_graph_description: struct_size " + std::to_string(out->struct_size) + " is too small");
+    if (out->struct_size < sizeof(eg_graph_description))
+        refuse(EG_BAD_REQUEST, "eg_graph_description: struct_size " + std::to_string(out->struct_size) + " is below the door's " + std::to_string(sizeof(eg_graph_description)) +
+                                   "; the node and edge strides it reads are the door's");
     eg_graph_description d;
-    graph->shape.describe(graph->described, graph->diff != nullptr ? EG_RECORD_DIFF : 0, d);
+    if (handle == nullptr) {
+        DeviceRecording& rec = recording_of(ctx);
+        rec.shape.describe(rec.described, EG_DESCRIBE_RECORDING, d);
+    } else {
+        const auto* graph = reinterpret_cast<const DeviceGraph*>(handle);
+        graph->shape.describe(graph->described, graph->diff != nullptr ? EG_RECORD_DIFF : 0, d);
+    }
     write_output(out, d, "eg_graph_description");
 }
 
@@ -3028,12 +3081,13 @@ void check_diff_pass(const GraphDiff& diff)
                 "written on a device");
     for (const Snapshot& snap : diff.snapshots)
         if (diff.planes[static_cast<std::size_t>(snap.plane)]
-                ->tensor->dl_tensor.device.device_type
-            == kDLCPU)
+                    ->tensor->dl_tensor.device.device_type
+                == kDLCPU
+            && diff.plan.leaves[snap.node].key.size() != 1)
             refuse(EG_NOT_WRITTEN,
-                "eg_record_end: a later leaf overwrites a host plane an "
-                "earlier leaf of the EG_RECORD_DIFF recording reads; the "
-                "tape's copy of a host plane is not written on a device");
+                "eg_record_end: a later leaf inside a WHILE overwrites a host "
+                "plane an earlier leaf of the EG_RECORD_DIFF recording reads; "
+                "the tape's copy of a host plane is not written there");
 }
 
 /** @brief What the second capture of a EG_RECORD_DIFF recording adds, built from the tape @p diff (device memory made here, in @p owned, outside any
@@ -3063,7 +3117,7 @@ void plan_diff_pass(eg_ctx& ctx, const GraphDiff& diff, std::size_t n_launches, 
         const char* plane = static_cast<const char*>(t.data) + t.byte_offset;
         auto& copies = pass.before[static_cast<std::size_t>(leaf.node)];
         if (leaf.key.size() == 1) {
-            copies.push_back({ plane, snap.size, const_cast<char*>(snap.bytes.data()), nullptr, 0 });
+            copies.push_back({ plane, snap.size, const_cast<char*>(snap.bytes.data()), nullptr, 0, 1, t.device.device_type != kDLCUDA });
             continue;
         }
         std::vector<void*>& table = tables[{ leaf.node, snap.plane }];
@@ -3120,6 +3174,7 @@ void capture_again(eg_ctx& ctx, const DeviceRecording& first, DeviceRecording& s
     for (const Op& op : first.log) {
         switch (op.kind) {
             case Op::Launch: device_record_launch(ctx, *op.plan); break;
+            case Op::HostLaunch: record_launch(ctx, op.plan); break;
             case Op::Leaf: replay_leaf(ctx, op); break;
             case Op::CondBegin: device_record_cond_begin(ctx, &op.cond); break;
             case Op::CondArm: device_record_cond_arm(ctx); break;
@@ -3153,8 +3208,8 @@ void device_record_end(eg_ctx& ctx, const eg_record_end_desc* desc, eg_graph** o
         if (!diff_wanted && d.n_vjps != 0) refuse(EG_BAD_REQUEST, "eg_record_end_desc.n_vjps: vjps without EG_RECORD_DIFF");
         if (diff_wanted) {                       // a refusal leaves the recording open, as the host's does
             const ReversePlan reverse = ctx.dev_rec->shape.reverse_plan();
-            if (ctx.dev_rec->shape.leaves() != static_cast<int>(ctx.dev_rec->plans.size() + ctx.dev_rec->others))
-                refuse(EG_NOT_WRITTEN, "eg_record_end: a call that runs on the host in a device recording (a host plan, the copy or reduce of host planes) is not written in EG_RECORD_DIFF");
+            if (ctx.dev_rec->shape.leaves() != static_cast<int>(ctx.dev_rec->launch_order.size() + ctx.dev_rec->others))
+                refuse(EG_NOT_WRITTEN, "eg_record_end: a call that runs on the host in a device recording (the copy or reduce of host planes) is not written in EG_RECORD_DIFF");
             std::vector<const Node*> others;
             for (Op& op : ctx.dev_rec->log)
                 if (op.kind == Op::Leaf) {
@@ -3165,7 +3220,7 @@ void device_record_end(eg_ctx& ctx, const eg_record_end_desc* desc, eg_graph** o
                     others.push_back(&op.leaf);
                 }
             leaf_checks(others);
-            tape = diff_plan(ctx, ctx.dev_rec->plans, others, reverse, d);
+            tape = diff_plan(ctx, ctx.dev_rec->launch_order, others, reverse, d);
             try {
                 check_diff_pass(*tape);
             } catch (...) {
@@ -3210,7 +3265,7 @@ void device_record_end(eg_ctx& ctx, const eg_record_end_desc* desc, eg_graph** o
         try {
             diff_allocate(ctx, *graph->diff);
             drop_pieces(ctx, rec->pieces, false);    // the first capture served the plan; the second is the graph
-            plan_diff_pass(ctx, *graph->diff, rec->plans.size(), pass, graph->buffers);
+            plan_diff_pass(ctx, *graph->diff, rec->launch_order.size(), pass, graph->buffers);
             second = std::make_unique<DeviceRecording>();
             second->stream = rec->stream;
             second->scope = rec->scope;
@@ -3254,6 +3309,7 @@ void device_record_end(eg_ctx& ctx, const eg_record_end_desc* desc, eg_graph** o
         rec->plans.clear();
         for (eg_fft_s* f : rec->ffts) fft_release(ctx, f);
         rec->ffts.clear();
+        release_hooks(ctx, rec->hooks);    // the first capture never ran: its host nodes' references go with it
         drop_pieces(ctx, rec->pieces, true);
         device_free(ctx, rec->loop_cells);
         rec->loop_cells = nullptr;

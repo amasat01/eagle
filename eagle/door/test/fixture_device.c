@@ -520,8 +520,8 @@ TYPED_UNIT(unit_donca, "donca", 0xE7, EG_SCALAR_FLOAT64, donca_body, launch_any)
 TYPED_UNIT(unit_doncb, "doncb", 0xE8, EG_SCALAR_FLOAT64, doncb_body, launch_any);
 static const struct eg_unit_ref donca_ref = { .struct_size = sizeof(struct eg_unit_ref), .name = "donca", .digest = DIGEST(0xE7) };
 static const struct eg_unit_ref doncb_ref = { .struct_size = sizeof(struct eg_unit_ref), .name = "doncb", .digest = DIGEST(0xE8) };
-static const struct eg_unit_stage donce_stage0 = { .struct_size = sizeof(struct eg_unit_stage), .unit = &donca_ref };
-static const struct eg_unit_stage donce_stage1 = { .struct_size = sizeof(struct eg_unit_stage), .once = 1, .unit = &doncb_ref };
+static const struct eg_unit_stage donce_stage0 = { .struct_size = sizeof(struct eg_unit_stage), .keyed = -1, .unit = &donca_ref };
+static const struct eg_unit_stage donce_stage1 = { .struct_size = sizeof(struct eg_unit_stage), .space = EG_STAGE_RUN, .keyed = -1, .unit = &doncb_ref };
 static const struct eg_unit_stage* const donce_stages[] = { &donce_stage0, &donce_stage1 };
 static const struct eg_unit_meta unit_donce = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "donce", .digest = DIGEST(0xE9), .pattern = EG_PATTERN_PURE,

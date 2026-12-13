@@ -80,6 +80,11 @@ GraphDiff* device_graph_diff(eg_ctx& ctx, eg_graph* graph);
  *  returns. The graph owns @p user until it is freed, when @p release(ctx, user) drops it (after the stream is idle). */
 void device_record_host_step(eg_ctx& ctx, void (*run)(void* user, StepFailure& failure) noexcept, void* user,
                              void (*release)(eg_ctx& ctx, void* user));
+/** @brief Refuse, by name, the host step @p what recorded inside a conditional arm, a fork branch or a WHILE of a device recording:
+ *  a host function node cannot be part of the body graph of a conditional or a loop (a limit of CUDA graphs). */
+void device_refuse_host_in_body(eg_ctx& ctx, const std::string& what);
+/** @brief Log the host launch @p plan of a device recording as its next launch (see host/Record.cpp ``record``). */
+void device_note_host_launch(eg_ctx& ctx, eg_plan_s& plan);
 bool device_graph(const eg_ctx& ctx, const eg_graph* graph);
 void device_graph_launch(eg_ctx& ctx, eg_graph* graph);
 void device_graph_free(eg_ctx& ctx, eg_graph* graph);

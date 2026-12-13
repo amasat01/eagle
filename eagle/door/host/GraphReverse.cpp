@@ -555,13 +555,9 @@ std::unique_ptr<GraphDiff> diff_plan(eg_ctx& ctx, const std::vector<eg_plan_s*>&
     diff->saved.resize(plan.tests.size());
     // the side of the first leaf that names a plane: a host call may name none
     const auto leaf_plane = [](const Node& n) -> const eg_plane_s* { return n.kind == Node::Reduce ? n.reduce.out : n.kind == Node::Host ? (n.hplanes.empty() ? nullptr : n.hplanes.front()) : n.dst; };
-    const bool device = !launches.empty() ? launches.front()->structure == EG_STRUCTURE_DEVICE
+    const bool device = !launches.empty() ? std::any_of(launches.begin(), launches.end(), [](const eg_plan_s* l) { return l->structure == EG_STRUCTURE_DEVICE; })
                                           : !others.empty() && leaf_plane(*others.front()) != nullptr && tensor(*leaf_plane(*others.front())).device.device_type != kDLCPU;
     if (device) diff->dev = &ctx;
-    if (device && desc.n_constants > 0)
-        refuse(EG_NOT_WRITTEN,
-            "eg_record_end_desc.constants: a launch held constant is not "
-            "written in a DEVICE EG_RECORD_DIFF graph");
     for (std::int32_t k = 0; k < desc.n_constants; ++k) {
         const std::string at
             = "eg_record_end_desc.constants[" + std::to_string(k) + "]";
@@ -628,8 +624,8 @@ std::unique_ptr<GraphDiff> diff_plan(eg_ctx& ctx, const std::vector<eg_plan_s*>&
                         + "'): an index set or an active set is not written in "
                           "a DEVICE EG_RECORD_DIFF graph; launch the unit "
                           "outside the recorded graph");
-            if ((plan.structure == EG_STRUCTURE_DEVICE) != device)
-                refuse(EG_NOT_WRITTEN, at + ": host and DEVICE plans in one EG_RECORD_DIFF graph are not written");
+            if (!device && plan.structure == EG_STRUCTURE_DEVICE)
+                refuse(EG_NOT_WRITTEN, at + ": a DEVICE plan in a host EG_RECORD_DIFF graph is not written");
             std::map<int, std::size_t>
                 named; // plane -> the first slot of this node that names it
             for (std::size_t s = 0; s < plan.bindings.size(); ++s) {
@@ -834,7 +830,8 @@ void diff_allocate(eg_ctx& ctx, GraphDiff& diff)
         if (snap.alias >= 0)
             continue; // it shares another entry's buffer
         try {
-            snap.bytes = Bytes(snap.size, diff.dev);
+            // a host plane's copy lives in host memory: a host node of the capture makes it, and the capture may not copy from pageable memory
+            snap.bytes = Bytes(snap.size, tensor(*diff.planes[static_cast<std::size_t>(snap.plane)]).device.device_type == kDLCUDA ? diff.dev : nullptr);
         } catch (const std::exception&) {
             refuse(EG_FAULT,
                 "eg_record_end: no memory for the copy of a plane before leaf "
@@ -1508,6 +1505,8 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
             continue;
         }
         const eg_plan_s& primal = *node.plan;
+        eg_ctx* const LD = primal.structure == EG_STRUCTURE_DEVICE ? D : nullptr;    // a host launch's vjp runs on the host over host memory
+        if (D != nullptr && LD == nullptr) device_sync(*D);                          // what the device leaves it reads is ready first
         if (node.vjp == nullptr && !node.constant) {
             if (flows && upstream_asked(i)) refuse(EG_BAD_REQUEST, "eg_graph_reverse: a gradient flows through launch " + std::to_string(d.plan.leaves[i].node) + " (unit '" + primal.unit->name + "'), which has no vjp");
             continue;
@@ -1552,7 +1551,7 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
                 if (l.kind
                     == VjpLink::GRAD_VALUE) { // one row per sample, summed once
                                               // the vjp has run
-                    grads[k] = Bytes(n * scalar_bytes(*node.vjp), D);
+                    grads[k] = Bytes(n * scalar_bytes(*node.vjp), LD);
                     bind_raw(*vp, l.slot, grads[k].data(), n);
                     continue;
                 }
@@ -1565,11 +1564,11 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
                 } else if (l.kind == VjpLink::ADJOINT_IN) {
                     data = adjoint[write_at(l.plane)].data();
                 } else if (l.kind == VjpLink::ADJOINT_OUT) {
-                    grads[k] = Bytes(byte_count(plane), D);
-                    copy_bytes(D, grads[k].data(), adjoint[write_at(l.plane)].data(), byte_count(plane));
+                    grads[k] = Bytes(byte_count(plane), LD);
+                    copy_bytes(LD, grads[k].data(), adjoint[write_at(l.plane)].data(), byte_count(plane));
                     data = grads[k].data();
                 } else {
-                    grads[k] = Bytes(l.reduced ? n * element_bytes(plane) : byte_count(plane), D);
+                    grads[k] = Bytes(l.reduced ? n * element_bytes(plane) : byte_count(plane), LD);
                     data = grads[k].data();
                 }
                 if (node.vjp->slots[static_cast<std::size_t>(l.slot)].role
@@ -1587,14 +1586,14 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
             for (const CompanionFacts& c : node.vjp->companions) {    // the plane the fold reads its size from, and a zeroed companion of the same shape
                 const auto target = std::find_if(node.links.begin(), node.links.end(), [&](const VjpLink& l) { return l.slot == c.target; });
                 const eg_plane_s& plane = *d.planes[static_cast<std::size_t>(target->plane)];
-                compensation.emplace_back(byte_count(plane), D);
+                compensation.emplace_back(byte_count(plane), LD);
                 owned_views.push_back(std::make_unique<View>(plane, grads[static_cast<std::size_t>(target - node.links.begin())].data()));
                 vp->bindings[static_cast<std::size_t>(c.target)].plane = owned_views.back()->get();
                 bind_raw(*vp, c.slot, compensation.back().data(), bound_count(*vp, c.slot, tensor(plane)));
                 owned_views.push_back(std::make_unique<View>(plane, compensation.back().data()));
                 vp->bindings[static_cast<std::size_t>(c.slot)].plane = owned_views.back()->get();
             }
-            if (D != nullptr) device_launch_prefix(*vp, primal.n_samples, primal.n_samples);
+            if (LD != nullptr) device_launch_prefix(*vp, primal.n_samples, primal.n_samples);
             else host::run_plan(*vp, threads);
         } catch (...) {
             inner_free(ctx, vp);
@@ -1620,7 +1619,7 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
                 Contribution c;
                 c.node  = static_cast<int>(i);
                 c.taint = incoming;
-                c.bytes = sum_over_samples(D, grads[k], primal.n_samples,
+                c.bytes = sum_over_samples(LD, grads[k], primal.n_samples,
                     scalar_bytes(*node.vjp), threads);
                 value_pending[static_cast<std::size_t>(asked - values.begin())]
                     .push_back(std::move(c));
@@ -1631,7 +1630,7 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
             Contribution c;
             c.node = static_cast<int>(i);
             c.taint = l.scatter ? d.plan.leaves[i].node : incoming;
-            c.bytes = l.reduced ? sum_over_samples(D, grads[k], primal.n_samples, element_bytes(plane), threads) : std::move(grads[k]);
+            c.bytes = l.reduced ? sum_over_samples(LD, grads[k], primal.n_samples, element_bytes(plane), threads) : std::move(grads[k]);
             pending[static_cast<std::size_t>(l.plane)].push_back(std::move(c));
         }
     }

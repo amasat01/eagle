@@ -598,6 +598,21 @@ static void host_steps_in_graph(eg_ctx* ctx, const char* dev_lib, const char* ho
               desc.nodes[1].kind == EG_GNODE_LAUNCH && desc.nodes[1].side == EG_GSIDE_HOST && desc.nodes[1].lanes == 1 &&
               strcmp(desc.nodes[1].plane_names[0], "cell") == 0 && desc.nodes[1].plane_dtype[0] == (kDLInt | 64u << 8 | 1u << 16) && desc.nodes[2].side == EG_GSIDE_DEVICE,
           "eg_graph_describe: the host launch between two device launches is a LAUNCH node on the host with the lanes its plan covers, its neighbours on the device");
+    /* a host step in a conditional arm or a WHILE body is refused by name before the capture: the driver rejects a host function node in a body graph */
+    {
+        for (int loop = 0; loop < 2; ++loop) {
+            struct eg_cond_desc cd;
+            memset(&cd, 0, sizeof(cd));
+            cd.struct_size = sizeof(cd), cd.kind = loop ? EG_COND_WHILE : EG_COND_IF, cd.cell = pc, cd.max_iters = loop ? 3 : 0;
+            ticks = 0;
+            int refused_by_name = eg_record_begin(ctx) == EG_OK && eg_record_cond_begin(ctx, &cd) == EG_OK && eg_launch(ctx, a, NULL) == EG_OK &&
+                                  refused(eg_launch(ctx, h, NULL), EG_NOT_WRITTEN, ctx, "a host step cannot be a node of the body graph of a conditional or a loop") &&
+                                  reason_has(ctx, "conditional arm or a WHILE body") && reason_has(ctx, "move the step out of the body, or run the loop on the host");
+            int cleaned = eg_record_abort(ctx) == EG_OK && ticks == 0;
+            check(refused_by_name && cleaned, loop ? "host steps: a host launch inside a WHILE body of a device recording is refused NOT_WRITTEN by name, nothing runs, the recording aborts"
+                                                   : "host steps: a host launch inside a conditional arm of a device recording is refused NOT_WRITTEN by name, nothing runs, the recording aborts");
+        }
+    }
     /* switching a node of a device graph: the driver's enable bit of the launch's kernel nodes */
     int32_t members[4] = { -1, -1, -1, -1 }, n_members = 0, flag = -1;
     ok = ok && desc.nodes[0].unit != NULL && eg_graph_member_nodes(ctx, g, desc.nodes[0].unit, 4, members, &n_members) == EG_OK && n_members == 2 &&
@@ -1435,6 +1450,79 @@ static int load_split(eg_ctx* ctx, const char* dev_lib, const char* name, uint8_
     memset(&d, 0, sizeof(d));
     d.struct_size = sizeof(d), d.path = dev_lib, d.unit = &ref, d.n_deps = n, d.deps = deps;
     return eg_unit_load(ctx, &d, out) == EG_OK;
+}
+
+/* eg_graph_describe of a device context's open recording: the nodes and the edges so far and no schedule, and the same nodes and edges once the
+ * recording ends (the device twin of the host row, whose structure it states). */
+static eg_plane* wrap_device_typed(eg_ctx* ctx, struct tensor* t, void* data, int64_t n, uint8_t code, uint8_t bits);
+
+static int describe_edge(const struct eg_graph_description* d, eg_gedge_kind kind, int32_t from, int32_t to) {
+    for (int32_t i = 0; i < d->n_edges; ++i)
+        if (d->edges[i].kind == kind && d->edges[i].from == from && d->edges[i].to == to) return i;
+    return -1;
+}
+
+static void describe_recording_device(eg_ctx* ctx) {
+    uint32_t* d[5] = { NULL };
+    struct tensor t[5];
+    eg_plane* p[5] = { NULL };
+    int ok = 1;
+    for (int i = 0; i < 5; ++i) {
+        cuda_ok(cudaMalloc((void**)&d[i], sizeof(uint32_t)), "cudaMalloc describe plane");
+        cudaMemset(d[i], 0, sizeof(uint32_t));
+        ok = ok && (p[i] = wrap_device_typed(ctx, &t[i], d[i], 1, kDLUInt, 32)) != NULL;
+    }
+    if (!ok) {
+        check(0, "describe an open device recording: planes wrapped");
+        return;
+    }
+    eg_graph* g = NULL;
+    struct eg_graph_description open, built;
+    memset(&open, 0, sizeof(open));
+    open.struct_size = sizeof(open);
+    built = open;
+    check(eg_graph_describe(ctx, NULL, &open) == EG_BAD_REQUEST && reason_has(ctx, "no recording is open"),
+          "eg_graph_describe with a NULL graph and no recording open on a device context is refused BAD_REQUEST by name");
+    ok = eg_record_begin(ctx) == EG_OK && eg_copy(ctx, p[0], p[2]) == EG_OK && eg_copy(ctx, p[2], p[3]) == EG_OK && eg_graph_describe(ctx, NULL, &open) == EG_OK;
+    ok = ok && open.flags == EG_DESCRIBE_RECORDING && open.n_nodes == 2 && open.n_levels == -1 && open.nodes[0].level == -1 && open.nodes[1].level == -1 &&
+         open.n_edges == 1 && describe_edge(&open, EG_GEDGE_RAW, 0, 1) >= 0 && open.edges[0].plane == p[2];
+    if (!ok) reason_has(ctx, "(the open description)");
+    check(ok, "the open recording of two copies on a device context states two nodes and the RAW edge on the shared plane, and no schedule");
+    ok = ok && eg_record_end(ctx, NULL, &g) == EG_OK && eg_graph_describe(ctx, g, &built) == EG_OK && built.flags == 0 && built.n_levels == 2 &&
+         built.n_nodes == open.n_nodes && built.n_edges == open.n_edges && describe_edge(&built, EG_GEDGE_RAW, 0, 1) >= 0 && built.edges[0].plane == p[2];
+    check(ok && eg_graph_free(ctx, g) == EG_OK, "the same two copies after the end on a device context: the same nodes and edge, now with the schedule");
+    /* asking changes nothing: the recording goes on and ends as if it had not been asked */
+    ok = eg_record_begin(ctx) == EG_OK && eg_copy(ctx, p[0], p[2]) == EG_OK && eg_graph_describe(ctx, NULL, &open) == EG_OK && eg_copy(ctx, p[2], p[3]) == EG_OK &&
+         eg_graph_describe(ctx, NULL, &open) == EG_OK && open.n_nodes == 2 && open.n_edges == 1 && eg_record_end(ctx, NULL, &g) == EG_OK &&
+         eg_graph_describe(ctx, g, &built) == EG_OK && built.n_nodes == 2 && built.n_edges == 1;
+    check(ok && eg_graph_free(ctx, g) == EG_OK, "a description asked in the middle of a device recording changes nothing: the next call and the end behave as without it");
+    /* a conditional and a loop, as recorded */
+    struct eg_cond_desc cd;
+    memset(&cd, 0, sizeof(cd));
+    cd.struct_size = sizeof(cd), cd.kind = EG_COND_IF, cd.cell = p[4];
+    ok = eg_record_begin(ctx) == EG_OK && eg_record_cond_begin(ctx, &cd) == EG_OK && eg_copy(ctx, p[0], p[2]) == EG_OK && eg_record_cond_end(ctx) == EG_OK;
+    cd.kind = EG_COND_WHILE, cd.max_iters = 4;
+    ok = ok && eg_record_cond_begin(ctx, &cd) == EG_OK && eg_copy(ctx, p[2], p[3]) == EG_OK && eg_record_cond_end(ctx) == EG_OK &&
+         eg_graph_describe(ctx, NULL, &open) == EG_OK;
+    static const eg_gnode_kind kinds[6] = { EG_GNODE_COND, EG_GNODE_ARM, EG_GNODE_COPY, EG_GNODE_COND, EG_GNODE_ARM, EG_GNODE_COPY };
+    ok = ok && open.n_nodes == 6;
+    for (int i = 0; ok && i < 6; ++i) ok = open.nodes[i].kind == kinds[i];
+    ok = ok && open.nodes[0].arm == EG_COND_IF && open.nodes[3].arm == EG_COND_WHILE && open.nodes[3].max_iters == 4 && open.nodes[2].parent == 1 &&
+         open.nodes[5].parent == 4;
+    if (!ok) {
+        reason_has(ctx, "(the open conditional description)");
+        printf("      n_nodes %d:", (int)open.n_nodes);
+        for (int i = 0; i < open.n_nodes; ++i) printf(" [kind %d arm %d parent %d max %d]", (int)open.nodes[i].kind, (int)open.nodes[i].arm, (int)open.nodes[i].parent, (int)open.nodes[i].max_iters);
+        printf("\n");
+        eg_record_abort(ctx);
+    }
+    check(ok, "an open device recording with an IF and a WHILE of at most 4 states the tests, their arms, the body and its cap as recorded");
+    ok = ok && eg_record_end(ctx, NULL, &g) == EG_OK && eg_graph_describe(ctx, g, &built) == EG_OK && built.n_nodes == open.n_nodes;
+    check(ok && eg_graph_free(ctx, g) == EG_OK, "the conditional and the loop keep their nodes when the device recording ends");
+    for (int i = 0; i < 5; ++i) {
+        eg_plane_free(ctx, p[i]);
+        cudaFree(d[i]);
+    }
 }
 
 /* "donce": the sample stage doubles x, then the once stage stores n + 100 into t[0], once whatever the count; with no sample the once value
@@ -3177,7 +3265,7 @@ static void auto_run_free(eg_ctx* ctx, struct auto_run* r) {
 
 /* The fast (persist) entry of an automatic unit: every sample visited exactly once at several batch sizes, the chunk and
  * block the door chose obey the rule, the grid fits the device, a count that would wrap the fetch counter is refused, and
- * what the door does not run (a range entry, several partitions) is refused by name. The kernel's own count of visits
+ * what the door does not run (a range entry) is refused by name; several partitions run paced. The kernel's own count of visits
  * (hits, uint32 atomics) and its counter are the oracles; the entry's registers and residency come from the CUDA runtime
  * loading the fixture's own image. */
 static void fast_entries(eg_ctx* ctx, const char* dev_lib) {
@@ -3268,7 +3356,7 @@ static void fast_entries(eg_ctx* ctx, const char* dev_lib) {
               what);
         auto_run_free(ctx, &r);
     }
-    /* the range entry and several partitions are not run by the door: refused by name, no silent fallback */
+    /* the range entry is not run by the door: refused by name, no silent fallback; several partitions run paced */
     struct auto_run r;
     auto_run_new(ctx, ranged, 5000, 5000, 0, NULL, NULL, &r);
     check(r.plan_status == EG_OK && refused(r.runner_status, EG_NOT_WRITTEN, ctx, "the range entry '_range'"),
@@ -3276,8 +3364,20 @@ static void fast_entries(eg_ctx* ctx, const char* dev_lib) {
     auto_run_free(ctx, &r);
     const int64_t base[2] = { 0, 2500 }, count[2] = { 2500, 2500 };
     auto_run_new(ctx, unit, 5000, 5000, 2, base, count, &r);
-    check(r.plan_status == EG_OK && refused(r.runner_status, EG_NOT_WRITTEN, ctx, "2 partitions"),
-          "an automatic unit over two partitions: eg_runner_new refused NOT_WRITTEN by name");
+    {
+        struct eg_run_report rep;
+        memset(&rep, 0, sizeof(rep));
+        rep.struct_size = sizeof(rep);
+        unsigned hits[5000];
+        int ok = r.plan_status == EG_OK && r.runner_status == EG_OK && eg_run(ctx, r.runner, &rep) == EG_OK && eg_sync(ctx) == EG_OK;
+        if (ok) {
+            cudaMemcpy(hits, r.d[0], sizeof(hits), cudaMemcpyDeviceToHost);
+            int64_t wrong = 0;
+            for (int i = 0; i < 5000; ++i) wrong += hits[i] != 1;
+            ok = wrong == 0 && rep.mode == EG_MODE_BAND && rep.finished == 5000 && (rep.flags & EG_REPORT_DONE) != 0;
+        }
+        check(ok, "an automatic unit over two partitions runs paced, each band over its partitions: every sample visited exactly once");
+    }
     auto_run_free(ctx, &r);
     eg_unit_free(ctx, unit);
     eg_unit_free(ctx, ranged);
@@ -6248,6 +6348,7 @@ int main(int argc, char** argv) {
     recorded_split_device(ctx, dev_lib);
     library_info_device(ctx);
     stage_once_device(ctx, dev_lib);
+    describe_recording_device(ctx);
     team_stage_cell_device(ctx, dev_lib);
     recorded_team_split_device(ctx, dev_lib);
     recorded_scatter_device(ctx, dev_lib);

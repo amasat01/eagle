@@ -289,6 +289,8 @@ bool record(eg_ctx& ctx, Node&& node) {
         return true;
     }
     if (ctx.dev_rec != nullptr) {
+        device_refuse_host_in_body(ctx, describe(node));
+        if (node.kind == Node::Launch) device_note_host_launch(ctx, *node.plan);
         device_shape(ctx).add(gnode_kind(node), describe(node), unit_name(node), uses_of(node), facts_of(node));
         record_host_step(ctx, std::move(node));
         return true;

@@ -1727,7 +1727,8 @@ eg_status eg_record_wait(eg_ctx* ctx, int32_t n_planes, eg_plane* const* planes)
 
 /** One recorded launch a gradient flows through, and the vjp unit that reverses
  * it. ``launch`` is the 0-based ordinal of the ``eg_launch`` inside the
- * recording (a plan launched twice is two ordinals). The vjp is a unit of the
+ * recording (a plan launched twice is two ordinals; the ordinal counts every
+ * ``eg_launch`` in call order, whether its plan is a host or a DEVICE plan). The vjp is a unit of the
  * launch's library whose derived record (``eg_unit_derived``, ``of_unit`` the
  * launch's unit) links each of its slots to a slot of the launch:
  * (PRIMAL_SLOT, VALUE) the primal value, (PRIMAL_SLOT, ADJOINT_IN) the
@@ -1792,8 +1793,8 @@ struct eg_record_end_desc {
  * of a plane it stores as they were is refused NOT_WRITTEN by
  * ``eg_graph_reverse`` where those elements' adjoint matters. A launch listed
  * here and in ``vjps``, an ordinal out of range or listed twice, or a list
- * without EG_RECORD_DIFF is BAD_REQUEST. A DEVICE graph refuses the list
- * NOT_WRITTEN.
+ * without EG_RECORD_DIFF is BAD_REQUEST. A DEVICE graph takes the list as a
+ * host graph does.
  * ``eg_graph_reverse_desc.value_launches`` cannot name a constant launch
  * (BAD_REQUEST). A launch in neither list is refused by
  * ``eg_graph_reverse`` where a gradient flows through it. */
@@ -2063,11 +2064,10 @@ struct eg_graph_description {
  * for nothing else (``eg_graph_member_nodes``, the switches and the host table
  * refuse a NULL graph). The arrays stay valid until the next description of the
  * recording or until it ends or is aborted. A device context's open recording
- * is refused NOT_WRITTEN. Status: OK; BAD_REQUEST (a freed or foreign graph; a
+ * is described the same way. Status: OK; BAD_REQUEST (a freed or foreign graph; a
  * NULL graph with no recording open; ``out`` NULL or with a ``struct_size``
  * below the door's
- * ``sizeof(struct eg_graph_description)``); NOT_WRITTEN (a NULL graph on a
- * device context).
+ * ``sizeof(struct eg_graph_description)``).
  */
 eg_status eg_graph_describe(eg_ctx* ctx, const eg_graph* graph, struct eg_graph_description* out);
 
