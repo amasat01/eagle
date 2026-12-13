@@ -93,7 +93,9 @@ static eg_ctx* make_ctx(void) {
 
 static int reason_has(eg_ctx* ctx, const char* needle);
 
-static eg_status load(eg_ctx* ctx, const char* name, uint8_t digest_byte, eg_unit** out) {
+static eg_status load_from(eg_ctx* ctx, const char* path, const char* name,
+    uint8_t digest_byte, eg_unit** out)
+{
     struct eg_unit_ref ref;
     memset(&ref, 0, sizeof(ref));
     ref.struct_size = sizeof(ref);
@@ -102,9 +104,15 @@ static eg_status load(eg_ctx* ctx, const char* name, uint8_t digest_byte, eg_uni
     struct eg_unit_load_desc d;
     memset(&d, 0, sizeof(d));
     d.struct_size = sizeof(d);
-    d.path = library_path;
+    d.path        = path;
     d.unit = &ref;
     return eg_unit_load(ctx, &d, out);
+}
+
+static eg_status load(
+    eg_ctx* ctx, const char* name, uint8_t digest_byte, eg_unit** out)
+{
+    return load_from(ctx, library_path, name, digest_byte, out);
 }
 
 static eg_status plan(eg_ctx* ctx, eg_unit* unit, eg_structure structure, int64_t n,
@@ -3444,12 +3452,13 @@ static void check_recorded_list(eg_ctx* ctx, eg_unit* axpb, eg_unit* count1) {
 /* Two exports released together from two threads: the one that drops the count to zero frees the context. */
 struct export_release {
     struct DLManagedTensorVersioned* export;
-    volatile int* go;
+    int* go;
 };
 
 static void* release_export(void* arg) {
     struct export_release* r = arg;
-    while (!*r->go) sched_yield();
+    while (!__atomic_load_n(r->go, __ATOMIC_ACQUIRE))
+        sched_yield();
     r->export->deleter(r->export);
     return NULL;
 }
@@ -3477,11 +3486,11 @@ static void check_free_with_exports(void) {
     eg_plane* pb = ctx ? wrap(ctx, &tb, &b, 1, kDLFloat, 64) : NULL;
     ok = pa2 != NULL && pb != NULL && eg_plane_dlpack(ctx, pa2, &ea) == EG_OK && eg_plane_dlpack(ctx, pb, &eb) == EG_OK &&
          eg_ctx_free(ctx) == EG_OK;
-    volatile int go = 0;
+    int go                   = 0;
     struct export_release ra = { ea, &go }, rb = { eb, &go };
     pthread_t ths[2];
     ok = ok && pthread_create(&ths[0], NULL, release_export, &ra) == 0 && pthread_create(&ths[1], NULL, release_export, &rb) == 0;
-    go = 1;
+    __atomic_store_n(&go, 1, __ATOMIC_RELEASE);
     if (ok) {
         pthread_join(ths[0], NULL);
         pthread_join(ths[1], NULL);
@@ -3515,19 +3524,20 @@ static void release_under_callers_lock(void* user) {
 
 struct lock_order {
     eg_ctx* ctx;
-    volatile int stop;
-    volatile int failed;
+    int stop;
+    int failed;
 };
 
 /* A caller thread that keeps its own lock across every door call, as a Python thread keeps the interpreter lock. */
 static void* call_door_holding_callers_lock(void* arg) {
     struct lock_order* s = arg;
-    while (!s->stop) {
+    while (!__atomic_load_n(&s->stop, __ATOMIC_ACQUIRE)) {
         struct eg_ctx_info info;
         memset(&info, 0, sizeof(info));
         info.struct_size = sizeof(info);
         pthread_mutex_lock(&callers_lock);
-        if (eg_ctx_info(s->ctx, &info) != EG_OK) s->failed = 1;
+        if (eg_ctx_info(s->ctx, &info) != EG_OK)
+            __atomic_store_n(&s->failed, 1, __ATOMIC_RELEASE);
         pthread_mutex_unlock(&callers_lock);
         sched_yield();
     }
@@ -3561,7 +3571,7 @@ static void check_callers_code_runs_outside_the_lock(void) {
              eg_host_node_free(order.ctx, node) == EG_OK && log.released == i + 1;
     }
     alarm(0);
-    order.stop = 1;
+    __atomic_store_n(&order.stop, 1, __ATOMIC_RELEASE);
     if (started) pthread_join(thread, NULL);
     check(ok && !order.failed && eg_ctx_free(order.ctx) == EG_OK,
           "a plane's deleter and a host node's release take a lock another thread holds across its door calls: neither waits under the context's lock");
@@ -9437,7 +9447,8 @@ static void check_second_thread(eg_ctx* ctx) {
                 bind(ctx, p, py, px, &a, &b) == EG_OK;
     check(ready, "queue fixture: wait unit loaded, planned and bound");
     if (!ready) return;
-    volatile double* flag = y;
+    double* flag        = y;
+    double one          = 1.0;
     struct queued first = { ctx, p, -1, 0 }, second = { ctx, NULL, -1, 0 };
     pthread_t th, th2;
     pthread_create(&th, NULL, queued_launch, &first);
@@ -9445,8 +9456,12 @@ static void check_second_thread(eg_ctx* ctx) {
     clock_gettime(CLOCK_MONOTONIC, &t0);
     int entered = 0;
     for (;;) {
-        __atomic_thread_fence(__ATOMIC_SEQ_CST);
-        if (flag[1] != 0.0) { entered = 1; break; }
+        double entered_flag;
+        __atomic_load(&flag[1], &entered_flag, __ATOMIC_SEQ_CST);
+        if (entered_flag != 0.0) {
+            entered = 1;
+            break;
+        }
         clock_gettime(CLOCK_MONOTONIC, &t);
         if (t.tv_sec - t0.tv_sec > 10) break;
     }
@@ -9454,9 +9469,7 @@ static void check_second_thread(eg_ctx* ctx) {
     const struct timespec pause = { 0, 200 * 1000 * 1000 };
     nanosleep(&pause, NULL);
     const int waited = __atomic_load_n(&second.done, __ATOMIC_SEQ_CST) == 0;
-    __atomic_thread_fence(__ATOMIC_SEQ_CST);
-    flag[0] = 1.0;
-    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    __atomic_store(&flag[0], &one, __ATOMIC_SEQ_CST);
     pthread_join(th, NULL);
     pthread_join(th2, NULL);
     check(entered && waited && second.status == EG_OK, "a second thread waits for the running call, then runs OK");
@@ -9475,14 +9488,15 @@ struct rebinding {
     eg_plane *y, *x[2];
     double a[2];
     double b;
-    volatile int stop;
+    int stop;
     int failed;
 };
 
 /* Moves the plan's whole argument set between two states, x[0] with a[0] and x[1] with a[1], as fast as it can. */
 static void* rebind_between(void* arg) {
     struct rebinding* r = arg;
-    for (int i = 0; i < ARGS_BINDS && !r->stop; ++i)
+    for (int i = 0;
+        i < ARGS_BINDS && !__atomic_load_n(&r->stop, __ATOMIC_ACQUIRE); ++i)
         if (bind(r->ctx, r->plan, r->y, r->x[i & 1], &r->a[i & 1], &r->b) != EG_OK) ++r->failed;
     return NULL;
 }
@@ -9518,13 +9532,99 @@ static void check_launch_amid_rebind(eg_ctx* ctx) {
         ++launches;
         torn += memcmp(y, want[0], sizeof(y)) != 0 && memcmp(y, want[1], sizeof(y)) != 0;
     }
-    r.stop = 1;
+    __atomic_store_n(&r.stop, 1, __ATOMIC_RELEASE);
     pthread_join(th, NULL);
     check(launches == ARGS_LAUNCHES && r.failed == 0 && torn == 0,
           "400 launches while another thread rebinds planes and uniforms: every launch read one whole argument set");
     eg_plan_free(ctx, r.plan);
     for (int i = 0; i < 2; ++i) eg_plane_free(ctx, r.x[i]);
     eg_plane_free(ctx, r.y);
+    eg_unit_free(ctx, axpb);
+}
+
+enum { CHURN_THREADS = 3, CHURN_ROUNDS = 150, CHURN_LAUNCHES = 300 };
+
+struct churn {
+    eg_ctx* ctx;
+    const char* refused_path; ///< a library the door opens and then refuses:
+                              ///< its close is owed through the unit record
+    int failed;
+};
+
+/* Loads a unit and frees it, then loads from a library the door refuses after
+ * it opened it, as fast as it can. */
+static void* load_and_free_units(void* arg)
+{
+    struct churn* c = arg;
+    for (int i = 0; i < CHURN_ROUNDS; ++i) {
+        eg_unit* u       = NULL;
+        eg_unit* refused = NULL;
+        if (load_from(c->ctx, library_path, "axpb", 0xA1, &u) != EG_OK
+            || eg_unit_free(c->ctx, u) != EG_OK)
+            ++c->failed;
+        if (load_from(c->ctx, c->refused_path, "axpb", 0xA1, &refused)
+                != EG_BAD_REQUEST
+            || refused != NULL)
+            ++c->failed;
+    }
+    return NULL;
+}
+
+/* Units loaded and freed from several threads, closing their libraries as they
+   go, while one thread launches: every launch is the closed form, and no
+   thread's call fails. */
+static void check_unit_churn_amid_launch(eg_ctx* ctx, const char* refused_path)
+{
+    eg_unit* axpb = NULL;
+    double x[ARGS_SAMPLES], y[ARGS_SAMPLES];
+    const double a = 2.0, b = 1.0;
+    struct tensor tx, ty;
+    for (int i = 0; i < ARGS_SAMPLES; ++i)
+        x[i] = 1.0 + i;
+    tensor_init(&tx, x, ARGS_SAMPLES, 64);
+    tensor_init(&ty, y, ARGS_SAMPLES, 64);
+    eg_plane *px = NULL, *py = NULL;
+    eg_plan* p = NULL;
+    int ready  = load(ctx, "axpb", 0xA1, &axpb) == EG_OK
+        && eg_plane_wrap(ctx, &tx.managed, &px) == EG_OK
+        && eg_plane_wrap(ctx, &ty.managed, &py) == EG_OK
+        && plan(ctx, axpb, EG_STRUCTURE_HOST_SERIAL, ARGS_SAMPLES, 0, NULL,
+               NULL, &p)
+            == EG_OK
+        && bind(ctx, p, py, px, &a, &b) == EG_OK;
+    check(ready, "unit churn fixture: axpb loaded, planned and bound");
+    if (!ready)
+        return;
+    struct churn churn[CHURN_THREADS];
+    pthread_t th[CHURN_THREADS];
+    int started = 0;
+    for (int i = 0; i < CHURN_THREADS; ++i) {
+        churn[i] = (struct churn){ ctx, refused_path, 0 };
+        started += pthread_create(&th[i], NULL, load_and_free_units, &churn[i])
+            == 0;
+    }
+    int wrong = 0, launches = 0;
+    for (int i = 0; i < CHURN_LAUNCHES; ++i) {
+        uint64_t tiles = 0;
+        if (eg_launch(ctx, p, &tiles) != EG_OK)
+            break;
+        ++launches;
+        for (int j = 0; j < ARGS_SAMPLES; ++j)
+            wrong += y[j] != a * x[j] + b;
+    }
+    int failed = 0;
+    for (int i = 0; i < started; ++i) {
+        pthread_join(th[i], NULL);
+        failed += churn[i].failed;
+    }
+    check(started == CHURN_THREADS && launches == CHURN_LAUNCHES && wrong == 0
+            && failed == 0,
+        "units loaded, refused and freed on three threads while a fourth "
+        "launches: every launch is a*x+b, every load and free answers as "
+        "alone");
+    eg_plan_free(ctx, p);
+    eg_plane_free(ctx, px);
+    eg_plane_free(ctx, py);
     eg_unit_free(ctx, axpb);
 }
 
@@ -10797,6 +10897,7 @@ int main(int argc, char** argv) {
     check_foreign_handle(ctx, unit);
     check_second_thread(ctx);
     check_launch_amid_rebind(ctx);
+    check_unit_churn_amid_launch(ctx, argv[2]);
     {
         eg_ctx* other = make_ctx();
         check(other != NULL, "eg_ctx_new second host context");

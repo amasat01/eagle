@@ -307,19 +307,23 @@ void actrow_host(void* const* params, int64_t base, int64_t count, int64_t n) {
     for (int64_t t = base; t < base + count; ++t) w[map[t]] += 1.0;
 }
 
+/* "wait": raises the entered flag y[1], then spins until the caller raises the
+ * release flag y[0] (or ten seconds pass). The two flags are the handshake with
+ * another thread, so each is read and written atomically. */
 void wait_host(void* const* params, int64_t base, int64_t count, int64_t n) {
-    volatile double* y = (volatile double*)((const struct fixture_handle*)params[0])->data;
+    double* y  = (double*)((const struct fixture_handle*)params[0])->data;
+    double one = 1.0;
     struct timespec t0, t;
     (void)base;
     (void)count;
     (void)n;
-    __atomic_thread_fence(__ATOMIC_SEQ_CST);
-    y[1] = 1.0;
-    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    __atomic_store(&y[1], &one, __ATOMIC_SEQ_CST);
     clock_gettime(CLOCK_MONOTONIC, &t0);
     for (;;) {
-        __atomic_thread_fence(__ATOMIC_SEQ_CST);
-        if (y[0] != 0.0) return;
+        double release;
+        __atomic_load(&y[0], &release, __ATOMIC_SEQ_CST);
+        if (release != 0.0)
+            return;
         clock_gettime(CLOCK_MONOTONIC, &t);
         if (t.tv_sec - t0.tv_sec > 10) return;
     }
