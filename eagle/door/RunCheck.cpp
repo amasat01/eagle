@@ -8,7 +8,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
 #include <set>
 #include <tuple>
 
@@ -61,9 +60,6 @@ void check_plans(const eg_ctx& ctx, const eg_runner_desc& d) {
     if (!f.present)
         refuse(EG_BAD_REQUEST, "plans[0] (unit '" + first.unit->name + "') has no finish: the first plan "
                "of a runner carries the finish mask");
-    if (first.n_samples > std::numeric_limits<std::uint32_t>::max())
-        refuse(EG_BAD_REQUEST, "n_samples " + std::to_string(first.n_samples) + ": the finished counter "
-               "is uint32");
     if (d.n_plans > 1 && f.steps == EG_STEPS_AUTO) {    // one step per launch: the runner owns the steps word
         if (first.bindings[static_cast<std::size_t>(f.steps_slot)].plane != nullptr)
             refuse(EG_BAD_REQUEST, "unit '" + first.unit->name + "': finish steps AUTO in a several-plan step runs one step per launch, "

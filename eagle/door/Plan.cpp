@@ -10,8 +10,9 @@
 #include "eagle/door/host/Team.h"
 
 #include <algorithm>
-#include <numeric>
 #include <functional>
+#include <limits>
+#include <numeric>
 
 namespace eagle {
 namespace door {
@@ -42,6 +43,48 @@ std::int64_t row_grain(const eg_unit_s& unit) {
     for (const StageFacts& st : unit.stages)
         if (st.cell_row > 0 && !st.unit->cells.empty()) grain = std::lcm(grain, static_cast<std::int64_t>(st.cell_row));
     return grain;
+}
+
+/** @brief Whether @p unit, a stage of it or a member of its segmented group takes the sample count as an NSAMPLES uniform. */
+bool takes_nsamples(const eg_unit_s& unit) {
+    for (const SlotFacts& s : unit.slots)
+        if (s.role == EG_ROLE_NSAMPLES) return true;
+    for (const StageFacts& st : unit.stages)
+        if (st.unit != &unit && takes_nsamples(*st.unit)) return true;
+    if (unit.seg.present) {
+        for (const eg_unit_s* m : unit.seg.branches)
+            if (m != &unit && takes_nsamples(*m)) return true;
+        for (const eg_unit_s* m : { unit.seg.classify, unit.seg.sweep })
+            if (m != nullptr && m != &unit && takes_nsamples(*m)) return true;
+    }
+    return false;
+}
+
+/** @brief The most samples a host plan of @p unit counts, and the 32-bit holder that sets it (nullptr: nothing narrow, any count).
+ *  A host structure keeps a lane in 64 bits except where a unit states a narrower holder; the holders on the host path:
+ *  - the NSAMPLES uniform (by the unit ABI) and the finished counter of a unit with a finish: uint32, 2^32 - 1;
+ *    a runner's counters and the segmented group's member calls share them;
+ *  - the active map (Context.h ActiveState, Runner.cpp compact), a 32-bit index map, the key-order plane of a KEY group, the lane a
+ *    cell that takes a position stores (Ops.cpp ScanWinner), a segmented group's permutation and stale map (Context.h SegState):
+ *    int32 lanes, 2^31 - 1.
+ *  A unit with a 64-bit index map and none of these runs over any count. A device structure is not decided here. */
+std::int64_t host_most_samples(const eg_unit_s& unit, const char*& holder) {
+    constexpr std::int64_t most32 = std::numeric_limits<std::int32_t>::max(), most_u32 = std::numeric_limits<std::uint32_t>::max();
+    std::int64_t most = std::numeric_limits<std::int64_t>::max();
+    holder = nullptr;
+    const auto narrow = [&](std::int64_t limit, const char* what) {
+        if (limit < most) most = limit, holder = what;
+    };
+    if (unit.active_map_slot >= 0) narrow(most32, "32-bit active map");
+    if (unit.index_map_slot >= 0 && unit.slots[static_cast<std::size_t>(unit.index_map_slot)].dtype == EG_DTYPE_INT32) narrow(most32, "32-bit index map");
+    if (unit.group_record.membership == EG_GROUP_KEY) narrow(most32, "32-bit key order plane");
+    if (unit.seg.present) narrow(most32, "32-bit segment permutation");
+    if (std::any_of(unit.cells.begin(), unit.cells.end(), [](const CellFacts& c) { return c.position; }) ||
+        std::any_of(unit.split_cells.begin(), unit.split_cells.end(), [](const SplitCell& c) { return c.position; }))
+        narrow(most32, "32-bit lane of a cell's position");
+    if (unit.finish.present) narrow(most_u32, "32-bit finished counter");
+    if (takes_nsamples(unit)) narrow(most_u32, "32-bit NSAMPLES uniform");
+    return most;
 }
 
 /** @brief The groups of a launch over @p n lanes of a unit with a group: the unit's entry runs a range of GROUPS, a group wholly in one
@@ -571,6 +614,16 @@ void plan_new(eg_ctx& ctx, const eg_plan_desc* desc, eg_plan** out) {
     if (d.policy != EG_REDUCE_COMPENSATED && d.policy != EG_REDUCE_FIXED)
         refuse(EG_BAD_REQUEST, "unknown reduce policy " + std::to_string(d.policy));
     if (d.n_samples < 0) refuse(EG_BAD_REQUEST, "n_samples " + std::to_string(d.n_samples) + " < 0");
+    // A plan counts what the structures it will use hold. A device structure counts samples in uint32 (the NSAMPLES uniform and
+    // a runner's finished counter). A host structure keeps lanes in 64 bits; only a unit's stated 32-bit holder (see
+    // host_most_samples) limits its plan, so a unit with a 64-bit index map runs over more than 2^31 - 1 lanes.
+    const char* holder = nullptr;
+    const std::int64_t most_samples = device ? static_cast<std::int64_t>(std::numeric_limits<std::uint32_t>::max())
+                                             : host_most_samples(*d.unit, holder);
+    if (d.n_samples > most_samples)
+        refuse(EG_BAD_REQUEST, "unit '" + d.unit->name + "': n_samples " + std::to_string(d.n_samples) + " is above " + std::to_string(most_samples) +
+               ", the most " + (device ? "a device plan counts (the unit ABI's NSAMPLES uniform and a runner's finished counter are uint32)"
+                                       : std::string("its ") + holder + " counts"));
     if (!device && d.unit->scalar_type == EG_SCALAR_BANDED)
         refuse(EG_NOT_WRITTEN, "unit '" + d.unit->name + "': a BANDED unit on a host structure");
     if (!device && d.unit->host_entry == nullptr && d.unit->stages.empty())
@@ -939,6 +992,8 @@ void clear(eg_ctx& ctx, eg_plan_s* plan, std::int32_t n_slots, const std::int32_
     if (ctx.rec != nullptr || ctx.dev_rec != nullptr)
         refuse(EG_BAD_REQUEST, "eg_clear while recording (eg_record_begin .. eg_record_end): clear between launches, outside the recording");
     if (n_slots < 0 || (n_slots > 0 && slots == nullptr)) refuse(EG_BAD_REQUEST, "eg_clear: n_slots without its array");
+    const TableRebinding rebinding(
+        ctx.table_gate); // waits for the host table runs in progress
     ++plan->binds;
     const int n_all = static_cast<int>(plan->bindings.size());
     std::vector<bool> seen(n_all, false);
@@ -1083,6 +1138,8 @@ void bind(eg_ctx& ctx, eg_plan_s* plan, const eg_bind_desc* desc) {
         refuse(EG_BAD_REQUEST, "eg_bind while recording (eg_record_begin .. eg_record_end): bind before recording, a recorded launch replays the planes it was recorded with");
     const eg_bind_desc d = read_input(desc, "eg_bind_desc");
     check_bind(ctx, *plan, d);
+    const TableRebinding rebinding(
+        ctx.table_gate); // waits for the host table runs in progress
     ++plan->binds;
     for (int i = 0; i < d.n_planes; ++i) {
         eg_plan_s::Binding& b = plan->bindings[d.plane_slots[i]];

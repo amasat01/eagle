@@ -783,6 +783,9 @@ struct GraphTable {
     eagle_host_table head{ &GraphTable::run };    // first member: the handle is the table's address
     std::vector<exec::HostBranch> stage;           // one branch of every launch in recording order: a barrier after each
     std::vector<std::pair<const eg_plan_s*, std::uint64_t>> bound;    // each plan and its count of binds when the table was made
+    TableGate* gate = nullptr; // the context's: keeps eg_bind and eg_clear off
+                               // the plans while a run is inside (the graph,
+                               // and so the context, outlives the table)
 
     bool stale() const {
         for (const auto& [plan, binds] : bound)
@@ -791,13 +794,20 @@ struct GraphTable {
     }
     static int run(const eagle_host_table* table) noexcept {
         const auto* self = reinterpret_cast<const GraphTable*>(table);
-        if (self->stale()) return EAGLE_HOST_TABLE_STALE;
-        try {
-            exec::runHostStageShared(self->stage);
-        } catch (...) {
-            return EAGLE_HOST_TABLE_FAILED;
+        if (!self->gate->enter())
+            return EAGLE_HOST_TABLE_STALE;
+        int status = EAGLE_HOST_TABLE_STALE;
+        if (!self->stale()) { // read after entering: a rebinding cannot start
+                              // now, and one that finished has moved a count
+            try {
+                exec::runHostStageShared(self->stage);
+                status = EAGLE_HOST_TABLE_OK;
+            } catch (...) {
+                status = EAGLE_HOST_TABLE_FAILED;
+            }
         }
-        return EAGLE_HOST_TABLE_OK;
+        self->gate->leave();
+        return status;
     }
 };
 
@@ -829,6 +839,7 @@ void graph_host_table(eg_ctx& ctx, eg_graph_s* graph, const void** out) {
         return;
     }
     auto table = std::make_shared<GraphTable>();
+    table->gate = &ctx.table_gate;
     exec::HostBranch branch;
     for (std::size_t i = 0; i < graph->nodes.size(); ++i) {
         const Node& n = graph->nodes[i];
@@ -850,8 +861,13 @@ const GraphShape& graph_shape(eg_ctx& ctx, const eg_graph_s* graph) {
 
 void graph_describe(eg_ctx& ctx, const eg_graph_s* graph, eg_graph_description* out) {
     if (out == nullptr) refuse(EG_BAD_REQUEST, "eg_graph_describe: out is NULL");
-    if (out->struct_size < sizeof(eg_graph_description))
-        refuse(EG_BAD_REQUEST, "eg_graph_description: struct_size " + std::to_string(out->struct_size) + " is below the door's " + std::to_string(sizeof(eg_graph_description)) + "; the node and edge sizes it ends with are needed to step the arrays");
+    if (out->struct_size < kDescriptionStrideEnd)
+        refuse(EG_BAD_REQUEST,
+            "eg_graph_description: struct_size "
+                + std::to_string(out->struct_size) + " is below "
+                + std::to_string(kDescriptionStrideEnd)
+                + ", the end of node_size and edge_size, which the caller "
+                  "needs to step the arrays");
     eg_graph_description d;
     if (graph == nullptr) { // the recording in progress: the calls so far, with
                             // no schedule

@@ -10,7 +10,6 @@
 #include <aether/banded/banded.h>
 
 #include <cstring>
-#include <limits>
 #include <memory>
 #include <thread>
 #include <utility>
@@ -39,6 +38,28 @@ std::uint64_t banded_cell(double x, const std::string& what) {
     } catch (const aether::Error& e) {
         refuse(EG_BAD_REQUEST, what + ": " + e.what());
     }
+}
+
+/** @brief The element count of a plane of @p ndim extents @p shape of @p dtype,
+ * refused as @p who when the count or its byte size does not fit a signed
+ * 64-bit integer: every later size product of the plane (elements, bytes) is
+ * then exact. A negative extent is refused first. */
+std::int64_t checked_elements(const std::int64_t* shape, int ndim,
+    const DLDataType& dtype, const std::string& who)
+{
+    std::int64_t elements = 1;
+    for (int i = 0; i < ndim; ++i) {
+        if (shape[i] < 0)
+            refuse(EG_BAD_REQUEST,
+                who + ": shape[" + std::to_string(i) + "] is negative");
+        if (__builtin_mul_overflow(elements, shape[i], &elements))
+            refuse(EG_BAD_REQUEST, who + ": the size overflows");
+    }
+    std::int64_t bytes = 0;
+    if (__builtin_mul_overflow(
+            elements, static_cast<std::int64_t>(dtype.bits / 8), &bytes))
+        refuse(EG_BAD_REQUEST, who + ": the size overflows");
+    return elements;
 }
 
 }  // namespace
@@ -86,12 +107,8 @@ void plane_wrap(eg_ctx& ctx, DLManagedTensorVersioned* tensor, eg_plane** out) {
                std::to_string(t.dtype.lanes) + ") is not one eagle runs");
     if (t.ndim < 0 || (t.ndim > 0 && t.shape == nullptr))
         refuse(EG_BAD_REQUEST, "eg_plane_wrap: ndim " + std::to_string(t.ndim) + " without a shape");
-    std::int64_t size = 1;
-    for (int i = 0; i < t.ndim; ++i) {
-        if (t.shape[i] < 0)
-            refuse(EG_BAD_REQUEST, "eg_plane_wrap: shape[" + std::to_string(i) + "] is negative");
-        size *= t.shape[i];
-    }
+    const std::int64_t size
+        = checked_elements(t.shape, t.ndim, t.dtype, "eg_plane_wrap");
     if (t.data == nullptr && size != 0)
         refuse(EG_BAD_REQUEST, "eg_plane_wrap: null data with " + std::to_string(size) + " elements");
     auto* plane = new eg_plane_s;
@@ -196,13 +213,7 @@ void plane_new(eg_ctx& ctx, const eg_plane_desc* desc, eg_plane** out) {
     if (d.ndim < 0 || (d.ndim > 0 && d.shape == nullptr))
         refuse(EG_BAD_REQUEST, "eg_plane_new: ndim " + std::to_string(d.ndim) + " without a shape");
     std::vector<std::int64_t> shape(d.shape, d.shape + d.ndim);
-    std::uint64_t bytes = dtype.bits / 8;
-    for (int i = 0; i < d.ndim; ++i) {
-        if (shape[i] < 0) refuse(EG_BAD_REQUEST, "eg_plane_new: shape[" + std::to_string(i) + "] is negative");
-        if (shape[i] != 0 && bytes > std::numeric_limits<std::int64_t>::max() / static_cast<std::uint64_t>(shape[i]))
-            refuse(EG_BAD_REQUEST, "eg_plane_new: the size overflows");
-        bytes *= static_cast<std::uint64_t>(shape[i]);
-    }
+    checked_elements(shape.data(), d.ndim, dtype, "eg_plane_new");
     device_quiet(ctx, "eg_plane_new", EG_BAD_REQUEST, "a plane's memory is allocated outside the capture; make it first");
     *out = make_plane(ctx, dtype, std::move(shape), d.kind == EG_MEM_DEVICE, d.kind == EG_MEM_PINNED, (d.flags & EG_PLANE_ZERO) != 0);
 }

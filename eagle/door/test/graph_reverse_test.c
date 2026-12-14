@@ -1287,6 +1287,173 @@ static void copy_row(struct rig* r, const struct units* u, int after) {
     release(r);
 }
 
+/* The graph's own order, not the table's: a copy and a launch on the same
+ * plane. J = sum c + sum x_new, x_new = w c, c = copy x (@p launch_first 0: the
+ * copy reads x before the launch overwrites it, so x_in reaches J twice:
+ * dJ/dx_in = 1 + w), and with @p launch_first 1 a copy writes x before the
+ * launch reads it (x = copy y, z = w x, J = sum z): the gradient of x at its
+ * write is w and the copy passes it on, dJ/dy = w. Each against central
+ * differences of the graph's own forward. */
+static void execution_order_row(
+    struct rig* r, const struct units* u, int launch_first)
+{
+    eg_ctx* ctx = r->ctx;
+    double x[N], c[N], w[1], one[N], one2[N], gx[N], gc[N], want[N], y[N], z[N],
+        gy[N];
+    struct tensor tx, tc, tw, t1, t2, tgx, ty, tz, tgy;
+    fill(x, w, 0.5);
+    for (int i = 0; i < N; ++i)
+        one[i] = one2[i] = 1.0, c[i] = z[i] = 0.0, y[i] = 2.0 + 0.1 * i,
+        gx[i] = gc[i] = gy[i] = -7.0;
+    eg_plane *px = mk(r, &tx, N, x), *pc = mk(r, &tc, N, c),
+             *pw = mk(r, &tw, 1, w), *p1 = mk(r, &t1, N, one),
+             *p2 = mk(r, &t2, N, one2), *pgx = mk(r, &tgx, N, gx);
+    eg_plane *py = mk(r, &ty, N, y), *pz = mk(r, &tz, N, z),
+             *pgy = mk(r, &tgy, N, gy);
+    double x_in[N], y_in[N];
+    memcpy(x_in, x, sizeof(x_in));
+    memcpy(y_in, y, sizeof(y_in));
+    eg_plane *launch_in[] = { pc, pw, px }, *launch_z[] = { px, pw, pz };
+    eg_plan* f
+        = plan_with(r, u->scale, 3, launch_first ? launch_z : launch_in, NULL);
+    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp } };
+    eg_graph* graph                 = NULL;
+    up(r);
+    int ok = f && eg_record_begin(ctx) == EG_OK;
+    ok     = ok
+        && (launch_first ? eg_copy(ctx, py, px) : eg_copy(ctx, px, pc)) == EG_OK
+        && eg_launch(ctx, f, NULL) == EG_OK
+        && end_diff(ctx, 1, vjps, &graph) == EG_OK
+        && eg_graph_launch(ctx, graph) == EG_OK;
+    eg_plane *outs[] = { launch_first ? pz : pc, px }, *seeds[] = { p1, p2 };
+    eg_plane *ins_order[] = { px }, *ins_copy[] = { py, px },
+             *grs_order[] = { pgx }, *grs_copy[] = { pgy, pgx };
+    struct eg_graph_reverse_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.n_seeds     = launch_first ? 1 : 2;
+    d.outputs     = outs;
+    d.seeds       = seeds;
+    d.n_grads     = launch_first ? 2 : 1;
+    d.inputs      = launch_first ? ins_copy : ins_order;
+    d.grads       = launch_first ? grs_copy : grs_order;
+    ok            = ok && eg_graph_reverse(ctx, graph, &d) == EG_OK;
+    down(r);
+    int closed = ok, fd = ok;
+    for (int i = 0; i < N; ++i)
+        want[i] = launch_first ? w[0] : 1.0 + w[0];
+    closed = closed && close_to(launch_first ? gy : gx, want, N)
+        && (!launch_first || close_to(gx, want, N));
+    for (int i = 0; fd && i < N;
+        ++i) { /* central differences of the recorded graph: x_in (or y) moved
+                  by +- h, the graph relaunched from the same start */
+        double j2[2];
+        const double h = 1e-3;
+        for (int side = 0; side < 2; ++side) {
+            memcpy(x, x_in, sizeof(x));
+            memcpy(y, y_in, sizeof(y));
+            (launch_first ? y : x)[i] += side == 0 ? h : -h;
+            up(r);
+            fd = fd && eg_graph_launch(ctx, graph) == EG_OK;
+            down(r);
+            j2[side] = 0.0;
+            for (int k = 0; k < N; ++k)
+                j2[side] += launch_first ? z[k] : c[k] + x[k];
+        }
+        fd = fd && fabs((j2[0] - j2[1]) / (2.0 * h) - want[i]) <= 1e-8;
+    }
+    verdict(r, closed,
+        launch_first
+            ? "a copy that writes x before a launch reads it: the gradients of "
+              "x (at its write) and of the copy's source are w, the adjoint "
+              "the launch left"
+            : "a copy that reads x before a launch overwrites it: dJ/dx_in = 1 "
+              "+ w, the order the graph runs in, not the launches first");
+    verdict(r, fd,
+        launch_first
+            ? "a copy before a launch on the same plane: the gradient of the "
+              "copy's source equals central differences of the graph"
+            : "a copy before a launch that overwrites its source: dJ/dx_in "
+              "equals central differences of the graph");
+    eg_graph_free(ctx, graph);
+    eg_plan_free(ctx, f);
+    release(r);
+}
+
+/* eg_reorder is a gather, out[j] = in[order[j]], and the order may repeat an
+ * index (resampling). Its transpose adds: g[order[j]] += seed[j], so an index
+ * taken twice collects both seeds, one that is never taken has gradient 0. Over
+ * a (2, N) plane of a vector value, J = sum seed * out, against the closed form
+ * and central differences of the graph (a host reorder: a device recording
+ * refuses the transpose). */
+static void reorder_gather_row(struct rig* r)
+{
+    if (r->device)
+        return;
+    eg_ctx* ctx = r->ctx;
+    enum { ROWS = 2 };
+    double x[ROWS * N], seed[ROWS * N], g[ROWS * N], want[ROWS * N];
+    int32_t order[N] = { 0, 0, 1, 2, 2, 2, 6 };
+    struct tensor3 tx, ts, tg;
+    struct tensor to;
+    const int64_t shape[2] = { ROWS, N };
+    for (int i = 0; i < ROWS * N; ++i)
+        x[i] = 10.0 + i, seed[i] = 1.0 + 0.5 * i, g[i] = -7.0, want[i] = 0.0;
+    for (int row = 0; row < ROWS; ++row)
+        for (int j = 0; j < N; ++j)
+            want[row * N + order[j]] += seed[row * N + j];
+    eg_plane *px = mkn(r, &tx, 2, shape, x), *ps = mkn(r, &ts, 2, shape, seed),
+             *pg = mkn(r, &tg, 2, shape, g), *po = mk_i32(r, &to, N, order);
+    eg_graph* graph                 = NULL;
+    eg_plane* const moved[]         = { px };
+    const struct eg_reorder_desc rd = { sizeof(rd), 0, 1, moved, po };
+    up(r);
+    int ok = px && ps && pg && po && eg_record_begin(ctx) == EG_OK
+        && eg_reorder(ctx, &rd) == EG_OK
+        && end_diff(ctx, 0, NULL, &graph) == EG_OK;
+    double x0[ROWS * N];
+    memcpy(x0, x, sizeof(x0));
+    ok                = ok && eg_graph_launch(ctx, graph) == EG_OK;
+    const int forward = ok && x[0] == x0[0] && x[1] == x0[0] && x[2] == x0[1]
+        && x[3] == x0[2] && x[6] == x0[6] && x[N + 1] == x0[N];
+    eg_plane *outs[] = { px }, *seeds[] = { ps }, *ins[] = { px },
+             *grs[] = { pg };
+    struct eg_graph_reverse_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.n_seeds = 1, d.outputs = outs, d.seeds = seeds, d.n_grads = 1,
+    d.inputs = ins, d.grads = grs;
+    ok = ok && eg_graph_reverse(ctx, graph, &d) == EG_OK;
+    down(r);
+    verdict(r, forward && ok && close_to(g, want, ROWS * N),
+        "eg_reorder with a repeated index (a gather, as resampling makes): the "
+        "transpose adds the seeds of an index taken twice, and an index never "
+        "taken has gradient 0");
+    int fd = ok;
+    for (int i = 0; fd && i < ROWS * N;
+        ++i) { /* J(x) = sum seed * x[order]: the graph's own forward, x moved
+                  by +- h */
+        double j2[2];
+        const double h = 1e-3;
+        for (int side = 0; side < 2; ++side) {
+            memcpy(x, x0, sizeof(x0));
+            x[i] += side == 0 ? h : -h;
+            up(r);
+            fd = fd && eg_graph_launch(ctx, graph) == EG_OK;
+            down(r);
+            j2[side] = 0.0;
+            for (int k = 0; k < ROWS * N; ++k)
+                j2[side] += seed[k] * x[k];
+        }
+        fd = fd && fabs((j2[0] - j2[1]) / (2.0 * h) - want[i]) <= 1e-8;
+    }
+    verdict(r, fd,
+        "the gradient of a reorder with a repeated index equals central "
+        "differences of the graph's forward");
+    eg_graph_free(ctx, graph);
+    release(r);
+}
+
 /* y = w x, s = sum y, J = c s: every sample's adjoint is the seed c, so dJ/dx_i = c w and dJ/dw = c sum x. Then the 2-D reduces, which have no gradient. */
 static void reduce_row(struct rig* r, const struct units* u) {
     eg_ctx* ctx = r->ctx;
@@ -1704,6 +1871,9 @@ static void window_int_row(struct rig* r, const struct units* u) {
 static void leaf_rows(struct rig* r, const struct units* u) {
     copy_row(r, u, 0);
     copy_row(r, u, 1);
+    execution_order_row(r, u, 0);
+    execution_order_row(r, u, 1);
+    reorder_gather_row(r);
     reduce_row(r, u);
     max_reduce_row(r, u);
     fft_row(r, EG_FFT_C2C, 0, EG_FFT_NORM_BACKWARD, 8, 1, "a C2C forward transform (backward norm, n = 8)");
@@ -2153,6 +2323,29 @@ static void run_launch_row(struct rig* r, const struct units* u, const struct ru
     r->n_samples = 0;
 }
 
+/* A recorded runner run once and then left live: eg_ctx_free (at the end of the
+ * test) must free its record and its inner plans along with it. The oracle is a
+ * leak checker over this binary (valgrind, or leaks --atExit): a record the
+ * close does not free is reported there. */
+static void run_abandoned_row(struct rig* r, const struct run_units* ru)
+{
+    static struct lin l; // its tensors back planes that outlive this call,
+                         // until the context closes
+    r->n_samples = LN;
+    struct eg_run_report report;
+    memset(&report, 0, sizeof(report));
+    report.struct_size = sizeof(report);
+    int ok             = lin_make(r, ru, &l, 7, 1)
+        && eg_run(r->ctx, l.runner, &report) == EG_OK;
+    if (l.plan)
+        eg_plan_free(r->ctx, l.plan);
+    release(r);
+    r->n_samples = 0;
+    verdict(r, ok,
+        "a recorded runner run once and left live is closed with its context "
+        "(its record is freed there)");
+}
+
 /* Two runs of two runners in one graph with a launch between: x1 -run-> scale -> x2 -run-> J = sum x2, dJ/dx1_i against central differences of J through the graph. */
 static void phase_row(struct rig* r, const struct units* u, const struct run_units* ru) {
     eg_ctx* ctx = r->ctx;
@@ -2598,6 +2791,40 @@ static void step_add_case(struct rig* r, const struct units* u, const struct run
     r->n_samples = 0;
 }
 
+/* A parameter of a recorded run is a by-value uniform: eg_bind refuses a plane
+ * for its slot, so no step graph can overwrite a parameter and there is no
+ * plane-carried gradient of one to lose. The gradient of a parameter is the sum
+ * of the vjp's per-sample rows, which the graph never touches. */
+static void parameter_plane_row(struct rig* r, const struct run_units* ru)
+{
+    if (r->device)
+        return;
+    eg_ctx* ctx = r->ctx;
+    struct lin l;
+    double cell[1] = { 0.5 };
+    struct tensor tcell;
+    r->n_samples       = LN;
+    int ok             = lin_planes(r, ru, &l, 7);
+    eg_plane* pcell    = mk(r, &tcell, 1, cell);
+    const int32_t slot = 5; /* the uniform a */
+    struct eg_bind_desc b;
+    memset(&b, 0, sizeof(b));
+    b.struct_size = sizeof(b);
+    b.n_planes    = 1;
+    b.plane_slots = &slot;
+    b.planes      = &pcell;
+    verdict(r,
+        ok && pcell
+            && refused(eg_bind(ctx, l.plan, &b), EG_BAD_REQUEST, ctx,
+                "takes a uniform, not a plane"),
+        "a plane bound to the slot of a by-value parameter of a run's plan is "
+        "refused BAD_REQUEST by name: a step graph cannot overwrite a "
+        "parameter");
+    eg_plan_free(ctx, l.plan);
+    release(r);
+    r->n_samples = 0;
+}
+
 /* A step graph that reads a per-sample plane the run takes a gradient of: the unit adds its own read plane c to the state (x <- a x + b + c) and the graph
  * writes the state from it (x <- w c, a launch reading c). Final x = a w c + b + c, so dJ/dc = a w + 1 per sample: the plan's own share (1) and the
  * graph's (a w, added to the run's gradient of c); dJ/dx0 = 0; dJ/da = sum w c, dJ/db = N. Against the closed form and central differences. */
@@ -2727,6 +2954,8 @@ static void run_rows(struct rig* r, const struct units* u) {
     } else {
         run_if_row(r, u, &ru);
         run_while_row(r, &ru);
+        parameter_plane_row(r, &ru);
+        run_abandoned_row(r, &ru);
     }
     run_launch_row(r, u, &ru);
     phase_row(r, u, &ru);
@@ -3178,12 +3407,68 @@ static void device_host_scope_row(struct rig* r, const struct units* u) {
     release(r);
 }
 
+/* A read-only plane is declared written to a host call: refused BAD_REQUEST by the call, in a recording too, the callback never runs and the plane keeps its
+ * contents. Declared read, a read-only plane is accepted and its callback runs. */
+static void host_call_access_row(struct rig* r) {
+    eg_ctx* ctx = r->ctx;
+    double y[N], ya[N], z[N];
+    for (int i = 0; i < N; ++i) y[i] = ya[i] = 1.0 + i, z[i] = 0.0;
+    struct tensor ty, tya, tz;
+    tensor_fill(&ty, N, y, kDLFloat, 64);
+    tensor_fill(&tya, N, ya, kDLFloat, 64);
+    ty.managed.dl_tensor.device.device_type = tya.managed.dl_tensor.device.device_type = kDLCPU;
+    ty.managed.flags |= DLPACK_FLAG_BITMASK_READ_ONLY;
+    tya.managed.flags |= DLPACK_FLAG_BITMASK_READ_ONLY;
+    eg_plane *py = NULL, *pya = NULL, *pz = host_plane(ctx, &tz, N, z);
+    struct host_state st_in_place = { 0 }, st_triple = { 0 };
+    eg_host_node *in_place = host_node(ctx, "triple_in_place", hn_triple_in_place, NULL, &st_in_place), *triple = host_node(ctx, "triple", hn_triple, NULL, &st_triple);
+    const int ok = eg_plane_wrap(ctx, &ty.managed, &py) == EG_OK && eg_plane_wrap(ctx, &tya.managed, &pya) == EG_OK && pz && in_place && triple;
+    eg_plane* one[] = { py };
+    const uint32_t read_write[] = { RW_ }, write_only[] = { W_ };
+    eg_plane* pair[] = { pya, pz };
+    const uint32_t read_then_write[] = { R_, W_ };
+    int refusals = ok && refused(host_call(ctx, in_place, 1, one, read_write), EG_BAD_REQUEST, ctx, "read-only") &&
+                   refused(host_call(ctx, in_place, 1, one, write_only), EG_BAD_REQUEST, ctx, "read-only");
+    const int recording = ok && eg_record_begin(ctx) == EG_OK;
+    refusals = refusals && recording && refused(host_call(ctx, in_place, 1, one, read_write), EG_BAD_REQUEST, ctx, "read-only");
+    if (recording) refusals = eg_record_abort(ctx) == EG_OK && refusals;
+    int unchanged = 1;
+    for (int i = 0; i < N; ++i) unchanged = unchanged && y[i] == 1.0 + i;
+    verdict(r, refusals && unchanged && st_in_place.calls == 0,
+            "eg_host_call declaring a read-only plane written: BAD_REQUEST 'read-only' (immediate and recording), the callback never ran and the plane keeps its contents");
+    int accepted = ok && host_call(ctx, triple, 2, pair, read_then_write) == EG_OK && st_triple.calls == 1;
+    for (int i = 0; i < N; ++i) accepted = accepted && z[i] == 3.0 * (1.0 + i);
+    verdict(r, accepted, "eg_host_call declaring a read-only plane read: accepted, and the callback wrote 3 y into the written plane");
+    if (in_place) eg_host_node_free(ctx, in_place);
+    if (triple) eg_host_node_free(ctx, triple);
+    if (py) eg_plane_free(ctx, py);
+    if (pya) eg_plane_free(ctx, pya);
+    if (pz) eg_plane_free(ctx, pz);
+}
+
+/* eg_reverse of a NULL or an unknown runner, and (on a DEVICE context) eg_graph_driver_graph of a NULL or an unknown graph, are refused BAD_REQUEST by the call, as
+ * every other handle is; a crash ends the run, so the row runs last. */
+static void bad_handle_rows(struct rig* r) {
+    struct eg_bind_desc none;
+    memset(&none, 0, sizeof(none));
+    none.struct_size = sizeof(none);
+    int stranger[64] = { 0 };    /* an address the door never handed out */
+    verdict(r, eg_reverse(r->ctx, NULL, &none, &none) == EG_BAD_REQUEST && eg_reverse(r->ctx, (eg_runner*)(void*)stranger, &none, &none) == EG_BAD_REQUEST,
+            "eg_reverse of a NULL and of an unknown runner: BAD_REQUEST, no crash");
+    if (r->device) {
+        uint64_t raw = 0;
+        verdict(r, eg_graph_driver_graph(r->ctx, NULL, &raw) == EG_BAD_REQUEST && eg_graph_driver_graph(r->ctx, (const eg_graph*)(void*)stranger, &raw) == EG_BAD_REQUEST,
+                "eg_graph_driver_graph of a NULL and of an unknown graph: BAD_REQUEST, no crash");
+    }
+}
+
 static void host_node_rows(struct rig* r, const struct units* u) {
     host_leaf_row(r, u);
     host_in_place_row(r, u);
     host_int_row(r);
     host_no_vjp_row(r, u);
     host_segment_row(r, u);
+    host_call_access_row(r);
 }
 
 /* ---- a host step that overwrites a plane the run takes a gradient of ----------------------------------------------------------------------- */
@@ -4729,6 +5014,79 @@ static void constant_row(struct rig* r, const struct units* u)
     release(r);
 }
 
+/* A copy, then a launch that overwrites the copied plane: c <- x, x <- w c. With @p seed_copy both results are seeded, J = sum c + sum x, and dJ/dx = 1 (through c)
+ * + w (through x <- w c); otherwise J = sum x and dJ/dx = w. dJ/dw = sum c = sum x0 either way. The copy reads x BEFORE the launch writes it: which nodes read before
+ * they are written follows the order the nodes ran, not the kind of node. */
+static void copy_then_overwrite_row(struct rig* r, const struct units* u, int seed_copy) {
+    eg_ctx* ctx = r->ctx;
+    double x[N], c[N], w[1], one[N], gx[N], gw[1], x0[N], wx[N], ww[1] = { 0.0 };
+    struct tensor tx, tc, tw, t1, tgx, tgw;
+    fill(x, w, 0.5);
+    memcpy(x0, x, sizeof(x0));
+    memset(c, 0, sizeof(c));
+    for (int i = 0; i < N; ++i) one[i] = 1.0;
+    eg_plane *px = mk(r, &tx, N, x), *pc = mk(r, &tc, N, c), *pw = mk(r, &tw, 1, w), *p1 = mk(r, &t1, N, one), *pgx = mk(r, &tgx, N, gx), *pgw = mk(r, &tgw, 1, gw);
+    eg_plane* a[] = { pc, pw, px };
+    eg_plan* f = plan_with(r, u->scale, 3, a, NULL);
+    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp } };
+    eg_graph* graph = NULL;
+    up(r);
+    int ok = f && eg_record_begin(ctx) == EG_OK && eg_copy(ctx, px, pc) == EG_OK && eg_launch(ctx, f, NULL) == EG_OK && end_diff(ctx, 1, vjps, &graph) == EG_OK &&
+             eg_graph_launch(ctx, graph) == EG_OK;
+    eg_plane *in[] = { px, pw }, *gr[] = { pgx, pgw }, *outs[] = { px, pc }, *seeds[] = { p1, p1 };
+    struct eg_graph_reverse_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.n_seeds = seed_copy ? 2 : 1;
+    d.outputs = outs;
+    d.seeds = seeds;
+    d.n_grads = 2;
+    d.inputs = in;
+    d.grads = gr;
+    ok = ok && eg_graph_reverse(ctx, graph, &d) == EG_OK;
+    down(r);
+    for (int i = 0; i < N; ++i) {
+        wx[i] = seed_copy ? 1.0 + w[0] : w[0];
+        ww[0] += x0[i];
+    }
+    verdict(r, ok && close_to(gx, wx, N) && close_to(gw, ww, 1),
+            seed_copy ? "eg_graph_reverse through c <- x then x <- w c, both seeded: dJ/dx = 1 + w (the copy read x before the launch wrote it) and dJ/dw = sum x0"
+                      : "eg_graph_reverse through c <- x then x <- w c, only x seeded: dJ/dx = w and dJ/dw = sum x0");
+    eg_graph_free(ctx, graph);
+    eg_plan_free(ctx, f);
+    release(r);
+}
+
+#define GATHER_N 4
+
+/* A reorder with a repeated index gathers x'[j] = x[order[j]] = x[{0, 0, 1, 2}[j]], and its adjoint accumulates: with J = sum x' the gradient of x[k] counts the
+ * j with order[j] = k, dJ/dx = {2, 1, 1, 0}. A device recording refuses the transpose by name. */
+static void reorder_repeated_row(struct rig* r) {
+    eg_ctx* ctx = r->ctx;
+    double x[GATHER_N] = { 1.0, 2.0, 3.0, 4.0 }, one[GATHER_N] = { 1.0, 1.0, 1.0, 1.0 }, gx[GATHER_N] = { 0.0, 0.0, 0.0, 0.0 };
+    const double want_x[GATHER_N] = { 1.0, 1.0, 2.0, 3.0 }, want_gx[GATHER_N] = { 2.0, 1.0, 1.0, 0.0 };
+    int32_t order[GATHER_N] = { 0, 0, 1, 2 };
+    struct tensor tx, t1, tgx, to;
+    eg_plane *px = mk(r, &tx, GATHER_N, x), *p1 = mk(r, &t1, GATHER_N, one), *pgx = mk(r, &tgx, GATHER_N, gx), *po = mk_i32(r, &to, GATHER_N, order);
+    eg_plane* moved[] = { px };
+    const struct eg_reorder_desc rd = { sizeof(struct eg_reorder_desc), 0, 1, moved, po };
+    eg_graph* graph = NULL;
+    up(r);
+    int ok = eg_record_begin(ctx) == EG_OK && eg_reorder(ctx, &rd) == EG_OK && end_diff(ctx, 0, NULL, &graph) == EG_OK && eg_graph_launch(ctx, graph) == EG_OK;
+    eg_plane *in[] = { px }, *gr[] = { pgx };
+    const eg_status got = ok ? reverse(ctx, graph, px, p1, 1, in, gr) : EG_FAULT;
+    down(r);
+    if (r->device) {
+        verdict(r, ok && refused(got, EG_NOT_WRITTEN, ctx, "the transpose of eg_reorder is not written for a device recording"),
+                "eg_graph_reverse of a repeated-index eg_reorder on a DEVICE recording: refused NOT_WRITTEN by name");
+    } else {
+        verdict(r, ok && got == EG_OK && close_to(x, want_x, GATHER_N) && close_to(gx, want_gx, GATHER_N),
+                "eg_graph_reverse through eg_reorder with order {0, 0, 1, 2}: x becomes {1, 1, 2, 3} and dJ/dx = {2, 1, 1, 0}, the adjoint of a gather accumulates");
+    }
+    eg_graph_free(ctx, graph);
+    release(r);
+}
+
 static void gradient_rows(struct rig* r, const struct units* u) {
     chain_row(r, u);
     relaunch_row(r, u);
@@ -4737,6 +5095,9 @@ static void gradient_rows(struct rig* r, const struct units* u) {
     shared_read_row(r, u);
     vector_row(r, u, 0);
     vector_row(r, u, 1);
+    copy_then_overwrite_row(r, u, 1);
+    copy_then_overwrite_row(r, u, 0);
+    reorder_repeated_row(r);
 }
 
 int main(int argc, char** argv) {
@@ -4802,8 +5163,10 @@ int main(int argc, char** argv) {
         device_tape_refusal_rows(&dev, &du);
 #endif
         policy_row(&host, &u, &dev, &du);
+        bad_handle_rows(&dev);
         eg_ctx_free(dctx);
     }
+    bad_handle_rows(&host);
     eg_ctx_free(ctx);
     printf("%s: %d failure(s)\n", argv[0], failures);
     return failures == 0 ? 0 : 1;

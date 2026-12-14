@@ -148,7 +148,18 @@ void ctx_free_all(eg_ctx& ctx) {
     const bool child = forked(ctx);
     record_drop_all(ctx);
     device_graphs_drop(ctx);
-    for (eg_runner_s* runner : ctx.runners) delete runner;
+    for (eg_runner_s* runner :
+        ctx.runners) { // the look and the record are the runner's own
+                       // allocations; their inner plans leave the context's set
+                       // here
+        if (!child) {  // in a forked child the plans, planes and units are
+                      // deleted without a release, and the look and record hold
+                      // only eagle's memory
+            look_free(ctx, *runner);
+            record_free(ctx, *runner);
+        }
+        delete runner;
+    }
     ctx.runners.clear();
     for (eg_plan_s* plan : std::vector<eg_plan_s*>(ctx.plans.begin(), ctx.plans.end())) {
         if (child) delete plan;

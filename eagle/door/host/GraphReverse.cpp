@@ -317,11 +317,16 @@ bool may_leave_unstored(const eg_plan_s& primal, const eg_plane_s* p) {
 
 /** @brief Per plane of @p d: whether its value from before the graph reaches
  * it, because the first node that touches the plane reads it, only adds into
- * it or may keep elements of it (its vjp states ADJOINT_OUT). */
+ * it or may keep elements of it (its vjp states ADJOINT_OUT). "First" is in
+ * the order the forward runs the leaves (``plan.leaves``), not the order of
+ * ``d.nodes``, which lists every launch before every other leaf. A leaf under
+ * a conditional counts as running: the tests are not evaluated yet when a step
+ * graph is asked. */
 std::vector<char> graph_inputs(const GraphDiff& d)
 {
     std::vector<char> input(d.planes.size(), 0), seen(d.planes.size(), 0);
-    for (const DiffNode& n : d.nodes) {
+    for (const RLeaf& leaf : d.plan.leaves) {
+        const DiffNode& n = d.nodes[static_cast<std::size_t>(leaf.node)];
         for (const std::vector<int>* uses : { &n.reads, &n.adds })
             for (int p : *uses)
                 if (seen[static_cast<std::size_t>(p)] == 0)
@@ -1334,9 +1339,11 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
                 give(in, std::move(bar));
                 break;
             }
-            case Node::Reorder: { // the unique scatter through the order the
-                                  // forward ran with: bar_p[order[j]] =
-                                  // bar_p'[j]
+            case Node::Reorder: { // the transpose of the forward's gather
+                                  // p'[j] = p[order[j]], which accepts a
+                                  // repeated index: the scatter-add through
+                                  // the order the forward ran with,
+                                  // bar_p[order[j]] += bar_p'[j]
                 if (D != nullptr)
                     refuse(EG_NOT_WRITTEN,
                         "eg_graph_reverse: the transpose of eg_reorder is not "
@@ -1364,9 +1371,12 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
                         const T* from
                             = reinterpret_cast<const T*>(adjoint[k].data());
                         T* to = reinterpret_cast<T*>(bar.data());
-                        exec::hostFor(n, threads, [&](std::int64_t j) {
-                            for (std::int64_t r = 0; r < rows; ++r)
-                                to[r * n + order[j]] = from[r * n + j];
+                        // One thread owns a row of the plane: the adds into
+                        // an element come in increasing j, so a repeated
+                        // index sums in the same order on every run.
+                        exec::hostFor(rows, threads, [&](std::int64_t r) {
+                            for (std::int64_t j = 0; j < n; ++j)
+                                to[r * n + order[j]] += from[r * n + j];
                         });
                     };
                     if (element_bytes(plane) == 8)

@@ -30,14 +30,15 @@
 #include <dirent.h>
 #include <link.h>
 #endif
+#include <math.h>
 #include <pthread.h>
 #include <sched.h>
+#include <stdatomic.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
-#include <math.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -2535,6 +2536,31 @@ static void check_graph_describe(eg_ctx* ctx) {
     eg_plane_free(ctx, pc);
 }
 
+/* A caller's thread that runs the newest host table until told to stop,
+ * counting how each run ended (it takes no door call, as the table's own thread
+ * does). */
+struct table_runner {
+    _Atomic(const void*) table;
+    atomic_int stop;
+    long ran, stale, other;
+};
+
+static void* run_table_until_stopped(void* arg)
+{
+    struct table_runner* t = (struct table_runner*)arg;
+    while (!atomic_load(&t->stop)) {
+        const int status = eagle_host_table_run(
+            (const eagle_host_table*)atomic_load(&t->table));
+        if (status == EAGLE_HOST_TABLE_OK)
+            ++t->ran;
+        else if (status == EAGLE_HOST_TABLE_STALE)
+            ++t->stale;
+        else
+            ++t->other;
+    }
+    return NULL;
+}
+
 /* The host table of a host graph: run through the handoff entry, stale after a rebind, refused by name for what it cannot hold. */
 static void check_host_table(eg_ctx* ctx, eg_unit* axpb) {
     enum { K = RN };
@@ -2566,12 +2592,42 @@ static void check_host_table(eg_ctx* ctx, eg_unit* axpb) {
     ok = ok && eg_graph_host_table(ctx, g, &fresh) == EG_OK && fresh != table && eagle_host_table_run((const eagle_host_table*)fresh) == EAGLE_HOST_TABLE_OK &&
          y[0] == 2.125 && eg_graph_launch(ctx, g) == EG_OK && y[0] == 2.03125;
     check(ok, "a new table is made after the rebind and runs the same two steps as the graph's own replay (2.5 -> 2.125 -> 2.03125)");
+    /* eg_bind of a plan while another thread runs its table: the run reads the
+     * plan's bind count and its binding storage with no door lock, so the two
+     * must not overlap (a data race under the thread sanitizer). Every run ends
+     * OK or STALE, and a table made after the last bind runs. */
+    struct table_runner runner;
+    memset(&runner, 0, sizeof(runner));
+    atomic_store(&runner.table, fresh);
+    pthread_t thread;
+    ok = pthread_create(&thread, NULL, run_table_until_stopped, &runner) == 0;
+    for (int i = 0; ok && i < 200; ++i) {
+        ok = bind(ctx, team, py, py, &a, &b) == EG_OK
+            && eg_graph_host_table(ctx, g, &fresh) == EG_OK;
+        atomic_store(&runner.table, fresh);
+    }
+    atomic_store(&runner.stop, 1);
+    if (pthread_join(thread, NULL) != 0)
+        ok = 0;
+    check(ok && runner.other == 0
+            && eagle_host_table_run((const eagle_host_table*)fresh)
+                == EAGLE_HOST_TABLE_OK,
+        "eg_bind while another thread runs the plan's host table: every run "
+        "ends OK or STALE and no run overlaps a rebinding");
     ok = eg_record_begin(ctx) == EG_OK && eg_launch(ctx, serial, NULL) == EG_OK && eg_record_end(ctx, NULL, &gs) == EG_OK;
     check(ok && eg_graph_host_table(ctx, gs, &table) == EG_NOT_WRITTEN && reason_has(ctx, "node 0") && reason_has(ctx, "HOST_TEAM"),
           "the host table of a graph with a HOST_SERIAL launch is refused NOT_WRITTEN, naming the node and the structure");
     check(eg_graph_host_table(ctx, NULL, &table) == EG_BAD_REQUEST && eg_graph_host_table(ctx, g, NULL) == EG_BAD_REQUEST, "a NULL graph or table pointer is refused BAD_REQUEST");
     uint64_t raw = 0;
     check(eg_graph_driver_graph(ctx, g, &raw) == EG_BAD_REQUEST && reason_has(ctx, "host graph"), "the CUDA graph of a host graph is refused BAD_REQUEST by name");
+    check(eg_graph_driver_graph(ctx, NULL, &raw) == EG_BAD_REQUEST
+            && reason_has(ctx, "graph is NULL")
+            && eg_graph_driver_graph(
+                   ctx, (eg_graph*)(uintptr_t)0x7f0000001000, &raw)
+                == EG_BAD_REQUEST
+            && reason_has(ctx, "not a live handle"),
+        "the CUDA graph of a NULL or an unknown graph handle is refused "
+        "BAD_REQUEST as a handle, not as a host graph");
     eg_graph_free(ctx, gs);
     eg_graph_free(ctx, g);
     eg_plan_free(ctx, team);
@@ -2841,6 +2897,33 @@ static void check_host_node_eager(eg_ctx* ctx) {
     check(nfl && pe && eg_host_call(ctx, nfl, 3, distinct, flag_access) == EG_OK && flags.shape_ok == 1 && flags.calls == 0,
           "the views a callback gets are borrowed (NULL deleter) and carry READ_ONLY exactly on the plane declared READ only, not on WRITE or READ|WRITE");
     eg_host_node_free(ctx, nfl);
+    eg_plane_free(ctx, pe);
+    /* A plane the caller wrapped read-only is not writable by a callback:
+     * refused by name, the flag kept, the memory untouched. */
+    double frozen[4] = { 1, 2, 3, 4 };
+    struct tensor tfz;
+    tensor_init(&tfz, frozen, 4, 64);
+    tfz.managed.flags     = DLPACK_FLAG_BITMASK_READ_ONLY;
+    eg_plane* pfz         = NULL;
+    struct host_log scale = { 0 };
+    scale.factor          = 99.0;
+    eg_host_node* nsc     = host_node_make(ctx, "scale", host_scale, &scale);
+    check(nsc && eg_plane_wrap(ctx, &tfz.managed, &pfz) == EG_OK
+            && host_call1(ctx, nsc, pfz, EG_ACCESS_WRITE) == EG_BAD_REQUEST
+            && reason_has(ctx, "a read-only plane is written")
+            && host_call1(ctx, nsc, pfz, EG_ACCESS_READ | EG_ACCESS_WRITE)
+                == EG_BAD_REQUEST
+            && scale.calls == 0 && frozen[0] == 1.0
+            && (tfz.managed.flags & DLPACK_FLAG_BITMASK_READ_ONLY) != 0,
+        "eg_host_call: a plane declared WRITE that is read-only is refused by "
+        "name before the callback runs, and the plane keeps its read-only "
+        "flag");
+    check(nsc && host_call1(ctx, nsc, pfz, EG_ACCESS_READ) == EG_OK
+            && scale.calls == 1,
+        "eg_host_call: a read-only plane declared READ is passed (the callback "
+        "runs)");
+    eg_host_node_free(ctx, nsc);
+    eg_plane_free(ctx, pfz);
     eg_plane_free(ctx, pe);
     check(host_call1(ctx, ns, px, 0) == EG_BAD_REQUEST && reason_has(ctx, "access 0") && host_call1(ctx, ns, px, 4) == EG_BAD_REQUEST && reason_has(ctx, "access 4"),
           "eg_host_call: an access other than READ, WRITE or both is refused by name");
@@ -3461,6 +3544,123 @@ static void* release_export(void* arg) {
         sched_yield();
     r->export->deleter(r->export);
     return NULL;
+}
+
+/* A wrapped tensor whose element count or byte size does not fit int64 is
+ * refused (the oracle is the closed form 2^32 * 2^32 = 2^64 and 2^62 * 8 =
+ * 2^65, both above INT64_MAX); the row allocates nothing it names. */
+static void check_wrap_limits(eg_ctx* ctx)
+{
+    static double none[1];
+    static const int64_t shapes[3][2]
+        = { { (int64_t)1 << 32, (int64_t)1 << 32 }, { (int64_t)1 << 62, 1 },
+              { (int64_t)1 << 32, 0 } };
+    for (int i = 0; i < 3; ++i) {
+        struct tensor t;
+        tensor_init(&t, none, 1, 64);
+        t.managed.dl_tensor.ndim  = 2;
+        t.managed.dl_tensor.shape = (int64_t*)shapes[i];
+        t.managed.dl_tensor.data  = i == 2 ? none : NULL;
+        eg_plane* p               = NULL;
+        const eg_status s         = eg_plane_wrap(ctx, &t.managed, &p);
+        if (i < 2)
+            check(s == EG_BAD_REQUEST && p == NULL
+                    && reason_has(ctx, "the size overflows"),
+                "eg_plane_wrap: an element count or byte size above int64 is "
+                "refused BAD_REQUEST by name");
+        else
+            check(s == EG_OK && p != NULL && eg_plane_free(ctx, p) == EG_OK,
+                "eg_plane_wrap: a zero extent beside a large one is a valid "
+                "empty plane");
+    }
+}
+
+static eg_unit* seg_group(eg_ctx* ctx, int dynamic);
+
+/* A plan counts what the structures it will use hold, by the facts of its unit: a unit with a 64-bit index map runs over more than
+ * 2^31 - 1 lanes; a 32-bit holder (index map, active map, segment permutation, a cell's position, the finished counter, the NSAMPLES
+ * uniform) refuses a count above it by name, and accepts the count at it. The refusals come before any allocation. */
+static void check_sample_limits(eg_ctx* ctx) {
+    const int64_t wide_n = ((int64_t)1 << 31) + 8, most32 = INT32_MAX, most_u32 = UINT32_MAX;
+    eg_unit *lanes64 = NULL, *lanes = NULL, *active = NULL, *finish = NULL, *vecs = NULL, *cellpos = NULL;
+    check(load(ctx, "lanes64", 0x93, &lanes64) == EG_OK && load(ctx, "lanes", 0x91, &lanes) == EG_OK && load(ctx, "count1a", 0xE1, &active) == EG_OK &&
+              load(ctx, "count1i", 0x81, &finish) == EG_OK && load(ctx, "vecs", 0x71, &vecs) == EG_OK && load(ctx, "cellpos", 0xF1, &cellpos) == EG_OK,
+          "sample limits: eg_unit_load lanes64, lanes, count1a, count1i, vecs and cellpos");
+    if (!lanes64 || !lanes || !active || !finish || !vecs || !cellpos) return;
+    /* a 64-bit index map: a plan over 2^31 + 8 lanes runs the four lanes of its map, some past 2^31 - 1, each result 2 * lane + 1 (the
+     * plane out holds one result per map entry) */
+    static double out[4];
+    static int64_t map[4];
+    static uint32_t count = 4;
+    const int64_t lane_of[4] = { 3, ((int64_t)1 << 31) + 1, most32, wide_n - 1 };
+    struct tensor tout, tm, tc;
+    memcpy(map, lane_of, sizeof(map));
+    eg_plane *pout = wrap(ctx, &tout, out, 4, kDLFloat, 64), *pm = wrap(ctx, &tm, map, 4, kDLInt, 64), *pc = wrap(ctx, &tc, &count, 1, kDLUInt, 32);
+    eg_plane* planes[3] = { pout, pm, pc };
+    const int32_t slots[3] = { 0, 1, 2 };
+    struct eg_bind_desc bd;
+    memset(&bd, 0, sizeof(bd));
+    bd.struct_size = sizeof(bd);
+    bd.n_planes = 3;
+    bd.plane_slots = slots;
+    bd.planes = planes;
+    eg_plan* p = NULL;
+    int ok = pout && pm && pc && plan(ctx, lanes64, EG_STRUCTURE_HOST_TEAM, wide_n, 0, NULL, NULL, &p) == EG_OK && eg_bind(ctx, p, &bd) == EG_OK &&
+             eg_launch(ctx, p, NULL) == EG_OK;
+    for (int i = 0; ok && i < 4; ++i) ok = out[i] == 2.0 * (double)lane_of[i] + 1.0;
+    check(ok, "eg_plan_new: a unit with a 64-bit index map plans 2^31 + 8 lanes on a host structure and runs a four-entry map over lanes past 2^31 - 1, each result 2 * lane + 1");
+    eg_plan_free(ctx, p);
+    eg_plane_free(ctx, pout), eg_plane_free(ctx, pm), eg_plane_free(ctx, pc);
+    /* each narrow holder: refused above its limit by name on either host structure, accepted at it */
+    const struct { eg_unit* unit; int64_t most; const char* holder; } narrow[5] = {
+        { lanes, most32, "32-bit index map" }, { active, most32, "32-bit active map" }, { cellpos, most32, "32-bit lane of a cell's position" },
+        { finish, most_u32, "32-bit finished counter" }, { vecs, most_u32, "32-bit NSAMPLES uniform" } };
+    for (int i = 0; i < 5; ++i)
+        for (int si = 0; si < 2; ++si) {
+            const eg_structure st = si ? EG_STRUCTURE_HOST_SERIAL : EG_STRUCTURE_HOST_TEAM;
+            check(plan(ctx, narrow[i].unit, st, narrow[i].most + 1, 0, NULL, NULL, &p) == EG_BAD_REQUEST && p == NULL && reason_has(ctx, narrow[i].holder),
+                  "eg_plan_new: n_samples one above a narrow holder's limit is refused BAD_REQUEST naming the holder");
+            check(plan(ctx, narrow[i].unit, st, INT64_MAX, 0, NULL, NULL, &p) == EG_BAD_REQUEST && p == NULL && reason_has(ctx, narrow[i].holder),
+                  "eg_plan_new: n_samples INT64_MAX is refused naming the same holder");
+        }
+    check(plan(ctx, lanes, EG_STRUCTURE_HOST_TEAM, most32, 0, NULL, NULL, &p) == EG_OK && eg_plan_free(ctx, p) == EG_OK,
+          "eg_plan_new: n_samples of 2^31 - 1 on a 32-bit index map is accepted");
+    check(plan(ctx, vecs, EG_STRUCTURE_HOST_TEAM, most_u32, 0, NULL, NULL, &p) == EG_OK && eg_plan_free(ctx, p) == EG_OK,
+          "eg_plan_new: n_samples of 2^32 - 1 on a unit with an NSAMPLES uniform is accepted");
+    eg_unit* group = seg_group(ctx, 0);
+    check(group != NULL && plan(ctx, group, EG_STRUCTURE_HOST_TEAM, most32 + 1, 0, NULL, NULL, &p) == EG_BAD_REQUEST && p == NULL &&
+              reason_has(ctx, "32-bit segment permutation"),
+          "eg_plan_new: n_samples above 2^31 - 1 on a segmented group is refused naming its 32-bit segment permutation");
+    eg_unit_free(ctx, lanes64), eg_unit_free(ctx, lanes), eg_unit_free(ctx, active), eg_unit_free(ctx, finish), eg_unit_free(ctx, vecs),
+        eg_unit_free(ctx, cellpos);
+}
+
+/* OUTPUT structs follow one rule: a caller built against an older door states a
+ * shorter struct_size and gets the members it covers. A description must still
+ * cover the node and edge strides, which the caller steps its arrays by. */
+static void check_output_struct_sizes(eg_ctx* ctx)
+{
+    struct eg_device_props props;
+    memset(&props, 0x5a, sizeof(props));
+    props.struct_size = 2 * sizeof(uint32_t);
+    const eg_status s = eg_device_props(ctx, 0, &props);
+    check(!(s == EG_BAD_REQUEST && reason_has(ctx, "struct_size")),
+        "eg_device_props: a struct_size shorter than the door's is not refused "
+        "for its size (an older caller gets the members it knows)");
+    struct eg_graph_description d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = offsetof(struct eg_graph_description, edge_size);
+    int ok        = eg_record_begin(ctx) == EG_OK
+        && eg_graph_describe(ctx, NULL, &d) == EG_BAD_REQUEST
+        && reason_has(ctx, "edge_size");
+    d.struct_size = sizeof(d);
+    ok            = ok && eg_graph_describe(ctx, NULL, &d) == EG_OK
+        && d.node_size == sizeof(struct eg_graph_node)
+        && d.edge_size == sizeof(struct eg_graph_edge)
+        && eg_record_abort(ctx) == EG_OK;
+    check(ok,
+        "eg_graph_describe: a struct_size that ends before the node and edge "
+        "strides is refused by name; one that covers them is answered");
 }
 
 /* eg_ctx_free with exports outstanding closes the context; the last export's release frees it. The oracle of "freed" is the
@@ -5739,6 +5939,22 @@ static void check_figures(eg_ctx* ctx) {
     check(ok, "eg_runner_figures and eg_plan_entry_figures: a NULL out, a zero struct_size and a NULL handle refused BAD_REQUEST by reason");
     check(eg_runner_free(ctx, r) == EG_OK && eg_plan_free(ctx, p) == EG_OK && eg_unit_free(ctx, c1) == EG_OK,
           "eg_runner_free, eg_plan_free and eg_unit_free after the figures");
+    /* eg_reverse checks its runner at the entry like every other entry that
+     * takes one: NULL, a pointer the door never made, and a freed runner. */
+    struct eg_bind_desc none;
+    memset(&none, 0, sizeof(none));
+    none.struct_size = sizeof(none);
+    ok               = eg_reverse(ctx, NULL, &none, &none) == EG_BAD_REQUEST
+        && reason_has(ctx, "runner is NULL");
+    ok = ok
+        && eg_reverse(ctx, (eg_runner*)(uintptr_t)0x7f0000001000, &none, &none)
+            == EG_BAD_REQUEST
+        && reason_has(ctx, "not a live handle");
+    ok = ok && eg_reverse(ctx, r, &none, &none) == EG_BAD_REQUEST
+        && reason_has(ctx, "not a live handle");
+    check(ok,
+        "eg_reverse of a NULL, an unknown and a freed runner is refused "
+        "BAD_REQUEST by name, not dereferenced");
 }
 
 /* One run of `unit` on fresh planes, the oracle of the reset rows: its report and planes. */
@@ -10887,6 +11103,9 @@ int main(int argc, char** argv) {
             eg_unit_free(ctx, c1);
         }
     }
+    check_wrap_limits(ctx);
+    check_sample_limits(ctx);
+    check_output_struct_sizes(ctx);
     check_free_with_graph();
     check_free_with_exports();
     check_callers_code_runs_outside_the_lock();

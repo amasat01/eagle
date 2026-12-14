@@ -214,7 +214,7 @@ $(FIXTURE) $(FIXTURE_BAD) $(FIXTURE_ALT): test/fixture_unit.c
 	$(CC) $(DEPFLAGS) $(CFLAGS_C) -DFIXTURE_BLOCK=$(call block_of,$@) -fPIC -shared -fvisibility=hidden -o $@ $<
 
 $(TEST): test/door_test.c $(LIB)
-	$(CC) $(DEPFLAGS) $(CFLAGS_C) -DEG_TEST_DIR='"$(CURDIR)/test"' -Itest/c_shim -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) -lm -pthread
+	$(CC) $(DEPFLAGS) $(CFLAGS_C) -DEG_TEST_DIR='"$(CURDIR)/test"' -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) -lm -pthread
 
 # eg_reverse: the closed-form fixture library (test/fixture_reverse.c) and its test.
 REV_FIXTURE := $(OUT)/libfixture_reverse.so
@@ -231,7 +231,7 @@ $(REV_FIXTURE): test/fixture_reverse.c $(if $(CUDA),$(OUT)/fixture_reverse.fatbi
 	$(CC) $(DEPFLAGS) $(CFLAGS_C) $(if $(CUDA),-DEG_REV_IMAGE) -fPIC -shared -fvisibility=hidden -o $@ $< $(if $(CUDA),$(OUT)/fixture_reverse_image.o)
 
 $(REV_TEST): test/reverse_test.c $(LIB)
-	$(CC) $(DEPFLAGS) $(CFLAGS_C) -Itest/c_shim -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) -lm -pthread
+	$(CC) $(DEPFLAGS) $(CFLAGS_C) -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) -lm -pthread
 
 # eg_graph_reverse: the closed-form fixture library (test/fixture_graph.c) and its test.
 GRAPH_FIXTURE := $(OUT)/libfixture_graph.so
@@ -249,7 +249,7 @@ $(GRAPH_FIXTURE): test/fixture_graph.c $(if $(CUDA),$(OUT)/fixture_graph.fatbin)
 	$(CC) $(DEPFLAGS) $(CFLAGS_C) $(if $(CUDA),-DEG_GRAPH_IMAGE) -fPIC -shared -fvisibility=hidden -o $@ $< $(if $(CUDA),$(OUT)/fixture_graph_image.o)
 
 $(GRAPH_TEST): test/graph_reverse_test.c $(LIB)
-	$(CC) $(DEPFLAGS) $(CFLAGS_C) $(if $(CUDA),-DEG_TEST_CUDA -isystem $(CUDA)/include) -Itest/c_shim -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) $(CUDART) -lm -pthread
+	$(CC) $(DEPFLAGS) $(CFLAGS_C) $(if $(CUDA),-DEG_TEST_CUDA -isystem $(CUDA)/include) -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) $(CUDART) -lm -pthread
 
 # The gemm unit record: its fixture library (test/fixture_gemm.c), the host rows, and the device rows with the
 # missing-cuBLAS shim (device targets only).
@@ -270,16 +270,16 @@ $(GEMM_FIXTURE): test/fixture_gemm.c $(if $(CUDA),$(OUT)/fixture_gemm.fatbin)
 	$(CC) $(DEPFLAGS) $(CFLAGS_C) $(if $(CUDA),-DEG_GEMM_IMAGE) -fPIC -shared -fvisibility=hidden -o $@ $< $(if $(CUDA),$(OUT)/fixture_gemm_image.o)
 
 $(GEMM_TEST): test/gemm_test.c $(LIB)
-	$(CC) $(DEPFLAGS) $(CFLAGS_C) -Itest/c_shim -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) -ldl -lm -pthread
+	$(CC) $(DEPFLAGS) $(CFLAGS_C) -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) -ldl -lm -pthread
 
 $(GEMM_DEVICE_TEST): test/gemm_test.c $(LIB) | check-cuda
-	$(CC) $(DEPFLAGS) $(CFLAGS_C) -DEG_GEMM_DEVICE -isystem $(CUDA)/include -Itest/c_shim -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) \
+	$(CC) $(DEPFLAGS) $(CFLAGS_C) -DEG_GEMM_DEVICE -isystem $(CUDA)/include -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) \
 	  $(CUDART) -ldl -lm -pthread
 
 # The route rows read a synthetic route table through a seam the shared library does not export, so this binary links the door's objects.
 GEMM_ROUTE_TEST := $(OUT)/gemm_route_test
 $(GEMM_ROUTE_TEST): test/gemm_test.c $(OBJ) $(OUT)/test/gemm_route_seam.o | check-cuda
-	$(CC) $(DEPFLAGS) $(CFLAGS_C) -DEG_GEMM_DEVICE -DEG_GEMM_ROUTE -isystem $(CUDA)/include -Itest/c_shim -c $< -o $@.o
+	$(CC) $(DEPFLAGS) $(CFLAGS_C) -DEG_GEMM_DEVICE -DEG_GEMM_ROUTE -isystem $(CUDA)/include -c $< -o $@.o
 	$(CXX) -o $@ $@.o $(OBJ) $(OUT)/test/gemm_route_seam.o $(CUDART) -ldl -lm -pthread
 
 # The capture-attribution facility's node types, on a graph with a conditional node (nvcc, header only: no door object).
@@ -326,7 +326,7 @@ test: symbols confined $(FIXTURE) $(FIXTURE_BAD) $(FIXTURE_ALT) $(TEST) $(REV_FI
 ROW_TESTS := single_sample step_history default_events graph_param_update graph_nodiff member_enable
 ROW_BINS := $(ROW_TESTS:%=$(OUT)/%_test)
 $(ROW_BINS): $(OUT)/%_test: test/%_test.c test/row_util.h $(LIB)
-	$(CC) $(DEPFLAGS) $(CFLAGS_C) -Itest/c_shim -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) -lm -pthread
+	$(CC) $(DEPFLAGS) $(CFLAGS_C) -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) -lm -pthread
 .PHONY: rows
 rows: $(ROW_BINS) $(FIXTURE) $(GRAPH_FIXTURE)
 	$(foreach t,$(ROW_TESTS),$(OUT)/$(t)_test $(if $(filter graph_%,$(t)),$(GRAPH_FIXTURE),$(FIXTURE)) &&) true
@@ -461,9 +461,9 @@ PARAM_TEST := $(OUT)/param_reverse_test
 PARAM_DEVICE_TEST := $(OUT)/param_reverse_device_test
 PARAM_DIGESTS = $(foreach u,$(PARAM_UNITS),$(DIGEST_param_$(u)))
 $(PARAM_TEST): test/param_reverse_test.c $(LIB)
-	$(CC) $(DEPFLAGS) $(CFLAGS_C) -Itest/c_shim -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) -lm -pthread
+	$(CC) $(DEPFLAGS) $(CFLAGS_C) -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) -lm -pthread
 $(PARAM_DEVICE_TEST): test/param_reverse_test.c $(LIB) | check-cuda
-	$(CC) $(DEPFLAGS) $(CFLAGS_C) -DEG_PARAM_DEVICE -isystem $(CUDA)/include -Itest/c_shim -o $@ $< -L$(OUT) -leagle_door \
+	$(CC) $(DEPFLAGS) $(CFLAGS_C) -DEG_PARAM_DEVICE -isystem $(CUDA)/include -o $@ $< -L$(OUT) -leagle_door \
 	  -Wl,-rpath,$(OUT) $(CUDART) -lm -pthread
 $(OUT)/libpair_param.so: $(foreach u,$(PARAM_UNITS),$(KERNEL_param_$(u))) $(META_param) | check-inputs
 	@test -d "$(PAIR_WING_DIR)" $(foreach u,$(PARAM_UNITS),-a -f "$(KERNEL_param_$(u))") || { echo "set KERNEL_param_<unit> for $(PARAM_UNITS) and PAIR_WING_DIR"; exit 1; }
@@ -520,7 +520,7 @@ DIGEST_ev_refine_vjp ?= d463a94a44d802220095aa54ea462f827e19aeb76a9a7bb226a51f98
 REFINE_TEST := $(OUT)/refine_test
 
 $(REFINE_TEST): test/refine_test.c $(LIB)
-	$(CC) $(DEPFLAGS) $(CFLAGS_C) -Itest/c_shim -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) -lm -pthread
+	$(CC) $(DEPFLAGS) $(CFLAGS_C) -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) -lm -pthread
 
 $(OUT)/libpair_refine.so: $(KERNEL_ev) $(KERNEL_ev_tape) $(KERNEL_ev_newton) $(KERNEL_ev_guard) $(KERNEL_ev_step_vjp) $(KERNEL_ev_refine_vjp) $(META_ev) | check-inputs
 	@test -f "$(KERNEL_ev)" -a -f "$(KERNEL_ev_tape)" -a -f "$(KERNEL_ev_newton)" -a -f "$(KERNEL_ev_guard)" -a -f "$(KERNEL_ev_step_vjp)" -a -f "$(KERNEL_ev_refine_vjp)" -a -f "$(META_ev)" -a \
@@ -551,7 +551,7 @@ pair-refine: symbols $(OUT)/libpair_refine.so $(REFINE_TEST)
 REFINE_REVERSE_TEST := $(OUT)/refine_reverse_test
 
 $(REFINE_REVERSE_TEST): test/refine_reverse_test.c $(LIB)
-	$(CC) $(DEPFLAGS) $(CFLAGS_C) -Itest/c_shim -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) -lm -pthread
+	$(CC) $(DEPFLAGS) $(CFLAGS_C) -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) -lm -pthread
 
 # pair-refine-reverse: the recorded refine run and its reverse over the same library against ORACLE_evrr (the old path's
 # gradients for seeds t, v, x: test_events_sensitivity_fd's reverse on ev_osc, cpu).
@@ -563,7 +563,7 @@ pair-refine-reverse: symbols $(OUT)/libpair_refine.so $(REFINE_REVERSE_TEST)
 # reverse against central differences of the whole graph (host library, then the device library on a DEVICE context through the GPU pool).
 REFINE_GRAPH_TEST := $(OUT)/refine_graph_test
 $(REFINE_GRAPH_TEST): test/refine_graph_test.c $(LIB)
-	$(CC) $(DEPFLAGS) $(CFLAGS_C) -Itest/c_shim -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) -lm -pthread
+	$(CC) $(DEPFLAGS) $(CFLAGS_C) -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) -lm -pthread
 
 pair-refine-graph: symbols $(OUT)/libpair_refine.so $(GRAPH_FIXTURE) $(REFINE_GRAPH_TEST)
 	$(REFINE_GRAPH_TEST) $(OUT)/libpair_refine.so $(GRAPH_FIXTURE) $(DIGEST_ev) $(DIGEST_ev_tape) $(DIGEST_ev_newton) $(DIGEST_ev_guard) \
@@ -572,7 +572,7 @@ pair-refine-graph: symbols $(OUT)/libpair_refine.so $(GRAPH_FIXTURE) $(REFINE_GR
 PAIR_TEST := $(OUT)/pair_test
 
 $(PAIR_TEST): test/pair_test.c $(LIB)
-	$(CC) $(DEPFLAGS) $(CFLAGS_C) -Itest/c_shim -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) -pthread
+	$(CC) $(DEPFLAGS) $(CFLAGS_C) -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) -pthread
 
 # $(1) = unit. The kernel text as the old path compiles it; the meta as C11, pedantic and warning-free.
 define PAIR_RULES
@@ -605,7 +605,7 @@ SPLIT_ROWS ?=
 SPLIT_TEST := $(OUT)/split_pair_test
 
 $(SPLIT_TEST): test/split_pair_test.c $(LIB)
-	$(CC) $(DEPFLAGS) $(CFLAGS_C) -Itest/c_shim -Itest -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) -pthread
+	$(CC) $(DEPFLAGS) $(CFLAGS_C) -Itest -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) -pthread
 
 define SPLIT_RULES
 $(OUT)/libpair_split_$(1).so: $$(KERNELS_$(1)) $$(META_$(1)) | check-inputs
@@ -685,7 +685,7 @@ $(DEVICE_FIXTURE): test/fixture_device.c $(OUT)/fixture_device.fatbin $(OUT)/fat
 	$(CC) $(DEPFLAGS) $(CFLAGS_C) -fPIC -shared -fvisibility=hidden -o $@ $< $(OUT)/fixture_device_image.o $(OUT)/fat129_image.o $(OUT)/ptx129_image.o $(OUT)/sass70_image.o
 
 $(DEVICE_TEST): test/door_device_test.c $(LIB) | check-cuda
-	$(CC) $(DEPFLAGS) $(CFLAGS_C) -DEG_TEST_DIR='"$(CURDIR)/test"' -isystem $(CUDA)/include -Itest/c_shim -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) $(CUDART) -lm -pthread
+	$(CC) $(DEPFLAGS) $(CFLAGS_C) -DEG_TEST_DIR='"$(CURDIR)/test"' -isystem $(CUDA)/include -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) $(CUDART) -lm -pthread
 
 device: check-cuda symbols $(FIXTURE) $(FIXTURE_BAD) $(FIXTURE_ALT) $(TEST) $(DEVICE_FIXTURE) $(DEVICE_TEST) $(GEMM_FIXTURE) $(GEMM_DEVICE_TEST) $(GEMM_ROUTE_TEST) $(NO_CUBLAS) $(GRAPH_FIXTURE) $(REV_FIXTURE) $(GRAPH_TEST)
 
@@ -694,7 +694,7 @@ device: check-cuda symbols $(FIXTURE) $(FIXTURE_BAD) $(FIXTURE_ALT) $(TEST) $(DE
 DEVICE_ROW_TESTS := launch_geometry_device launch_status_device host_node_thread_device graph_switch_handoff_device
 DEVICE_ROW_BINS := $(DEVICE_ROW_TESTS:%=$(OUT)/%_test)
 $(DEVICE_ROW_BINS): $(OUT)/%_test: test/%_test.c test/row_util.h $(LIB) | check-cuda
-	$(CC) $(DEPFLAGS) $(CFLAGS_C) -isystem $(CUDA)/include -Itest/c_shim -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) $(CUDART) -ldl -lm -pthread
+	$(CC) $(DEPFLAGS) $(CFLAGS_C) -isystem $(CUDA)/include -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) $(CUDART) -ldl -lm -pthread
 LAUNCH_FIXTURE := $(OUT)/libfixture_launch.so
 $(LAUNCH_FIXTURE): test/fixture_launch.c $(OUT)/fixture_device.fatbin
 	$(call embed,$(OUT)/fixture_device.fatbin,launch__image,$(OUT)/fixture_launch_image.o)
@@ -714,11 +714,11 @@ DEVICE_REVERSE_TEST := $(OUT)/device_reverse_test
 
 # The pair tests over test/pair_util.h: one rule, each binary built from the test/ source of its own name.
 $(RUNNER_PAIR_TEST) $(ACTIVE_PAIR_TEST) $(FEATURES_TEST) $(OPS_TEST) $(BANDED_RUNNER_TEST) $(FAST_PAIR_TEST) $(GRAPH_PAIR_TEST) $(DEVICE_REVERSE_TEST): $(OUT)/%: test/%.c $(LIB) | check-cuda
-	$(CC) $(DEPFLAGS) $(CFLAGS_C) -isystem $(CUDA)/include -Itest/c_shim -o $@ $< -L$(OUT) -leagle_door \
+	$(CC) $(DEPFLAGS) $(CFLAGS_C) -isystem $(CUDA)/include -o $@ $< -L$(OUT) -leagle_door \
 	  -Wl,-rpath,$(OUT) $(CUDART) -lm -pthread
 
 $(PAIR_DEVICE_TEST): test/pair_test.c $(LIB) | check-cuda
-	$(CC) $(DEPFLAGS) $(CFLAGS_C) -DEG_PAIR_DEVICE -isystem $(CUDA)/include -Itest/c_shim -o $@ $< -L$(OUT) -leagle_door \
+	$(CC) $(DEPFLAGS) $(CFLAGS_C) -DEG_PAIR_DEVICE -isystem $(CUDA)/include -o $@ $< -L$(OUT) -leagle_door \
 	  -Wl,-rpath,$(OUT) $(CUDART) -lm -pthread
 
 # $(1) = unit. The kernel text compiled as the old path compiles it, embedded as <unit>__image.
@@ -760,7 +760,7 @@ SPLIT_DEVICE_ROWS ?=
 SPLIT_DEVICE_TEST := $(OUT)/split_device_test
 
 $(SPLIT_DEVICE_TEST): test/split_pair_test.c $(LIB) | check-cuda
-	$(CC) $(DEPFLAGS) $(CFLAGS_C) -DEG_PAIR_DEVICE -isystem $(CUDA)/include -Itest/c_shim -Itest -o $@ $< -L$(OUT) -leagle_door \
+	$(CC) $(DEPFLAGS) $(CFLAGS_C) -DEG_PAIR_DEVICE -isystem $(CUDA)/include -Itest -o $@ $< -L$(OUT) -leagle_door \
 	  -Wl,-rpath,$(OUT) $(CUDART) -lm -pthread
 
 define SPLIT_DEVICE_RULES
@@ -838,7 +838,7 @@ endef
 $(foreach c,osc pend grid tangent two,$(eval $(call DEV_REF_RULES,$(c))))
 DEVICE_REFINE_TEST := $(OUT)/device_refine_test
 $(DEVICE_REFINE_TEST): test/device_refine_test.c $(LIB) | check-cuda
-	$(CC) $(DEPFLAGS) $(CFLAGS_C) -isystem $(CUDA)/include -Itest/c_shim -o $@ $< -L$(OUT) -leagle_door \
+	$(CC) $(DEPFLAGS) $(CFLAGS_C) -isystem $(CUDA)/include -o $@ $< -L$(OUT) -leagle_door \
 	  -Wl,-rpath,$(OUT) $(CUDART) -lm -pthread
 pair-device-refine: symbols $(foreach c,osc pend grid tangent two,$(OUT)/libpair_dev_ref_$(c).so) $(DEVICE_REFINE_TEST)
 
@@ -864,7 +864,7 @@ META_rrf_grid ?= test/derived/ev_grid_rr_meta.c
 $(foreach c,osc pend grid,$(eval $(call DEV_RRF_RULES,$(c))))
 DEVICE_RRF_TEST := $(OUT)/device_refine_reverse_test
 $(DEVICE_RRF_TEST): test/device_refine_reverse_test.c $(LIB) | check-cuda
-	$(CC) $(DEPFLAGS) $(CFLAGS_C) -isystem $(CUDA)/include -Itest/c_shim -o $@ $< -L$(OUT) -leagle_door \
+	$(CC) $(DEPFLAGS) $(CFLAGS_C) -isystem $(CUDA)/include -o $@ $< -L$(OUT) -leagle_door \
 	  -Wl,-rpath,$(OUT) $(CUDART) -lm -pthread
 pair-device-refine-graph: symbols $(OUT)/libpair_dev_rrf_osc.so $(GRAPH_FIXTURE) $(REFINE_GRAPH_TEST)
 	$(REFINE_GRAPH_TEST) $(OUT)/libpair_dev_rrf_osc.so $(GRAPH_FIXTURE) $(DIGEST_ev) $(DIGEST_ev_tape) $(DIGEST_ev_newton) $(DIGEST_ev_guard) \
@@ -957,7 +957,7 @@ pair-refine-reverse-grid-refused: symbols $(OUT)/libpair_refine_grid_bad_step.so
 # KERNEL_s<case>, _tape, _newton, _guard): ev_grid AT_STEP (bitwise against ORACLE_sgrid), ev_tangent GRAZE and ev_two TWO_RULES (refused by name).
 STATUS_TEST := $(OUT)/refine_status_test
 $(STATUS_TEST): test/refine_status_test.c $(LIB)
-	$(CC) $(DEPFLAGS) $(CFLAGS_C) -Itest/c_shim -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) -lm -pthread
+	$(CC) $(DEPFLAGS) $(CFLAGS_C) -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) -lm -pthread
 define STATUS_RULES
 $(OUT)/libpair_status_$(1).so: $$(KERNEL_s$(1)) $$(KERNEL_s$(1)_tape) $$(KERNEL_s$(1)_newton) $$(KERNEL_s$(1)_guard) test/derived/ev_$(1)_meta.c | check-inputs
 	@mkdir -p $$(OUT)

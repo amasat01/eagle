@@ -529,7 +529,10 @@ struct eg_plan_s {
     eg_runner_s* active_owner = nullptr;      ///< the runner whose active set the plan reads
     int refs = 1;                             ///< the caller's reference plus one per runner
     bool caller_ref = true;
-    std::uint64_t binds = 0;                  ///< eg_bind and eg_clear calls on this plan
+    std::atomic<std::uint64_t> binds{
+        0
+    }; ///< eg_bind and eg_clear calls on this plan; read by a host table from
+       ///< threads outside the context lock
     std::uint64_t launches = 0;               ///< eg_launch calls on this plan (a replay of a graph is not one)
     std::uint32_t block_override = 0;         ///< the threads per block of the launch in progress (eg_launch_block); 0: the unit's own
 };
@@ -808,6 +811,63 @@ struct Owed {
     void run() noexcept;
 };
 
+/**
+ * @brief Keeps a host table's run (``eagle_host_table_run``, from any thread,
+ * outside the context lock) and a rebinding of a plan
+ * (``eg_bind``, ``eg_clear``, under the lock) from overlapping: the binding
+ * storage a table's launches read is rewritten in place.
+ *
+ * ``state`` counts the table runs inside, or is -1 while a rebinding runs. A
+ * run enters while no rebinding runs and never waits for one to start (a run of
+ * several threads waits at its own barrier for threads that have not entered
+ * yet, so a late thread must still get in); a rebinding waits until no run is
+ * inside. A run that finds a rebinding in progress, or finds its plans rebound,
+ * is STALE.
+ */
+class TableGate {
+public:
+    /** @brief Enter a run: false while a rebinding runs. */
+    bool enter() noexcept
+    {
+        int s = state_.load();
+        while (s >= 0)
+            if (state_.compare_exchange_weak(s, s + 1))
+                return true;
+        return false;
+    }
+    void leave() noexcept { state_.fetch_sub(1); }
+    /** @brief Wait until no run is inside, then keep new runs out. */
+    void begin_rebinding() noexcept
+    {
+        int idle = 0;
+        while (!state_.compare_exchange_weak(idle, -1)) {
+            idle = 0;
+            std::this_thread::yield();
+        }
+    }
+    void end_rebinding() noexcept { state_.store(0); }
+
+private:
+    std::atomic<int> state_{ 0 };
+};
+
+/** @brief A rebinding of a plan's slots in progress: no table run overlaps it.
+ */
+class TableRebinding {
+public:
+    explicit TableRebinding(TableGate& gate) noexcept
+        : gate_(gate)
+    {
+        gate_.begin_rebinding();
+    }
+    ~TableRebinding() { gate_.end_rebinding(); }
+    TableRebinding(const TableRebinding&)            = delete;
+    TableRebinding& operator=(const TableRebinding&) = delete;
+
+private:
+    TableGate& gate_;
+};
+
 /** @brief The last non-OK reason of one calling thread; @c lost when its text could not be stored (out of memory). */
 struct Reason {
     std::string text;
@@ -826,6 +886,9 @@ struct eg_ctx_s {
     /// is linked into `owed` and run by `Hold` after the unlock. A thread that waits for `lock` may hold any lock the
     /// caller's code takes (the interpreter lock of a Python caller), and the deleter may wait for exactly that lock.
     std::mutex lock;
+    eagle::door::TableGate
+        table_gate; ///< host table runs against eg_bind and eg_clear: the one
+                    ///< door state read outside `lock`
     std::atomic<std::thread::id> holder;      ///< the thread inside `lock`, else the null id: a re-entry on that thread is refused, not waited for
     eg_status refused = EG_OK;                ///< a refused eg_ctx_new: every call returns it
     std::int32_t host_threads = 0;            ///< 0: the default budget

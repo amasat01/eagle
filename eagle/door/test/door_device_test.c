@@ -3338,11 +3338,16 @@ static void fast_entries(eg_ctx* ctx, const char* dev_lib) {
         free(hits);
         auto_run_free(ctx, &r);
     }
-    /* a count that would wrap the uint32 fetch counter: n plus one overshooting fetch per lane must stay below 2^32 (2^32
-     * itself is already refused by the runner, whose finished counter is a uint32) */
+    /* a count that would wrap the uint32 fetch counter: n plus one overshooting
+     * fetch per lane must stay below 2^32 (2^32 itself is already refused by
+     * the plan: the NSAMPLES uniform and the runner's finished counter are
+     * uint32) */
     struct auto_run big;
     auto_run_new(ctx, unit, (int64_t)1 << 32, 1024, 0, NULL, NULL, &big);
-    check(big.plan_status == EG_OK && refused(big.runner_status, EG_BAD_REQUEST, ctx, "the finished counter is uint32"), "a runner over 2^32 samples is refused BAD_REQUEST (the finished counter is uint32)");
+    check(refused(big.plan_status, EG_BAD_REQUEST, ctx,
+              "n_samples 4294967296 is above 4294967295"),
+        "a device plan over 2^32 - 1 samples is refused BAD_REQUEST by name "
+        "(the NSAMPLES uniform is uint32)");
     auto_run_free(ctx, &big);
     const int64_t huge[2] = { ((int64_t)1 << 32) - 1, ((int64_t)1 << 32) - ((int64_t)1 << 21) };
     for (int i = 0; i < 2; ++i) {
@@ -6172,9 +6177,14 @@ int main(int argc, char** argv) {
         struct eg_device_props small;
         memset(&small, 0, sizeof(small));
         small.struct_size = 8;
-        check(refused(eg_device_props(host, 0, &small), EG_BAD_REQUEST, host, "struct_size") &&
-                  refused(eg_device_props(host, count, &p), EG_BAD_REQUEST, host, "the driver sees"),
-              "eg_device_props: a short struct_size and an ordinal the driver does not see are refused BAD_REQUEST by name");
+        check(eg_device_props(host, 0, &small) == EG_OK
+                && small.struct_size == 8 && small.cc_major == p.cc_major
+                && small.cc_minor == 0
+                && refused(eg_device_props(host, count, &p), EG_BAD_REQUEST,
+                    host, "the driver sees"),
+            "eg_device_props: a short struct_size gets the members it covers, "
+            "and an ordinal the driver does not see is refused BAD_REQUEST by "
+            "name");
     }
 
     /* Units. */

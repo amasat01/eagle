@@ -406,7 +406,11 @@ EG_EXPORT eg_status eg_graph_host_table(eg_ctx* ctx, eg_graph* graph, const void
 EG_EXPORT eg_status eg_graph_driver_graph(eg_ctx* ctx, const eg_graph* graph, uint64_t* handle) {
     return door::call(ctx, [&](eg_ctx& c) {
         if (handle == nullptr) door::refuse(EG_BAD_REQUEST, "eg_graph_driver_graph: the handle pointer is NULL");
-        if (!door::device_graph(c, graph)) door::refuse(EG_BAD_REQUEST, "eg_graph_driver_graph: a host graph has no CUDA graph");
+        if (!door::device_graph(c, graph)) {
+            door::check_handle(c.graphs, graph, "graph");
+            door::refuse(EG_BAD_REQUEST,
+                "eg_graph_driver_graph: a host graph has no CUDA graph");
+        }
         *handle = door::device_graph_cuda_graph(graph);
     });
 }
@@ -473,6 +477,7 @@ EG_EXPORT eg_status eg_runner_figures(eg_ctx* ctx, const eg_runner* runner, stru
 EG_EXPORT eg_status eg_reverse(eg_ctx* ctx, eg_runner* runner, const struct eg_bind_desc* seeds,
                                const struct eg_bind_desc* grads) {
     return door::call(ctx, [&](eg_ctx& c) {
+        door::check_handle(c.runners, runner, "runner");
         door::device_quiet(c, "eg_reverse", EG_NOT_WRITTEN, door::kHostWorkInGraph);
         door::reverse(c, runner, seeds, grads);
     });
@@ -556,8 +561,11 @@ EG_EXPORT eg_status eg_run_events(eg_ctx* ctx, eg_runner* runner, eg_plane* t_st
 }
 EG_EXPORT eg_status eg_device_props(eg_ctx* ctx, int32_t device, struct eg_device_props* out) {
     return door::call(ctx, [=](eg_ctx&) {
-        if (out == nullptr || out->struct_size < sizeof(struct eg_device_props))
-            door::refuse(EG_BAD_REQUEST, "eg_device_props: out is NULL or its struct_size is below sizeof(struct eg_device_props)");
-        door::device_props(device, *out);
+        if (out == nullptr)
+            door::refuse(EG_BAD_REQUEST, "eg_device_props: out is NULL");
+        struct eg_device_props props{ };
+        props.struct_size = sizeof(props);
+        door::device_props(device, props);
+        door::write_output(out, props, "eg_device_props");
     });
 }

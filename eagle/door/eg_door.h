@@ -363,7 +363,11 @@ struct eg_plan_desc {
     eg_unit* unit;                /**< the source unit; its stages ride in its meta */
     eg_structure structure;
     eg_reduce_policy policy;      /**< order of the unit's sums over samples */
-    int64_t n_samples;
+    int64_t n_samples;            /**< 0 up to what the unit's holders count, else BAD_REQUEST naming the holder. A device structure counts up to
+                                       2^32 - 1 (the NSAMPLES uniform is uint32). A host structure keeps lanes in 64 bits, so a unit whose index
+                                       map is 64-bit runs over any count; a unit with an NSAMPLES uniform or a finish (a uint32 finished counter)
+                                       is limited to 2^32 - 1, and one with an active map, a 32-bit index map, a KEY group, a segmented group or
+                                       a cell that takes a position (int32 lanes) to 2^31 - 1 */
     int64_t n_partitions;         /**< 0: one partition, the whole range; with EG_PLAN_SPLIT_EVENLY the number of parts (>= 1) */
     const int64_t* part_base;     /**< n_partitions entries, else NULL (always NULL with EG_PLAN_SPLIT_EVENLY) */
     const int64_t* part_count;    /**< n_partitions entries, else NULL (always NULL with EG_PLAN_SPLIT_EVENLY) */
@@ -2067,10 +2071,11 @@ struct eg_graph_description {
  * for nothing else (``eg_graph_member_nodes``, the switches and the host table
  * refuse a NULL graph). The arrays stay valid until the next description of the
  * recording or until it ends or is aborted. A device context's open recording
- * is described the same way. Status: OK; BAD_REQUEST (a freed or foreign graph; a
- * NULL graph with no recording open; ``out`` NULL or with a ``struct_size``
- * below the door's
- * ``sizeof(struct eg_graph_description)``).
+ * is described the same way. Status: OK; BAD_REQUEST (a freed or foreign graph;
+ * a NULL graph with no recording open; ``out`` NULL or with a ``struct_size``
+ * that ends before ``node_size`` and ``edge_size``, the strides of the two
+ * arrays: ``out`` is an OUTPUT struct, a caller built against an older door
+ * states a shorter one and gets the members it knows).
  */
 eg_status eg_graph_describe(eg_ctx* ctx, const eg_graph* graph, struct eg_graph_description* out);
 
@@ -2143,10 +2148,13 @@ eg_status eg_graph_free(eg_ctx* ctx, eg_graph* graph);
  *  Status: OK; BAD_REQUEST (``count`` NULL); FAULT (a driver that failed after it opened). */
 eg_status eg_device_count(eg_ctx* ctx, int32_t* count);
 
-/** Properties of device ``device`` (an ordinal below eg_device_count; seam ``device_props``), read from the driver; any
- *  context answers for any device. Status: OK; BAD_REQUEST (``out`` NULL or with a ``struct_size`` below the door's
- *  ``sizeof(struct eg_device_props)``, an ordinal the driver does not see, no driver); NOT_WRITTEN (a door built
- *  without the device group); FAULT (a driver that failed after it opened). */
+/** Properties of device ``device`` (an ordinal below eg_device_count; seam
+ * ``device_props``), read from the driver; any context answers for any device.
+ * ``out`` is an OUTPUT struct (RULES above: a shorter ``struct_size`` gets the
+ * members it covers). Status: OK; BAD_REQUEST (``out`` NULL or with a
+ * ``struct_size`` below 4 bytes, an ordinal the driver does not see, no
+ * driver); NOT_WRITTEN (a door built without the device group); FAULT (a driver
+ * that failed after it opened). */
 eg_status eg_device_props(eg_ctx* ctx, int32_t device, struct eg_device_props* out);
 
 /** The raw stream that is the device driver's default stream (CUDA's legacy default stream, ``CU_STREAM_LEGACY``): the

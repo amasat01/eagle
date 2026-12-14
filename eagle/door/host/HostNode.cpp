@@ -6,6 +6,7 @@
 // The callback runs with its context marked busy, so a door call on that context from inside it is refused by the node's name.
 #include "eagle/door/Context.h"
 #include "eagle/door/host/Graph.h"
+#include "eagle/door/host/Ops.h"
 
 #include <memory>
 
@@ -79,7 +80,12 @@ void host_node_run(eg_ctx& ctx, const Node& n) {
         views[i] = *n.hplanes[i]->tensor;
         views[i].manager_ctx = nullptr;
         views[i].deleter = nullptr;
-        views[i].flags = (n.haccess[i] & EG_ACCESS_WRITE) != 0 ? views[i].flags & ~DLPACK_FLAG_BITMASK_READ_ONLY : views[i].flags | DLPACK_FLAG_BITMASK_READ_ONLY;
+        if ((n.haccess[i] & EG_ACCESS_WRITE) == 0)
+            views[i].flags
+                |= DLPACK_FLAG_BITMASK_READ_ONLY; // a plane declared written is
+                                                  // writable already:
+                                                  // host_node_check refused a
+                                                  // read-only one
         pointers.push_back(&views[i]);
     }
     const Busy busy(ctx, n.host->name);
@@ -105,6 +111,8 @@ Node host_node_check(eg_ctx& ctx, eg_host_node_s* node, std::int32_t n_planes, e
         check_handle(ctx.planes, planes[i], at.c_str());
         if (access[i] < EG_ACCESS_READ || access[i] > (EG_ACCESS_READ | EG_ACCESS_WRITE))
             refuse(EG_BAD_REQUEST, at + ": access " + std::to_string(access[i]) + " is not EG_ACCESS_READ (1), EG_ACCESS_WRITE (2) or both (3)");
+        host::check_access(
+            *planes[i], (access[i] & EG_ACCESS_WRITE) != 0, at.c_str());
         for (std::int32_t k = 0; k < i; ++k)
             if (planes[k] == planes[i]) refuse(EG_BAD_REQUEST, at + " is declared twice (with planes[" + std::to_string(k) + "])");
         if (planes[i]->tensor->dl_tensor.device.device_type != kDLCPU && ctx.dev.ordinal < 0)

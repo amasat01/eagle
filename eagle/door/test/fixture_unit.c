@@ -28,6 +28,7 @@
  *    the int64 word eagle sets in slot 4 (countAa also reads the active set, slots 5 and 6).
  *  - "vecs": every plane role the door binds beyond the scalar ones: a rank-1 MUTABLE and VEC_IN, a rank-2
  *    MAT_IN, an int32 PLANE_IN, a LOOKUP table, the NSAMPLES count, a rank-0 OUT and a uniform.
+ *  - "lanes64": an index set with a 64-bit map (slots out, map, count): thread t writes out[t] = 2 * map[t] + 1.
  *  - "count1g": count1 with an active set over groups of 5 lanes (the map holds group indices).
  *  - "widemul": a kept PLANE_OUT and a WIDE_IN plane of three rows each beside a MUTABLE plane.
  *  - "cells": two cells of rows of 4 samples (a MIN and a MAX); "cellsum": a SUM cell, which the meta cannot complete; "keyed": a keyed
@@ -125,6 +126,7 @@ EG_FIXTURE_EXPORT void count1i_host(void* const* params, int64_t base, int64_t c
 EG_FIXTURE_EXPORT void count1ia_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void lanes_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void prefix_host(void* const* params, int64_t base, int64_t count, int64_t n);
+EG_FIXTURE_EXPORT void lanes64_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void vecs_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void count1g_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void grp_count_host(void* const* params, int64_t base, int64_t count, int64_t n);
@@ -616,6 +618,14 @@ void lanes_host(void* const* params, int64_t base, int64_t count, int64_t n) {
     for (int64_t t = base; t < base + count; ++t) y[map[t]] = 2.0 * x[map[t]] + 1.0;
 }
 
+/* An index set with a 64-bit map over lanes that need not exist in memory: thread t writes out[t] = 2 * map[t] + 1. */
+void lanes64_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+    double* out = (double*)((const struct fixture_handle*)params[0])->data;
+    const int64_t* map = (const int64_t*)((const struct fixture_handle*)params[1])->data;
+    (void)n;
+    for (int64_t t = base; t < base + count; ++t) out[t] = 2.0 * (double)map[t] + 1.0;
+}
+
 void prefix_host(void* const* params, int64_t base, int64_t count, int64_t n) {
     double* y = (double*)((const struct fixture_handle*)params[0])->data;
     const double* x = (const double*)((const struct fixture_handle*)params[1])->data;
@@ -1088,6 +1098,20 @@ static const struct eg_unit_meta unit_prefix = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "prefix", .digest = DIGEST(0x92), .pattern = EG_PATTERN_PURE,
     .scalar_type = EG_SCALAR_FLOAT64, .host_entry = "prefix_host", .device_image_format = EG_IMAGE_NONE,
     .body = &prefix_body, .launch = &launch_prefix };
+
+/* an index set with a 64-bit map (slots out, map, count): its lanes may pass 2^31 - 1 */
+SLOT_OF(slot_imap64, EG_ROLE_LOOKUP, EG_DTYPE_INT64, "index_map");
+SLOT_OF(slot_lout, EG_ROLE_LOOKUP, EG_DTYPE_REAL, "out");    /* one result per map entry, not per lane: a dense plane would not fit the lanes */
+static const struct eg_unit_slot* const lane64_slots[] = { &slot_lout, &slot_imap64, &slot_icount };
+static const struct eg_unit_body lane64_body = {
+    .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 3, .slots = lane64_slots };
+static const struct eg_unit_launch launch_lanes64 = {
+    .struct_size = sizeof(struct eg_unit_launch), .n_lane_axes = 0, .block = 0, .active_map_slot = -1,
+    .active_count_slot = -1, .index_map_slot = 1, .index_count_slot = 2, .n_plane_axes = 0, .group = 1 };
+static const struct eg_unit_meta unit_lanes64 = {
+    .struct_size = sizeof(struct eg_unit_meta), .name = "lanes64", .digest = DIGEST(0x93), .pattern = EG_PATTERN_PURE,
+    .scalar_type = EG_SCALAR_FLOAT64, .host_entry = "lanes64_host", .device_image_format = EG_IMAGE_NONE,
+    .body = &lane64_body, .launch = &launch_lanes64 };
 
 /* count1 over groups of 5 lanes with an active set (map and count: LOOKUP slots 4 and 5) */
 static const struct eg_unit_launch launch_group = {
@@ -2041,7 +2065,7 @@ static const struct eg_unit_meta* const units[] = { &unit_axpb, &unit_wait,
     &unit_tick, &unit_spans, &unit_prefixsum, &unit_widesum, &unit_mix2,
     &unit_split, &unit_count1, &unit_count3, &unit_count1a, &unit_count3a,
     &unit_countA, &unit_countAa, &unit_vecs, &unit_count1i, &unit_count1ia,
-    &unit_count1e, &unit_lanes, &unit_prefix, &unit_count1g, &unit_widemul,
+    &unit_count1e, &unit_lanes, &unit_lanes64, &unit_prefix, &unit_count1g, &unit_widemul,
     &unit_gathb, &unit_gatha, &unit_gathn, &unit_gath18, &unit_boxed,
     &unit_boxbad, &unit_shr, &unit_cells, &unit_keyed, &unit_cellpos,
     &unit_keyedbad, &unit_cellsum, &unit_axpb_cards, &unit_axpb_badflag,
