@@ -2687,6 +2687,7 @@ static void reset_device(eg_ctx* ctx, const char* dev_lib) {
         ok = ok && eg_stream_use(ctx, (uint64_t)(uintptr_t)sa) == EG_OK && dcount_new(ctx, active, 4, 0.5, &r) == EG_OK;
         if (ok) dcount_inputs(&r);
         for (int k = 0; ok && k < 100; ++k) ok = cudaMemcpyAsync(big_b, big_a, big, cudaMemcpyDeviceToDevice, sa) == cudaSuccess;
+        memset(&rr, 0, sizeof(rr)), rr.struct_size = sizeof(rr);
         ok = ok && eg_run(ctx, r.runner, &rr) == EG_OK;    /* on A after the copies: the loop reads and writes the runner's cells */
         ok = ok && eg_stream_use(ctx, (uint64_t)(uintptr_t)sb) == EG_OK && eg_runner_free(ctx, r.runner) == EG_OK;
         r.runner = NULL;

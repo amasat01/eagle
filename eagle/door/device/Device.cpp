@@ -624,7 +624,8 @@ void device_props(std::int32_t device, struct eg_device_props& out) {
     p = eagle::deriveFields(p);
     char name[sizeof(out.name)] = {};
     check(cuDeviceGetName_(name, static_cast<int>(sizeof(name) - 1), dev), "cuDeviceGetName");
-    out                      = eg_device_props{ };
+    struct eg_device_props fresh{ };
+    out                      = fresh;
     out.struct_size          = sizeof(out);
     out.cc_major = p.cc_major;
     out.cc_minor = p.cc_minor;
