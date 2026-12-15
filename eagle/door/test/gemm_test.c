@@ -46,6 +46,30 @@ static int reason_has(eg_ctx* ctx, const char* part) {
     return 0;
 }
 
+#ifdef EG_GEMM_DEVICE
+/* True when the context's reason is the door's whole refusal for a machine with no cuBLAS: the fixed text around the loader's own
+ * words, the two libraries in order, each followed by one line from the loader (dlerror, or "not loadable"), then the closing advice.
+ * Only those two loader lines are free (printed when the reason differs). */
+static int reason_is_no_cublas(eg_ctx* ctx) {
+    static const char lead[] = "a device matrix product needs cuBLAS and it cannot be opened (the vendor wheels beside this library "
+                               "(nvidia/*/lib) and the loader path:\n  libcublas.so.13: ";
+    static const char middle[] = "\n  libcublas.so.12: ";
+    static const char advice[] = "\ninstall the vendor wheel (nvidia-cublas-cu12 or nvidia-cublas, which the cuda12 and cuda13 extras of "
+                                 "raptor-hawk bring) or put cuBLAS on the loader path)";
+    char buf[1024];
+    size_t len = 0;
+    if (eg_error(ctx, buf, sizeof(buf), &len) != EG_OK) return 0;
+    const char* first = buf + sizeof(lead) - 1;
+    const char* second = strstr(first, middle);
+    const char* rest = second == NULL ? NULL : second + sizeof(middle) - 1;
+    const char* end = rest == NULL ? NULL : strstr(rest, advice);
+    const int ok = strncmp(buf, lead, sizeof(lead) - 1) == 0 && second != NULL && second > first && memchr(first, '\n', (size_t)(second - first)) == NULL &&
+                   end != NULL && end > rest && memchr(rest, '\n', (size_t)(end - rest)) == NULL && strcmp(end, advice) == 0;
+    if (!ok) printf("      reason: %s\n", buf);
+    return ok;
+}
+#endif /* EG_GEMM_DEVICE */
+
 static int refused(eg_status got, eg_status want, eg_ctx* ctx, const char* part) {
     return got == want && reason_has(ctx, part);
 }
@@ -904,13 +928,13 @@ int main(int argc, char** argv) {
         eg_unit* unit = NULL;
         eg_plan* plan = NULL;
         check(load(dev, argv[1], "f32_rect", &unit) == EG_OK &&
-                  refused(plan_new(dev, unit, EG_STRUCTURE_DEVICE, 7, 0, NULL, NULL, &plan), EG_FAULT, dev, "tried libcublas.so.13: does not load; libcublas.so.12: does not load"),
-              "a DEVICE plan of a gemm unit with no cuBLAS is EG_FAULT naming both libraries tried");
+                  plan_new(dev, unit, EG_STRUCTURE_DEVICE, 7, 0, NULL, NULL, &plan) == EG_FAULT && reason_is_no_cublas(dev),
+              "a DEVICE plan of a gemm unit with no cuBLAS is EG_FAULT with the door's whole refusal naming both libraries");
         eg_unit_free(dev, unit);
         struct eg_gemm_desc d = { sizeof(d), 0, 64, 0, 3, 5, 5, 4, 3, 4 };
         eg_gemm* g = NULL;
-        check(refused(eg_gemm_new(dev, &d, &g), EG_FAULT, dev, "tried libcublas.so.13: does not load; libcublas.so.12: does not load") && g == NULL,
-              "eg_gemm_new with no cuBLAS is EG_FAULT naming both libraries tried");
+        check(eg_gemm_new(dev, &d, &g) == EG_FAULT && reason_is_no_cublas(dev) && g == NULL,
+              "eg_gemm_new with no cuBLAS is EG_FAULT with the door's whole refusal naming both libraries");
         const int64_t base[2] = { 0, 4 }, count[2] = { 4, 3 };
         struct variant two = { 0, 0, 2, base, count, 0 };
         check(device_against_host(host, dev, argv[1], "f64_rect", 7, 0, &two, NULL, NULL) >= 0, "a DEVICE plan the door cannot route runs its kernel with no cuBLAS");
