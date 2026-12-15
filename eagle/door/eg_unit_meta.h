@@ -11,13 +11,12 @@
  *    pointer array with a count; no function pointers, no code runs at load.
  *    The only relocations are pointers to other constant data of the same
  *    library (names, arrays, records).
- *  - Each record starts with ``uint32_t struct_size``. Eagle reads the members
- *    that fit; a member past ``struct_size`` is absent and reads as its
- *    documented absent value (-1 for a slot or table index, 0 for a count,
- *    NULL for a pointer). Within major 1 members are appended at the end only.
- *    The absent value serves version skew only (a meta older than eagle). A
- *    generated meta writes every member, and a hand-written one must too: a C
- *    initializer that omits a member leaves 0, which names slot 0, not -1.
+ *  - Each record starts with ``uint32_t struct_size``, set to its ``sizeof``:
+ *    ``eg_unit_load`` refuses a record of any other size, naming it and both
+ *    sizes, and a non-zero reserved member, naming it. Any change of a record
+ *    moves EG_META_SCHEMA_MAJOR. A generated meta writes every member, and a
+ *    hand-written one must too: a C initializer that omits a member leaves 0,
+ *    which names slot 0, not -1.
  *  - Closed sets are ``int32_t`` with the values defined here. A value or a
  *    flag bit eagle does not know is refused by ``eg_unit_load`` with
  *    EG_NOT_WRITTEN naming the unit and the member; it is never ignored.
@@ -25,8 +24,8 @@
  *    plain numbers travel as parallel arrays of the same count.
  *  - A slot is named by its INDEX in its unit's ``eg_unit_body.slots`` (the
  *    index ``eg_bind`` takes). A name is kept only where a person reads it in
- *    a reason, where hawk resolves a declaration, or where two units meet:
- *    across the units of one kernel (a source unit and its stage units) a
+ *    a reason, where the caller resolves a declaration, or where two units
+ * meet: across the units of one kernel (a source unit and its stage units) a
  *    team plane, a keyed plane or a cell is joined by NAME, as eg_door.h's
  *    ``eg_unit_stage`` cells are. ``eg_unit_load`` resolves every such name
  *    ONCE into index maps (source slot -> stage slot, per stage); no name is
@@ -36,8 +35,8 @@
  *    ``const uint64_t`` named by ``eg_unit_meta.device_image_size``), so the
  *    meta is generated before the compile. ``device_image_bytes`` is written 0
  *    by the generator. The compile step must export both symbols with C linkage
- *    and default visibility from the unit library. ``device_image_size`` is NULL
- *    when ``device_image`` is NULL.
+ *    and default visibility from the unit library. ``device_image_size`` is
+ * NULL when ``device_image`` is NULL.
  *  - EG_SCALAR_BANDED on a host structure is refused by ``eg_plan_new`` with
  *    EG_NOT_WRITTEN.
  *  - Names are NUL-terminated ASCII. Flags are 0 / 1. Absence is NULL, -1 or a
@@ -66,7 +65,7 @@ typedef int32_t eg_unit_pattern;
 #define EG_PATTERN_PURE 0 /**< the serial v2 entry over samples (the one pattern written) */
 
 /** ``eg_unit_meta.scalar_type``: what Real is on the wire. eg_door.h states
- *  0 and 1; BANDED is appended (additive within major 1). */
+ *  0 and 1; BANDED is 2. */
 typedef int32_t eg_scalar_type;
 #define EG_SCALAR_FLOAT64 0
 #define EG_SCALAR_FLOAT32 1
@@ -74,7 +73,9 @@ typedef int32_t eg_scalar_type;
 
 /** ``eg_unit_meta.device_image_format`` (the values eg_door.h states). */
 typedef int32_t eg_image_format;
-#define EG_IMAGE_NONE 0   /**< no device image (a unit naming ``device_image`` with NONE is refused, EG_BAD_REQUEST) */
+#define EG_IMAGE_NONE                                                          \
+    0 /**< no device image (a unit naming ``device_image`` with NONE is        \
+         refused, EG_BAD_REQUEST) */
 #define EG_IMAGE_PTX 1
 #define EG_IMAGE_CUBIN 2
 #define EG_IMAGE_FATBIN 3
@@ -134,8 +135,9 @@ typedef int32_t eg_plane_layout;
 #define EG_LAYOUT_FLAT 0        /**< (per_lane * units,) */
 #define EG_LAYOUT_PLANE_MAJOR 1 /**< (per_lane, units), (units,) when per_lane is 1 */
 
-/** Whether a plane holds a placed wide value, and the UNIT COUNT that follows. Value 1 is retired (every scratch
- *  plane a placement makes is tiled by warp) and refused. */
+/** Whether a plane holds a placed wide value, and the UNIT COUNT that follows.
+ * Value 1 is not a layout (every scratch plane a placement makes is tiled by
+ * warp) and is refused. */
 typedef int32_t eg_wide_layout;
 #define EG_WIDE_NONE 0        /**< not a wide value: units from ``unit``; filled with ``fill`` */
 #define EG_WIDE_WARP_TILED 2  /**< a wide value tiled by warp: device units rounded up to whole warps of 32, host one unit; never filled */
@@ -190,7 +192,8 @@ struct eg_unit_slot {
     int32_t reserved0;
     const int64_t* shape;     /**< ``rank`` extents, NULL when rank is 0; the plane is (*shape, lanes) unless the role has a runtime length */
     const uint8_t* gather;    /**< with EG_SLOT_GATHER: 1 for each lane axis the compact plane varies along (m, the count eg_bind checks); required, with ``n_gather`` equal to ``n_lane_axes``, on a unit whose launch has lane axes */
-    const char* name;         /**< the declared name: hawk resolves names to slots; eagle's reasons quote it; joins a stage slot */
+    const char* name; /**< the declared name: the caller resolves names to
+                         slots; eagle's reasons quote it; joins a stage slot */
 };
 
 /** A companion plane of a compensated keyed sum: eagle makes it zeroed at
@@ -200,8 +203,11 @@ struct eg_unit_companion {
     int32_t slot;             /**< the companion's slot (eagle-made) */
     int32_t target_slot;      /**< the slot it compensates */
     int32_t reserved0;
-    const char* host_fold_entry;      /**< host symbol of the entry that folds it into the target (eg_launch after the unit), NULL: none */
-    const char* device_fold_function; /**< the fold function's name inside the unit's device image, NULL: none */
+    const char*
+        host_fold_entry; /**< host symbol of the entry that folds it into the
+                            target (eg_launch after the unit), NULL: none */
+    const char* device_fold_function; /**< the fold function's name inside the
+                                         unit's device image, NULL: none */
 };
 
 /** A cell: a reduction over samples kept in rows of ``cell_row`` samples, folded
@@ -212,7 +218,8 @@ struct eg_unit_companion {
  *  held. Partitions that leave a gap between them are folded over their span. */
 struct eg_unit_cell {
     uint32_t struct_size;
-    eg_reduce_op op;          /**< the fold (eg_door.h's reduce op); another op is refused NOT_WRITTEN */
+    eg_reduce_op op; /**< the fold (eg_door.h's reduce op); another op is
+                        refused NOT_WRITTEN */
     uint32_t internal;        /**< 1: only a later stage reads it and the caller never declared it: eagle's own, not handed back */
     int32_t columns;          /**< components of the cell, >= 1 */
     const int32_t* slots;     /**< ``columns`` row-plane slots in THIS unit, NULL: this unit binds none (a source unit's internal cell) */
@@ -282,7 +289,8 @@ struct eg_unit_dispatch {
     int32_t stale_slot;       /**< SEGMENTED with a dynamic selector: per-sample stale mask eagle makes, else -1 */
     int32_t offsets_slot;     /**< a branch unit: the K+1 run offsets eagle makes, else -1 */
     const struct eg_unit_ref* classify; /**< a static-selector branch unit: the classify unit (passed in deps), NULL: none */
-    const char* name;         /**< the group's name: hawk's resolve step and reasons */
+    const char*
+        name; /**< the group's name: the caller's resolve step and reasons */
     int32_t k;                /**< the group's branches: the mix is k uint32, the offsets k+1 int64 */
     int32_t reserved0;
     const struct eg_unit_ref* const* branches; /**< a branch unit: k refs (passed in deps); branches[j] runs over the run of class j, the
@@ -372,11 +380,14 @@ struct eg_unit_launch {
     int32_t index_count_slot;         /**< the caller's prefix count; set without a map slot: a prefix set, -1: none */
     int32_t n_plane_axes;
     int64_t group;                    /**< lanes per compaction group (eg_runner_new), >= 1 */
-    const char* const* lane_labels;   /**< n_lane_axes labels, an entry NULL: unlabelled; hawk maps label=extent to n_samples */
+    const char* const*
+        lane_labels; /**< n_lane_axes labels, an entry NULL: unlabelled; the
+                        caller maps label=extent to n_samples */
     const int64_t* lane_extents;      /**< n_lane_axes extents, -1: runtime (the first axis only) */
     const struct eg_unit_plane_axes* const* plane_axes; /**< eg_bind's shape check of named-axis sinks */
-    const struct eg_unit_box* host_box;   /**< the host entry's box, NULL: none */
-    const struct eg_unit_box* device_box; /**< the device function's box, NULL: none */
+    const struct eg_unit_box* host_box; /**< the host entry's box, NULL: none */
+    const struct eg_unit_box*
+        device_box; /**< the device function's box, NULL: none */
 };
 
 /** The measured rows of steps_reverse AUTO: a row is (state width, K, narrowest
@@ -409,13 +420,17 @@ struct eg_unit_finish {
     int64_t steps_max;        /**< AUTO: the most steps one launch takes, >= 1; else 0 */
     int64_t step_ops;         /**< one step's operation count (cadence, chunk length), -1: not counted */
     int64_t fp64_ops_ir;      /**< one step's 64-bit float operations counted in the IR, -1: not counted */
-    const struct eg_unit_steps_table* host_steps_reverse;   /**< NULL: no rows, AUTO picks PER_STEP */
-    const struct eg_unit_steps_table* device_steps_reverse; /**< NULL: no rows, AUTO picks PER_STEP */
+    const struct eg_unit_steps_table*
+        host_steps_reverse; /**< NULL: no rows, AUTO picks PER_STEP */
+    const struct eg_unit_steps_table*
+        device_steps_reverse; /**< NULL: no rows, AUTO picks PER_STEP */
     int32_t n_events;         /**< the comparisons of the stop rule (its `or` leaves, in operand order), counted by the
                                    library; 0: none. Event i of a GUARD link is the i-th of them */
     int32_t reserved1;
-    const char* device_persist_function; /**< AUTO: the persistent entry in the device image, NULL: not stated */
-    const char* device_range_function;   /**< AUTO: the contiguous-range entry in the device image, NULL: not stated */
+    const char* device_persist_function; /**< AUTO: the persistent entry in the
+                                            device image, NULL: not stated */
+    const char* device_range_function; /**< AUTO: the contiguous-range entry in
+                                          the device image, NULL: not stated */
 };
 
 /** The team a stage runs on (eg_unit_stage.team). Slot indices are into the
@@ -527,7 +542,7 @@ struct eg_unit_group {
                          indices of PLANE_IN or written (MUTABLE, PLANE_OUT,
                          OUT) plane slots, NULL when 0. ``eg_bind`` refuses a
                          call that binds overlapping memory to two of them when
-                         one is written. Absent (an older record): none */
+                         one is written */
     int32_t n_distinct;            /**< the length of ``distinct_slots`` */
     int32_t reserved1;
     int32_t order_slot; /**< KEY: the slot of the INT32 LOOKUP plane eagle makes
@@ -541,7 +556,6 @@ struct eg_unit_group {
 };
 
 /* ---- derived units ------------------------------------------------------- */
-/* Unreleased: until 0.8.0 pre these records change in place (no append rule yet). */
 
 /** What quantity a link refers to; ``of_slot`` per value. */
 typedef int32_t eg_link_what;
@@ -697,32 +711,45 @@ struct eg_unit_derived {
 /* ---- gemm units ---------------------------------------------------------- */
 
 /**
- * A unit that is one dense contraction states ``eg_unit_meta.gemm``: the matrix products the library lowered it to.
- * The library states them; eagle lowers nothing. A unit with the member still carries its full kernel
- * (``host_entry``) and its device function, because a HOST plan of it runs that kernel's own loop, bit for bit as
- * without the member, and so does a DEVICE plan the door cannot route. A DEVICE plan the door can route (one
- * partition; not split, segmented, with cells, companions, an index set or an active set) runs the stated products
- * through cuBLAS on the context's stream INSTEAD of the kernel, in a recording or not, and sets EG_ENTRY_GEMM in
- * ``eg_plan_entry_figures``; a DEVICE runner launches the kernel. cuBLAS is opened at run time (libcublas.so.13, then
- * .12), never linked; a routable DEVICE plan whose cuBLAS cannot be opened is EG_FAULT naming the files tried, never
- * a silent fall back to the kernel. Both widths run (``scalar_type`` float32: S, float64: D); a banded unit (EG_SCALAR_BANDED) with the
- * member is refused EG_NOT_WRITTEN at ``eg_unit_load``, and the library never states one.
+ * A unit that is one dense contraction states ``eg_unit_meta.gemm``: the matrix
+ * products the library lowered it to. The library states them; eagle lowers
+ * nothing. A unit with the member still carries its full kernel
+ * (``host_entry``) and its device function, because a HOST plan of it runs that
+ * kernel's own loop, bit for bit as without the member, and so does a DEVICE
+ * plan the door cannot route. A DEVICE plan the door can route (one partition;
+ * not split, segmented, with cells, companions, an index set or an active set)
+ * runs the stated products through cuBLAS on the context's stream INSTEAD of
+ * the kernel, in a recording or not, and sets EG_ENTRY_GEMM in
+ * ``eg_plan_entry_figures``; a DEVICE runner launches the kernel. cuBLAS is
+ * opened at run time (libcublas.so.13, then .12), never linked; a routable
+ * DEVICE plan whose cuBLAS cannot be opened is EG_FAULT naming the files tried,
+ * never a silent fall back to the kernel. Both widths run (``scalar_type``
+ * float32: S, float64: D); a banded unit (EG_SCALAR_BANDED) with the member is
+ * refused EG_NOT_WRITTEN at ``eg_unit_load``, and the library never states one.
  *
- * Every plane is one dense row-major matrix view of its slot: rows as stated, row stride = the plane's elements / rows
- * (so a plane wider than the stated columns serves a column slice), columns as stated. alpha is 1, beta 0 (``C =
+ * Every plane is one dense row-major matrix view of its slot: rows as stated,
+ * row stride = the plane's elements / rows (so a plane wider than the stated
+ * columns serves a column slice), columns as stated. alpha is 1, beta 0 (``C =
  * product``) or 1 (EG_GEMM_ACCUMULATE: ``C += product``), batch 1.
  *
- * Refusals, all by reason text. ``eg_unit_load``: a slot out of range or of a role that takes no plane, ``c_slot`` not
- * a written role, a slot whose dtype is not the unit's scalar (EG_BAD_REQUEST); an unknown flag bit (EG_NOT_WRITTEN);
- * ``n_calls`` < 1, an extent < 1 that is not EG_GEMM_PER_LANE, EG_GEMM_PER_LANE with ``lane_fanin`` 0 (EG_BAD_REQUEST).
- * ``eg_plan_new``: the contracted extents disagree, C's stored shape is not the product's (or its transpose), an
- * extent that does not resolve to 1 or more or ``n_samples`` not divisible by ``lane_fanin``, an extent or stride
- * beyond 2^31 - 1 (EG_BAD_REQUEST); cuBLAS missing on a routable DEVICE plan (EG_FAULT).
- * ``eg_bind``: a plane whose element count is not a multiple of the rows, or whose row stride is smaller than the
- * stated columns, or beyond 2^31 - 1 (EG_BAD_REQUEST).
+ * Refusals, all by reason text. ``eg_unit_load``: a slot out of range or of a
+ * role that takes no plane, ``c_slot`` not a written role, a slot whose dtype
+ * is not the unit's scalar (EG_BAD_REQUEST); an unknown flag bit
+ * (EG_NOT_WRITTEN);
+ * ``n_calls`` < 1, an extent < 1 that is not EG_GEMM_PER_LANE, EG_GEMM_PER_LANE
+ * with ``lane_fanin`` 0 (EG_BAD_REQUEST).
+ * ``eg_plan_new``: the contracted extents disagree, C's stored shape is not the
+ * product's (or its transpose), an extent that does not resolve to 1 or more or
+ * ``n_samples`` not divisible by ``lane_fanin``, an extent or stride beyond
+ * 2^31 - 1 (EG_BAD_REQUEST); cuBLAS missing on a routable DEVICE plan
+ * (EG_FAULT).
+ * ``eg_bind``: a plane whose element count is not a multiple of the rows, or
+ * whose row stride is smaller than the stated columns, or beyond 2^31 - 1
+ * (EG_BAD_REQUEST).
  *
- * The cuBLAS handle of the context's stream is made at ``eg_plan_new`` of the first DEVICE plan of a gemm unit and
- * again at ``eg_stream_use``; ``eg_launch`` never makes one, so a gemm is legal in a recording.
+ * The cuBLAS handle of the context's stream is made at ``eg_plan_new`` of the
+ * first DEVICE plan of a gemm unit and again at ``eg_stream_use``;
+ * ``eg_launch`` never makes one, so a gemm is legal in a recording.
  */
 
 /** An extent that is ``n_samples / eg_unit_gemm.lane_fanin``, resolved at ``eg_plan_new``. */

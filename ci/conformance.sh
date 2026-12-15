@@ -40,12 +40,12 @@ int main(void) {
         printf("RED: eg_library_info refused\n");
         return 2;
     }
-    if (info.abi_major != EG_DOOR_VERSION_MAJOR || info.abi_minor != EG_DOOR_VERSION_MINOR) {
-        printf("RED: the library speaks eagle-door/%u.%u, this tree's door is eagle-door/%u.%u\n",
-               info.abi_major, info.abi_minor, EG_DOOR_VERSION_MAJOR, EG_DOOR_VERSION_MINOR);
+    if (info.abi_major != EG_DOOR_VERSION_MAJOR) {
+        printf("RED: the library speaks door major %u, this tree's door is major %u\n",
+               info.abi_major, EG_DOOR_VERSION_MAJOR);
         return 3;
     }
-    printf("door eagle-door/%u.%u, library %s\n", info.abi_major, info.abi_minor, info.name);
+    printf("door major %u, library %s\n", info.abi_major, info.name);
     /* DLPack device type 1 is kDLCPU: a host-only library. */
     return info.device_type == 1 ? 0 : 4;
 }

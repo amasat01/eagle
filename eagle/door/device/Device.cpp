@@ -624,9 +624,8 @@ void device_props(std::int32_t device, struct eg_device_props& out) {
     p = eagle::deriveFields(p);
     char name[sizeof(out.name)] = {};
     check(cuDeviceGetName_(name, static_cast<int>(sizeof(name) - 1), dev), "cuDeviceGetName");
-    const std::uint32_t size = out.struct_size;
-    std::memset(&out, 0, sizeof(out));
-    out.struct_size = size;
+    out                      = eg_device_props{ };
+    out.struct_size          = sizeof(out);
     out.cc_major = p.cc_major;
     out.cc_minor = p.cc_minor;
     out.sm_count = p.sm_count;
@@ -3025,9 +3024,8 @@ GraphShape& device_shape(eg_ctx& ctx) { return recording_of(ctx).shape; }
  *  as far as it has gone and without a schedule. */
 void device_graph_describe(eg_ctx& ctx, const eg_graph* handle, eg_graph_description* out) {
     if (out == nullptr) refuse(EG_BAD_REQUEST, "eg_graph_describe: out is NULL");
-    if (out->struct_size < sizeof(eg_graph_description))
-        refuse(EG_BAD_REQUEST, "eg_graph_description: struct_size " + std::to_string(out->struct_size) + " is below the door's " + std::to_string(sizeof(eg_graph_description)) +
-                                   "; the node and edge strides it reads are the door's");
+    check_struct_size<eg_graph_description>(
+        out->struct_size, "eg_graph_description");
     eg_graph_description d;
     if (handle == nullptr) {
         DeviceRecording& rec = recording_of(ctx);

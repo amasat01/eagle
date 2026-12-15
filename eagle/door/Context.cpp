@@ -250,27 +250,23 @@ void event_elapsed(eg_ctx& ctx, const eg_event* start, const eg_event* stop, dou
 /** @brief Fill @p out per the OUTPUT struct rule (eg_ctx_info). */
 void ctx_info(eg_ctx& ctx, struct eg_ctx_info* out) {
     if (out == nullptr) refuse(EG_BAD_REQUEST, "eg_ctx_info: out is NULL");
-    if (out->struct_size < sizeof(std::uint32_t))
-        refuse(EG_BAD_REQUEST, "eg_ctx_info.struct_size " + std::to_string(out->struct_size) +
-               " is too small");
+    check_struct_size<struct eg_ctx_info>(out->struct_size, "eg_ctx_info");
     struct eg_ctx_info info{};
     info.abi_major = EG_DOOR_VERSION_MAJOR;
-    info.abi_minor = EG_DOOR_VERSION_MINOR;
     const bool device = ctx.dev.ordinal >= 0;
     info.device = ctx.dev.ordinal;
     info.capabilities = EG_CAP_HOST | (device ? EG_CAP_DEVICE : 0);
     if (!device || device_cond_arms_supported()) info.capabilities |= EG_CAP_COND_IF_ELSE | EG_CAP_COND_SWITCH;
     info.host_threads = host::team_threads(ctx);
-    info.device_type = device ? kDLCUDA : 0;
+    info.device_type   = device ? kDLCUDA : kDLCPU;
+    info.platform      = device ? EG_PLATFORM_CUDA : EG_PLATFORM_HOST;
     info.stream = device ? static_cast<std::int64_t>(ctx.dev.stream) : -1;
     info.weight_vendor = ctx.weight_vendor;
     info.weight_family = ctx.weight_family;
     info.weight_model = ctx.weight_model;
     info.weight_row = ctx.weight_row;
     info.member = member_id(ctx);
-    const std::uint32_t n = std::min<std::uint32_t>(out->struct_size, sizeof(info));
-    info.struct_size = n;
-    std::memcpy(static_cast<void*>(out), static_cast<const void*>(&info), n);
+    write_output(out, info, "eg_ctx_info");
 }
 
 /** @brief The calling thread's reason text, two-call protocol (eg_error); never changes a reason. */

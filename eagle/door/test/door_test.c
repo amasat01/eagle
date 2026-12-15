@@ -16,6 +16,7 @@
 /* glibc declares dl_iterate_phdr (the count of libraries the door holds) only under its own extensions */
 #define _GNU_SOURCE
 
+#include "door_layout.h"
 #include "eagle/door/eg_door.h"
 #include "eagle/exec/HostTableAbi.h"
 #include "plugin/dlpack.h"
@@ -38,9 +39,52 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+
+/* The interface, checked when this file compiles: one counter per door, no
+ * minor counter, and every struct that crosses the door starts with its
+ * uint32_t size word. */
+_Static_assert(EG_DOOR_VERSION_MAJOR == 2u, "the run door is major 2");
+#define STARTS_WITH_SIZE(T)                                                    \
+    _Static_assert(offsetof(struct T, struct_size) == 0                        \
+            && _Generic(((struct T*)0)->struct_size, uint32_t: 1, default: 0), \
+        #T " starts with uint32_t struct_size")
+STARTS_WITH_SIZE(eg_unit_load_desc);
+STARTS_WITH_SIZE(eg_ctx_settings);
+STARTS_WITH_SIZE(eg_ctx_info);
+STARTS_WITH_SIZE(eg_library_info);
+STARTS_WITH_SIZE(eg_plan_desc);
+STARTS_WITH_SIZE(eg_bind_desc);
+STARTS_WITH_SIZE(eg_step_graph);
+STARTS_WITH_SIZE(eg_runner_desc);
+STARTS_WITH_SIZE(eg_run_report);
+STARTS_WITH_SIZE(eg_runner_figures);
+STARTS_WITH_SIZE(eg_entry_figures);
+STARTS_WITH_SIZE(eg_plan_counters);
+STARTS_WITH_SIZE(eg_reduce_desc);
+STARTS_WITH_SIZE(eg_scan_desc);
+STARTS_WITH_SIZE(eg_compact_desc);
+STARTS_WITH_SIZE(eg_order_desc);
+STARTS_WITH_SIZE(eg_reorder_desc);
+STARTS_WITH_SIZE(eg_cond_desc);
+STARTS_WITH_SIZE(eg_device_props);
+STARTS_WITH_SIZE(eg_plane_desc);
+STARTS_WITH_SIZE(eg_fft_desc);
+STARTS_WITH_SIZE(eg_gemm_desc);
+STARTS_WITH_SIZE(eg_host_node_desc);
+STARTS_WITH_SIZE(eg_node_vjp);
+STARTS_WITH_SIZE(eg_record_end_desc);
+STARTS_WITH_SIZE(eg_graph_reverse_desc);
+STARTS_WITH_SIZE(eg_graph_node);
+STARTS_WITH_SIZE(eg_graph_edge);
+STARTS_WITH_SIZE(eg_graph_description);
+STARTS_WITH_SIZE(eg_unit_ref);
+STARTS_WITH_SIZE(eg_unit_stage);
+STARTS_WITH_SIZE(eg_unit_meta);
+STARTS_WITH_SIZE(eg_library_meta);
 
 static int failures = 0;
 /* A build fact, read once from the door (main): the library carries the device group, so it answers the device calls and
@@ -93,6 +137,10 @@ static eg_ctx* make_ctx(void) {
 }
 
 static int reason_has(eg_ctx* ctx, const char* needle);
+static void* fenced_tail(size_t bytes);
+static void unfence(void* tail, size_t bytes);
+static int refused_size(
+    eg_ctx* ctx, const char* what, uint32_t given, size_t door);
 
 static eg_status load_from(eg_ctx* ctx, const char* path, const char* name,
     uint8_t digest_byte, eg_unit** out)
@@ -136,7 +184,7 @@ static eg_status bind(eg_ctx* ctx, eg_plan* p, eg_plane* y, eg_plane* x, const d
     const int32_t plane_slots[2] = { 0, 1 };
     eg_plane* const planes[2] = { y, x };
     const int32_t uniform_slots[2] = { 2, 3 };
-    const void* const values[2] = { a, b };
+    const void* const values[2]    = { a, b };
     struct eg_bind_desc d;
     memset(&d, 0, sizeof(d));
     d.struct_size = sizeof(d);
@@ -673,9 +721,12 @@ static eg_status settings_status(uint32_t size, uint32_t flags, int32_t device) 
 }
 
 static void check_settings(void) {
+    check(settings_status(sizeof(struct eg_ctx_settings), 0, 0) == EG_OK,
+        "zero-filled settings with struct_size and abi_major set: a host-only "
+        "context (info.device -1)");
     const uint32_t short_size = (uint32_t)(offsetof(struct eg_ctx_settings, abi_major) + sizeof(uint32_t));
-    check(settings_status(short_size, 0, 0) == EG_OK,
-          "settings with struct_size + abi_major only: a host-only context (info.device -1)");
+    check(settings_status(short_size, 0, 0) == EG_BAD_REQUEST,
+        "settings shorter than the door's are refused BAD_REQUEST");
     if (!device_group)    /* with the group, a device context is made or refused for want of a device: check_device_count */
         check(settings_status(sizeof(struct eg_ctx_settings), EG_CTX_DEVICE, 0) == EG_NOT_WRITTEN,
               "EG_CTX_DEVICE refused NOT_WRITTEN (device group not built)");
@@ -703,11 +754,9 @@ static void check_door_version(void) {
         check(st == EG_BAD_REQUEST && named, "a settings abi_major other than the door's major refused BAD_REQUEST, naming both versions");
         eg_ctx_free(c);
     }
-    /* struct_size ends before abi_major: the member reads 0, which is another major. */
-    check(settings_status((uint32_t)offsetof(struct eg_ctx_settings, abi_major), 0, 0) == EG_BAD_REQUEST,
-          "settings that end before abi_major refused BAD_REQUEST");
-    check(settings_status(sizeof(uint32_t), 0, 0) == EG_BAD_REQUEST, "settings below two members refused BAD_REQUEST");
-    /* A caller built against a later minor has a longer struct with a zero tail: the fields that fit are read. */
+    check(settings_status(sizeof(uint32_t), 0, 0) == EG_BAD_REQUEST,
+        "settings of one member refused BAD_REQUEST");
+    /* A longer struct is another door's, even with a zero tail. */
     union {
         struct eg_ctx_settings s;
         unsigned char bytes[sizeof(struct eg_ctx_settings) + 32];
@@ -716,7 +765,14 @@ static void check_door_version(void) {
     longer.s.struct_size = sizeof(longer);
     longer.s.abi_major = EG_DOOR_VERSION_MAJOR;
     eg_ctx* c = NULL;
-    check(eg_ctx_new(&longer.s, &c) == EG_OK && c != NULL, "settings longer than the door's, with a zero tail, accepted");
+    char text[160];
+    snprintf(text, sizeof(text),
+        "eg_ctx_settings: size %zu, this door's is %zu", sizeof(longer),
+        sizeof(struct eg_ctx_settings));
+    check(eg_ctx_new(&longer.s, &c) == EG_BAD_REQUEST && c != NULL
+            && reason_has(c, text),
+        "settings longer than the door's, with a zero tail, refused "
+        "BAD_REQUEST naming both sizes");
     eg_ctx_free(c);
 }
 
@@ -841,10 +897,10 @@ static void check_size_block(eg_ctx* ctx, char** paths) {
           "a v1 eagle_abi_tag refused BAD_REQUEST, naming both tags");
 }
 
-/* eg_library_info answers without a context: the version the door's macros
- * state, the host's DLPack type and the library's name on a host build; a short
- * struct_size leaves later members untouched; a NULL out and a struct_size too
- * small to hold one are refused BAD_REQUEST. */
+/* eg_library_info answers without a context: the major the door's macro
+ * states, the host's DLPack type and the library's name on a host build; a NULL
+ * out and a struct of another size are refused BAD_REQUEST and nothing is
+ * written. */
 static void check_library_info(void)
 {
     struct eg_library_info info;
@@ -852,7 +908,6 @@ static void check_library_info(void)
     info.struct_size = sizeof(info);
     check(eg_library_info(&info) == EG_OK && info.struct_size == sizeof(info)
             && info.abi_major == EG_DOOR_VERSION_MAJOR
-            && info.abi_minor == EG_DOOR_VERSION_MINOR
             && info.device_type == kDLCPU && info.name != NULL
             && strcmp(info.name, "cpu") == 0,
         "eg_library_info: a host library states the door version, DLPack type "
@@ -867,22 +922,20 @@ static void check_library_info(void)
     from_ctx.struct_size = sizeof(from_ctx);
     check(ctx != NULL && eg_library_info(&ctx_free_view) == EG_OK
             && eg_ctx_info(ctx, &from_ctx) == EG_OK
-            && from_ctx.abi_major == ctx_free_view.abi_major
-            && from_ctx.abi_minor == ctx_free_view.abi_minor,
-        "eg_library_info and eg_ctx_info of a context state one door version");
+            && from_ctx.abi_major == ctx_free_view.abi_major,
+        "eg_library_info and eg_ctx_info of a context state one door major");
     eg_ctx_free(ctx);
 
     struct eg_library_info old;
     memset(&old, 0, sizeof(old));
     old.struct_size = (uint32_t)offsetof(struct eg_library_info, device_type);
+    old.abi_major   = 77;
     old.device_type = 77;
-    old.name        = (const char*)&old;
-    check(eg_library_info(&old) == EG_OK
+    check(eg_library_info(&old) == EG_BAD_REQUEST
             && old.struct_size == offsetof(struct eg_library_info, device_type)
-            && old.abi_major == EG_DOOR_VERSION_MAJOR && old.device_type == 77
-            && old.name == (const char*)&old,
+            && old.abi_major == 77 && old.device_type == 77,
         "eg_library_info of a caller whose struct ends before device_type "
-        "leaves device_type and name untouched");
+        "is refused BAD_REQUEST and nothing is written");
 
     struct eg_library_info tiny;
     memset(&tiny, 0, sizeof(tiny));
@@ -1146,7 +1199,10 @@ static void check_runner(eg_ctx* ctx, eg_unit* axpb) {
         d.n_derived = bad[i].n_derived;
         d.every = bad[i].every;
         d.window = bad[i].window;
-        d.step_graphs = bad[i].graph ? &(struct eg_step_graph){ (eg_graph*)&d, 0, 0 } : NULL;
+        d.step_graphs   = bad[i].graph
+            ? &(struct eg_step_graph){ sizeof(struct eg_step_graph), 0,
+                  (eg_graph*)&d }
+            : NULL;
         d.n_step_graphs = bad[i].graph;
         const int ok1 = eg_runner_new(ctx, &d, &r) == bad[i].status && r == NULL && reason_has(ctx, bad[i].reason);
         if (!ok1) printf("      refusal %zu ('%s') did not hold\n", i, bad[i].reason);
@@ -1155,7 +1211,10 @@ static void check_runner(eg_ctx* ctx, eg_unit* axpb) {
     check(all, "eg_runner_new refuses RECORD, REORDER, SLOT_FILL, unknown flags, events REFINE, steps_reverse FUSED, "
                "derived units, a step_graph, every, window and max_steps < 1, each by name");
     {   /* a refine runner's step graphs: the position and duplicate refusals come before any graph is looked at */
-        struct eg_step_graph after = { (eg_graph*)&d, 1, 0 }, twice[2] = { { (eg_graph*)&d, 0, 0 }, { (eg_graph*)&d, 0, 0 } };
+        struct eg_step_graph after
+            = { sizeof(struct eg_step_graph), 1, (eg_graph*)&d },
+            twice[2]  = { { sizeof(struct eg_step_graph), 0, (eg_graph*)&d },
+                { sizeof(struct eg_step_graph), 0, (eg_graph*)&d } };
         d = runner_desc(plans, 1, 10);
         d.events = EG_EVENTS_REFINE;
         d.step_graphs = &after, d.n_step_graphs = 1;
@@ -1513,7 +1572,9 @@ static void step_graph_case(eg_ctx* ctx, eg_unit* axpb, eg_unit* cu, eg_structur
         eg_runner* r = NULL;
         struct eg_runner_desc d = runner_desc(&w.pc, 1, 1000);
         d.every = every;
-        d.step_graphs = &(struct eg_step_graph){ g, 0, 0 }, d.n_step_graphs = 1;
+        d.step_graphs
+            = &(struct eg_step_graph){ sizeof(struct eg_step_graph), 0, g },
+            d.n_step_graphs = 1;
         s = g ? eg_runner_new(ctx, &d, &r) : EG_FAULT;
         if (s == EG_OK && graphed == 2) s = eg_graph_free(ctx, g);    /* the runner's reference keeps the graph alive */
         struct eg_run_report rep;
@@ -1654,13 +1715,19 @@ static void check_step_graph(eg_ctx* ctx, eg_unit* axpb) {
         struct eg_runner_desc d = runner_desc(&pa1, 1, 1000);
         d.flags = EG_RUN_REORDER;
         d.reorder_theta = 0.5;
-        d.step_graphs = &(struct eg_step_graph){ g, 0, 0 }, d.n_step_graphs = 1;
+        d.step_graphs
+            = &(struct eg_step_graph){ sizeof(struct eg_step_graph), 0, g },
+            d.n_step_graphs = 1;
         all = all && eg_runner_new(ctx, &d, &r) == EG_BAD_REQUEST && r == NULL && reason_has(ctx, "only step_graphs[0] touches");
         d = runner_desc(&p3, 1, 1000);
-        d.step_graphs = &(struct eg_step_graph){ g, 0, 0 }, d.n_step_graphs = 1;
+        d.step_graphs
+            = &(struct eg_step_graph){ sizeof(struct eg_step_graph), 0, g },
+            d.n_step_graphs = 1;
         all = all && eg_runner_new(ctx, &d, &r) == EG_BAD_REQUEST && r == NULL && reason_has(ctx, "one step per launch");
         d = runner_desc(&pc, 1, 1000);
-        d.step_graphs = &(struct eg_step_graph){ g, 0, 0 }, d.n_step_graphs = 1;
+        d.step_graphs
+            = &(struct eg_step_graph){ sizeof(struct eg_step_graph), 0, g },
+            d.n_step_graphs = 1;
         all = all && eg_runner_new(ctx, &d, &r) == EG_OK && eg_graph_free(ctx, g) == EG_OK;
         all = all && eg_graph_free(ctx, g) == EG_BAD_REQUEST && reason_has(ctx, "already freed") && eg_runner_free(ctx, r) == EG_OK;
         check(all, "a step graph: reorder refused for a per-sample plane only the graph touches, a K=3 unit refused, the graph "
@@ -1727,9 +1794,9 @@ static int run_items(eg_ctx* ctx, eg_unit* axpb, eg_unit* c1, eg_structure struc
             }
             eg_plane *src, *dst;
             item_copy(&f, items[i], &src, &dst);
+            graphs[n_graphs].struct_size = sizeof(struct eg_step_graph);
             graphs[n_graphs].graph = NULL;
             graphs[n_graphs].before_plan = n_plans;
-            graphs[n_graphs].reserved0 = 0;
             s = eg_record_begin(ctx) == EG_OK && eg_copy(ctx, src, dst) == EG_OK && eg_record_end(ctx, NULL, &graphs[n_graphs].graph) == EG_OK ? EG_OK : EG_FAULT;
             ++n_graphs;
         }
@@ -1817,7 +1884,9 @@ static void check_step_positions(eg_ctx* ctx, eg_unit* axpb) {
         eg_graph *g1 = NULL, *g2 = NULL;
         int ok = px && py && pc && eg_record_begin(ctx) == EG_OK && eg_copy(ctx, px, py) == EG_OK && eg_record_end(ctx, NULL, &g1) == EG_OK;
         ok = ok && eg_record_begin(ctx) == EG_OK && eg_copy(ctx, py, px) == EG_OK && eg_record_end(ctx, NULL, &g2) == EG_OK;
-        struct eg_step_graph list[2] = { { g1, 1, 0 }, { g2, 0, 0 } };
+        struct eg_step_graph list[2]
+            = { { sizeof(struct eg_step_graph), 1, g1 },
+                  { sizeof(struct eg_step_graph), 0, g2 } };
         eg_runner* r = NULL;
         struct eg_runner_desc d = runner_desc(&pc, 1, 1000);
         d.step_graphs = list;
@@ -1830,8 +1899,54 @@ static void check_step_positions(eg_ctx* ctx, eg_unit* axpb) {
         d.step_graphs = NULL;
         all = all && eg_runner_new(ctx, &d, &r) == EG_BAD_REQUEST && r == NULL && reason_has(ctx, "needs step_graphs");
         list[1].before_plan = 1;
+        /* element 0 of another size, element 1 past the end of readable memory:
+         * the refusal comes before element 1 is addressed, or the call faults
+         */
+        struct eg_step_graph* fenced
+            = fenced_tail(sizeof(struct eg_step_graph));
+        int arrays = fenced != NULL;
+        if (fenced) {
+            *fenced             = list[0];
+            fenced->struct_size = (uint32_t)sizeof(struct eg_step_graph) + 8u;
+            d.step_graphs       = fenced;
+            arrays = eg_runner_new(ctx, &d, &r) == EG_BAD_REQUEST && r == NULL
+                && refused_size(ctx, "eg_step_graph[0]",
+                    (uint32_t)sizeof(struct eg_step_graph) + 8u,
+                    sizeof(struct eg_step_graph));
+            unfence(fenced, sizeof(struct eg_step_graph));
+        }
+        list[1].struct_size = (uint32_t)sizeof(struct eg_step_graph) - 8u;
         d.step_graphs = list;
-        all = all && eg_runner_new(ctx, &d, &r) == EG_OK && eg_runner_free(ctx, r) == EG_OK;
+        arrays = arrays && eg_runner_new(ctx, &d, &r) == EG_BAD_REQUEST
+            && r == NULL
+            && refused_size(ctx, "eg_step_graph[1]",
+                (uint32_t)sizeof(struct eg_step_graph) - 8u,
+                sizeof(struct eg_step_graph));
+        check(arrays,
+            "an input array whose element 0 has another size is refused naming "
+            "it before element 1 is read, "
+            "and an element after it of another size is refused naming its "
+            "index");
+        list[1].struct_size = sizeof(struct eg_step_graph);
+        all                 = all && eg_runner_new(ctx, &d, &r) == EG_OK;
+        struct eg_runner_figures rf;
+        memset(&rf, 0x5a, sizeof(rf));
+        rf.struct_size = (uint32_t)sizeof(rf) - 8u;
+        struct eg_run_report rep;
+        memset(&rep, 0x5a, sizeof(rep));
+        rep.struct_size = (uint32_t)sizeof(rep) - 8u;
+        check(all && eg_runner_figures(ctx, r, &rf) == EG_BAD_REQUEST
+                && refused_size(ctx, "eg_runner_figures",
+                    (uint32_t)sizeof(rf) - 8u, sizeof(rf))
+                && ((const unsigned char*)&rf)[sizeof(rf) - 1] == 0x5a
+                && eg_run(ctx, r, &rep) == EG_BAD_REQUEST
+                && refused_size(ctx, "eg_run_report",
+                    (uint32_t)sizeof(rep) - 8u, sizeof(rep))
+                && ((const unsigned char*)&rep)[sizeof(rep) - 1] == 0x5a,
+            "eg_runner_figures and eg_run: an OUTPUT struct of another size is "
+            "refused naming both sizes and nothing of "
+            "it is written");
+        all = all && eg_runner_free(ctx, r) == EG_OK;
         check(all, "step graphs: positions that decrease, lie outside 0 .. n_plans, or a missing array refused BAD_REQUEST by name; the last position n_plans is taken");
         if (g1) eg_graph_free(ctx, g1);
         if (g2) eg_graph_free(ctx, g2);
@@ -2005,7 +2120,7 @@ static int described(eg_ctx* ctx, const eg_graph* g, int* n_nodes, int* n_edges,
     d.struct_size = sizeof(d);
     if (eg_graph_describe(ctx, g, &d) != EG_OK || (size_t)d.n_nodes + 1 > room) return 0;
     for (int i = 0; i < d.n_nodes; ++i) {
-        const struct eg_graph_node* n = (const struct eg_graph_node*)((const char*)d.nodes + (size_t)i * d.node_size);
+        const struct eg_graph_node* n = &d.nodes[i];
         kinds[i] = (char)('A' + n->kind);
     }
     kinds[d.n_nodes] = 0;
@@ -2491,10 +2606,14 @@ static void check_graph_describe(eg_ctx* ctx) {
          d.nodes[7].side == EG_GSIDE_HOST && d.nodes[7].plane_names[0] != NULL && strcmp(d.nodes[7].plane_names[0], "cell") == 0 && d.nodes[8].side == EG_GSIDE_NONE;
     check(ok, "the same description: each node's planes name their part and carry dtype and shape; a host copy and a conditional test run on the host, a fork, branch or arm only gives structure");
     struct eg_graph_description small = d;
-    small.struct_size = offsetof(struct eg_graph_description, node_size);
-    ok = ok && d.node_size == sizeof(struct eg_graph_node) && d.edge_size == sizeof(struct eg_graph_edge) &&
-         eg_graph_describe(ctx, g, &small) == EG_BAD_REQUEST && reason_has(ctx, "struct_size");
-    check(ok, "the description states the door's node and edge sizes; a struct_size that ends before them is refused by name");
+    small.struct_size                 = sizeof(small) - sizeof(int32_t);
+    ok = ok && d.nodes[0].struct_size == sizeof(struct eg_graph_node)
+        && d.edges[0].struct_size == sizeof(struct eg_graph_edge)
+        && eg_graph_describe(ctx, g, &small) == EG_BAD_REQUEST
+        && reason_has(ctx, "eg_graph_description: size");
+    check(ok,
+        "every node and edge of the description carries the door's size; a "
+        "description of another size is refused by name");
     check(ok && eg_graph_free(ctx, g) == EG_OK && eg_graph_describe(ctx, g, &d) == EG_BAD_REQUEST && reason_has(ctx, "graph") &&
               eg_graph_describe(ctx, NULL, &d) == EG_BAD_REQUEST,
           "eg_graph_describe of a freed graph or NULL is refused BAD_REQUEST by name");
@@ -2984,7 +3103,7 @@ static void check_host_node_recorded(eg_ctx* ctx, eg_unit* axpb) {
          d.nodes[2].kind == EG_GNODE_LAUNCH && d.nodes[1].unit != NULL && strcmp(d.nodes[1].unit, "triple") == 0 && d.nodes[1].n_planes == 1 &&
          d.nodes[1].planes[0] == pr && d.nodes[1].access[0] == 3 && d.nodes[1].slot[0] == -1;
     for (int32_t i = 0; ok && i < d.n_edges; ++i) {
-        const struct eg_graph_edge* e = (const struct eg_graph_edge*)((const char*)d.edges + (size_t)i * d.edge_size);
+        const struct eg_graph_edge* e = &d.edges[i];
         if (e->kind == EG_GEDGE_RAW && e->from == 0 && e->to == 1 && e->plane == pr && e->to_slot == -1) raw01 = 1;
         if (e->kind == EG_GEDGE_RAW && e->from == 1 && e->to == 2 && e->plane == pr && e->from_slot == -1) raw12 = 1;
     }
@@ -3243,13 +3362,17 @@ static void check_while_control(eg_ctx* ctx) {
         }
     check(ok, "a counter, limit or brk on an IF, IF_ELSE or SWITCH is refused by name");
 
-    /* a struct that ends before the new members reads them as absent */
+    /* a struct that ends before counter, limit and brk is another door's */
     memset(&d, 0, sizeof(d));
-    d.struct_size = (uint32_t)offsetof(struct eg_cond_desc, counter), d.kind = EG_COND_WHILE, d.cell = pc, d.max_iters = 2, d.counter = pn, d.limit = pl;
-    cell = 100, ticks = 0;
-    g = while_tick_graph(ctx, &d, tick, pk, down, pc);
-    check(g != NULL && eg_graph_launch(ctx, g) == EG_OK && ticks == 2, "a descriptor that ends before counter, limit and brk reads them as absent");
-    eg_graph_free(ctx, g);
+    d.struct_size = (uint32_t)offsetof(struct eg_cond_desc, counter),
+    d.kind = EG_COND_WHILE, d.cell = pc, d.max_iters = 2;
+    check(eg_record_begin(ctx) == EG_OK
+            && eg_record_cond_begin(ctx, &d) == EG_BAD_REQUEST
+            && refused_size(ctx, "eg_cond_desc",
+                (uint32_t)offsetof(struct eg_cond_desc, counter), sizeof(d))
+            && eg_record_abort(ctx) == EG_OK,
+        "a conditional descriptor that ends before counter, limit and brk is "
+        "refused naming both sizes");
 
     eg_host_node_free(ctx, down), eg_host_node_free(ctx, tick), eg_host_node_free(ctx, idx), eg_host_node_free(ctx, tick_b), eg_host_node_free(ctx, stop);
     eg_plane* all[] = { pk, pc, pkb, po, pn, pl, pb, pt };
@@ -3635,33 +3758,381 @@ static void check_sample_limits(eg_ctx* ctx) {
         eg_unit_free(ctx, cellpos);
 }
 
-/* OUTPUT structs follow one rule: a caller built against an older door states a
- * shorter struct_size and gets the members it covers. A description must still
- * cover the node and edge strides, which the caller steps its arrays by. */
-static void check_output_struct_sizes(eg_ctx* ctx)
+/* Every struct that crosses the door is of the door's own size: another size,
+ * shorter or longer, input or output, is refused BAD_REQUEST naming the struct
+ * and both sizes, and an output struct of another size is not written. */
+static int refused_size(
+    eg_ctx* ctx, const char* what, uint32_t given, size_t door)
 {
+    char text[160];
+    snprintf(text, sizeof(text), "%s: size %u, this door's is %zu", what, given,
+        door);
+    return reason_has(ctx, text);
+}
+
+static void check_struct_sizes(eg_ctx* ctx, eg_unit* unit)
+{
+    const uint32_t sizes[2] = { (uint32_t)sizeof(struct eg_plan_desc) - 8u,
+        (uint32_t)sizeof(struct eg_plan_desc) + 8u };
+    int ok                  = 1;
+    for (int i = 0; i < 2; ++i) {
+        union {
+            struct eg_plan_desc d;
+            unsigned char bytes[sizeof(struct eg_plan_desc) + 8];
+        } in;
+        memset(&in, 0, sizeof(in));
+        in.d.struct_size = sizes[i];
+        in.d.unit        = unit;
+        in.d.structure   = EG_STRUCTURE_HOST_SERIAL;
+        in.d.n_samples   = 4;
+        eg_plan* p       = NULL;
+        ok = ok && eg_plan_new(ctx, &in.d, &p) == EG_BAD_REQUEST && p == NULL
+            && refused_size(ctx, "eg_plan_desc", sizes[i], sizeof(in.d));
+    }
+    check(ok,
+        "an INPUT struct shorter or longer than the door's is refused "
+        "BAD_REQUEST naming the struct and both sizes");
+
+    struct eg_ctx_info info;
+    memset(&info, 0x5a, sizeof(info));
+    info.struct_size = (uint32_t)sizeof(info) - 8u;
+    ok               = eg_ctx_info(ctx, &info) == EG_BAD_REQUEST
+        && refused_size(
+            ctx, "eg_ctx_info", (uint32_t)sizeof(info) - 8u, sizeof(info))
+        && info.struct_size == (uint32_t)sizeof(info) - 8u
+        && info.abi_major == 0x5a5a5a5au;
+    check(ok,
+        "an OUTPUT struct of another size is refused BAD_REQUEST naming both "
+        "sizes, and nothing of it is written");
+
+    struct eg_runner_figures zero;
+    memset(&zero, 0, sizeof(zero));
+    check(eg_plan_entry_figures(ctx, NULL, NULL) == EG_BAD_REQUEST
+            && eg_runner_figures(ctx, NULL, &zero) == EG_BAD_REQUEST,
+        "an OUTPUT struct with a zero size and no handle is refused "
+        "BAD_REQUEST");
+
     struct eg_device_props props;
     memset(&props, 0x5a, sizeof(props));
     props.struct_size = 2 * sizeof(uint32_t);
-    const eg_status s = eg_device_props(ctx, 0, &props);
-    check(!(s == EG_BAD_REQUEST && reason_has(ctx, "struct_size")),
-        "eg_device_props: a struct_size shorter than the door's is not refused "
-        "for its size (an older caller gets the members it knows)");
+    const eg_status st = eg_device_props(ctx, 0, &props);
+    check(st == EG_NOT_WRITTEN
+            || (st == EG_BAD_REQUEST
+                && refused_size(
+                    ctx, "eg_device_props", 2 * sizeof(uint32_t), sizeof(props))
+                && props.cc_major == 0x5a5a5a5a),
+        "eg_device_props: a struct of another size is refused naming both "
+        "sizes and left unwritten (a door without the "
+        "device group answers NOT_WRITTEN first)");
+
     struct eg_graph_description d;
     memset(&d, 0, sizeof(d));
-    d.struct_size = offsetof(struct eg_graph_description, edge_size);
-    int ok        = eg_record_begin(ctx) == EG_OK
+    d.struct_size = (uint32_t)sizeof(d) + 4u;
+    ok            = eg_record_begin(ctx) == EG_OK
         && eg_graph_describe(ctx, NULL, &d) == EG_BAD_REQUEST
-        && reason_has(ctx, "edge_size");
+        && refused_size(
+            ctx, "eg_graph_description", (uint32_t)sizeof(d) + 4u, sizeof(d));
     d.struct_size = sizeof(d);
     ok            = ok && eg_graph_describe(ctx, NULL, &d) == EG_OK
-        && d.node_size == sizeof(struct eg_graph_node)
-        && d.edge_size == sizeof(struct eg_graph_edge)
-        && eg_record_abort(ctx) == EG_OK;
+        && d.struct_size == sizeof(d) && eg_record_abort(ctx) == EG_OK;
     check(ok,
-        "eg_graph_describe: a struct_size that ends before the node and edge "
-        "strides is refused by name; one that covers them is answered");
+        "eg_graph_describe: a description of another size is refused naming "
+        "both sizes; the door's own is answered");
+
+    struct eg_library_info lib;
+    memset(&lib, 0x5a, sizeof(lib));
+    lib.struct_size = (uint32_t)sizeof(lib) - 8u;
+    check(eg_library_info(&lib) == EG_BAD_REQUEST
+            && lib.abi_major == 0x5a5a5a5au
+            && lib.struct_size == (uint32_t)sizeof(lib) - 8u,
+        "eg_library_info: a struct of another size is refused BAD_REQUEST (no "
+        "context: the status alone) and not written");
 }
+
+/* @p bytes at the very end of a readable page whose next page is unreadable: a
+ * read one byte past them faults. NULL when the pages cannot be mapped. */
+static void* fenced_tail(size_t bytes)
+{
+    const size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    char* base        = mmap(
+        NULL, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+    if (base == MAP_FAILED)
+        return NULL;
+    if (mprotect(base + page, page, PROT_NONE) != 0) {
+        munmap(base, 2 * page);
+        return NULL;
+    }
+    return base + page - bytes;
+}
+
+static void unfence(void* tail, size_t bytes)
+{
+    const size_t page = (size_t)sysconf(_SC_PAGESIZE);
+    munmap((char*)tail + bytes - page, 2 * page);
+}
+
+/* The size of every INPUT struct of another size than the door's, zero-filled:
+ * each entry refuses it BAD_REQUEST naming the struct and both sizes, and makes
+ * nothing. */
+#define OTHER_SIZE(T) ((uint32_t)sizeof(struct T) - 8u)
+#define SIZED_INPUT(T, var)                                                    \
+    struct T var;                                                              \
+    memset(&var, 0, sizeof(var));                                              \
+    var.struct_size = OTHER_SIZE(T)
+#define REFUSED_INPUT(T, call)                                                 \
+    ((call) == EG_BAD_REQUEST                                                  \
+        && refused_size(ctx, #T, OTHER_SIZE(T), sizeof(struct T)))
+
+static void check_every_input_size(eg_ctx* ctx, eg_unit* unit)
+{
+    int ok = 1;
+    {
+        SIZED_INPUT(eg_unit_load_desc, d);
+        eg_unit* u = NULL;
+        ok = ok && REFUSED_INPUT(eg_unit_load_desc, eg_unit_load(ctx, &d, &u))
+            && u == NULL;
+    }
+    {
+        SIZED_INPUT(eg_unit_ref, ref);
+        ref.name = "axpb";
+        struct eg_unit_load_desc d;
+        memset(&d, 0, sizeof(d));
+        d.struct_size = sizeof(d), d.path = library_path, d.unit = &ref;
+        eg_unit* u = NULL;
+        ok = ok && eg_unit_load(ctx, &d, &u) == EG_BAD_REQUEST && u == NULL
+            && refused_size(ctx, "eg_unit_load_desc.unit",
+                OTHER_SIZE(eg_unit_ref), sizeof(struct eg_unit_ref));
+    }
+    {
+        SIZED_INPUT(eg_plane_desc, d);
+        eg_plane* made = NULL;
+        ok = ok && REFUSED_INPUT(eg_plane_desc, eg_plane_new(ctx, &d, &made))
+            && made == NULL;
+    }
+    eg_plan* p = NULL;
+    ok         = ok
+        && plan(ctx, unit, EG_STRUCTURE_HOST_SERIAL, 4, 0, NULL, NULL, &p)
+            == EG_OK;
+    {
+        SIZED_INPUT(eg_bind_desc, d);
+        ok = ok && REFUSED_INPUT(eg_bind_desc, eg_bind(ctx, p, &d));
+    }
+    {
+        SIZED_INPUT(eg_runner_desc, d);
+        eg_runner* r = NULL;
+        ok = ok && REFUSED_INPUT(eg_runner_desc, eg_runner_new(ctx, &d, &r))
+            && r == NULL;
+    }
+    {
+        SIZED_INPUT(eg_reduce_desc, d);
+        ok = ok && REFUSED_INPUT(eg_reduce_desc, eg_reduce(ctx, &d));
+    }
+    {
+        SIZED_INPUT(eg_scan_desc, d);
+        ok = ok && REFUSED_INPUT(eg_scan_desc, eg_scan(ctx, &d));
+    }
+    {
+        SIZED_INPUT(eg_compact_desc, d);
+        ok = ok && REFUSED_INPUT(eg_compact_desc, eg_compact(ctx, &d));
+    }
+    {
+        SIZED_INPUT(eg_order_desc, d);
+        ok = ok && REFUSED_INPUT(eg_order_desc, eg_order_by_key(ctx, &d));
+    }
+    {
+        SIZED_INPUT(eg_reorder_desc, d);
+        ok = ok && REFUSED_INPUT(eg_reorder_desc, eg_reorder(ctx, &d));
+    }
+    {
+        SIZED_INPUT(eg_fft_desc, d);
+        eg_fft* f = NULL;
+        ok        = ok && REFUSED_INPUT(eg_fft_desc, eg_fft_new(ctx, &d, &f))
+            && f == NULL;
+    }
+    {
+        SIZED_INPUT(eg_gemm_desc, d);
+        eg_gemm* g = NULL;
+        ok         = ok && REFUSED_INPUT(eg_gemm_desc, eg_gemm_new(ctx, &d, &g))
+            && g == NULL;
+    }
+    {
+        SIZED_INPUT(eg_host_node_desc, d);
+        eg_host_node* h = NULL;
+        ok              = ok
+            && REFUSED_INPUT(eg_host_node_desc, eg_host_node_new(ctx, &d, &h))
+            && h == NULL;
+    }
+    {
+        SIZED_INPUT(eg_cond_desc, d);
+        ok = ok && eg_record_begin(ctx) == EG_OK
+            && REFUSED_INPUT(eg_cond_desc, eg_record_cond_begin(ctx, &d))
+            && eg_record_abort(ctx) == EG_OK;
+    }
+    {
+        SIZED_INPUT(eg_record_end_desc, d);
+        eg_graph* g = NULL;
+        ok          = ok && eg_record_begin(ctx) == EG_OK
+            && REFUSED_INPUT(eg_record_end_desc, eg_record_end(ctx, &d, &g))
+            && g == NULL && eg_record_abort(ctx) == EG_OK;
+    }
+    check(ok,
+        "every INPUT struct of another size is refused BAD_REQUEST naming the "
+        "struct and both sizes, and makes "
+        "nothing");
+
+    /* the OUTPUT structs a plan and a runner answer: another size refused,
+     * nothing written */
+    struct eg_entry_figures ef;
+    memset(&ef, 0x5a, sizeof(ef));
+    ef.struct_size = OTHER_SIZE(eg_entry_figures);
+    ok             = eg_plan_entry_figures(ctx, p, &ef) == EG_BAD_REQUEST
+        && refused_size(
+            ctx, "eg_entry_figures", OTHER_SIZE(eg_entry_figures), sizeof(ef))
+        && ef.struct_size == OTHER_SIZE(eg_entry_figures)
+        && ((const unsigned char*)&ef)[sizeof(ef) - 1] == 0x5a;
+    struct eg_plan_counters pc;
+    memset(&pc, 0x5a, sizeof(pc));
+    pc.struct_size = OTHER_SIZE(eg_plan_counters);
+    int32_t n_mix  = 0;
+    ok = ok && eg_plan_counters(ctx, p, &pc, NULL, 0, &n_mix) == EG_BAD_REQUEST
+        && refused_size(
+            ctx, "eg_plan_counters", OTHER_SIZE(eg_plan_counters), sizeof(pc))
+        && ((const unsigned char*)&pc)[sizeof(pc) - 1] == 0x5a;
+    check(ok,
+        "eg_plan_entry_figures and eg_plan_counters: an OUTPUT struct of "
+        "another size is refused naming both "
+        "sizes and nothing of it is written");
+
+    /* a non-zero reserved member of an INPUT struct of the door's size is
+     * refused naming it */
+#define RESERVED_SET(T, var, member)                                           \
+    struct T var;                                                              \
+    memset(&var, 0, sizeof(var));                                              \
+    var.struct_size = sizeof(var);                                             \
+    var.member      = 1
+#define REFUSED_RESERVED(call, name)                                           \
+    ((call) == EG_BAD_REQUEST && reason_has(ctx, name ": not 0"))
+    ok = 1;
+    {
+        RESERVED_SET(eg_unit_load_desc, d, reserved0);
+        eg_unit* u = NULL;
+        ok         = ok
+            && REFUSED_RESERVED(
+                eg_unit_load(ctx, &d, &u), "eg_unit_load_desc.reserved0")
+            && u == NULL;
+    }
+    {
+        RESERVED_SET(eg_unit_ref, ref, reserved0);
+        ref.name = "axpb";
+        struct eg_unit_load_desc d;
+        memset(&d, 0, sizeof(d));
+        d.struct_size = sizeof(d), d.path = library_path, d.unit = &ref;
+        eg_unit* u = NULL;
+        ok         = ok
+            && REFUSED_RESERVED(
+                eg_unit_load(ctx, &d, &u), "eg_unit_load_desc.unit.reserved0")
+            && u == NULL;
+    }
+    {
+        RESERVED_SET(eg_plane_desc, d, reserved0);
+        eg_plane* made = NULL;
+        ok             = ok
+            && REFUSED_RESERVED(
+                eg_plane_new(ctx, &d, &made), "eg_plane_desc.reserved0")
+            && made == NULL;
+    }
+    {
+        RESERVED_SET(eg_runner_desc, d, reserved0);
+        eg_runner* rr = NULL;
+        ok            = ok
+            && REFUSED_RESERVED(
+                eg_runner_new(ctx, &d, &rr), "eg_runner_desc.reserved0")
+            && rr == NULL;
+    }
+    {
+        RESERVED_SET(eg_runner_desc, d, reserved1);
+        eg_runner* rr = NULL;
+        ok            = ok
+            && REFUSED_RESERVED(
+                eg_runner_new(ctx, &d, &rr), "eg_runner_desc.reserved1")
+            && rr == NULL;
+    }
+    {
+        RESERVED_SET(eg_scan_desc, d, reserved0);
+        ok = ok && REFUSED_RESERVED(eg_scan(ctx, &d), "eg_scan_desc.reserved0");
+    }
+    {
+        RESERVED_SET(eg_reorder_desc, d, reserved0);
+        ok = ok
+            && REFUSED_RESERVED(
+                eg_reorder(ctx, &d), "eg_reorder_desc.reserved0");
+    }
+    {
+        RESERVED_SET(eg_fft_desc, d, reserved0);
+        eg_fft* f = NULL;
+        ok        = ok
+            && REFUSED_RESERVED(
+                eg_fft_new(ctx, &d, &f), "eg_fft_desc.reserved0")
+            && f == NULL;
+    }
+    {
+        RESERVED_SET(eg_gemm_desc, d, reserved0);
+        eg_gemm* g = NULL;
+        ok         = ok
+            && REFUSED_RESERVED(
+                eg_gemm_new(ctx, &d, &g), "eg_gemm_desc.reserved0")
+            && g == NULL;
+    }
+    {
+        RESERVED_SET(eg_record_end_desc, d, reserved0);
+        eg_graph* g = NULL;
+        ok          = ok && eg_record_begin(ctx) == EG_OK
+            && REFUSED_RESERVED(
+                eg_record_end(ctx, &d, &g), "eg_record_end_desc.reserved0")
+            && g == NULL && eg_record_abort(ctx) == EG_OK;
+    }
+    {
+        RESERVED_SET(eg_record_end_desc, d, reserved1);
+        eg_graph* g = NULL;
+        ok          = ok && eg_record_begin(ctx) == EG_OK
+            && REFUSED_RESERVED(
+                eg_record_end(ctx, &d, &g), "eg_record_end_desc.reserved1")
+            && g == NULL && eg_record_abort(ctx) == EG_OK;
+    }
+    check(ok,
+        "a non-zero reserved member of an INPUT struct is refused BAD_REQUEST "
+        "naming the member");
+#undef RESERVED_SET
+#undef REFUSED_RESERVED
+
+    /* element 0 of the vjp array of another size, element 1 past readable
+     * memory: refused before element 1 is read */
+    struct eg_node_vjp* fenced = fenced_tail(sizeof(struct eg_node_vjp));
+    ok                         = fenced != NULL;
+    if (fenced) {
+        fenced->struct_size = (uint32_t)sizeof(struct eg_node_vjp) + 8u;
+        struct eg_record_end_desc d;
+        memset(&d, 0, sizeof(d));
+        d.struct_size = sizeof(d), d.flags = EG_RECORD_DIFF, d.n_vjps = 2,
+        d.vjps      = fenced;
+        eg_graph* g = NULL;
+        ok          = eg_record_begin(ctx) == EG_OK
+            && eg_record_end(ctx, &d, &g) == EG_BAD_REQUEST && g == NULL
+            && refused_size(ctx, "eg_node_vjp[0]",
+                (uint32_t)sizeof(struct eg_node_vjp) + 8u,
+                sizeof(struct eg_node_vjp))
+            && eg_record_abort(ctx) == EG_OK;
+        unfence(fenced, sizeof(struct eg_node_vjp));
+    }
+    check(ok,
+        "eg_record_end: a vjp array whose element 0 has another size is "
+        "refused naming it before element 1 is "
+        "read");
+    eg_plan_free(ctx, p);
+}
+#undef SIZED_INPUT
+#undef REFUSED_INPUT
+#undef OTHER_SIZE
 
 /* eg_ctx_free with exports outstanding closes the context; the last export's release frees it. The oracle of "freed" is the
  * wrapped tensors' own deleter, which runs only in the context's teardown, and valgrind's leak check over this whole test. */
@@ -4398,7 +4869,7 @@ static void check_slot_kinds(eg_ctx* ctx) {
     eg_plane* planes[6] = { pv, pw, pmm, pi, pt, po };
     const int32_t plane_slots[6] = { 0, 1, 2, 3, 4, 6 };
     const int32_t uslot = 7;
-    const void* uvals[1] = { &s };
+    const void* uvals[1]         = { &s };
     (void)slots;
     struct eg_bind_desc bd;
     memset(&bd, 0, sizeof(bd));
@@ -5669,6 +6140,21 @@ static void check_unit_flags(eg_ctx* ctx) {
     check(load(ctx, "axpb_cards", 0xD4, &cards) == EG_OK && cards != NULL, "a unit with EG_UNIT_CALLER_CARDS loads");
     check(load(ctx, "axpb_badflag", 0xD5, &bad) == EG_NOT_WRITTEN && bad == NULL && reason_has(ctx, "unknown flag bits 4"),
           "a unit flag bit eagle does not know is refused NOT_WRITTEN, naming the bits");
+    {
+        eg_unit* other = NULL;
+        check(load(ctx, "axpb_launch_size", 0xF6, &other) == EG_BAD_REQUEST
+                && other == NULL
+                && reason_has(ctx, "unit 'axpb_launch_size' launch: size ")
+                && reason_has(ctx, ", this door's is "),
+            "a unit meta record of another size is refused at load naming the "
+            "record and both sizes");
+        check(load(ctx, "axpb_derived_reserved", 0xF7, &other) == EG_BAD_REQUEST
+                && other == NULL
+                && reason_has(ctx,
+                    "unit 'axpb_derived_reserved' derived.reserved0: not 0"),
+            "a unit meta record with a non-zero reserved member is refused at "
+            "load naming the member");
+    }
     eg_unit_free(ctx, cards);
 }
 
@@ -5859,14 +6345,15 @@ static void check_alloc(eg_ctx* ctx, eg_unit* axpb) {
             "\"host-only context: it has one member\"");
         struct eg_plane_desc old = d;
         old.struct_size = (uint32_t)offsetof(struct eg_plane_desc, device);
-        old.device      = 7; /* beyond the struct_size: never read */
         eg_plane* q3    = NULL;
-        check(eg_plane_new(ctx, &old, &q3) == EG_OK && q3 != NULL,
+        check(eg_plane_new(ctx, &old, &q3) == EG_BAD_REQUEST && q3 == NULL
+                && refused_size(ctx, "eg_plane_desc",
+                    (uint32_t)offsetof(struct eg_plane_desc, device),
+                    sizeof(old)),
             "eg_plane_new with a struct_size that stops before device: "
-            "accepted, the default member");
+            "refused naming both sizes");
         eg_plane_free(ctx, q0);
         eg_plane_free(ctx, q1);
-        eg_plane_free(ctx, q3);
     }
     { /* a wrapped plane states its member by its DLPack device: only the host's
          is taken */
@@ -5926,13 +6413,19 @@ static void check_figures(eg_ctx* ctx) {
     struct eg_runner_figures shorter;
     memset(&shorter, 0x55, sizeof(shorter));
     shorter.struct_size = 2 * sizeof(uint32_t);
-    ok = eg_runner_figures(ctx, r, &shorter) == EG_OK && shorter.struct_size == 2 * sizeof(uint32_t) &&
-         shorter.mode == (eg_run_mode)0x55555555;
-    check(ok, "eg_runner_figures writes min(caller, eagle) bytes: the fields past a short struct_size are untouched");
+    ok                  = eg_runner_figures(ctx, r, &shorter) == EG_BAD_REQUEST
+        && shorter.struct_size == 2 * sizeof(uint32_t)
+        && shorter.mode == (eg_run_mode)0x55555555
+        && refused_size(
+            ctx, "eg_runner_figures", 2 * sizeof(uint32_t), sizeof(shorter));
+    check(ok,
+        "eg_runner_figures of a short struct is refused naming both sizes and "
+        "writes nothing");
     struct eg_runner_figures zero;
     memset(&zero, 0, sizeof(zero));
     ok = eg_runner_figures(ctx, r, NULL) == EG_BAD_REQUEST && reason_has(ctx, "eg_runner_figures is NULL");
-    ok = ok && eg_runner_figures(ctx, r, &zero) == EG_BAD_REQUEST && reason_has(ctx, "struct_size 0 is too small");
+    ok = ok && eg_runner_figures(ctx, r, &zero) == EG_BAD_REQUEST
+        && refused_size(ctx, "eg_runner_figures", 0, sizeof(zero));
     ok = ok && eg_runner_figures(ctx, NULL, &f) == EG_BAD_REQUEST && reason_has(ctx, "runner is NULL");
     ok = ok && eg_plan_entry_figures(ctx, p, NULL) == EG_BAD_REQUEST && reason_has(ctx, "eg_entry_figures is NULL");
     ok = ok && eg_plan_entry_figures(ctx, NULL, &e) == EG_BAD_REQUEST && reason_has(ctx, "plan is NULL");
@@ -6508,11 +7001,13 @@ static void check_scan_winner(eg_ctx* ctx)
     old.index       = pl; /* beyond the struct_size: never read */
     int32_t untouched[16];
     memset(untouched, 0x55, sizeof(untouched));
-    ok = eg_scan(ctx, &old) == EG_OK
-        && memcmp(lanes, untouched, sizeof(lanes)) == 0 && y[15] == 3.0;
+    ok = eg_scan(ctx, &old) == EG_BAD_REQUEST
+        && refused_size(ctx, "eg_scan_desc",
+            (uint32_t)offsetof(struct eg_scan_desc, index), sizeof(old))
+        && memcmp(lanes, untouched, sizeof(lanes)) == 0;
     check(ok,
-        "eg_scan with a struct_size that stops before index: accepted, no "
-        "winner written");
+        "eg_scan with a struct_size that stops before index: refused naming "
+        "both sizes, nothing written");
 
     /* recorded: the node reads in and writes out and index; a replay writes the
      * winners of the plane as it is then */
@@ -8414,8 +8909,13 @@ static void check_reduce_position(eg_ctx* ctx) {
         d.out = pg;
         d.index = pl;
         d.op = EG_REDUCE_MIN;
-        check(px && pg && pl && eg_reduce(ctx, &d) == EG_OK && got == 2.0 && lane == -77,
-              "eg_reduce with a descriptor that ends before index: the minimum is written and no position is asked for");
+        check(px && pg && pl && eg_reduce(ctx, &d) == EG_BAD_REQUEST
+                && got == 0.0 && lane == -77
+                && refused_size(ctx, "eg_reduce_desc",
+                    (uint32_t)offsetof(struct eg_reduce_desc, index),
+                    sizeof(d)),
+            "eg_reduce with a descriptor that ends before index: refused "
+            "naming both sizes, nothing written");
         eg_plane_free(ctx, px);
         eg_plane_free(ctx, pg);
         eg_plane_free(ctx, pl);
@@ -8901,11 +9401,17 @@ static void check_weight_row(eg_ctx* ctx) {
     memset(&old, 0, sizeof(old));
     old.struct_size = (uint32_t)offsetof(struct eg_ctx_info, weight_vendor);
     old.weight_row = 77;
-    check(eg_ctx_info(ctx, &old) == EG_OK && old.struct_size == offsetof(struct eg_ctx_info, weight_vendor) && old.weight_row == 77,
-          "eg_ctx_info of a caller that predates the weights members fills none of them");
+    check(eg_ctx_info(ctx, &old) == EG_BAD_REQUEST
+            && old.struct_size == offsetof(struct eg_ctx_info, weight_vendor)
+            && old.weight_row == 77
+            && refused_size(ctx, "eg_ctx_info", old.struct_size,
+                sizeof(struct eg_ctx_info)),
+        "eg_ctx_info of a struct that ends before the weights members is "
+        "refused naming both sizes and nothing is written");
 }
 
-/* the context states the id of its member, and a plane asked on that id is made; a caller built before the id is not written past */
+/* the context states the id of its member, and a plane asked on that id is
+ * made; a struct of another size is refused */
 static void check_member_id(eg_ctx* ctx) {
     struct eg_ctx_info info;
     memset(&info, 0, sizeof(info));
@@ -8930,8 +9436,13 @@ static void check_member_id(eg_ctx* ctx) {
     memset(&old, 0, sizeof(old));
     old.struct_size = (uint32_t)offsetof(struct eg_ctx_info, member);
     old.member = 77;
-    check(eg_ctx_info(ctx, &old) == EG_OK && old.struct_size == offsetof(struct eg_ctx_info, member) && old.member == 77,
-          "eg_ctx_info of a caller that predates the member id does not have it written");
+    check(eg_ctx_info(ctx, &old) == EG_BAD_REQUEST
+            && old.struct_size == offsetof(struct eg_ctx_info, member)
+            && old.member == 77
+            && refused_size(ctx, "eg_ctx_info", old.struct_size,
+                sizeof(struct eg_ctx_info)),
+        "eg_ctx_info of a struct that ends before the member id is refused "
+        "naming both sizes and nothing is written");
 }
 
 /* ---- SEGMENTED state: a drifted sort, the class a group ran by, and the cut across threads ---------------------------- */
@@ -10191,7 +10702,10 @@ static void check_counters_finished(eg_ctx* ctx) {
               eg_plan_counters(ctx, p, NULL, NULL, 0, &n_mix) == EG_BAD_REQUEST && eg_plan_counters(ctx, NULL, &c, NULL, 0, &n_mix) == EG_BAD_REQUEST,
           "eg_plan_counters: n_mix NULL, out NULL and a NULL plan refused BAD_REQUEST");
     c.struct_size = 2;
-    check(eg_plan_counters(ctx, p, &c, NULL, 0, &n_mix) == EG_BAD_REQUEST && reason_has(ctx, "too small"), "eg_plan_counters: a struct_size below 4 refused BAD_REQUEST");
+    check(eg_plan_counters(ctx, p, &c, NULL, 0, &n_mix) == EG_BAD_REQUEST
+            && refused_size(ctx, "eg_plan_counters", 2, sizeof(c)),
+        "eg_plan_counters: a struct of another size refused BAD_REQUEST naming "
+        "both sizes");
     eg_plan_free(ctx, p);
     eg_plane_free(ctx, px);
     eg_plane_free(ctx, py);
@@ -10974,10 +11488,15 @@ int main(int argc, char** argv) {
     struct eg_ctx_info info;
     memset(&info, 0, sizeof(info));
     info.struct_size = sizeof(info);
-    check(eg_ctx_info(ctx, &info) == EG_OK && info.abi_major == EG_DOOR_VERSION_MAJOR &&
-              info.device == -1 && (info.capabilities & EG_CAP_HOST) && info.host_threads >= 1 &&
-              info.struct_size == sizeof(info),
-          "eg_ctx_info: major 1, host only, threads >= 1");
+    check(eg_ctx_info(ctx, &info) == EG_OK
+            && info.abi_major == EG_DOOR_VERSION_MAJOR && info.device == -1
+            && (info.capabilities & EG_CAP_HOST) && info.host_threads >= 1
+            && info.struct_size == sizeof(info) && info.platform != NULL
+            && strcmp(info.platform, EG_PLATFORM_HOST) == 0
+            && info.device_type == kDLCPU && info.reserved0 == 0
+            && info.reserved1 == 0,
+        "eg_ctx_info: major 2, host only, threads >= 1, platform cpu, device "
+        "type kDLCPU, reserved members 0");
     check(eg_host_threads(ctx, 4) == EG_OK && eg_ctx_info(ctx, &info) == EG_OK && info.host_threads == 4,
           "eg_host_threads(4) is in effect for this context");
     eg_unit* unit = NULL;
@@ -11105,7 +11624,8 @@ int main(int argc, char** argv) {
     }
     check_wrap_limits(ctx);
     check_sample_limits(ctx);
-    check_output_struct_sizes(ctx);
+    check_struct_sizes(ctx, unit);
+    check_every_input_size(ctx, unit);
     check_free_with_graph();
     check_free_with_exports();
     check_callers_code_runs_outside_the_lock();

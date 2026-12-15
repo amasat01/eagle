@@ -43,7 +43,9 @@ static int chain_new(eg_ctx* ctx, eg_unit* scale, eg_unit* scale_vjp, eg_unit* s
     eg_plane* const b[] = { c->py, c->pz };
     c->scale = row_plan_bound(ctx, scale, EG_STRUCTURE_HOST_SERIAL, N, 3, a, 0, NULL);
     c->square = row_plan_bound(ctx, square, EG_STRUCTURE_HOST_SERIAL, N, 2, b, 0, NULL);
-    const struct eg_node_vjp vjps[] = { { 0, scale_vjp }, { 1, square_vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, scale_vjp },
+              { sizeof(struct eg_node_vjp), 1, square_vjp } };
     return c->scale && c->square && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, c->scale, NULL) == EG_OK &&
            eg_launch(ctx, c->square, NULL) == EG_OK && row_end_diff(ctx, 2, vjps, &c->graph) == EG_OK;
 }

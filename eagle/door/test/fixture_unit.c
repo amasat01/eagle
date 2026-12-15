@@ -890,6 +890,44 @@ static const struct eg_unit_meta unit_axpb_badflag = {
     .launch = &launch,
 };
 
+/* axpb whose launch record is of another size, and axpb whose derived record
+ * has a non-zero reserved member: both refused at load, naming the record. */
+static const struct eg_unit_launch launch_other_size = {
+    .struct_size       = sizeof(struct eg_unit_launch) - 8u,
+    .active_map_slot   = -1,
+    .active_count_slot = -1,
+    .index_map_slot    = -1,
+    .index_count_slot  = -1,
+    .group             = 1,
+};
+static const struct eg_unit_derived derived_reserved = {
+    .struct_size = sizeof(struct eg_unit_derived),
+    .reserved0   = 1,
+};
+static const struct eg_unit_meta unit_axpb_launch_size = {
+    .struct_size         = sizeof(struct eg_unit_meta),
+    .name                = "axpb_launch_size",
+    .digest              = DIGEST(0xF6),
+    .pattern             = EG_PATTERN_PURE,
+    .scalar_type         = EG_SCALAR_FLOAT64,
+    .host_entry          = "axpb_host",
+    .device_image_format = EG_IMAGE_NONE,
+    .body                = &body,
+    .launch              = &launch_other_size,
+};
+static const struct eg_unit_meta unit_axpb_derived_reserved = {
+    .struct_size         = sizeof(struct eg_unit_meta),
+    .name                = "axpb_derived_reserved",
+    .digest              = DIGEST(0xF7),
+    .pattern             = EG_PATTERN_PURE,
+    .scalar_type         = EG_SCALAR_FLOAT64,
+    .host_entry          = "axpb_host",
+    .device_image_format = EG_IMAGE_NONE,
+    .body                = &body,
+    .launch              = &launch,
+    .derived             = &derived_reserved,
+};
+
 static const struct eg_unit_meta unit_wait = {
     .struct_size = sizeof(struct eg_unit_meta),
     .name = "wait",
@@ -2065,10 +2103,11 @@ static const struct eg_unit_meta* const units[] = { &unit_axpb, &unit_wait,
     &unit_tick, &unit_spans, &unit_prefixsum, &unit_widesum, &unit_mix2,
     &unit_split, &unit_count1, &unit_count3, &unit_count1a, &unit_count3a,
     &unit_countA, &unit_countAa, &unit_vecs, &unit_count1i, &unit_count1ia,
-    &unit_count1e, &unit_lanes, &unit_lanes64, &unit_prefix, &unit_count1g, &unit_widemul,
-    &unit_gathb, &unit_gatha, &unit_gathn, &unit_gath18, &unit_boxed,
-    &unit_boxbad, &unit_shr, &unit_cells, &unit_keyed, &unit_cellpos,
-    &unit_keyedbad, &unit_cellsum, &unit_axpb_cards, &unit_axpb_badflag,
+    &unit_count1e, &unit_lanes, &unit_lanes64, &unit_prefix, &unit_count1g,
+    &unit_widemul, &unit_gathb, &unit_gatha, &unit_gathn, &unit_gath18,
+    &unit_boxed, &unit_boxbad, &unit_shr, &unit_cells, &unit_keyed,
+    &unit_cellpos, &unit_keyedbad, &unit_cellsum, &unit_axpb_cards,
+    &unit_axpb_badflag, &unit_axpb_launch_size, &unit_axpb_derived_reserved,
     &unit_sg_cls, &unit_sg_k0, &unit_sg_k1, &unit_sgf, &unit_dg_k0, &unit_dg_k1,
     &unit_dg_sweep, &unit_dgf, &unit_dgs_k0, &unit_dgs_k1, &unit_dgs_sweep,
     &unit_badbranch_k0, &unit_badgrid_k0, &unit_badgrid_sweep,

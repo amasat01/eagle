@@ -243,13 +243,44 @@ static void chain_row(struct rig* r, const struct units* u) {
     eg_plane* b[] = { py, pz };
     eg_plan* f = plan_with(r, u->scale, 3, a, NULL);
     eg_plan* g = plan_with(r, u->square, 2, b, NULL);
-    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp }, { 1, u->square_vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp },
+              { sizeof(struct eg_node_vjp), 1, u->square_vjp } };
     eg_graph* graph = NULL;
     up(r);
     int ok = f && g && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, f, NULL) == EG_OK && eg_launch(ctx, g, NULL) == EG_OK &&
              end_diff(ctx, 2, vjps, &graph) == EG_OK && eg_graph_launch(ctx, graph) == EG_OK;
     eg_plane* in[] = { px, pw };
     eg_plane* gr[] = { pgx, pgw };
+    struct eg_graph_reverse_desc other;
+    memset(&other, 0, sizeof(other));
+    other.struct_size = (uint32_t)sizeof(other) - 8u;
+    char text[96];
+    snprintf(text, sizeof(text),
+        "eg_graph_reverse_desc: size %u, this door's is %zu",
+        (unsigned)other.struct_size, sizeof(other));
+    int refusals = ok
+        && refused(
+            eg_graph_reverse(ctx, graph, &other), EG_BAD_REQUEST, ctx, text);
+    for (int k = 0; k < 3; ++k) {
+        memset(&other, 0, sizeof(other));
+        other.struct_size = sizeof(other);
+        if (k == 0)
+            other.reserved0 = 1;
+        if (k == 1)
+            other.reserved1 = 1;
+        if (k == 2)
+            other.reserved2 = 1;
+        snprintf(
+            text, sizeof(text), "eg_graph_reverse_desc.reserved%d: not 0", k);
+        refusals = refusals
+            && refused(eg_graph_reverse(ctx, graph, &other), EG_BAD_REQUEST,
+                ctx, text);
+    }
+    verdict(r, refusals,
+        "eg_graph_reverse: a desc of another size is refused naming both "
+        "sizes, and each non-zero "
+        "reserved member naming it");
     ok = ok && reverse(ctx, graph, pz, p1, 2, in, gr) == EG_OK;
     down(r);
     ww[0] = 0.0;
@@ -289,7 +320,9 @@ static void relaunch_row(struct rig* r, const struct units* u) {
     eg_plane* b[] = { py, pz };
     eg_plan* f = plan_with(r, u->scale, 3, a, NULL);
     eg_plan* g = plan_with(r, u->square, 2, b, NULL);
-    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp }, { 1, u->square_vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp },
+              { sizeof(struct eg_node_vjp), 1, u->square_vjp } };
     eg_graph* graph = NULL;
     up(r);
     int ok = f && g && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, f, NULL) == EG_OK && eg_launch(ctx, g, NULL) == EG_OK &&
@@ -329,7 +362,9 @@ static void overwrite_row(struct rig* r, const struct units* u) {
     eg_plane* b[] = { py, px };
     eg_plan* f = plan_with(r, u->scale, 3, a, NULL);
     eg_plan* g = plan_with(r, u->square, 2, b, NULL);
-    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp }, { 1, u->square_vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp },
+              { sizeof(struct eg_node_vjp), 1, u->square_vjp } };
     eg_graph* graph = NULL;
     double x0[N];
     memcpy(x0, x, sizeof(x0));
@@ -370,7 +405,9 @@ static void shared_read_row(struct rig* r, const struct units* u) {
     eg_plane* b[] = { py, px, pz };
     eg_plan* f = plan_with(r, u->scale, 3, a, NULL);
     eg_plan* g = plan_with(r, u->mul2, 3, b, NULL);
-    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp }, { 1, u->mul2_vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp },
+              { sizeof(struct eg_node_vjp), 1, u->mul2_vjp } };
     eg_graph* graph = NULL;
     up(r);
     int ok = f && g && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, f, NULL) == EG_OK && eg_launch(ctx, g, NULL) == EG_OK &&
@@ -443,7 +480,9 @@ static void vector_row(struct rig* r, const struct units* u, int overwrite) {
     eg_plan* f = plan_with(r, u->fan, 2, a, NULL);
     eg_plan* g = plan_with(r, u->norm2, 2, b, NULL);
     eg_plan* h = overwrite ? plan_with(r, u->fan, 2, c, NULL) : NULL;
-    const struct eg_node_vjp vjps[] = { { 0, u->fan_vjp }, { 1, u->norm2_vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, u->fan_vjp },
+              { sizeof(struct eg_node_vjp), 1, u->norm2_vjp } };
     eg_graph* graph = NULL;
     up(r);
     int ok = f && g && (h || !overwrite) && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, f, NULL) == EG_OK && eg_launch(ctx, g, NULL) == EG_OK &&
@@ -482,7 +521,9 @@ static void refusal_rows(struct rig* r, const struct units* u) {
     eg_plane* gr[] = { pgx };
     eg_plan* f = plan_with(r, u->scale, 3, a, NULL);
     eg_plan* g = plan_with(r, u->square, 2, b, NULL);
-    const struct eg_node_vjp both[] = { { 0, u->scale_vjp }, { 1, u->square_vjp } };
+    const struct eg_node_vjp both[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp },
+              { sizeof(struct eg_node_vjp), 1, u->square_vjp } };
     eg_graph *plain = NULL, *graph = NULL;
 
     int ok = f && g && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, f, NULL) == EG_OK && eg_record_end(ctx, NULL, &plain) == EG_OK &&
@@ -502,18 +543,27 @@ static void refusal_rows(struct rig* r, const struct units* u) {
     eg_graph_free(ctx, open);
 
     eg_graph* none = NULL;
-    const struct eg_node_vjp unseen[] = { { 0, u->scale_vjp }, { 1, u->square_vjp }, { 2, u->square_vjp } };
-    const struct eg_node_vjp twice[] = { { 0, u->scale_vjp }, { 0, u->scale_vjp } }, wrong[] = { { 0, u->square_vjp } };
+    const struct eg_node_vjp unseen[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp },
+              { sizeof(struct eg_node_vjp), 1, u->square_vjp },
+              { sizeof(struct eg_node_vjp), 2, u->square_vjp } };
+    const struct eg_node_vjp twice[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp },
+              { sizeof(struct eg_node_vjp), 0, u->scale_vjp } },
+        wrong[] = { { sizeof(struct eg_node_vjp), 0, u->square_vjp } };
     ok = eg_record_begin(ctx) == EG_OK && eg_launch(ctx, f, NULL) == EG_OK && eg_launch(ctx, g, NULL) == EG_OK;
     check(ok && refused(end_diff(ctx, 3, unseen, &none), EG_BAD_REQUEST, ctx, "out of range") && none == NULL &&
               refused(end_diff(ctx, 2, twice, &none), EG_BAD_REQUEST, ctx, "given twice") &&
               refused(end_diff(ctx, 1, wrong, &none), EG_BAD_REQUEST, ctx, "not a derived unit"),
           "eg_record_end with a launch ordinal out of range, given twice, or a vjp of another unit: refused BAD_REQUEST by name, the recording stays open");
-    const struct eg_node_vjp tape[] = { { 0, u->tape_vjp } }, open_slot[] = { { 0, u->open_vjp } };
+    const struct eg_node_vjp tape[]
+        = { { sizeof(struct eg_node_vjp), 0, u->tape_vjp } },
+        open_slot[] = { { sizeof(struct eg_node_vjp), 0, u->open_vjp } };
     check(refused(end_diff(ctx, 1, tape, &none), EG_BAD_REQUEST, ctx, "no tape slot") &&
               refused(end_diff(ctx, 1, open_slot, &none), EG_BAD_REQUEST, ctx, "has no link"),
           "eg_record_end with a vjp that links a tape row, or leaves a slot unlinked: refused BAD_REQUEST by name");
-    const struct eg_node_vjp one_vjp[] = { { 0, u->scale_vjp } };
+    const struct eg_node_vjp one_vjp[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp } };
     eg_graph* partial = NULL;
     ok = end_diff(ctx, 1, one_vjp, &partial) == EG_OK && eg_graph_launch(ctx, partial) == EG_OK;
     check(ok && refused(reverse(ctx, partial, pz, p1, 1, in, gr), EG_BAD_REQUEST, ctx, "has no vjp"),
@@ -570,7 +620,8 @@ static void device_refusal_rows(struct rig* r, const struct units* u) {
     eg_plan* f = plan_with(r, u->scale, 3, a, NULL);
     eg_plan* g = plan_with(r, u->square, 2, b, NULL);
     eg_plan* h                       = plan_with(r, u->scale, 3, c, NULL);
-    const struct eg_node_vjp wrong[] = { { 0, u->square_vjp } };
+    const struct eg_node_vjp wrong[]
+        = { { sizeof(struct eg_node_vjp), 0, u->square_vjp } };
     eg_graph *none = NULL, *plain = NULL;
 
     int ok = f && g && h && eg_record_begin(ctx) == EG_OK
@@ -657,7 +708,10 @@ static void fork_reverse_row(struct rig* r, const struct units* u) {
     eg_plane *pw1 = mk(r, &tw1, 1, w1), *pw2 = mk(r, &tw2, 1, w2), *p1 = mk(r, &tone, N, one), *pgx = mk(r, &tgx, N, gx);
     eg_plane *a1[] = { px, pw1, py1 }, *a2[] = { px, pw2, py2 }, *b[] = { py1, py2, pz };
     eg_plan *f1 = plan_with(r, u->scale, 3, a1, NULL), *f2 = plan_with(r, u->scale, 3, a2, NULL), *m = plan_with(r, u->mul2, 3, b, NULL);
-    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp }, { 1, u->scale_vjp }, { 2, u->mul2_vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp },
+              { sizeof(struct eg_node_vjp), 1, u->scale_vjp },
+              { sizeof(struct eg_node_vjp), 2, u->mul2_vjp } };
     eg_graph* g = NULL;
     up(r);
     int ok = f1 && f2 && m && eg_record_begin(ctx) == EG_OK && eg_record_fork_begin(ctx) == EG_OK && eg_launch(ctx, f1, NULL) == EG_OK &&
@@ -697,7 +751,9 @@ static void if_row(struct rig* r, const struct units* u, eg_cond_kind kind, int 
     eg_plane *p1 = mk(r, &tone, N, one), *pgx = mk(r, &tgx, N, gx), *pgx2 = mk(r, &tgx2, N, gx2), *pf = mk_i32(r, &tf, 4, flags);
     eg_plane *a1[] = { px, pw1, py }, *a2[] = { px2, pw2, py };
     eg_plan *f1 = plan_with(r, u->scale, 3, a1, NULL), *f2 = plan_with(r, u->scale, 3, a2, NULL);
-    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp }, { 1, u->scale_vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp },
+              { sizeof(struct eg_node_vjp), 1, u->scale_vjp } };
     const uint32_t flag = negate ? EG_COND_NEGATE : 0;
     eg_graph* g = NULL;
     up(r);
@@ -762,7 +818,8 @@ static void while_row(struct rig* r, const struct units* u, int32_t start, int g
     eg_plane *pgx = mk(r, &tgx, N, gx), *pga = mk(r, &tga, 1, ga), *pc = mk_i32(r, &tc, N, c), *pf = mk_i32(r, &tf, 4, flags);
     eg_plane *a1[] = { px, pa, pt }, *a2[] = { pt, po, px }, *a3[] = { pc };
     eg_plan *f1 = plan_with(r, u->scale, 3, a1, NULL), *f2 = plan_with(r, u->scale, 3, a2, NULL), *tk = plan_with(r, u->tick, 1, a3, NULL);
-    const struct eg_node_vjp vjps[] = { { 0, vjp0 }, { 1, u->scale_vjp } };
+    const struct eg_node_vjp vjps[] = { { sizeof(struct eg_node_vjp), 0, vjp0 },
+        { sizeof(struct eg_node_vjp), 1, u->scale_vjp } };
     eg_graph* g = NULL;
     up(r);
     int ok = f1 && f2 && tk && pf && eg_record_begin(ctx) == EG_OK && cond_open(ctx, EG_COND_WHILE, 0, pc, 0, cap) == EG_OK;
@@ -818,6 +875,7 @@ static void window_chain_row(struct rig* r, const struct units* u) {
     eg_plan *f1 = plan_with(r, u->scale, 3, a1, NULL), *f2 = plan_with(r, u->scale, 3, a2, NULL), *tk = plan_with(r, u->tick, 1, a3, NULL);
     struct eg_node_vjp vjps[2 * PASSES];
     for (int i = 0; i < 2 * PASSES; ++i) {
+        vjps[i].struct_size = sizeof(struct eg_node_vjp);
         vjps[i].launch = i;
         vjps[i].vjp = u->scale_vjp;
     }
@@ -885,7 +943,10 @@ static void window_reader_row(struct rig* r, const struct units* u) {
     eg_plane *a0[] = { px, pw, py }, *a1[] = { px, pa, pt }, *a2[] = { pt, po, px }, *a3[] = { pc };
     eg_plan *f0 = plan_with(r, u->scale, 3, a0, NULL), *f1 = plan_with(r, u->scale, 3, a1, NULL), *f2 = plan_with(r, u->scale, 3, a2, NULL);
     eg_plan* tk = plan_with(r, u->tick, 1, a3, NULL);
-    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp }, { 1, u->scale_vjp }, { 2, u->scale_vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp },
+              { sizeof(struct eg_node_vjp), 1, u->scale_vjp },
+              { sizeof(struct eg_node_vjp), 2, u->scale_vjp } };
     eg_graph* g = NULL;
     int ok = f0 && f1 && f2 && tk && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, f0, NULL) == EG_OK && cond_open(ctx, EG_COND_WHILE, 0, pc, 0, 40) == EG_OK &&
              eg_launch(ctx, f1, NULL) == EG_OK && eg_launch(ctx, f2, NULL) == EG_OK && eg_launch(ctx, tk, NULL) == EG_OK && eg_record_cond_end(ctx) == EG_OK &&
@@ -922,7 +983,10 @@ static void fork_in_arm_row(struct rig* r, const struct units* u) {
     eg_plane *pw2 = mk(r, &tw2, 1, w2), *p1 = mk(r, &tone, N, one), *pgx = mk(r, &tgx, N, gx), *pf = mk_i32(r, &tf, 4, flags);
     eg_plane *a1[] = { px, pw1, py1 }, *a2[] = { px, pw2, py2 }, *b[] = { py1, py2, pz };
     eg_plan *f1 = plan_with(r, u->scale, 3, a1, NULL), *f2 = plan_with(r, u->scale, 3, a2, NULL), *m = plan_with(r, u->mul2, 3, b, NULL);
-    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp }, { 1, u->scale_vjp }, { 2, u->mul2_vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp },
+              { sizeof(struct eg_node_vjp), 1, u->scale_vjp },
+              { sizeof(struct eg_node_vjp), 2, u->mul2_vjp } };
     eg_graph* g = NULL;
     up(r);
     int ok = f1 && f2 && m && pf && eg_record_begin(ctx) == EG_OK && cond_open(ctx, EG_COND_IF, 0, pf, 2, 0) == EG_OK &&
@@ -958,7 +1022,8 @@ static void while_refusal_row(struct rig* r, const struct units* u) {
     eg_plane *px = mk(r, &tx, N, x), *pt = mk(r, &tt, N, t), *pa = mk(r, &ta, 1, a), *pc = mk_i32(r, &tc, N, c);
     eg_plane* a1[] = { px, pa, pt };
     eg_plan* f1 = plan_with(r, u->scale, 3, a1, NULL);
-    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp } };
     eg_graph *g = NULL, *plain = NULL;
     int ok = f1 && pc && eg_record_begin(ctx) == EG_OK && cond_open(ctx, EG_COND_WHILE, 0, pc, 0, 0) == EG_OK && eg_launch(ctx, f1, NULL) == EG_OK &&
              eg_record_cond_end(ctx) == EG_OK;
@@ -981,7 +1046,8 @@ static void while_brk_refusal_row(struct rig* r, const struct units* u) {
     eg_plane *px = mk(r, &tx, N, x), *pt = mk(r, &tt, N, t), *pa = mk(r, &ta, 1, a), *pc = mk_i32(r, &tc, N, c), *pw = mk_typed(r, &tw, 1, &word, kDLUInt, 32);
     eg_plane* a1[] = { px, pa, pt };
     eg_plan* f1 = plan_with(r, u->scale, 3, a1, NULL);
-    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp } };
     struct eg_cond_desc d;
     memset(&d, 0, sizeof(d));
     d.struct_size = sizeof(d);
@@ -1018,7 +1084,9 @@ static void limit_counter_row(struct rig* r, const struct units* u) {
     eg_plane *pn = mk_typed(r, &tn, 1, &counter, kDLUInt, 32), *pl = mk_typed(r, &tl, 1, &limit, kDLUInt, 32);
     eg_plane *a1[] = { px, pa, pt }, *a2[] = { pt, pn, px };
     eg_plan *f1 = plan_with(r, u->scale, 3, a1, NULL), *f2 = plan_with(r, u->cscale, 3, a2, NULL);
-    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp }, { 1, u->cscale_vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp },
+              { sizeof(struct eg_node_vjp), 1, u->cscale_vjp } };
     struct eg_cond_desc d;
     memset(&d, 0, sizeof(d));
     d.struct_size = sizeof(d);
@@ -1126,7 +1194,9 @@ static void scatter_row(struct rig* r, const struct units* u, eg_unit* vjp1, int
     eg_plane *p1 = mk(r, &tone, N, one), *pgx = mk(r, &tgx, N, gx), *pgw1 = mk(r, &tgw1, 1, gw1), *pgw2 = mk(r, &tgw2, 1, gw2);
     eg_plane *a1[] = { px, pw1, pu }, *a2[] = { pu, pw2, py };
     eg_plan *f1 = plan_with(r, u->scale, 3, a1, NULL), *f2 = plan_with(r, u->scale, 3, a2, NULL);
-    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp }, { 1, vjp1 } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp },
+              { sizeof(struct eg_node_vjp), 1, vjp1 } };
     eg_graph* g = NULL;
     int ok = f1 && f2 && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, f1, NULL) == EG_OK && eg_launch(ctx, f2, NULL) == EG_OK &&
              end_diff(ctx, 2, vjps, &g) == EG_OK && (up(r), eg_graph_launch(ctx, g)) == EG_OK;
@@ -1170,7 +1240,9 @@ static void scatter_if_row(struct rig* r, const struct units* u) {
     eg_plane *p1 = mk(r, &tone, N, one), *pgx = mk(r, &tgx, N, gx), *pgx2 = mk(r, &tgx2, N, gx2), *pf = mk_i32(r, &tf, 4, flags);
     eg_plane *a1[] = { px, pw1, py }, *a2[] = { px2, pw2, py };
     eg_plan *f1 = plan_with(r, u->scale, 3, a1, NULL), *f2 = plan_with(r, u->scale, 3, a2, NULL);
-    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp }, { 1, u->scatter_vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp },
+              { sizeof(struct eg_node_vjp), 1, u->scatter_vjp } };
     eg_graph* g = NULL;
     int ok = f1 && f2 && pf && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, f1, NULL) == EG_OK && cond_open(ctx, EG_COND_IF, 0, pf, 2, 0) == EG_OK &&
              eg_launch(ctx, f2, NULL) == EG_OK && eg_record_cond_end(ctx) == EG_OK && end_diff(ctx, 2, vjps, &g) == EG_OK;
@@ -1201,7 +1273,8 @@ static void int_input_row(struct rig* r, const struct units* u) {
     eg_plane* pf = mk_i32(r, &tf, 4, flags);
     eg_plane* a1[] = { px, pw, py };
     eg_plan* f1 = plan_with(r, u->scale, 3, a1, NULL);
-    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp } };
     eg_graph* g = NULL;
     int ok = f1 && pf && eg_record_begin(ctx) == EG_OK && cond_open(ctx, EG_COND_IF, 0, pf, 0, 0) == EG_OK && eg_launch(ctx, f1, NULL) == EG_OK &&
              eg_record_cond_end(ctx) == EG_OK && end_diff(ctx, 1, vjps, &g) == EG_OK && eg_graph_launch(ctx, g) == EG_OK;
@@ -1264,7 +1337,10 @@ static void copy_row(struct rig* r, const struct units* u, int after) {
     eg_plane *p1 = mk(r, &t1, N, one), *pgx = mk(r, &tgx, N, gx), *pgw = mk(r, &tgw, 1, gw);
     eg_plane *a[] = { px, pw, py }, *b[] = { pt, pz };
     eg_plan *f = plan_with(r, u->scale, 3, a, NULL), *g = plan_with(r, u->square, 2, b, NULL);
-    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp }, { 1, u->square_vjp } }, only_square[] = { { 0, u->square_vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp },
+              { sizeof(struct eg_node_vjp), 1, u->square_vjp } },
+        only_square[] = { { sizeof(struct eg_node_vjp), 0, u->square_vjp } };
     eg_graph* graph = NULL;
     up(r);
     int ok = f && g && eg_record_begin(ctx) == EG_OK;
@@ -1316,7 +1392,8 @@ static void execution_order_row(
     eg_plane *launch_in[] = { pc, pw, px }, *launch_z[] = { px, pw, pz };
     eg_plan* f
         = plan_with(r, u->scale, 3, launch_first ? launch_z : launch_in, NULL);
-    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp } };
     eg_graph* graph                 = NULL;
     up(r);
     int ok = f && eg_record_begin(ctx) == EG_OK;
@@ -1406,7 +1483,7 @@ static void reorder_gather_row(struct rig* r)
              *pg = mkn(r, &tg, 2, shape, g), *po = mk_i32(r, &to, N, order);
     eg_graph* graph                 = NULL;
     eg_plane* const moved[]         = { px };
-    const struct eg_reorder_desc rd = { sizeof(rd), 0, 1, moved, po };
+    const struct eg_reorder_desc rd = { sizeof(rd), 0, 1, 0, moved, po };
     up(r);
     int ok = px && ps && pg && po && eg_record_begin(ctx) == EG_OK
         && eg_reorder(ctx, &rd) == EG_OK
@@ -1466,7 +1543,8 @@ static void reduce_row(struct rig* r, const struct units* u) {
     eg_plane *pgx = mk(r, &tgx, N, gx), *pgw = mk(r, &tgw, 1, gw);
     eg_plane* a[] = { px, pw, py };
     eg_plan* f = plan_with(r, u->scale, 3, a, NULL);
-    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp } };
     eg_graph* graph = NULL;
     up(r);
     int ok = f && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, f, NULL) == EG_OK && reduce_op(ctx, py, ps, EG_REDUCE_SUM) == EG_OK &&
@@ -1523,7 +1601,8 @@ static void max_reduce_row(struct rig* r, const struct units* u) {
     eg_plane *pgx = mk(r, &tgx, N, gx), *pgw = mk(r, &tgw, 1, gw);
     eg_plane* a[] = { px, pw, py };
     eg_plan* f = plan_with(r, u->scale, 3, a, NULL);
-    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp } };
     eg_graph* graph = NULL;
     up(r);
     int ok = f && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, f, NULL) == EG_OK && reduce_op(ctx, py, ps, EG_REDUCE_MAX) == EG_OK &&
@@ -1798,6 +1877,7 @@ static void window_copy_row(struct rig* r, const struct units* u) {
     eg_plan *f = plan_with(r, u->scale, 3, a1, NULL), *tk = plan_with(r, u->tick, 1, a3, NULL);
     struct eg_node_vjp vjps[PASSES];
     for (int i = 0; i < PASSES; ++i) {
+        vjps[i].struct_size = sizeof(struct eg_node_vjp);
         vjps[i].launch = i;
         vjps[i].vjp = u->scale_vjp;
     }
@@ -1846,7 +1926,8 @@ static void window_int_row(struct rig* r, const struct units* u) {
     eg_plane *pn = mk_typed(r, &tn, N, n, kDLInt, 32), *pc = mk_i32(r, &tc, N, c);
     eg_plane *a1[] = { px, pn, pt }, *a2[] = { pn }, *a3[] = { pc };
     eg_plan *f = plan_with(r, u->iscale, 3, a1, NULL), *tn_plan = plan_with(r, u->tick, 1, a2, NULL), *tk = plan_with(r, u->tick, 1, a3, NULL);
-    const struct eg_node_vjp vjps[] = { { 1, u->iscale_vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 1, u->iscale_vjp } };
     eg_graph* g = NULL;
     int ok = f && tn_plan && tk && eg_record_begin(ctx) == EG_OK && cond_open(ctx, EG_COND_WHILE, 0, pc, 0, CAP) == EG_OK && eg_launch(ctx, tn_plan, NULL) == EG_OK &&
              eg_launch(ctx, f, NULL) == EG_OK && eg_copy(ctx, pt, px) == EG_OK && eg_launch(ctx, tk, NULL) == EG_OK && eg_record_cond_end(ctx) == EG_OK &&
@@ -1915,7 +1996,8 @@ static void int_read_row(struct rig* r, const struct units* u, int overwritten) 
     eg_plane *pn = mk_typed(r, &tn, N, n, kDLInt, 32), *pl = mk_typed(r, &tl, N, later, kDLInt, 32);
     eg_plane* a[] = { px, pn, py };
     eg_plan* f = plan_with(r, u->iscale, 3, a, NULL);
-    const struct eg_node_vjp vjps[] = { { 0, u->iscale_vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, u->iscale_vjp } };
     eg_graph *g = NULL, *none = NULL;
     up(r);
     int ok = f && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, f, NULL) == EG_OK && (!overwritten || eg_copy(ctx, pl, pn) == EG_OK) && end_diff(ctx, 1, vjps, &g) == EG_OK;
@@ -1968,7 +2050,8 @@ static void companion_row(struct rig* r, const struct units* u) {
     vb.n_planes = 5;
     vb.plane_slots = vslots;
     vb.planes = vplanes;
-    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp_comp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp_comp } };
     eg_graph* g = NULL;
     eg_plane *in[] = { px, pw }, *gr[] = { pgx, pgw };
     up(r);
@@ -2008,7 +2091,8 @@ static void keyed_companion_row(struct rig* r, const struct units* u)
     eg_plane *a1[] = { px, pk, pa }, *a2[] = { px, pk, pe };
     eg_plan *f                      = plan_with(r, u->kadd, 3, a1, NULL),
             *e                      = plan_with(r, u->kadd, 3, a2, NULL);
-    const struct eg_node_vjp vjps[] = { { 0, u->kadd_vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, u->kadd_vjp } };
     eg_graph* g                     = NULL;
     eg_plane *in[] = { px }, *gr[] = { pg };
     up(r);
@@ -2062,7 +2146,8 @@ static void while_companion_refusal_row(struct rig* r, const struct units* u)
     eg_plane *a1[] = { px, pk, pa }, *a2[] = { px, pw, pv };
     eg_plan *f                      = plan_with(r, u->kadd, 3, a1, NULL),
             *h                      = plan_with(r, u->scale, 3, a2, NULL);
-    const struct eg_node_vjp vjps[] = { { 0, u->kadd_vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, u->kadd_vjp } };
     eg_graph *g = NULL, *plain = NULL;
     up(r);
     int ok = f && h && pc && eg_record_begin(ctx) == EG_OK
@@ -2230,7 +2315,9 @@ static int lin_runner_steps(struct rig* r, const struct run_units* ru, struct li
         d.derived_units = units;
         d.window = window;
     }
-    d.step_graphs = &(struct eg_step_graph){ step, 0, 0 }, d.n_step_graphs = step != NULL;
+    d.step_graphs
+        = &(struct eg_step_graph){ sizeof(struct eg_step_graph), 0, step },
+        d.n_step_graphs = step != NULL;
     if (ru->active) d.every = 4;
     if (ru->reorder) d.flags |= EG_RUN_REORDER, d.reorder_theta = 0.5;
     return eg_runner_new(r->ctx, &d, &l->runner) == EG_OK;
@@ -2273,7 +2360,8 @@ static void run_launch_row(struct rig* r, const struct units* u, const struct ru
     eg_plane *pgx[2] = { mk(r, &tgx[0], LN, gx[0]), mk(r, &tgx[1], LN, gx[1]) }, *pgw[2] = { mk(r, &tgw[0], 1, gw[0]), mk(r, &tgw[1], 1, gw[1]) };
     eg_plane* a[] = { l.px, pw, py };
     eg_plan* f = ok ? plan_with(r, u->scale, 3, a, NULL) : NULL;
-    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp } };
     eg_graph* g = NULL;
     ok = ok && f && eg_record_begin(ctx) == EG_OK && eg_run(ctx, l.runner, NULL) == EG_OK && eg_launch(ctx, f, NULL) == EG_OK && end_diff(ctx, 1, vjps, &g) == EG_OK;
     for (int i = 0; i < LN; ++i) {
@@ -2358,7 +2446,8 @@ static void phase_row(struct rig* r, const struct units* u, const struct run_uni
     eg_plane *pw = mk(r, &tw, 1, w), *ps = mk(r, &tseed, LN, seed), *pgx = mk(r, &tgx, LN, gx), *pgw = mk(r, &tgw, 1, gw);
     eg_plane* sa[] = { a.px, pw, b.px };
     eg_plan* f = ok ? plan_with(r, u->scale, 3, sa, NULL) : NULL;
-    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp } };
     eg_graph* g = NULL;
     ok = ok && f && eg_record_begin(ctx) == EG_OK && eg_run(ctx, a.runner, NULL) == EG_OK && eg_launch(ctx, f, NULL) == EG_OK &&
          eg_run(ctx, b.runner, NULL) == EG_OK && end_diff(ctx, 1, vjps, &g) == EG_OK;
@@ -2410,7 +2499,8 @@ static void run_if_row(struct rig* r, const struct units* u, const struct run_un
         eg_plane *py = mk(r, &ty, LN, y), *pw = mk(r, &tw, 1, w), *ps = mk(r, &tseed, LN, seed), *pgx = mk(r, &tgx, LN, gx), *pf = mk_i32(r, &tf, 1, flag);
         eg_plane* a[] = { l.px, pw, py };
         eg_plan* f = ok ? plan_with(r, u->scale, 3, a, NULL) : NULL;
-        const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp } };
+        const struct eg_node_vjp vjps[]
+            = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp } };
         eg_graph* g = NULL;
         ok = ok && f && eg_record_begin(ctx) == EG_OK && cond_open(ctx, EG_COND_IF, 0, pf, 0, 0) == EG_OK && eg_run(ctx, l.runner, NULL) == EG_OK &&
              eg_record_cond_end(ctx) == EG_OK && eg_launch(ctx, f, NULL) == EG_OK && end_diff(ctx, 1, vjps, &g) == EG_OK;
@@ -2552,7 +2642,7 @@ static void device_run_segments_row(struct rig* r, const struct units* u, const 
     const eg_gnode_kind kinds[] = { EG_GNODE_RUN, EG_GNODE_LAUNCH, EG_GNODE_RUN, EG_GNODE_LAUNCH };
     int described = ok && eg_graph_describe(ctx, g, &desc) == EG_OK && desc.n_nodes == 4 && desc.n_levels == 2;
     for (int i = 0; described && i < 4; ++i) {
-        const struct eg_graph_node* n = (const struct eg_graph_node*)((const char*)desc.nodes + (size_t)i * desc.node_size);
+        const struct eg_graph_node* n = &desc.nodes[i];
         described = n->kind == kinds[i] && n->parent == -1;
     }
     verdict(r, described, "eg_graph_describe of a device graph with two runs between launches: the four nodes in recording order (run, launch, run, launch), as for one capture");
@@ -2654,8 +2744,11 @@ static int step_case(struct rig* r, const struct units* u, const struct run_unit
     eg_plane *py2 = mixing == 5 ? py : two ? mk(r, &ty2, n, y2) : NULL, *pz2 = two ? mk(r, &tz2, n, z2) : NULL, *pws = two ? mk(r, &tws, 1, wsum) : NULL, *pwc2 = two ? mk(r, &twc2, 1, wc2) : NULL;
     eg_plane *b1[] = { l.px, pwc2, pz2 }, *b2[] = { l.px, pws, py2 };
     eg_plan *fb1 = two && ok ? plan_with(r, u->scale, 3, b1, NULL) : NULL, *fb2 = two && ok ? plan_with(r, u->scale, 3, b2, NULL) : NULL;
-    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp }, { 1, u->scale_vjp } };
-    const struct eg_node_vjp vjps_plain[] = { { 0, u->scale_vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp },
+              { sizeof(struct eg_node_vjp), 1, u->scale_vjp } };
+    const struct eg_node_vjp vjps_plain[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp } };
     eg_graph *g = NULL, *g2 = NULL;
     ok = ok && f && (!mix || f2) && eg_record_begin(ctx) == EG_OK && (!mix || (eg_launch(ctx, f2, NULL) == EG_OK && reduce_op(ctx, pz, pw, EG_REDUCE_SUM) == EG_OK)) &&
          eg_launch(ctx, f, NULL) == EG_OK && (mixing == 3 || eg_copy(ctx, py, l.px) == EG_OK) && end_diff(ctx, 1 + mix, mix ? vjps : vjps_plain, &g) == EG_OK &&
@@ -2663,7 +2756,9 @@ static int step_case(struct rig* r, const struct units* u, const struct run_unit
     ok = ok && (!two || (fb1 && fb2 && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, fb1, NULL) == EG_OK && reduce_op(ctx, pz2, pws, EG_REDUCE_SUM) == EG_OK &&
                          eg_launch(ctx, fb2, NULL) == EG_OK && eg_copy(ctx, py2, l.px) == EG_OK && end_diff(ctx, 2, vjps, &g2) == EG_OK));
     struct eg_runner_desc d;    /* the budget and the graph list are fields of the descriptor: remake the runner when either is asked for */
-    const struct eg_step_graph list[2] = { { g, 0, 0 }, { g2, 0, 0 } };
+    const struct eg_step_graph list[2]
+        = { { sizeof(struct eg_step_graph), 0, g },
+              { sizeof(struct eg_step_graph), 0, g2 } };
     if (ok && mixing == 5) {    /* the temporary plane both graphs write is no carried state: the adjoint could not pass between them */
         eg_runner* refused_runner = NULL;
         d = runner_desc(&l.plan, LSTEPS);
@@ -2753,7 +2848,8 @@ static void step_add_case(struct rig* r, const struct units* u, const struct run
     eg_plane *pgx = mk(r, &tgx, LN, gx), *pgt = mk(r, &tgt, LN, gt), *pga = mk(r, &tga, 1, &ga), *pgb = mk(r, &tgb, 1, &gb);
     eg_plane* a3[] = { l.pt, pw, l.px };
     eg_plan* f = ok ? plan_with(r, u->scale, 3, a3, NULL) : NULL;
-    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp } };
     eg_graph* g = NULL;
     ok = ok && f && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, f, NULL) == EG_OK && end_diff(ctx, 1, vjps, &g) == EG_OK && lin_runner(r, ru, &l, 1, ru->twin, 1, g);
     struct eg_run_report rep;
@@ -2857,7 +2953,8 @@ static void step_cplane_case(struct rig* r, const struct units* u, const struct 
     }
     eg_plane* a3[] = { pc, pw, l.px };
     eg_plan* f = ok ? plan_with(r, u->scale, 3, a3, NULL) : NULL;
-    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp } };
     eg_graph* g = NULL;
     ok = ok && f && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, f, NULL) == EG_OK && end_diff(ctx, 1, vjps, &g) == EG_OK && lin_runner(r, &rc, &l, 1, rc.twin, 1, g);
     struct eg_run_report rep;
@@ -2981,7 +3078,8 @@ static double reduced_grad(struct rig* r, const struct units* u, const double* x
     eg_plane *px = mk(r, &tx, M, x), *py = mk(r, &ty, M, y), *p1 = mk(r, &t1, M, one), *pgx = mk(r, &tgx, M, gx), *pw = mk(r, &tw, 1, w), *pgw = mk(r, &tgw, 1, gw);
     eg_plane* a1[] = { px, pw, py };
     eg_plan* f = plan_with(r, u->scale, 3, a1, NULL);
-    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp } };
     eg_graph* g = NULL;
     eg_plane* in[] = { px, pw };
     eg_plane* gr[] = { pgx, pgw };
@@ -3174,7 +3272,8 @@ static void host_leaf_row(struct rig* r, const struct units* u) {
     eg_plane *pgx = mk(r, &tgx, N, gx), *pgw = mk(r, &tgw, 1, gw);
     eg_plane* a[] = { px, pw, py };
     eg_plan* f = plan_with(r, u->scale, 3, a, NULL);
-    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp } };
     struct host_state st = { 0 };
     eg_host_node* node = host_node(ctx, "square", hn_square, hn_square_vjp, &st);
     eg_plane* decl[] = { py, pz };
@@ -3215,7 +3314,8 @@ static void host_in_place_row(struct rig* r, const struct units* u) {
     eg_plane *px = mk(r, &tx, N, x), *py = mk(r, &ty, N, y), *pw = mk(r, &tw, 1, w), *p1 = mk(r, &t1, N, one), *pgx = mk(r, &tgx, N, gx), *pgw = mk(r, &tgw, 1, gw);
     eg_plane* a[] = { px, pw, py };
     eg_plan* f = plan_with(r, u->scale, 3, a, NULL);
-    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp } };
     struct host_state st = { 0 };
     eg_host_node* node = host_node(ctx, "square_in_place", hn_square_in_place, hn_square_in_place_vjp, &st);
     eg_plane* decl[] = { py };
@@ -3285,7 +3385,8 @@ static void host_no_vjp_row(struct rig* r, const struct units* u) {
     eg_plane* pgw = mk(r, &tgw, 1, gw);
     eg_plane* a[] = { px, pw, py };
     eg_plan* f = plan_with(r, u->scale, 3, a, NULL);
-    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp } };
     struct host_state st = { 0 };
     eg_host_node* node = host_node(ctx, "triple", hn_triple, NULL, &st);
     eg_plane* decl[] = { py, ps };
@@ -3564,7 +3665,9 @@ static void host_overwrite_case(struct rig* r, const struct run_units* rc, int s
         const eg_derived_role roles[2] = { EG_DERIVED_TAPE, EG_DERIVED_STEP_VJP };
         eg_unit* const units[2] = { rc->twin, rc->vjp };
         d.flags = EG_RUN_RECORD, d.n_derived = 2, d.derived_roles = roles, d.derived_units = units, d.window = 1;
-        d.step_graphs = &(struct eg_step_graph){ g, 0, 0 }, d.n_step_graphs = 1;
+        d.step_graphs
+            = &(struct eg_step_graph){ sizeof(struct eg_step_graph), 0, g },
+            d.n_step_graphs = 1;
         eg_runner* none = NULL;
         verdict(r, ok && eg_runner_new(ctx, &d, &none) == EG_NOT_WRITTEN && none == NULL && reason_has(ctx, refused), what);
         goto cleanup;
@@ -3662,7 +3765,8 @@ static void host_copy_row(struct rig* r, const struct units* u) {
     eg_plane *pdx = mk(r, &tdx, N, dx_host), *pdy = mk(r, &tdy, N, dy_host), *pw = mk(r, &tw, 1, w), *pgw = mk(r, &tgw, 1, gw);
     eg_plane* a[] = { pdx, pw, pdy };
     eg_plan* f = plan_with(r, u->scale, 3, a, NULL);
-    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp } };
     eg_graph* graph = NULL;
     up(r);
     ok = ok && phx && phy && f && eg_record_begin(ctx) == EG_OK && eg_copy(ctx, phx, pdx) == EG_OK && eg_launch(ctx, f, NULL) == EG_OK && eg_copy(ctx, pdy, phy) == EG_OK &&
@@ -3707,7 +3811,10 @@ static void host_launch_row(struct rig* r, const struct units* u, int with_after
     eg_plan* f1 = plan_with(r, u->scale, 3, a1, NULL);
     eg_plan* f2 = plan_in(r, EG_STRUCTURE_HOST_SERIAL, u->scale, 3, a2, NULL);
     eg_plan* f3 = plan_with(r, u->scale, 3, a3, NULL);
-    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp }, { 1, u->scale_vjp }, { 2, u->scale_vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp },
+              { sizeof(struct eg_node_vjp), 1, u->scale_vjp },
+              { sizeof(struct eg_node_vjp), 2, u->scale_vjp } };
     eg_graph* graph = NULL;
     up(r);
     ok = ok && phx && phy && phz && phone && pw2 && pg2 && pgx && f1 && f2 && f3 && eg_record_begin(ctx) == EG_OK && eg_copy(ctx, phx, pdx) == EG_OK &&
@@ -3766,7 +3873,10 @@ static void host_overwrite_row(struct rig* r, const struct units* u) {
     eg_plan* f1 = plan_with(r, u->scale, 3, a1, NULL);
     eg_plan* f2 = plan_in(r, EG_STRUCTURE_HOST_SERIAL, u->scale, 3, a2, NULL);
     eg_plan* f3 = plan_with(r, u->scale, 3, a3, NULL);
-    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp }, { 1, u->scale_vjp }, { 2, u->scale_vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp },
+              { sizeof(struct eg_node_vjp), 1, u->scale_vjp },
+              { sizeof(struct eg_node_vjp), 2, u->scale_vjp } };
     eg_graph* graph = NULL;
     up(r);
     ok = ok && phx && phy && phz && phone && pw2 && pg2 && pgx && f1 && f2 && f3 && eg_record_begin(ctx) == EG_OK && eg_copy(ctx, phx, pdx) == EG_OK &&
@@ -3851,13 +3961,13 @@ static int record_ints_copy(eg_ctx* ctx, struct opened* s)
 static int record_winners(eg_ctx* ctx, struct opened* s)
 {
     const struct eg_scan_desc d
-        = { sizeof(d), 0, s->px, s->pt, EG_SCAN_MAX, s->pni };
+        = { sizeof(d), 0, s->px, s->pt, EG_SCAN_MAX, 0, s->pni };
     return eg_scan(ctx, &d) == EG_OK;
 }
 static int record_int_reorder(eg_ctx* ctx, struct opened* s)
 {
     eg_plane* const moved[]        = { s->pt, s->pnj };
-    const struct eg_reorder_desc d = { sizeof(d), 0, 2, moved, s->porder };
+    const struct eg_reorder_desc d = { sizeof(d), 0, 2, 0, moved, s->porder };
     return eg_reorder(ctx, &d) == EG_OK;
 }
 static int record_untracked_int(eg_ctx* ctx, struct opened* s)
@@ -3957,12 +4067,16 @@ static void tape_refusal_rows(struct rig* r, const struct units* u)
     verdict(r, s.f && s.g && s.h && s.twice && s.ints,
         "the plans of the refused tape plan rows are made");
     const struct eg_node_vjp past[]
-        = { { 0, u->scale_vjp }, { 7, u->square_vjp } };
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp },
+              { sizeof(struct eg_node_vjp), 7, u->square_vjp } };
     const struct eg_node_vjp doubled[]
-        = { { 0, u->scale_vjp }, { 0, u->scale_vjp } };
-    const struct eg_node_vjp tape[]      = { { 0, u->tape_vjp } },
-                             unlinked[]  = { { 0, u->open_vjp } };
-    const struct eg_node_vjp reads_int[] = { { 1, u->iscale_vjp } };
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp },
+              { sizeof(struct eg_node_vjp), 0, u->scale_vjp } };
+    const struct eg_node_vjp tape[]
+        = { { sizeof(struct eg_node_vjp), 0, u->tape_vjp } },
+        unlinked[] = { { sizeof(struct eg_node_vjp), 0, u->open_vjp } };
+    const struct eg_node_vjp reads_int[]
+        = { { sizeof(struct eg_node_vjp), 1, u->iscale_vjp } };
     const struct tape_refusal cases[]    = {
         { record_square, 1, NULL, EG_BAD_REQUEST, "without vjps",
             "a count of vjps with no vjps" },
@@ -4160,6 +4274,7 @@ static void add_row(struct rig* r, const struct units* u,
                   : *op == 'D'      ? plan_with(r, au->two, 4, two, NULL)
                   : *op == 'S'      ? plan_with(r, u->scale, 3, store, NULL)
                                     : plan_with(r, u->scale, 3, read, NULL);
+        vjps[n].struct_size = sizeof(struct eg_node_vjp);
         vjps[n].launch = n;
         vjps[n].vjp    = *op == 'D'       ? au->two_vjp
                : *op == '1' || *op == '2' ? au->add_vjp
@@ -4381,7 +4496,10 @@ static void partial_store_row(struct rig* r, enum partial_case which, const char
     eg_plane *a1[] = { pa, py }, *a2[] = { px, keyed ? pk : pt, py }, *a3[] = { pl, pt }, *a4[] = { pc };
     eg_plan *f1 = plan_with(r, square, 2, a1, NULL), *f2 = plan_with(r, second, 3, a2, NULL);
     eg_plan *f3 = plan_with(r, retire, 2, a3, NULL), *f4 = plan_with(r, tick, 1, a4, NULL);
-    const struct eg_node_vjp vjps[] = { { 0, square_vjp }, { 1, vjp } }, only[] = { { 0, vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, square_vjp },
+              { sizeof(struct eg_node_vjp), 1, vjp } },
+        only[]  = { { sizeof(struct eg_node_vjp), 0, vjp } };
     eg_graph* g = NULL;
     up(r);
     int ok = f1 && f2 && f3 && f4 && eg_record_begin(ctx) == EG_OK && (alone || eg_launch(ctx, f1, NULL) == EG_OK);
@@ -4473,7 +4591,9 @@ static void set_row(struct rig* r, enum set_case which, const char* what)
             *f2 = plan_with(r, set, 4, a2, NULL),
             *f3 = plan_with(r, square, 2, a3, NULL);
     const struct eg_node_vjp vjps[]
-        = { { 0, square_vjp }, { 1, set_vjp }, { 2, square_vjp } };
+        = { { sizeof(struct eg_node_vjp), 0, square_vjp },
+              { sizeof(struct eg_node_vjp), 1, set_vjp },
+              { sizeof(struct eg_node_vjp), 2, square_vjp } };
     eg_graph* g = NULL;
     up(r);
     int ok = f1 && f2 && f3 && eg_record_begin(ctx) == EG_OK
@@ -4584,7 +4704,8 @@ static void finished_winner_row(struct rig* r, int in_loop) {
     eg_plane *args[] = { px, pk, py }, *guard[] = { pc }, *keys[] = { pk };
     eg_plan* f = plan_with(r, kset, 3, args, NULL);
     eg_plan *tick_guard = plan_with(r, tick, 1, guard, NULL), *tick_keys = plan_with(r, tick, 1, keys, NULL);
-    const struct eg_node_vjp vjps[] = { { in_loop ? 2 : 0, vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), in_loop ? 2 : 0, vjp } };
     eg_graph* g = NULL;
     up(r);
     int ok = f && vjp && tick_guard && tick_keys && eg_record_begin(ctx) == EG_OK;
@@ -4684,7 +4805,8 @@ static void value_chain_row(struct rig* r, const struct units* u)
     eg_plan* f    = plan_with(r, u->uscale, 3, a, &k);
     eg_plan* g    = plan_with(r, u->square, 2, b, NULL);
     const struct eg_node_vjp vjps[]
-        = { { 0, u->uscale_vjp }, { 1, u->square_vjp } };
+        = { { sizeof(struct eg_node_vjp), 0, u->uscale_vjp },
+              { sizeof(struct eg_node_vjp), 1, u->square_vjp } };
     eg_graph* graph = NULL;
     int ok          = f && g && eg_record_begin(ctx) == EG_OK
         && eg_launch(ctx, f, NULL) == EG_OK && eg_launch(ctx, g, NULL) == EG_OK
@@ -4749,7 +4871,8 @@ static void value_two_launches_row(struct rig* r, const struct units* u)
     eg_plan* f    = plan_with(r, u->uscale, 3, a, &k1);
     eg_plan* g    = plan_with(r, u->uscale, 3, b, &k2);
     const struct eg_node_vjp vjps[]
-        = { { 0, u->uscale_vjp }, { 1, u->uscale_vjp } };
+        = { { sizeof(struct eg_node_vjp), 0, u->uscale_vjp },
+              { sizeof(struct eg_node_vjp), 1, u->uscale_vjp } };
     eg_graph* graph = NULL;
     int ok          = f && g && eg_record_begin(ctx) == EG_OK
         && eg_launch(ctx, f, NULL) == EG_OK && eg_launch(ctx, g, NULL) == EG_OK
@@ -4807,7 +4930,8 @@ static void value_if_row(struct rig* r, const struct units* u)
     eg_plan* f1   = plan_with(r, u->uscale, 3, a, &k1);
     eg_plan* f2   = plan_with(r, u->uscale, 3, b, &k2);
     const struct eg_node_vjp vjps[]
-        = { { 0, u->uscale_vjp }, { 1, u->uscale_vjp } };
+        = { { sizeof(struct eg_node_vjp), 0, u->uscale_vjp },
+              { sizeof(struct eg_node_vjp), 1, u->uscale_vjp } };
     eg_graph* graph = NULL;
     int ok          = f1 && f2 && pf && eg_record_begin(ctx) == EG_OK
         && eg_launch(ctx, f1, NULL) == EG_OK
@@ -4856,7 +4980,8 @@ static void value_refusal_rows(struct rig* r, const struct units* u)
     eg_plane* a[]                       = { px, NULL, py };
     eg_plan *f                          = plan_with(r, u->uscale, 3, a, &k),
             *f_bare                     = plan_with(r, u->uscale, 3, a, &k);
-    const struct eg_node_vjp with_vjp[] = { { 0, u->uscale_vjp } };
+    const struct eg_node_vjp with_vjp[]
+        = { { sizeof(struct eg_node_vjp), 0, u->uscale_vjp } };
     eg_graph *graph = NULL, *bare = NULL;
     int ok = f && eg_record_begin(ctx) == EG_OK
         && eg_launch(ctx, f, NULL) == EG_OK
@@ -4966,7 +5091,9 @@ static void constant_row(struct rig* r, const struct units* u)
     eg_plan* g    = plan_with(r, u->square, 2, b, NULL);
     eg_plan* h    = plan_with(r, u->mul2, 3, c, NULL);
     const struct eg_node_vjp vjps[]
-        = { { 0, u->scale_vjp }, { 1, u->square_vjp }, { 2, u->mul2_vjp } };
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp },
+              { sizeof(struct eg_node_vjp), 1, u->square_vjp },
+              { sizeof(struct eg_node_vjp), 2, u->mul2_vjp } };
     const int32_t middle[] = { 1 };
     eg_graph* graph        = NULL;
     up(r);
@@ -4975,7 +5102,9 @@ static void constant_row(struct rig* r, const struct units* u)
         && eg_launch(ctx, h, NULL) == EG_OK;
     const int32_t twice[] = { 1, 1 }, outside[] = { 3 };
     const struct eg_node_vjp all[]
-        = { { 0, u->scale_vjp }, { 1, u->square_vjp }, { 2, u->mul2_vjp } };
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp },
+              { sizeof(struct eg_node_vjp), 1, u->square_vjp },
+              { sizeof(struct eg_node_vjp), 2, u->mul2_vjp } };
     verdict(r,
         ok
             && refused(end_diff_constants(ctx, 3, all, 1, middle, &graph),
@@ -4987,7 +5116,8 @@ static void constant_row(struct rig* r, const struct units* u)
         "eg_record_end constants: a launch with a vjp too, a launch given "
         "twice and an ordinal out of range are refused by name");
     const struct eg_node_vjp rest[]
-        = { { 0, u->scale_vjp }, { 2, u->mul2_vjp } };
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp },
+              { sizeof(struct eg_node_vjp), 2, u->mul2_vjp } };
     ok = ok && end_diff_constants(ctx, 2, rest, 1, middle, &graph) == EG_OK
         && eg_graph_launch(ctx, graph) == EG_OK;
     eg_plane* in[] = { px, pw };
@@ -5028,7 +5158,8 @@ static void copy_then_overwrite_row(struct rig* r, const struct units* u, int se
     eg_plane *px = mk(r, &tx, N, x), *pc = mk(r, &tc, N, c), *pw = mk(r, &tw, 1, w), *p1 = mk(r, &t1, N, one), *pgx = mk(r, &tgx, N, gx), *pgw = mk(r, &tgw, 1, gw);
     eg_plane* a[] = { pc, pw, px };
     eg_plan* f = plan_with(r, u->scale, 3, a, NULL);
-    const struct eg_node_vjp vjps[] = { { 0, u->scale_vjp } };
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp } };
     eg_graph* graph = NULL;
     up(r);
     int ok = f && eg_record_begin(ctx) == EG_OK && eg_copy(ctx, px, pc) == EG_OK && eg_launch(ctx, f, NULL) == EG_OK && end_diff(ctx, 1, vjps, &graph) == EG_OK &&
@@ -5069,7 +5200,8 @@ static void reorder_repeated_row(struct rig* r) {
     struct tensor tx, t1, tgx, to;
     eg_plane *px = mk(r, &tx, GATHER_N, x), *p1 = mk(r, &t1, GATHER_N, one), *pgx = mk(r, &tgx, GATHER_N, gx), *po = mk_i32(r, &to, GATHER_N, order);
     eg_plane* moved[] = { px };
-    const struct eg_reorder_desc rd = { sizeof(struct eg_reorder_desc), 0, 1, moved, po };
+    const struct eg_reorder_desc rd
+        = { sizeof(struct eg_reorder_desc), 0, 1, 0, moved, po };
     eg_graph* graph = NULL;
     up(r);
     int ok = eg_record_begin(ctx) == EG_OK && eg_reorder(ctx, &rd) == EG_OK && end_diff(ctx, 0, NULL, &graph) == EG_OK && eg_graph_launch(ctx, graph) == EG_OK;

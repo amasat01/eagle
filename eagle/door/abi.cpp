@@ -37,15 +37,13 @@ EG_EXPORT eg_status eg_ctx_info(eg_ctx* ctx, struct eg_ctx_info* out) {
 }
 
 EG_EXPORT eg_status eg_library_info(struct eg_library_info* out) {
-    if (out == nullptr || out->struct_size < sizeof(uint32_t))
+    if (out == nullptr || out->struct_size != sizeof(*out))
         return EG_BAD_REQUEST;
     struct eg_library_info info{};
+    info.struct_size = sizeof(info);
     info.abi_major = EG_DOOR_VERSION_MAJOR;
-    info.abi_minor = EG_DOOR_VERSION_MINOR;
     door::device_library_facts(info.name, info.device_type);
-    const uint32_t n = std::min<uint32_t>(out->struct_size, sizeof(info));
-    info.struct_size = n;
-    std::memcpy(static_cast<void*>(out), static_cast<const void*>(&info), n);
+    *out = info;
     return EG_OK;
 }
 
@@ -563,6 +561,8 @@ EG_EXPORT eg_status eg_device_props(eg_ctx* ctx, int32_t device, struct eg_devic
     return door::call(ctx, [=](eg_ctx&) {
         if (out == nullptr)
             door::refuse(EG_BAD_REQUEST, "eg_device_props: out is NULL");
+        door::check_struct_size<struct eg_device_props>(
+            out->struct_size, "eg_device_props");
         struct eg_device_props props{ };
         props.struct_size = sizeof(props);
         door::device_props(device, props);

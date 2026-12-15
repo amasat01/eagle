@@ -292,8 +292,10 @@ void GraphShape::describe(DescribeStore& store, std::uint32_t flags, eg_graph_de
     const auto executes = [](eg_gnode_kind k) { return k <= EG_GNODE_GEMM || k == EG_GNODE_COND || k == EG_GNODE_HOST; };
     store = DescribeStore();
     std::vector<eg_graph_edge>& edges = store.edges;
-    const auto edge = [&](int from, int to, int kind, int from_slot = -1, int to_slot = -1, eg_plane* plane = nullptr) {
-        edges.push_back({ from, to, kind, from_slot, to_slot, plane });
+    const auto edge = [&](int from, int to, int kind, int from_slot = -1,
+                          int to_slot = -1, eg_plane* plane = nullptr) {
+        edges.push_back({ sizeof(eg_graph_edge), from, to, kind, from_slot,
+            to_slot, plane });
     };
     std::vector<int> last_in(at(n) + 1, -1);     // per container (index parent + 1): the last node recorded in it so far
     std::vector<int> latest_wait(at(n), -1);     // per BRANCH: its latest WAIT so far
@@ -392,8 +394,6 @@ void GraphShape::describe(DescribeStore& store, std::uint32_t flags, eg_graph_de
     out.n_levels    = recording ? -1
         : n == 0                ? 0
                  : *std::max_element(level.begin(), level.end()) + 1;
-    out.node_size = sizeof(eg_graph_node);
-    out.edge_size = sizeof(eg_graph_edge);
 }
 
 }  // namespace door

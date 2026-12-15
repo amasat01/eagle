@@ -296,7 +296,8 @@ int main(int argc, char** argv) {
     check(loaded, "ev_osc with its twin, Newton, guard vjp, step vjp and refine vjp, and the reset unit scale with its vjp, load");
     if (loaded) {
         struct side s = { .ctx = ctx, .device = device };
-        const struct eg_node_vjp reset_vjp[1] = { { 0, scale_vjp } };
+        const struct eg_node_vjp reset_vjp[1]
+            = { { sizeof(struct eg_node_vjp), 0, scale_vjp } };
         rows(&s, reset_vjp, osc, derived, scale);
     }
     eg_ctx_free(ctx);

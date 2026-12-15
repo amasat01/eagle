@@ -1571,9 +1571,13 @@ static void library_info_device(eg_ctx* ctx) {
     memset(&info, 0, sizeof(info));
     memset(&from_ctx, 0, sizeof(from_ctx));
     info.struct_size = sizeof(info), from_ctx.struct_size = sizeof(from_ctx);
-    check(eg_library_info(&info) == EG_OK && eg_ctx_info(ctx, &from_ctx) == EG_OK && info.device_type == kDLCUDA && info.name != NULL &&
-              strcmp(info.name, "cuda") == 0 && info.abi_major == from_ctx.abi_major && info.abi_minor == from_ctx.abi_minor,
-          "eg_library_info of a device library: DLPack type kDLCUDA, name cuda and the door version of its context");
+    check(eg_library_info(&info) == EG_OK
+            && eg_ctx_info(ctx, &from_ctx) == EG_OK
+            && info.device_type == kDLCUDA && info.name != NULL
+            && strcmp(info.name, "cuda") == 0
+            && info.abi_major == from_ctx.abi_major,
+        "eg_library_info of a device library: DLPack type kDLCUDA, name cuda "
+        "and the door version of its context");
 }
 
 /* "dbadteamcell" is "dts" with the cell's stage run by a team: the load is refused. */
@@ -2836,7 +2840,9 @@ static int dsteps_case(eg_ctx* ctx, eg_unit* unit, eg_unit* plain, int64_t every
         d.plans = &q->p1;
         d.max_steps = 1000;
         d.every = every;
-        d.step_graphs = &(struct eg_step_graph){ g, 0, 0 }, d.n_step_graphs = 1;
+        d.step_graphs
+            = &(struct eg_step_graph){ sizeof(struct eg_step_graph), 0, g },
+            d.n_step_graphs = 1;
         struct eg_run_report rep;
         memset(&rep, 0, sizeof(rep));
         rep.struct_size = sizeof(rep);
@@ -2871,8 +2877,11 @@ static int dsteps_positions(eg_ctx* ctx, eg_unit* plain, int around, int graphed
         eg_graph* launch = NULL;
         int ok = eg_record_begin(ctx) == EG_OK && eg_copy(ctx, q->pl[0], q->pl[6]) == EG_OK && eg_record_end(ctx, NULL, &copy) == EG_OK;
         ok = ok && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, q->p2, NULL) == EG_OK && eg_record_end(ctx, NULL, &launch) == EG_OK;
-        const struct eg_step_graph after[1] = { { copy, 1, 0 } };
-        const struct eg_step_graph surround[2] = { { copy, 0, 0 }, { launch, 1, 0 } };
+        const struct eg_step_graph after[1]
+            = { { sizeof(struct eg_step_graph), 1, copy } };
+        const struct eg_step_graph surround[2]
+            = { { sizeof(struct eg_step_graph), 0, copy },
+                  { sizeof(struct eg_step_graph), 1, launch } };
         eg_runner* r = NULL;
         struct eg_runner_desc d;
         memset(&d, 0, sizeof(d));
@@ -3166,7 +3175,9 @@ static void step_graph_device(eg_ctx* ctx, const char* dev_lib) {
         d.n_plans = 1;
         d.plans = &g.p1;
         d.max_steps = 1000;
-        d.step_graphs = &(struct eg_step_graph){ graph, 0, 0 }, d.n_step_graphs = 1;
+        d.step_graphs
+            = &(struct eg_step_graph){ sizeof(struct eg_step_graph), 0, graph },
+            d.n_step_graphs = 1;
         check(graph != NULL && refused(eg_runner_new(ctx, &d, &r), EG_NOT_WRITTEN, ctx, "a conditional inside a device step graph") && r == NULL &&
                   eg_graph_free(ctx, graph) == EG_OK,
               "a device step graph holding a conditional refused NOT_WRITTEN by name (the host takes it)");
@@ -3192,7 +3203,9 @@ static void step_graph_device(eg_ctx* ctx, const char* dev_lib) {
         d.max_steps = 1000;
         d.flags = EG_RUN_REORDER;
         d.reorder_theta = 0.5;
-        d.step_graphs = &(struct eg_step_graph){ graph, 0, 0 }, d.n_step_graphs = 1;
+        d.step_graphs
+            = &(struct eg_step_graph){ sizeof(struct eg_step_graph), 0, graph },
+            d.n_step_graphs = 1;
         int ok = graph != NULL && refused(eg_runner_new(ctx, &d, &r), EG_BAD_REQUEST, ctx, "only step_graphs[0] touches") && r == NULL;
         d.flags = 0;
         d.reorder_theta = 0;
@@ -4105,7 +4118,8 @@ static int gb_shape(eg_ctx* c, const eg_graph* gr, int* n_nodes, int* n_edges, c
     memset(&d, 0, sizeof(d));
     d.struct_size = sizeof(d);
     if (eg_graph_describe(c, gr, &d) != EG_OK || (size_t)d.n_nodes + 1 > room) return 0;
-    for (int i = 0; i < d.n_nodes; ++i) kinds[i] = (char)('A' + ((const struct eg_graph_node*)((const char*)d.nodes + (size_t)i * d.node_size))->kind);
+    for (int i = 0; i < d.n_nodes; ++i)
+        kinds[i] = (char)('A' + d.nodes[i].kind);
     kinds[d.n_nodes] = 0;
     *n_nodes = d.n_nodes;
     *n_edges = d.n_edges;
@@ -5049,7 +5063,8 @@ static void device_scans(eg_ctx* ctx) {
         cudaMemset(d, 0x5A, 64);
         eg_plane* pi = wrap_device_typed(ctx, &ti, d, 0, kDLFloat, 64);
         eg_plane* po = wrap_device_typed(ctx, &to, d + 4, 0, kDLFloat, 64);
-        struct eg_scan_desc desc = { sizeof(struct eg_scan_desc), 0, pi, po, EG_SCAN_SUM, NULL };
+        struct eg_scan_desc desc
+            = { sizeof(struct eg_scan_desc), 0, pi, po, EG_SCAN_SUM, 0, NULL };
         unsigned char got[32];
         const int ok = pi && po && eg_scan(ctx, &desc) == EG_OK && eg_sync(ctx) == EG_OK &&
                        cudaMemcpy(got, d + 4, sizeof(got), cudaMemcpyDeviceToHost) == cudaSuccess && got[0] == 0x5A && got[31] == 0x5A;
@@ -5066,7 +5081,8 @@ static void device_scans(eg_ctx* ctx) {
         struct tensor ti, to;
         eg_plane* pi = ok ? wrap_device_typed(ctx, &ti, din, n, kDLInt, 32) : NULL;
         eg_plane* po = ok ? wrap_device_typed(ctx, &to, dout, n, kDLInt, 32) : NULL;
-        struct eg_scan_desc desc = { sizeof(struct eg_scan_desc), 0, pi, po, EG_SCAN_SUM, NULL };
+        struct eg_scan_desc desc
+            = { sizeof(struct eg_scan_desc), 0, pi, po, EG_SCAN_SUM, 0, NULL };
         eg_graph* g = NULL;
         ok = ok && pi && po && eg_record_begin(ctx) == EG_OK && eg_scan(ctx, &desc) == EG_OK && eg_record_end(ctx, NULL, &g) == EG_OK;
         for (int run = 0; ok && run < 2; ++run) {
@@ -5099,7 +5115,8 @@ static void device_scans(eg_ctx* ctx) {
         struct tensor ti, to;
         eg_plane* pi = ok ? wrap_device_typed(ctx, &ti, din + 1, n, kDLFloat, 64) : NULL;
         eg_plane* po = ok ? wrap_device_typed(ctx, &to, dout + 1, n, kDLFloat, 64) : NULL;
-        struct eg_scan_desc desc = { sizeof(struct eg_scan_desc), 0, pi, po, EG_SCAN_SUM, NULL };
+        struct eg_scan_desc desc
+            = { sizeof(struct eg_scan_desc), 0, pi, po, EG_SCAN_SUM, 0, NULL };
         cudaDeviceSynchronize();
         ok = ok && pi && po && eg_scan(ctx, &desc) == EG_OK && eg_sync(ctx) == EG_OK &&
              cudaMemcpy(host_out, dout + 1, (size_t)n * 8, cudaMemcpyDeviceToHost) == cudaSuccess;
@@ -5124,7 +5141,8 @@ static void device_scans(eg_ctx* ctx) {
         struct tensor ti, to;
         eg_plane* pi = ok ? wrap_device_typed(ctx, &ti, din, n, kDLFloat, 32) : NULL;
         eg_plane* po = ok ? wrap_device_typed(ctx, &to, dout, n, kDLFloat, 32) : NULL;
-        struct eg_scan_desc desc = { sizeof(struct eg_scan_desc), 0, pi, po, EG_SCAN_SUM, NULL };
+        struct eg_scan_desc desc
+            = { sizeof(struct eg_scan_desc), 0, pi, po, EG_SCAN_SUM, 0, NULL };
         int same = 1;
         for (int run = 0; ok && pi && po && run < 25; ++run) {
             cudaMemset(dout, 0x5A, (size_t)n * 4);
@@ -5421,7 +5439,8 @@ static void device_narrow_types(eg_ctx* ctx) {
         eg_plane* pi = wrap_device_typed(ctx, &ti, d, 8, narrow[k].code, narrow[k].bits);
         eg_plane* po = wrap_device_typed(ctx, &to, (char*)d + 128, 8, narrow[k].code, narrow[k].bits);
         eg_plane* one = wrap_device_typed(ctx, &to_one, (char*)d + 192, 1, narrow[k].code, narrow[k].bits);
-        struct eg_scan_desc sd = { sizeof(struct eg_scan_desc), 0, pi, po, EG_SCAN_SUM, NULL };
+        struct eg_scan_desc sd
+            = { sizeof(struct eg_scan_desc), 0, pi, po, EG_SCAN_SUM, 0, NULL };
         char what[160];
         snprintf(what, sizeof(what), "eg_scan on the device of %s elements is refused NOT_WRITTEN by name", narrow[k].name);
         check(pi && po && refused(eg_scan(ctx, &sd), EG_NOT_WRITTEN, ctx, "is not one of int32, int64, uint32, uint64, float32, float64"), what);
@@ -5447,7 +5466,8 @@ static void device_narrow_types(eg_ctx* ctx) {
         struct tensor ti, to;
         eg_plane* pi = ok ? wrap_device_typed(ctx, &ti, din, SUMS, kDLUInt, 64) : NULL;
         eg_plane* po = ok ? wrap_device_typed(ctx, &to, dout, SUMS, kDLUInt, 64) : NULL;
-        struct eg_scan_desc sd = { sizeof(struct eg_scan_desc), 0, pi, po, EG_SCAN_SUM, NULL };
+        struct eg_scan_desc sd
+            = { sizeof(struct eg_scan_desc), 0, pi, po, EG_SCAN_SUM, 0, NULL };
         ok = ok && pi && po && eg_scan(ctx, &sd) == EG_OK && eg_sync(ctx) == EG_OK &&
              cudaMemcpy(host_out, dout, sizeof(host_out), cudaMemcpyDeviceToHost) == cudaSuccess;
         uint64_t run = 0;
@@ -5505,7 +5525,8 @@ static void device_reorders(eg_ctx* ctx) {
             order[i] = order[j], order[j] = swap;
         }
         ok = ok && po && cudaMemcpy(dorder, order, (size_t)n * 4, cudaMemcpyHostToDevice) == cudaSuccess;
-        struct eg_reorder_desc d = { sizeof(struct eg_reorder_desc), 0, PLANES, planes, po };
+        struct eg_reorder_desc d
+            = { sizeof(struct eg_reorder_desc), 0, PLANES, 0, planes, po };
         ok = ok && eg_reorder(ctx, &d) == EG_OK && eg_sync(ctx) == EG_OK;
         for (int p = 0; ok && p < PLANES; ++p) {
             const size_t width = kinds[p].bits / 8;
@@ -5536,7 +5557,8 @@ static void device_reorders(eg_ctx* ctx) {
         eg_plane* pp = good ? wrap_device_typed(ctx, &tp, dplane, LANES, kDLUInt, 32) : NULL;
         eg_plane* po = good ? wrap_device_typed(ctx, &to, dorder, LANES, kDLInt, 32) : NULL;
         eg_plane* one[1] = { pp };
-        struct eg_reorder_desc d = { sizeof(struct eg_reorder_desc), 0, 1, one, po };
+        struct eg_reorder_desc d
+            = { sizeof(struct eg_reorder_desc), 0, 1, 0, one, po };
         for (int i = 0; i < LANES; ++i) keep[i] = (uint32_t)(i * 7 + 1), host_order[i] = (uint32_t)(LANES - 1 - i);
         good = good && pp && po && cudaMemcpy(dplane, keep, sizeof(keep), cudaMemcpyHostToDevice) == cudaSuccess;
         host_order[3] = LANES, host_order[LANES - 1] = (uint32_t)-1;
@@ -5611,7 +5633,8 @@ static void device_diff_leaves(eg_ctx* ctx) {
     ed.struct_size = sizeof(ed);
     ed.flags = EG_RECORD_DIFF;
     eg_graph* g = NULL;
-    struct eg_scan_desc sd = { sizeof(struct eg_scan_desc), 0, pin, pout, EG_SCAN_SUM, NULL };
+    struct eg_scan_desc sd
+        = { sizeof(struct eg_scan_desc), 0, pin, pout, EG_SCAN_SUM, 0, NULL };
     ok = eg_record_begin(ctx) == EG_OK && eg_scan(ctx, &sd) == EG_OK && eg_record_end(ctx, &ed, &g) == EG_OK && eg_graph_launch(ctx, g) == EG_OK && eg_sync(ctx) == EG_OK &&
          cudaMemcpy(host_out, dout, sizeof(host_out), cudaMemcpyDeviceToHost) == cudaSuccess;
     for (int i = 0; ok && i < LANES; ++i) {
@@ -5647,7 +5670,8 @@ static void device_diff_leaves(eg_ctx* ctx) {
     ok = cudaMalloc((void**)&dplane, sizeof(host_plane)) == cudaSuccess && cudaMemcpy(dplane, host_plane, sizeof(host_plane), cudaMemcpyHostToDevice) == cudaSuccess;
     eg_plane* pplane = ok ? wrap_device_typed(ctx, &tplane, dplane, LANES, kDLUInt, 32) : NULL;
     eg_plane* one[1] = { pplane };
-    struct eg_reorder_desc rd = { sizeof(struct eg_reorder_desc), 0, 1, one, porder };
+    struct eg_reorder_desc rd
+        = { sizeof(struct eg_reorder_desc), 0, 1, 0, one, porder };
     ok = ok && pplane && eg_record_begin(ctx) == EG_OK && eg_reorder(ctx, &rd) == EG_OK && eg_record_end(ctx, &ed, &g) == EG_OK && eg_graph_launch(ctx, g) == EG_OK &&
          eg_sync(ctx) == EG_OK && cudaMemcpy(got, dplane, sizeof(got), cudaMemcpyDeviceToHost) == cudaSuccess;
     for (int j = 0; ok && j < LANES; ++j) ok = got[j] == host_plane[host_order[j]];
@@ -6175,16 +6199,19 @@ int main(int argc, char** argv) {
         check(ok, "eg_device_props: every raw field equals the CUDA runtime's attribute (and name); peak bandwidth, the "
                   "double-precision peak and both ridge points equal their formulas over those fields");
         struct eg_device_props small;
-        memset(&small, 0, sizeof(small));
+        memset(&small, 0x5a, sizeof(small));
         small.struct_size = 8;
-        check(eg_device_props(host, 0, &small) == EG_OK
-                && small.struct_size == 8 && small.cc_major == p.cc_major
-                && small.cc_minor == 0
+        char text[96];
+        snprintf(text, sizeof(text),
+            "eg_device_props: size 8, this door's is %zu", sizeof(small));
+        check(refused(
+                  eg_device_props(host, 0, &small), EG_BAD_REQUEST, host, text)
+                && small.struct_size == 8 && small.cc_major == 0x5a5a5a5a
                 && refused(eg_device_props(host, count, &p), EG_BAD_REQUEST,
                     host, "the driver sees"),
-            "eg_device_props: a short struct_size gets the members it covers, "
-            "and an ordinal the driver does not see is refused BAD_REQUEST by "
-            "name");
+            "eg_device_props: a struct of another size is refused naming both "
+            "sizes and nothing is written, and an ordinal the driver does not "
+            "see is refused BAD_REQUEST by name");
     }
 
     /* Units. */

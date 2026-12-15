@@ -190,11 +190,7 @@ void plane_new(eg_ctx& ctx, const eg_plane_desc* desc, eg_plane** out) {
         refuse(EG_BAD_REQUEST, "eg_plane_new: unknown flag bits " + std::to_string(d.flags & ~EG_PLANE_ZERO));
     if (d.kind != EG_MEM_HOST && d.kind != EG_MEM_PINNED && d.kind != EG_MEM_DEVICE)
         refuse(EG_BAD_REQUEST, "eg_plane_new: unknown kind " + std::to_string(d.kind));
-    // A struct that stops before ``device`` states the default member; the
-    // zero-fill would read it as member 0.
-    const bool states_member = desc->struct_size
-        >= offsetof(eg_plane_desc, device) + sizeof(d.device);
-    const std::int32_t asked  = states_member ? d.device : EG_DEVICE_DEFAULT;
+    const std::int32_t asked  = d.device;
     const std::int32_t member = member_id(ctx);
     if (asked != EG_DEVICE_DEFAULT && asked != member)
         refuse(EG_BAD_REQUEST,

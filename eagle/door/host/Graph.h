@@ -19,13 +19,6 @@
 namespace eagle {
 namespace door {
 
-/** @brief The shortest ``struct_size`` an ``eg_graph_description`` caller may
- * state: it must cover ``node_size`` and ``edge_size``, the strides of the node
- * and edge arrays; a member appended after them may be missing from an older
- * caller's struct. */
-constexpr std::size_t kDescriptionStrideEnd
-    = offsetof(eg_graph_description, edge_size) + sizeof(std::uint32_t);
-
 /** @brief Whether a slot of role @p r is read / written by its unit (MUTABLE is a write here: the reverse's view). */
 inline bool reads_role(std::int32_t r) {
     return r == EG_ROLE_PLANE_IN || r == EG_ROLE_LOOKUP || r == EG_ROLE_WIDE_IN;

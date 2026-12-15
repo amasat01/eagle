@@ -286,15 +286,29 @@ static void lin_rows(eg_ctx* ctx, const char* lib) {
           "EG_RUN_RECORD with no derived units refused BAD_REQUEST");
     eg_graph* step = NULL;    /* per-step work in a recorded run is reversed per step, so a plain graph has no tape to reverse by */
     d = recorded(&plan, LSTEPS, 3, 0, roles, good);
-    check(eg_record_begin(ctx) == EG_OK && eg_launch(ctx, plan, NULL) == EG_OK && eg_record_end(ctx, NULL, &step) == EG_OK &&
-              (d.step_graphs = &(struct eg_step_graph){ step, 0, 0 }, d.n_step_graphs = 1, eg_runner_new(ctx, &d, &none) == EG_BAD_REQUEST) && none == NULL &&
-              reason_has(ctx, "end it with EG_RECORD_DIFF"),
-          "a step graph that is not ended with EG_RECORD_DIFF on an EG_RUN_RECORD runner refused BAD_REQUEST by name: its reverse needs the graph's tape");
+    check(eg_record_begin(ctx) == EG_OK && eg_launch(ctx, plan, NULL) == EG_OK
+            && eg_record_end(ctx, NULL, &step) == EG_OK
+            && (d.step_graphs
+                = &(struct eg_step_graph){ sizeof(struct eg_step_graph), 0,
+                    step },
+                d.n_step_graphs = 1,
+                eg_runner_new(ctx, &d, &none) == EG_BAD_REQUEST)
+            && none == NULL && reason_has(ctx, "end it with EG_RECORD_DIFF"),
+        "a step graph that is not ended with EG_RECORD_DIFF on an "
+        "EG_RUN_RECORD runner refused BAD_REQUEST by name: its reverse needs "
+        "the graph's tape");
     d = recorded(&plan, LSTEPS, 3, 0, roles, good);
-    check((d.step_graphs = &(struct eg_step_graph){ step, 1, 0 }, d.n_step_graphs = 1, eg_runner_new(ctx, &d, &none) == EG_BAD_REQUEST) && none == NULL &&
-              reason_has(ctx, "put the node before the plan"),
-          "a step graph at a position after the plan on an EG_RUN_RECORD runner refused BAD_REQUEST by name: the node goes before the plan");
-    {   struct eg_step_graph twice[2] = { { step, 0, 0 }, { step, 0, 0 } };
+    check((d.step_graphs = &(
+               struct eg_step_graph){ sizeof(struct eg_step_graph), 1, step },
+              d.n_step_graphs = 1,
+              eg_runner_new(ctx, &d, &none) == EG_BAD_REQUEST)
+            && none == NULL && reason_has(ctx, "put the node before the plan"),
+        "a step graph at a position after the plan on an EG_RUN_RECORD runner "
+        "refused BAD_REQUEST by name: the node goes before the plan");
+    {
+        struct eg_step_graph twice[2]
+            = { { sizeof(struct eg_step_graph), 0, step },
+                  { sizeof(struct eg_step_graph), 0, step } };
         d = recorded(&plan, LSTEPS, 3, 0, roles, good);
         d.step_graphs = twice, d.n_step_graphs = 2;
         check(eg_runner_new(ctx, &d, &none) == EG_BAD_REQUEST && none == NULL && reason_has(ctx, "one tape per graph"),

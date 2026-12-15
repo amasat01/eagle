@@ -80,7 +80,8 @@ static void controller_rows(eg_ctx* ctx, eg_unit* scale, eg_unit* scale_vjp, int
     if (controller_first) ok = ok && eg_launch(ctx, control, NULL) == EG_OK;
     ok = ok && eg_launch(ctx, model, NULL) == EG_OK;
     if (!controller_first) ok = ok && eg_launch(ctx, control, NULL) == EG_OK;
-    const struct eg_node_vjp vjps[] = { { controller_first ? 1 : 0, scale_vjp } };
+    const struct eg_node_vjp vjps[] = { { sizeof(struct eg_node_vjp),
+        controller_first ? 1 : 0, scale_vjp } };
     eg_graph* graph = NULL;
     ok = ok && row_end_diff(ctx, 1, vjps, &graph) == EG_OK;
     int gradient = ok, y_read = ok, refused = ok;

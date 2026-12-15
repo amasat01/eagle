@@ -160,8 +160,11 @@ void check_step_graph(eg_ctx& ctx, const eg_runner_desc& d, bool device, eg_grap
     std::set<const eg_plane_s*> bound;
     for (int i = 0; i < d.n_plans; ++i)
         for (const eg_plan_s::Binding& b : d.plans[i]->bindings) bound.insert(b.plane);
+    if (desc.n_nodes > 0)
+        check_struct_size<eg_graph_node>(
+            desc.nodes[0].struct_size, "eg_graph_node[0]");
     for (int i = 0; i < desc.n_nodes; ++i) {
-        const eg_graph_node& n = *reinterpret_cast<const eg_graph_node*>(reinterpret_cast<const char*>(desc.nodes) + static_cast<std::size_t>(i) * desc.node_size);
+        const eg_graph_node& n = desc.nodes[i];
         if (n.kind == EG_GNODE_RUN) refuse(EG_BAD_REQUEST, name + ": a graph that runs a runner cannot be a step: a run is not per-step work");
         if (on_device && n.kind == EG_GNODE_COND)
             refuse(EG_NOT_WRITTEN, name + ": a conditional inside a device step graph is not written in this build of the door (the driver "
@@ -181,6 +184,7 @@ void check_step_graphs(eg_ctx& ctx, const eg_runner_desc& d, bool device) {
     if (d.n_step_graphs < 0 || (d.n_step_graphs > 0 && d.step_graphs == nullptr))
         refuse(EG_BAD_REQUEST, "eg_runner_desc: n_step_graphs " + std::to_string(d.n_step_graphs) + " needs step_graphs");
     if (d.n_step_graphs == 0) return;
+    check_input_array(d.step_graphs, d.n_step_graphs, "eg_step_graph");
     const bool recorded = (d.flags & EG_RUN_RECORD) != 0 || d.events == EG_EVENTS_REFINE;
     for (std::int32_t i = 0; i < d.n_step_graphs; ++i) {
         const std::int32_t at = d.step_graphs[i].before_plan;
@@ -342,14 +346,12 @@ std::int64_t active_every_steps(const eg_runner_desc& d) {
     return d.every != 0 ? d.every : k * ((kDefaultEvery + k - 1) / k);
 }
 
-/** @brief Refuse a NULL report or one too small to hold its struct_size. */
+/** @brief Refuse a NULL report or one of another size. */
 void check_report(const eg_run_report* report) {
     if (report == nullptr) refuse(EG_BAD_REQUEST, "eg_run: report is NULL");
-    if (report->struct_size < sizeof(std::uint32_t))
-        refuse(EG_BAD_REQUEST, "eg_run_report.struct_size " + std::to_string(report->struct_size) + " is too small");
+    check_struct_size<eg_run_report>(report->struct_size, "eg_run_report");
 }
 
-/** @brief Write @p r into @p report per the OUTPUT struct rule (the bytes its struct_size covers). */
 void note_launches_by_k(eg_run_report& report, std::int64_t k, std::int64_t launches) {
     if (k < 1 || launches < 1) return;
     int bin = 0;
@@ -357,10 +359,9 @@ void note_launches_by_k(eg_run_report& report, std::int64_t k, std::int64_t laun
     report.launches_by_k[bin] += launches;
 }
 
+/** @brief Write @p r into @p report whole, per the OUTPUT struct rule. */
 void write_report(eg_run_report* report, eg_run_report r) {
-    const std::uint32_t size = std::min<std::uint32_t>(report->struct_size, sizeof(r));
-    r.struct_size = size;
-    std::memcpy(static_cast<void*>(report), static_cast<const void*>(&r), size);
+    write_output(report, r, "eg_run_report");
 }
 
 }  // namespace door

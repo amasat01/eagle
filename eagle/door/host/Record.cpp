@@ -861,13 +861,8 @@ const GraphShape& graph_shape(eg_ctx& ctx, const eg_graph_s* graph) {
 
 void graph_describe(eg_ctx& ctx, const eg_graph_s* graph, eg_graph_description* out) {
     if (out == nullptr) refuse(EG_BAD_REQUEST, "eg_graph_describe: out is NULL");
-    if (out->struct_size < kDescriptionStrideEnd)
-        refuse(EG_BAD_REQUEST,
-            "eg_graph_description: struct_size "
-                + std::to_string(out->struct_size) + " is below "
-                + std::to_string(kDescriptionStrideEnd)
-                + ", the end of node_size and edge_size, which the caller "
-                  "needs to step the arrays");
+    check_struct_size<eg_graph_description>(
+        out->struct_size, "eg_graph_description");
     eg_graph_description d;
     if (graph == nullptr) { // the recording in progress: the calls so far, with
                             // no schedule

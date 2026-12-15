@@ -9,17 +9,15 @@
 // status plus the reason text in the context. No exception leaves `call`.
 #pragma once
 
+#include "eagle/cpu/DeviceProps.h"
 #include "eagle/door/CellElement.h"
 #include "eagle/door/Refusal.h"
 #include "eagle/door/eg_door.h"
 #include "eagle/door/eg_unit_meta.h"
-#include "eagle/cpu/DeviceProps.h"
 #include "eagle/exec/Partition.h"
 #include "eagle/policy/Dispatch.h"
 #include "plugin/dlpack.h"
 #include "plugin/gref_layout.h"
-
-struct eg_unit_meta;
 
 #include <algorithm>
 #include <array>
@@ -46,34 +44,158 @@ namespace eagle {
 namespace door {
 
 /**
- * @brief Read a versioned INPUT struct: zero-fill, copy the bytes that fit.
- *
- * A struct whose ``struct_size`` cannot hold ``struct_size`` and ``flags`` is
- * refused; the rest of a short struct reads as zero.
+ * @brief Refuse a struct whose @p size is not this door's ``sizeof(T)``: the
+ * door reads and writes only structs of its own size (eg_door.h, STRUCTS).
  */
-template <class T>
-T read_input(const T* in, const char* what) {
-    if (in == nullptr) refuse(EG_BAD_REQUEST, std::string(what) + " is NULL");
-    if (in->struct_size < 2 * sizeof(std::uint32_t))
-        refuse(EG_BAD_REQUEST, std::string(what) + ": struct_size " +
-               std::to_string(in->struct_size) + " is too small");
-    T out{};
-    const std::size_t n = in->struct_size < sizeof(T) ? in->struct_size : sizeof(T);
-    std::memcpy(static_cast<void*>(&out), static_cast<const void*>(in), n);
-    return out;
+template<class T>
+void check_struct_size(std::uint32_t size, const std::string& what)
+{
+    if (size != sizeof(T))
+        refuse(EG_BAD_REQUEST,
+            what + ": size " + std::to_string(size) + ", this door's is "
+                + std::to_string(sizeof(T)));
 }
 
-/**
- * @brief Write @p value into the OUTPUT struct @p out: the bytes its ``struct_size`` covers, that size written back.
- */
+/** @brief Refuse a non-zero reserved member @p value named @p what (eg_door.h,
+ * RESERVED). */
+template<class V>
+void check_reserved(V value, const std::string& what)
+{
+    if (value != 0)
+        refuse(EG_BAD_REQUEST, what + ": not 0");
+}
+
+/** @brief How many of ``reserved0`` .. ``reserved7`` struct @p T has. Each
+ * overload below asserts that it checks exactly that many, so a struct with a
+ * reserved member no overload checks does not compile. */
+template<class T>
+constexpr int reserved_count()
+{
+    int n = 0;
+    if constexpr (requires(const T& d) { d.reserved0; })
+        ++n;
+    if constexpr (requires(const T& d) { d.reserved1; })
+        ++n;
+    if constexpr (requires(const T& d) { d.reserved2; })
+        ++n;
+    if constexpr (requires(const T& d) { d.reserved3; })
+        ++n;
+    if constexpr (requires(const T& d) { d.reserved4; })
+        ++n;
+    if constexpr (requires(const T& d) { d.reserved5; })
+        ++n;
+    if constexpr (requires(const T& d) { d.reserved6; })
+        ++n;
+    if constexpr (requires(const T& d) { d.reserved7; })
+        ++n;
+    return n;
+}
+
+/** @brief The reserved members of each INPUT struct that has them. A struct
+ * with a reserved member and no overload does not compile (the template
+ * below); the unit meta records have theirs beside their reader (Unit.cpp). */
+inline void check_reserved_members(
+    const eg_unit_ref& d, const std::string& what)
+{
+    check_reserved(d.reserved0, what + ".reserved0");
+    static_assert(reserved_count<eg_unit_ref>() == 1);
+}
+inline void check_reserved_members(
+    const eg_unit_load_desc& d, const std::string& what)
+{
+    check_reserved(d.reserved0, what + ".reserved0");
+    static_assert(reserved_count<eg_unit_load_desc>() == 1);
+}
+inline void check_reserved_members(
+    const eg_runner_desc& d, const std::string& what)
+{
+    check_reserved(d.reserved0, what + ".reserved0");
+    check_reserved(d.reserved1, what + ".reserved1");
+    static_assert(reserved_count<eg_runner_desc>() == 2);
+}
+inline void check_reserved_members(
+    const eg_scan_desc& d, const std::string& what)
+{
+    check_reserved(d.reserved0, what + ".reserved0");
+    static_assert(reserved_count<eg_scan_desc>() == 1);
+}
+inline void check_reserved_members(
+    const eg_reorder_desc& d, const std::string& what)
+{
+    check_reserved(d.reserved0, what + ".reserved0");
+    static_assert(reserved_count<eg_reorder_desc>() == 1);
+}
+inline void check_reserved_members(
+    const eg_plane_desc& d, const std::string& what)
+{
+    check_reserved(d.reserved0, what + ".reserved0");
+    static_assert(reserved_count<eg_plane_desc>() == 1);
+}
+inline void check_reserved_members(
+    const eg_fft_desc& d, const std::string& what)
+{
+    check_reserved(d.reserved0, what + ".reserved0");
+    static_assert(reserved_count<eg_fft_desc>() == 1);
+}
+inline void check_reserved_members(
+    const eg_gemm_desc& d, const std::string& what)
+{
+    check_reserved(d.reserved0, what + ".reserved0");
+    static_assert(reserved_count<eg_gemm_desc>() == 1);
+}
+inline void check_reserved_members(
+    const eg_record_end_desc& d, const std::string& what)
+{
+    check_reserved(d.reserved0, what + ".reserved0");
+    check_reserved(d.reserved1, what + ".reserved1");
+    static_assert(reserved_count<eg_record_end_desc>() == 2);
+}
+inline void check_reserved_members(
+    const eg_graph_reverse_desc& d, const std::string& what)
+{
+    check_reserved(d.reserved0, what + ".reserved0");
+    check_reserved(d.reserved1, what + ".reserved1");
+    check_reserved(d.reserved2, what + ".reserved2");
+    static_assert(reserved_count<eg_graph_reverse_desc>() == 3);
+}
+template<class T>
+    requires(reserved_count<T>() == 0)
+void check_reserved_members(const T&, const std::string&)
+{
+}
+
+/** @brief Read the INPUT struct @p in, refused unless it is of this door's
+ * size and its reserved members are 0. */
+template<class T>
+T read_input(const T* in, const char* what)
+{
+    if (in == nullptr) refuse(EG_BAD_REQUEST, std::string(what) + " is NULL");
+    check_struct_size<T>(in->struct_size, what);
+    check_reserved_members(*in, what);
+    return *in;
+}
+
+/** @brief Check the INPUT array @p array of @p n structs named @p what: element
+ * 0's size before any other element is addressed, then each element's size and
+ * reserved members in order (eg_door.h, ARRAYS). */
+template<class T>
+void check_input_array(const T* array, std::int32_t n, const std::string& what)
+{
+    for (std::int32_t k = 0; k < n; ++k) {
+        const std::string at = what + "[" + std::to_string(k) + "]";
+        check_struct_size<T>(array[k].struct_size, at);
+        check_reserved_members(array[k], at);
+    }
+}
+
+/** @brief Write @p value into the OUTPUT struct @p out, whole, refused unless
+ * it is of this door's size. */
 template <class T>
 void write_output(T* out, T value, const char* what) {
     if (out == nullptr) refuse(EG_BAD_REQUEST, std::string(what) + " is NULL");
-    if (out->struct_size < sizeof(std::uint32_t))
-        refuse(EG_BAD_REQUEST, std::string(what) + ": struct_size " + std::to_string(out->struct_size) + " is too small");
-    const std::uint32_t n = std::min<std::uint32_t>(out->struct_size, sizeof(T));
-    value.struct_size = n;
-    std::memcpy(static_cast<void*>(out), static_cast<const void*>(&value), n);
+    check_struct_size<T>(out->struct_size, what);
+    value.struct_size = sizeof(T);
+    *out              = value;
 }
 
 /** @brief One argument slot of a loaded unit, as eg_bind and eg_launch read it. */

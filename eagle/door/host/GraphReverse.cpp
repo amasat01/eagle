@@ -549,6 +549,7 @@ bool leaf_ran(const GraphDiff& diff, std::size_t leaf) {
 
 std::unique_ptr<GraphDiff> diff_plan(eg_ctx& ctx, const std::vector<eg_plan_s*>& launches, const std::vector<const Node*>& others, const ReversePlan& plan, const eg_record_end_desc& desc) {
     if (desc.n_vjps < 0 || (desc.n_vjps > 0 && desc.vjps == nullptr)) refuse(EG_BAD_REQUEST, "eg_record_end_desc.n_vjps without vjps");
+    check_input_array(desc.vjps, desc.n_vjps, "eg_node_vjp");
     if (desc.n_constants < 0
         || (desc.n_constants > 0 && desc.constants == nullptr))
         refuse(
