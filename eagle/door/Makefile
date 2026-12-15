@@ -332,6 +332,15 @@ rows: $(ROW_BINS) $(FIXTURE) $(GRAPH_FIXTURE)
 	$(foreach t,$(ROW_TESTS),$(OUT)/$(t)_test $(if $(filter graph_%,$(t)),$(GRAPH_FIXTURE),$(FIXTURE)) &&) true
 test: rows
 
+# The layout pin of the door's header: its digest is the one pinned for its major, the generated asserts are a fresh
+# write, and each planted change of the header turns the digest red. CLANG names the compiler that parses the header.
+CLANG ?= clang
+.PHONY: layout-pin
+layout-pin:
+	CLANG=$(CLANG) sh test/layout_pin.sh --check
+	CLANG=$(CLANG) sh test/layout_pin.sh --plant
+test: layout-pin
+
 DIGEST_rr_pend ?= 3bc7bb7564e5b3bf766bbdca405dfce7a30b422d2439bb135f171868307c905a
 DIGEST_rr_pend_tape ?= a52f08cd753ec50120a28a2aae5a0ed87515d21f573a52a31d8ea34633895e78
 DIGEST_rr_pend_step_vjp ?= 59410b1d2c471e7f9f34e5a7e4e2d8bc2ade1a32faa942246555dd144193f0fa

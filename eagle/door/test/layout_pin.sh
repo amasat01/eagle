@@ -4,7 +4,8 @@
 # The layout pin of the run door's header, taken from the compiler's own parse
 # of the header's OWN declarations (names eg_*, EG_*), never a hand copy and
 # never a compiler's text dump. The header is parsed as C++23, so what sits
-# under its C++ guard is seen too. The normalised form, one line each, sorted:
+# under its C++ guard is seen too. The normalised form, one line each, sorted
+# by byte value whatever the locale:
 #
 #   record <tag> size <bytes>
 #   member <tag>.<name> type <spelling> offset <bytes> size <bytes>
@@ -33,6 +34,10 @@
 # every compile (e.g. "--target=x86_64-unknown-linux-gnu -ffreestanding").
 # Needs python3 to read the JSON AST. Run from eagle/eagle/door.
 set -u
+# Every sort below is by byte value: a machine's collation order would otherwise
+# reorder the lines and move the digest with the locale of whoever ran this.
+LC_ALL=C
+export LC_ALL
 
 clang_cmd=${CLANG:-clang}
 target=${PIN_TARGET:-}
@@ -54,7 +59,7 @@ pins() {
 
 # Every EG_ macro and its value tokens.
 macros() {
-  "$clang_cmd" $target -x c -std=c11 -dM -E "$1" 2>/dev/null | grep '^#define EG_' | sed 's/[ \t][ \t]*/ /g' | sort
+  "$clang_cmd" $target -x c -std=c11 -dM -E "$1" 2>/dev/null | grep '^#define EG_' | tr -s ' \t' ' ' | sort
 }
 
 # The declarations of header $1, then its numbers: writes $work/decls.txt (one
