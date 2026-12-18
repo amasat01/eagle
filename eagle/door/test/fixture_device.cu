@@ -675,3 +675,55 @@ extern "C" __global__ void dord(ScalarHandle o, ScalarHandle key, ScalarHandle v
         static_cast<double*>(o.data)[k] += static_cast<const double*>(v.data)[j];
     }
 }
+
+// dwinw: the team stage of "dwin32" / "dwin64": each lane offers its sample number to the winner of its key (x read as an
+// integer, keys 0 to 3); the least number wins. A plane refilled with anything but all ones keeps that value where no lane won.
+template <typename WordT>
+__device__ void winScatter(ScalarHandle x, ScalarHandle win, long long nSamples) {
+    const long long i = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i >= nSamples) return;
+    const long long key = static_cast<long long>(static_cast<const double*>(x.data)[i]);
+    if (key >= 0 && key < 4) atomicMin(static_cast<WordT*>(win.data) + key, static_cast<WordT>(i));
+}
+
+// dwinr: the sample stage: y[i] is the winner of key i % 4, -1 where the plane holds all ones (no lane won).
+template <typename WordT>
+__device__ void winRead(ScalarHandle y, ScalarHandle win, long long base, long long count) {
+    const long long flat = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (flat >= count) return;
+    const long long i = base + flat;
+    const WordT w = static_cast<const WordT*>(win.data)[i % 4];
+    static_cast<double*>(y.data)[i] = w == static_cast<WordT>(~WordT{ 0 }) ? -1.0 : static_cast<double>(w);
+}
+
+extern "C" __global__ void dwinw32(ScalarHandle x, ScalarHandle win, long long base, long long count, long long nSamples) {
+    (void)base, (void)count;
+    winScatter<unsigned>(x, win, nSamples);
+}
+extern "C" __global__ void dwinw64(ScalarHandle x, ScalarHandle win, long long base, long long count, long long nSamples) {
+    (void)base, (void)count;
+    winScatter<unsigned long long>(x, win, nSamples);
+}
+extern "C" __global__ void dwinr32(ScalarHandle y, ScalarHandle win, long long base, long long count, long long nSamples) {
+    (void)nSamples;
+    winRead<unsigned>(y, win, base, count);
+}
+extern "C" __global__ void dwinr64(ScalarHandle y, ScalarHandle win, long long base, long long count, long long nSamples) {
+    (void)nSamples;
+    winRead<unsigned long long>(y, win, base, count);
+}
+
+// dfillr: the sample stage of "dfill": y[i] = f[i % 4], the team plane refilled with 3.0 at the start of every run.
+extern "C" __global__ void dfillr(ScalarHandle y, ScalarHandle f, long long base, long long count, long long nSamples) {
+    (void)nSamples;
+    const long long flat = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (flat >= count) return;
+    static_cast<double*>(y.data)[base + flat] = static_cast<const double*>(f.data)[(base + flat) % 4];
+}
+
+// dfillw: the once stage of "dfill": overwrites the plane with -7, so a run that skipped the refill would read -7.
+extern "C" __global__ void dfillw(ScalarHandle f, long long base, long long count, long long nSamples) {
+    (void)nSamples;
+    if (base != 0 || count != 1) return;
+    for (int k = 0; k < 4; ++k) static_cast<double*>(f.data)[k] = -7.0;
+}

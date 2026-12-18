@@ -898,17 +898,27 @@ void launch_split(const eg_plan_s& plan) {
     const DeviceState& d = plan.ctx->dev;
     const eg_unit_s& u = *plan.unit;
     const auto s = reinterpret_cast<CUstream>(static_cast<std::uint64_t>(d.stream));
-    EG_DRIVER(cuMemsetD32Async);
+    EG_DRIVER(cuMemsetD2D32Async);
     EG_DRIVER(cuLaunchKernel);
     for (std::size_t k = 0; k < u.team_planes.size(); ++k) {
         const TeamPlaneFacts& t = u.team_planes[k];
         if (!t.fill_promised || t.wide != EG_WIDE_NONE) continue;
         const DLTensor& tensor = plan.team[k]->tensor->dl_tensor;
-        std::uint32_t word = 0;
-        if (t.dtype == EG_DTYPE_INT32) word = static_cast<std::uint32_t>(static_cast<std::int32_t>(t.fill));
-        else if (u.scalar_type == EG_SCALAR_FLOAT32) { const float f = static_cast<float>(t.fill); std::memcpy(&word, &f, sizeof(word)); }
-        check(cuMemsetD32Async_(reinterpret_cast<CUdeviceptr>(tensor.data), word, static_cast<std::size_t>(elements(tensor)) * tensor.dtype.bits / 32, s),
-              "unit '" + u.name + "': refilling team plane '" + t.name + "'");
+        const std::size_t width = tensor.dtype.bits / 8;
+        std::uint32_t words[4] = { 0, 0, 0, 0 };    // the element's bits in 32-bit words, low first; a band partial's fill is zero
+        if (t.dtype == EG_DTYPE_INT32 || t.dtype == EG_DTYPE_UINT32 || t.dtype == EG_DTYPE_UINT64) {
+            const std::uint64_t bits = static_cast<std::uint64_t>(t.fill);    // -1 is all ones at either width
+            std::memcpy(words, &bits, width);
+        } else if (t.dtype == EG_DTYPE_REAL && u.scalar_type == EG_SCALAR_FLOAT32) {
+            const float value = static_cast<float>(t.fill);
+            std::memcpy(words, &value, sizeof(value));
+        } else if (t.dtype == EG_DTYPE_REAL && u.scalar_type == EG_SCALAR_FLOAT64) {
+            const double value = static_cast<double>(t.fill);
+            std::memcpy(words, &value, sizeof(value));
+        }
+        for (std::size_t w = 0; w < width / 4; ++w)    // word w of every element: one row of one word per element, pitch the element
+            check(cuMemsetD2D32Async_(reinterpret_cast<CUdeviceptr>(tensor.data) + 4 * w, width, words[w], 1, static_cast<std::size_t>(elements(tensor)), s),
+                  "unit '" + u.name + "': refilling team plane '" + t.name + "'");
     }
     for (const StageFacts& st : u.stages) {
         const eg_unit_s& su = *st.unit;
