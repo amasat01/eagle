@@ -65,6 +65,10 @@ inline std::uint64_t run_split(const eg_plan_s& plan, int threads) {
         const std::int64_t count = elements(d);
         if (t.dtype == EG_DTYPE_INT32)
             std::fill_n(static_cast<std::int32_t*>(d.data), count, static_cast<std::int32_t>(t.fill));
+        else if (t.dtype == EG_DTYPE_UINT32)    // -1 is all ones (the load allows no other negative fill)
+            std::fill_n(static_cast<std::uint32_t*>(d.data), count, static_cast<std::uint32_t>(t.fill));
+        else if (t.dtype == EG_DTYPE_UINT64)
+            std::fill_n(static_cast<std::uint64_t*>(d.data), count, static_cast<std::uint64_t>(t.fill));
         else if (plan.unit->scalar_type == EG_SCALAR_FLOAT32)
             std::fill_n(static_cast<float*>(d.data), count, static_cast<float>(t.fill));
         else

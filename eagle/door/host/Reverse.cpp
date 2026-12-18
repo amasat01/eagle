@@ -1376,7 +1376,7 @@ void record_forward(Context& ctx, eg_runner_s& runner, eg_run_report* report)
     const char* mask = static_cast<const char*>(mt.data) + mt.byte_offset;
     const std::size_t mb = elem_bytes(mt);
     std::uint32_t set = 0;
-    if (D != nullptr) device_mask_count(*D, mask, n, static_cast<unsigned>(mb), fwd.device_counter);
+    if (D != nullptr) device_mask_count(*D, fwd, mask, n, static_cast<unsigned>(mb));
     for (std::int64_t i = 0; D == nullptr && i < n; ++i)
         for (std::size_t b = 0; b < mb; ++b)
             if (mask[static_cast<std::size_t>(i) * mb + b] != 0) {
@@ -1404,9 +1404,7 @@ void record_forward(Context& ctx, eg_runner_s& runner, eg_run_report* report)
         // or the recorded run's default window.
         const std::int64_t every = refine ? (r.recorded ? diff::defaultWindow(runner.max_steps) : runner.max_steps) : r.window;
         if (at % every != 0) return false;
-        std::uint32_t finished = 0;
-        device_read(*D, reinterpret_cast<const void*>(fwd.device_counter), &finished, sizeof(finished));
-        return static_cast<std::int64_t>(finished) >= n;
+        return device_finished(*D, fwd) >= n;
     };
     ForwardEnv env{ ctx, runner, r, D, threads, mask, mb, owned, reordering };
     const std::int64_t ran = diff::recordForward(
@@ -2017,7 +2015,7 @@ void reverse(Context& ctx, eg_runner_s* runner, const eg_bind_desc* seeds_in,
                         eg_plan_s& fwd = *r.fwd;
                         const std::size_t mw = fenv.mb;
                         std::uint32_t set = 0;
-                        if (D != nullptr) device_mask_count(*D, mask_p, n, static_cast<unsigned>(mw), fwd.device_counter);
+                        if (D != nullptr) device_mask_count(*D, fwd, mask_p, n, static_cast<unsigned>(mw));
                         else
                             for (std::int64_t i = 0; i < n; ++i)
                                 for (std::size_t b = 0; b < mw; ++b)

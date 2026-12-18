@@ -204,15 +204,15 @@ confined: $(CORE_OBJ)
 	if [ $$fail -ne 0 ]; then exit 1; fi; \
 	echo "PASS  $(words $(CORE_OBJ)) core and host objects: no CUDA symbol or header; the device group only through device/Seam.h"
 
-# The fixture unit library and three variants of its size block (FIXTURE_BLOCK
-# in test/fixture_unit.c): a wrong sizeof(ScalarHandle), none exported, the v1 tag, a unit meta of another major.
-FIXTURE_BAD := $(OUT)/libfixture_wrong_size.so $(OUT)/libfixture_no_block.so $(OUT)/libfixture_v1_tag.so
-block_of = $(if $(findstring wrong_size,$1),1,$(if $(findstring no_block,$1),2,$(if $(findstring v1_tag,$1),3,$(if $(findstring _alt,$1),4,$(if $(findstring other_major,$1),5,$(if $(findstring lib_reserved,$1),6,0))))))
+# The fixture unit library and two variants of its size block (FIXTURE_BLOCK
+# in test/fixture_unit.c): a wrong sizeof(ScalarHandle), none exported.
+FIXTURE_BAD := $(OUT)/libfixture_wrong_size.so $(OUT)/libfixture_no_block.so
+block_of = $(if $(findstring wrong_size,$1),1,$(if $(findstring no_block,$1),2,$(if $(findstring _alt,$1),3,$(if $(findstring other_major,$1),4,$(if $(findstring lib_reserved,$1),5,0)))))
 
-# The alternate library (FIXTURE_BLOCK 4): "axpb" of another digest and value, for the reload rows; the test finds it beside the fixture.
+# The alternate library (FIXTURE_BLOCK 3): "axpb" of another digest and value, for the reload rows; the test finds it beside the fixture.
 FIXTURE_ALT := $(OUT)/libfixture_alt.so
 
-# The libraries whose meta is of another major (FIXTURE_BLOCK 5) and whose library meta has a non-zero reserved member (6): the test finds them beside the fixture.
+# The libraries whose meta is of another major (FIXTURE_BLOCK 4) and whose library meta has a non-zero reserved member (5): the test finds them beside the fixture.
 FIXTURE_OTHER_MAJOR := $(OUT)/libfixture_other_major.so $(OUT)/libfixture_lib_reserved.so
 
 $(FIXTURE) $(FIXTURE_BAD) $(FIXTURE_ALT) $(FIXTURE_OTHER_MAJOR): test/fixture_unit.c
@@ -248,7 +248,7 @@ REV_TEST := $(OUT)/reverse_test
 # With CUDA the fixture carries the device functions of test/fixture_reverse.cu (sm_61 fatbin), so the graph test records runs of DEVICE runners.
 $(OUT)/fixture_reverse.fatbin: test/fixture_reverse.cu | check-cuda
 	@mkdir -p $(OUT)
-	$(NVCC) $(DEPFLAGS) -fatbin -arch=sm_61 -Wno-deprecated-gpu-targets -std=c++20 -ccbin $(CXX) -I$(ROOT) $< -o $@
+	$(NVCC) $(DEPFLAGS) -fatbin -arch=sm_61 -Wno-deprecated-gpu-targets -std=c++20 -ccbin $(CXX) -I$(ROOT) -I$(INTEGERS_DIR) $< -o $@
 
 $(REV_FIXTURE): test/fixture_reverse.c $(if $(CUDA),$(OUT)/fixture_reverse.fatbin)
 	@mkdir -p $(OUT)
@@ -266,7 +266,7 @@ GRAPH_TEST := $(OUT)/graph_reverse_test
 # DEVICE context too when the machine has a device.
 $(OUT)/fixture_graph.fatbin: test/fixture_graph.cu | check-cuda
 	@mkdir -p $(OUT)
-	$(NVCC) $(DEPFLAGS) -fatbin -arch=sm_61 -Wno-deprecated-gpu-targets -std=c++20 -ccbin $(CXX) -I$(ROOT) $< -o $@
+	$(NVCC) $(DEPFLAGS) -fatbin -arch=sm_61 -Wno-deprecated-gpu-targets -std=c++20 -ccbin $(CXX) -I$(ROOT) -I$(INTEGERS_DIR) $< -o $@
 
 $(GRAPH_FIXTURE): test/fixture_graph.c $(if $(CUDA),$(OUT)/fixture_graph.fatbin)
 	@mkdir -p $(OUT)
@@ -287,7 +287,7 @@ NO_CUBLAS := $(OUT)/libno_cublas.so
 # cannot route to cuBLAS has a kernel.
 $(OUT)/fixture_gemm.fatbin: test/fixture_gemm.cu | check-cuda
 	@mkdir -p $(OUT)
-	$(NVCC) $(DEPFLAGS) -fatbin -arch=sm_61 -Wno-deprecated-gpu-targets -std=c++20 -ccbin $(CXX) -I$(ROOT) $< -o $@
+	$(NVCC) $(DEPFLAGS) -fatbin -arch=sm_61 -Wno-deprecated-gpu-targets -std=c++20 -ccbin $(CXX) -I$(ROOT) -I$(INTEGERS_DIR) $< -o $@
 
 $(GEMM_FIXTURE): test/fixture_gemm.c $(if $(CUDA),$(OUT)/fixture_gemm.fatbin)
 	@mkdir -p $(OUT)
@@ -406,7 +406,7 @@ test: layout-pin
 DIGEST_rr_pend ?= 3bc7bb7564e5b3bf766bbdca405dfce7a30b422d2439bb135f171868307c905a
 DIGEST_rr_pend_tape ?= a52f08cd753ec50120a28a2aae5a0ed87515d21f573a52a31d8ea34633895e78
 DIGEST_rr_pend_step_vjp ?= 59410b1d2c471e7f9f34e5a7e4e2d8bc2ade1a32faa942246555dd144193f0fa
-REV_RENAME = -Deagle_abi_tag=$(1)_abi_tag -Deagle_layout_sizes=$(1)_layout_sizes
+REV_RENAME = -Deagle_layout_sizes=$(1)_layout_sizes
 
 # $(1) = the meta (META_reverse / META_act), $(2) = the library name, $(3) = the primal's kernel (rr_pend / pend_body).
 # The derived records the door loaded, stated by hand until the library emits them.
@@ -683,7 +683,7 @@ $(OUT)/libpair_split_$(1).so: $$(KERNELS_$(1)) $$(META_$(1)) | check-inputs
 	@mkdir -p $(OUT)/split_$(1)
 	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) -I$$(AETHER_INCLUDE) -I$$(INTEGERS_DIR) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) -c $$(firstword $$(KERNELS_$(1))) -o $(OUT)/split_$(1)/first.o
 	@for k in $$(wordlist 2,99,$$(KERNELS_$(1))); do n=$$$$(basename $$$$k .cpp | tr . _); \
-	  $$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) -Deagle_abi_tag=s_$$$${n}_abi_tag -Deagle_layout_sizes=s_$$$${n}_layout_sizes \
+	  $$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) -Deagle_layout_sizes=s_$$$${n}_layout_sizes \
 	    -I$$(AETHER_INCLUDE) -I$$(INTEGERS_DIR) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) -c $$$$k -o $(OUT)/split_$(1)/$$$${n}.o || exit 1; done
 	$$(CC) $$(DEPFLAGS) -std=c11 -Wall -Wextra -pedantic -Werror -fPIC -fvisibility=hidden -I$$(ROOT) -c $$(META_$(1)) -o $(OUT)/split_$(1)/meta.o
 	$$(CXX) -shared -o $$@ $(OUT)/split_$(1)/*.o
@@ -735,18 +735,18 @@ DEVICE_TEST := $(OUT)/door_device_test
 
 $(OUT)/fixture_device.fatbin: test/fixture_device.cu | check-cuda
 	@mkdir -p $(OUT)
-	$(NVCC) $(DEPFLAGS) -fatbin -arch=sm_61 -Wno-deprecated-gpu-targets -std=c++20 -ccbin $(CXX) -I$(ROOT) $< -o $@
+	$(NVCC) $(DEPFLAGS) -fatbin -arch=sm_61 -Wno-deprecated-gpu-targets -std=c++20 -ccbin $(CXX) -I$(ROOT) -I$(INTEGERS_DIR) $< -o $@
 
 # The same kernel as nvcc 12.9 images (test/fixture_device.cu): a fatbin with sm_61 code and compute_61 PTX, PTX only, and an sm_70 cubin.
 $(OUT)/fat129.fatbin: test/fixture_device.cu | check-cuda
 	@mkdir -p $(OUT)
-	$(NVCC) $(DEPFLAGS) -fatbin -gencode arch=compute_61,code=[sm_61,compute_61] -Wno-deprecated-gpu-targets -std=c++20 -ccbin $(CXX) -I$(ROOT) $< -o $@
+	$(NVCC) $(DEPFLAGS) -fatbin -gencode arch=compute_61,code=[sm_61,compute_61] -Wno-deprecated-gpu-targets -std=c++20 -ccbin $(CXX) -I$(ROOT) -I$(INTEGERS_DIR) $< -o $@
 $(OUT)/ptx129.ptx: test/fixture_device.cu | check-cuda
 	@mkdir -p $(OUT)
-	$(NVCC) $(DEPFLAGS) -ptx -arch=compute_61 -Wno-deprecated-gpu-targets -std=c++20 -ccbin $(CXX) -I$(ROOT) $< -o $@
+	$(NVCC) $(DEPFLAGS) -ptx -arch=compute_61 -Wno-deprecated-gpu-targets -std=c++20 -ccbin $(CXX) -I$(ROOT) -I$(INTEGERS_DIR) $< -o $@
 $(OUT)/sass70.fatbin: test/fixture_device.cu | check-cuda
 	@mkdir -p $(OUT)
-	$(NVCC) $(DEPFLAGS) -fatbin -gencode arch=compute_70,code=sm_70 -Wno-deprecated-gpu-targets -std=c++20 -ccbin $(CXX) -I$(ROOT) $< -o $@
+	$(NVCC) $(DEPFLAGS) -fatbin -gencode arch=compute_70,code=sm_70 -Wno-deprecated-gpu-targets -std=c++20 -ccbin $(CXX) -I$(ROOT) -I$(INTEGERS_DIR) $< -o $@
 
 $(DEVICE_FIXTURE): test/fixture_device.c $(OUT)/fixture_device.fatbin $(OUT)/fat129.fatbin $(OUT)/ptx129.ptx $(OUT)/sass70.fatbin
 	$(call embed,$(OUT)/fixture_device.fatbin,fixture__image,$(OUT)/fixture_device_image.o)

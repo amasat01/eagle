@@ -281,8 +281,8 @@ struct eg_plan_desc {
     eg_reduce_policy policy;      /**< order of the unit's sums over samples */
     int64_t n_samples;            /**< 0 up to what the unit's holders count, else BAD_REQUEST naming the holder. A device structure counts up to
                                        2^32 - 1. A host structure keeps lanes in 64 bits, so a unit of 8-byte addresses whose index map is
-                                       64-bit runs over any count; a unit of 4-byte addresses (its address type, its NSAMPLES uniform and its
-                                       finished counter are uint32) is limited to 2^32 - 1, and one with an active map,
+                                       64-bit runs over any count; a unit of 4-byte addresses (its address type and its NSAMPLES uniform are
+                                       uint32) or with a uint32 finished counter is limited to 2^32 - 1, and one with an active map,
                                        a 32-bit index map, a KEY group, a segmented group or a cell that takes a position (int32 lanes) to
                                        2^31 - 1 */
     int64_t n_partitions;         /**< 0: one partition, the whole range; with EG_PLAN_SPLIT_EVENLY the number of parts (>= 1) */

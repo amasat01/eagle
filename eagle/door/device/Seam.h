@@ -166,8 +166,11 @@ void device_columns(Context& ctx, int op, void* dst, std::int64_t dst_ld,
     const void* src, std::int64_t src_ld, const std::int64_t* index,
     std::int64_t count, std::int64_t rows, unsigned bytes, std::int64_t value);
 void device_launch_prefix(eg_plan_s& plan, std::int64_t count, std::int64_t of);
-void device_mask_count(Context& ctx, const void* mask, std::int64_t n,
-    unsigned width, std::uint64_t counter);
+/** @brief Queue: @p plan's device finished counter = the set samples of the @p n-sample mask of @p width-byte elements. */
+void device_mask_count(Context& ctx, const eg_plan_s& plan, const void* mask, std::int64_t n,
+    unsigned width);
+/** @brief @p plan's device finished counter, read after the context's queued work at its slot's width. */
+std::int64_t device_finished(Context& ctx, const eg_plan_s& plan);
 void device_pair_sum(Context& ctx, bool f64, const void* in, std::int64_t n,
     void* hi, void* comp);
 std::int64_t device_free_bytes(Context& ctx);

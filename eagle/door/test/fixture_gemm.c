@@ -219,8 +219,6 @@ static const struct eg_library_meta library = {
 
 const struct eg_library_meta* eg_unit_library_meta(void) { return &library; }
 
-/* The size block beside the host entries (plugin/gref_abi.h): the v2 tag and eagle's own layout sizes. */
-EG_FIXTURE_EXPORT extern const char eagle_abi_tag[];
+/* The size block beside the host entries (plugin/gref_abi.h): eagle's own layout sizes. */
 EG_FIXTURE_EXPORT extern const uint64_t eagle_layout_sizes[5];
-const char eagle_abi_tag[] = "aether-abi/2";
 const uint64_t eagle_layout_sizes[5] = { 40, sizeof(struct fixture_handle), 32, 4, 3 * sizeof(int64_t) };

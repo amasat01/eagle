@@ -67,8 +67,9 @@ void cells_write(std::uint64_t stream, std::uint64_t cells, const unsigned* valu
 void cells_read(std::uint64_t stream, std::uint64_t cells, unsigned* values, unsigned count);
 
 /** @brief Queue on @p stream: ``*counter`` = the samples of the @p n-sample mask whose @p width-byte element
- *  is nonzero (the old path's mask count, re-syncing the finished counter to the mask). */
-void mask_count(std::uint64_t stream, const void* mask, std::int64_t n, unsigned width, unsigned* counter);
+ *  is nonzero (re-syncing the finished counter to the mask), the counter a uint32 or a uint64 by @p counter_bytes. */
+void mask_count(std::uint64_t stream, const void* mask, std::int64_t n, unsigned width, void* counter,
+                std::size_t counter_bytes);
 
 /** @brief Elements of the row type each of the two work buffers of a ``cell_fold`` over @p rows rows of @p element holds. */
 std::int64_t cell_work_elems(CellElement element, std::int64_t rows);

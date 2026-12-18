@@ -133,7 +133,7 @@ inline void check_layout_sizes(const std::uint64_t* got, const std::string& what
     want[3] = index_bytes;
     for (std::size_t i = 0; i < kEagleLayoutFieldCount; ++i)
         if (got[i] != want[i])
-            throw std::runtime_error(what + ": aether-abi/2 layout mismatch in " +
+            throw std::runtime_error(what + ": layout mismatch in " +
                 layout_field_name(i) + ": the artifact was built with " +
                 std::to_string(got[i]) + " bytes, this host has " +
                 std::to_string(want[i]) + "; rebuild the plugin against this "

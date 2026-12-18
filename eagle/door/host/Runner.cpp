@@ -344,8 +344,9 @@ void runner_reset(Context& ctx, eg_runner_s* runner)
     for (eg_plan_s* p : runner->plans) {
         p->finished = 0;
         p->steps_word = 0;
-        if (p->device_counter != 0) device_zero(ctx, reinterpret_cast<void*>(p->device_counter), sizeof(unsigned));
-        if (p->device_steps != 0) device_zero(ctx, reinterpret_cast<void*>(p->device_steps), sizeof(std::int64_t));
+        if (p->device_counter != 0) device_zero(ctx, reinterpret_cast<void*>(p->device_counter), p->finished.bytes());
+        if (p->device_steps != 0)
+            device_zero(ctx, reinterpret_cast<void*>(p->device_steps), index_bytes(p->unit->slots[static_cast<std::size_t>(p->unit->finish.steps_slot)].dtype));
         for (const eg_plane_s* m : p->mix) {    // an AUTO group's mix counters
             const DLTensor& mt = m->tensor->dl_tensor;
             zero_memory(ctx, device, static_cast<char*>(mt.data) + mt.byte_offset, static_cast<std::size_t>(elements(mt)) * (mt.dtype.bits / 8));

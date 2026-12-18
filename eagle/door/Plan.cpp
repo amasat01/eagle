@@ -73,7 +73,7 @@ bool takes_nsamples(const eg_unit_s& unit) {
 
 /** @brief The most samples a plan of @p unit counts, on any structure, and the 32-bit holder that sets it (nullptr: nothing
  *  narrow, any count). A lane is kept in 64 bits except where a unit states a narrower holder:
- *  - the NSAMPLES uniform of a unit of 4-byte addresses (UINT32) and its uint32 finished counter: 2^32 - 1;
+ *  - the NSAMPLES uniform of a unit of 4-byte addresses (UINT32) and a uint32 finished counter, whatever the address width: 2^32 - 1;
  *    a runner's counters and the segmented group's member calls share them;
  *  - the address type of a unit of 4-byte addresses (it, a stage or a member), with no other holder: uint32, 2^32 - 1;
  *  - the active map (Context.h ActiveState, Runner.cpp compact), a 32-bit index map, the key-order plane of a KEY group, the lane a
@@ -373,6 +373,8 @@ DLDataType scratch_dtype(std::int32_t dtype, std::int32_t scalar) {
     switch (dtype) {
         case EG_DTYPE_INT64: return DLDataType{ kDLInt, 64, 1 };
         case EG_DTYPE_INT32: return DLDataType{ kDLInt, 32, 1 };
+        case EG_DTYPE_UINT32: return DLDataType{ kDLUInt, 32, 1 };
+        case EG_DTYPE_UINT64: return DLDataType{ kDLUInt, 64, 1 };
         case EG_DTYPE_BOOL: return DLDataType{ kDLBool, 8, 1 };
         case EG_DTYPE_BAND_PARTIAL: return DLDataType{ kDLUInt, 128, 1 };
         default: return real_dtype(scalar);    // REAL: the record check lets no other type through
@@ -873,15 +875,6 @@ void plan_new(Context& ctx, const eg_plan_desc* desc, eg_plan** out)
         for (const CellFacts& c : d.unit->cells)
             if (c.op != EG_REDUCE_SUM && c.comp >= 0)
                 refuse(EG_NOT_WRITTEN, "unit '" + d.unit->name + "': the cell '" + c.name + "' folds a minimum or maximum with the lane that won (a position); not written for a device plan");
-    if (d.structure == EG_STRUCTURE_DEVICE) {    // the device holds the finished counter in 32 bits, the steps word and the class plane in 64
-        const eg_unit_s& u = *d.unit;
-        if (u.finish.present && u.finish.steps_slot >= 0 && u.slots[static_cast<std::size_t>(u.finish.steps_slot)].dtype == EG_DTYPE_INT32)
-            refuse(EG_NOT_WRITTEN, "unit '" + u.name + "': an int32 steps word is not written for a device plan");
-        if (u.finish.present && u.slots[static_cast<std::size_t>(u.finish.counter_slot)].dtype == EG_DTYPE_UINT64)
-            refuse(EG_NOT_WRITTEN, "unit '" + u.name + "': a uint64 finished counter is not written for a device plan");
-        if (u.seg.present && u.seg.class_slot >= 0 && u.slots[static_cast<std::size_t>(u.seg.class_slot)].dtype == EG_DTYPE_INT32)
-            refuse(EG_NOT_WRITTEN, "unit '" + u.name + "': an int32 class plane of a SEGMENTED group is not written for a device plan");
-    }
     for (const exec::Partition& p : parts)    // a row of a cell has one writer: a partition that runs samples starts on a row
         if (d.unit->cell_row > 0 && p.count > 0 && p.base % d.unit->cell_row != 0)
             refuse(EG_BAD_REQUEST, "unit '" + d.unit->name + "' reduces over samples in rows of " + std::to_string(d.unit->cell_row) +
@@ -1025,7 +1018,8 @@ void plan_new(Context& ctx, const eg_plan_desc* desc, eg_plan** out)
             st.cls_bytes = index_bytes(d.unit->slots[static_cast<std::size_t>(g.class_slot)].dtype);    // the class plane at the width the unit states
             if (device) {    // the offsets and class planes live in device memory; the sort's own buffers are made at the first launch
                 plan->segdev.push_back(make_plane(ctx, i64, { g.k + 1 }, true));
-                plan->segdev.push_back(make_plane(ctx, i64, { std::max<std::int64_t>(d.n_samples, 1) }, true));
+                const DLDataType cls{ kDLInt, static_cast<std::uint8_t>(st.cls_bytes * 8), 1 };
+                plan->segdev.push_back(make_plane(ctx, cls, { std::max<std::int64_t>(d.n_samples, 1) }, true));
                 bind_handle(*plan, g.offsets_slot, plan->segdev[0]->tensor->dl_tensor.data, static_cast<std::uint64_t>(g.k) + 1);
                 bind_handle(*plan, g.class_slot, plan->segdev[1]->tensor->dl_tensor.data, static_cast<std::uint64_t>(d.n_samples));
             } else {

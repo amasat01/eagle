@@ -15,6 +15,7 @@
 #include <cstring>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <limits>
 #include <memory>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -238,11 +239,11 @@ void read_finish(const eg_unit_meta& m, eg_unit_s& unit) {
             refuse(EG_NOT_WRITTEN, "unit '" + unit.name + "' finish: unknown flag bits " + std::to_string(f.flags));
         if (role_of(f.mask_slot) != EG_ROLE_TERMINATED)
             refuse(EG_BAD_REQUEST, what + "mask_slot " + std::to_string(f.mask_slot) + " is not a TERMINATED slot");
-        const std::int32_t counter_dtype = unit.address_bytes == 8 ? EG_DTYPE_UINT64 : EG_DTYPE_UINT32;    // a count of samples: the unit's index width
-        if (role_of(f.counter_slot) != EG_ROLE_LOOKUP || unit.slots[f.counter_slot].dtype != counter_dtype)
-            refuse(EG_BAD_REQUEST, what + "counter_slot " + std::to_string(f.counter_slot) + " is not a " +
-                   (counter_dtype == EG_DTYPE_UINT64 ? "uint64" : "uint32") + " LOOKUP slot (the finished counter of a unit of " +
-                   std::to_string(unit.address_bytes) + "-byte addresses)");
+        // a count of samples at the width its slot states: a uint32 counter limits the plan (most_samples), a uint64 one is a unit of
+        // 8-byte addresses' (read_slot refuses it elsewhere)
+        if (role_of(f.counter_slot) != EG_ROLE_LOOKUP ||
+            (unit.slots[f.counter_slot].dtype != EG_DTYPE_UINT32 && unit.slots[f.counter_slot].dtype != EG_DTYPE_UINT64))
+            refuse(EG_BAD_REQUEST, what + "counter_slot " + std::to_string(f.counter_slot) + " is not a uint32 or uint64 LOOKUP slot (the finished counter)");
         if (f.steps == EG_STEPS_AUTO) {
             if (role_of(f.steps_slot) != EG_ROLE_LOOKUP || !index_dtype(unit.slots[f.steps_slot].dtype) ||
                 f.steps_slot == f.counter_slot)
@@ -488,8 +489,16 @@ void read_team_planes(const eg_unit_body& body, eg_unit_s& unit) {
         if (t.name == nullptr) refuse(EG_BAD_REQUEST, who + "has a team plane without a name");
         const std::string name = t.name;
         const std::string at = "unit '" + unit.name + "': team plane '" + name + "'";
-        if (t.dtype != EG_DTYPE_REAL && t.dtype != EG_DTYPE_INT32 && t.dtype != EG_DTYPE_BAND_PARTIAL)
+        if (t.dtype != EG_DTYPE_REAL && t.dtype != EG_DTYPE_INT32 && t.dtype != EG_DTYPE_BAND_PARTIAL && t.dtype != EG_DTYPE_UINT32 &&
+            t.dtype != EG_DTYPE_UINT64)
             refuse(EG_BAD_REQUEST, who + "team plane '" + name + "' has dtype " + std::to_string(t.dtype));
+        if (t.dtype == EG_DTYPE_UINT64 && unit.address_bytes != 8)    // a sample number is the unit's index width
+            refuse(EG_BAD_REQUEST, who + "team plane '" + name + "': a UINT64 plane holds a sample number of a unit of 8-byte addresses, and this unit's "
+                   "addresses are " + std::to_string(unit.address_bytes) + " bytes");
+        if (t.fill_promised != 0 && t.wide == EG_WIDE_NONE && (t.dtype == EG_DTYPE_UINT32 || t.dtype == EG_DTYPE_UINT64) &&
+            (t.fill < -1 || (t.dtype == EG_DTYPE_UINT32 && t.fill > std::int64_t{ std::numeric_limits<std::uint32_t>::max() })))
+            refuse(EG_BAD_REQUEST, who + "team plane '" + name + "' of unsigned dtype " + std::to_string(t.dtype) + " has fill " + std::to_string(t.fill) +
+                   ": an unsigned fill is -1 (all ones) or a value of the plane's width");
         if (t.dtype == EG_DTYPE_BAND_PARTIAL && (unit.scalar_type != EG_SCALAR_BANDED || (t.fill_promised != 0 && t.fill != 0)))
             refuse(EG_BAD_REQUEST, who + "team plane '" + name + "' holds BAND_PARTIAL elements, which only a banded unit has, with no fill but zero");
         if (t.unit < EG_UNIT_LANE || t.unit > EG_UNIT_ONCE || t.layout < EG_LAYOUT_FLAT || t.layout > EG_LAYOUT_PLANE_MAJOR)
@@ -722,19 +731,13 @@ eg_unit_meta find_unit(const eg_library_meta* lib, const eg_unit_ref& ref, std::
 
 /**
  * @brief Check the size block the unit's library exports beside a host entry:
- * ``eagle_abi_tag`` must be the v2 tag (the entry eg_launch calls is the v2
- * serial range) and ``eagle_layout_sizes`` must equal eagle's own layout sizes,
- * field by field (the check ``plugin/gref_abi.h`` states), its index field the
- * unit's own @p address_bytes and not the door's. A missing symbol or a mismatch
- * is refused BAD_REQUEST, naming the symbol or the field and both values.
+ * ``eagle_layout_sizes`` must equal eagle's own layout sizes, field by field
+ * (the check ``plugin/gref_abi.h`` states), its index field the unit's own
+ * @p address_bytes and not the door's. A missing symbol or a mismatch is
+ * refused BAD_REQUEST, naming the symbol or the field and both values. What a
+ * unit library exports is versioned by the meta's schema major (find_unit).
  */
 void check_size_block(void* library, const std::string& unit, std::int32_t address_bytes) {
-    const auto* tag = static_cast<const char*>(::dlsym(library, "eagle_abi_tag"));
-    if (tag == nullptr)
-        refuse(EG_BAD_REQUEST, "unit '" + unit + "': the library does not export 'eagle_abi_tag'");
-    if (plugin::abi_version_of(tag) != 2)
-        refuse(EG_BAD_REQUEST, "unit '" + unit + "': eagle_abi_tag is '" + tag + "', this door runs '" +
-               EAGLE_AETHER_ABI_V2 + "'");
     const auto* sizes = static_cast<const std::uint64_t*>(::dlsym(library, plugin::kEagleLayoutSymbol));
     if (sizes == nullptr)
         refuse(EG_BAD_REQUEST, "unit '" + unit + "': the library does not export '" +

@@ -2481,6 +2481,30 @@ static void check_segmented_device(eg_ctx* ctx, const char* dev_lib) {
         eg_unit_free(ctx, dsw), eg_unit_free(ctx, dgf);
 }
 
+/* The static and dynamic groups again with int32 class slots (dsg32, ddg32): eagle makes the class plane at the stated width and reads it so,
+ * so every row of segmented_group_rows holds as for the int64 groups. */
+static void check_segmented_int32_device(eg_ctx* ctx, const char* dev_lib) {
+    eg_unit *cls = NULL, *k1 = NULL, *k0 = NULL, *fused = NULL, *dk1 = NULL, *dsw = NULL, *dk0 = NULL, *dgf = NULL;
+    check(load(ctx, dev_lib, "dsg32__cls", 0xA1, &cls) == EG_OK && load(ctx, dev_lib, "dsg32__k1", 0xA3, &k1) == EG_OK &&
+              load(ctx, dev_lib, "dsgf", 0xF4, &fused) == EG_OK && load(ctx, dev_lib, "ddg32__k1", 0xA6, &dk1) == EG_OK &&
+              load(ctx, dev_lib, "ddg32__sweep", 0xA7, &dsw) == EG_OK && load(ctx, dev_lib, "ddgf", 0xF8, &dgf) == EG_OK,
+          "eg_unit_load of the device SEGMENTED groups with int32 class slots");
+    eg_unit* sdeps[2] = { k1, cls };
+    eg_unit* ddeps[2] = { dk1, dsw };
+    struct eg_unit_ref r0 = { .struct_size = sizeof(r0), .name = "dsg32__k0" }, r1 = { .struct_size = sizeof(r1), .name = "ddg32__k0" };
+    memset(r0.digest, 0xA2, EG_DIGEST_BYTES), memset(r1.digest, 0xA5, EG_DIGEST_BYTES);
+    struct eg_unit_load_desc d = { .struct_size = sizeof(d), .path = dev_lib, .unit = &r0, .deps = sdeps, .n_deps = 2 };
+    const eg_status a = eg_unit_load(ctx, &d, &k0);
+    d.unit = &r1, d.deps = ddeps;
+    check(a == EG_OK && eg_unit_load(ctx, &d, &dk0) == EG_OK, "eg_unit_load of both int32-class groups' first branch units");
+    if (k0 != NULL && dk0 != NULL && fused != NULL && dgf != NULL) {
+        segmented_group_rows(ctx, "static, int32 class", 0, k0, fused);
+        segmented_group_rows(ctx, "dynamic, int32 class", 1, dk0, dgf);
+    }
+    eg_unit_free(ctx, k0), eg_unit_free(ctx, k1), eg_unit_free(ctx, cls), eg_unit_free(ctx, fused), eg_unit_free(ctx, dk0), eg_unit_free(ctx, dk1),
+        eg_unit_free(ctx, dsw), eg_unit_free(ctx, dgf);
+}
+
 /* ---- an AUTO group that names its segmented set, on the device ---- */
 
 /* One run's planes on the device: k, limit, how and mask of the "dsga" group (struct dset's pos plane is how: slot 5 here), the units' own slot order. */
@@ -3847,6 +3871,59 @@ static void persist_refusals(eg_ctx* ctx, const char* dev_lib, eg_unit* dosc) {
     eg_unit_free(ctx, fixed);
 }
 
+/* dosc32 (an int32 steps word) and doscwide (8-byte addresses, a uint64 finished counter) through the runner, fused and persistent:
+ * the door writes each steps word and zeroes and reads each counter at the width its slot states, so both leave dosc's bits and its
+ * report (dosc is the oracle: the same kernel body over the other widths). */
+static void persist_widths(eg_ctx* ctx, const char* dev_lib, eg_unit* dosc, int64_t small, int64_t big) {
+    eg_unit *narrow = NULL, *wide = NULL;
+    check(load(ctx, dev_lib, "dosc32", 0xCB, &narrow) == EG_OK && load(ctx, dev_lib, "doscwide", 0xCC, &wide) == EG_OK,
+          "eg_unit_load dosc32 (an int32 steps word) and doscwide (8-byte addresses, a uint64 finished counter)");
+    if (narrow == NULL || wide == NULL) {
+        eg_unit_free(ctx, narrow), eg_unit_free(ctx, wide);
+        return;
+    }
+    const int64_t budgets[2] = { 1000, 37 };
+    int ran_ok[2] = { 1, 1 }, same_ok[2] = { 1, 1 };
+    for (int si = 0; si < 2; ++si)
+        for (int bi = 0; bi < 2; ++bi) {
+            struct osc_data in, want;
+            if (!osc_data_new(&in, si == 0 ? small : big)) return;
+            osc_fill(&in, OSC_MIXED);
+            struct eg_run_report r0;
+            if (!osc_runner_run(ctx, dosc, &in, 0, budgets[bi], &r0, &want, NULL)) {
+                ran_ok[0] = ran_ok[1] = 0;
+                osc_data_free(&in);
+                continue;
+            }
+            eg_unit* const units[2] = { narrow, wide };
+            for (int ui = 0; ui < 2; ++ui) {
+                struct osc_data got;
+                struct eg_run_report r;
+                const int ran = osc_runner_run(ctx, units[ui], &in, 0, budgets[bi], &r, &got, NULL);
+                ran_ok[ui] &= ran;
+                same_ok[ui] &= ran && memcmp(got.x, want.x, (size_t)in.n * sizeof(double)) == 0 &&
+                               memcmp(got.k, want.k, (size_t)in.n * sizeof(int32_t)) == 0 && memcmp(got.term, want.term, (size_t)in.n) == 0 &&
+                               r.finished == r0.finished && r.steps == r0.steps && r.mode == r0.mode && r.flags == r0.flags;
+                if (ran) osc_data_free(&got);
+            }
+            osc_data_free(&want), osc_data_free(&in);
+        }
+    check(ran_ok[0] && same_ok[0], "a device runner of a unit with an int32 steps word runs (fused and persistent, budgets 1000 and 37) and leaves the bits and the report of the int64 word");
+    check(ran_ok[1] && same_ok[1], "a device runner of a unit of 8-byte addresses with a uint64 finished counter runs (fused and persistent) and leaves the bits and the report of the uint32 counter");
+    struct osc_data in;
+    if (osc_data_new(&in, small)) {
+        osc_fill(&in, OSC_MIXED);
+        struct osc_run r;
+        osc_run_new(ctx, narrow, &in, 0, 0, (int64_t)1 << 33, &r);
+        check(r.plan_status == EG_OK && refused(r.runner_status, EG_BAD_REQUEST, ctx, "reads an int32 steps word: max_steps 8589934592 is past its range"),
+              "a device runner of a unit with an int32 steps word and max_steps 2^33 is refused BAD_REQUEST naming the word and the budget");
+        osc_run_free(ctx, &r);
+        osc_data_free(&in);
+    }
+    eg_unit_free(ctx, narrow);
+    eg_unit_free(ctx, wide);
+}
+
 static void persist_rows(eg_ctx* ctx, const char* dev_lib) {
     eg_unit *dosc = NULL, *dosc2 = NULL;
     check(load(ctx, dev_lib, "dosc", 0xE4, &dosc) == EG_OK && load(ctx, dev_lib, "dosc2", 0xE5, &dosc2) == EG_OK,
@@ -3903,6 +3980,7 @@ static void persist_rows(eg_ctx* ctx, const char* dev_lib) {
     check(still_ok, "dosc runner: a batch finished on entry moves nothing and reports every sample finished");
     persist_chunks(ctx, dosc, dosc2, big);
     persist_budget_word(ctx, dosc, small, big);
+    persist_widths(ctx, dev_lib, dosc, small, big);
     persist_slot_fill(ctx, dosc, small, big);
     fused_reset_then_run(ctx, dosc, small);
     persist_refusals(ctx, dev_lib, dosc);
@@ -6318,21 +6396,28 @@ int main(int argc, char** argv) {
     }
 
     /* Units. */
-    eg_unit *axpy = NULL, *axpy64 = NULL, *u = NULL, *fat129 = NULL, *hosted = NULL;
+    eg_unit *axpy = NULL, *axpy64 = NULL, *u = NULL, *fat129 = NULL, *hosted = NULL, *wide = NULL;
     check(load(ctx, dev_lib, "axpy", 0xC1, &axpy) == EG_OK && load(ctx, dev_lib, "axpy64", 0xC2, &axpy64) == EG_OK,
           "eg_unit_load axpy and axpy64 (fatbin image, module and function per unit)");
     check(load(ctx, dev_lib, "axpyhosted", 0xC7, &hosted) == EG_OK,
           "a unit with a cuda and a host record loads on a device context (its host entry is not in the library)");
+    check(load(ctx, dev_lib, "axpywide", 0xC9, &wide) == EG_OK,
+          "a unit of 8-byte addresses (its NSAMPLES slot UINT64) loads beside the 4-byte units of the same library");
+    check(refused(load(ctx, dev_lib, "axpywrongn", 0xCA, &u), EG_BAD_REQUEST, ctx,
+              "unit 'axpywrongn' slot 4 ('n'): the sample count of a unit of 4-byte addresses is UINT32") && u == NULL,
+          "a unit of 4-byte addresses with a UINT64 NSAMPLES slot is refused BAD_REQUEST naming the slot and the width");
     check(refused(load(ctx, dev_lib, "axpytwocuda", 0xC8, &u), EG_BAD_REQUEST, ctx,
               "unit 'axpytwocuda' has two target records of key 'cuda'") && u == NULL,
           "a unit with two cuda records is refused BAD_REQUEST on a device context naming the unit and the key");
     {
-        eg_plan* wide = NULL;
-        check(refused(plan_n(ctx, axpy, EG_STRUCTURE_DEVICE, (int64_t)1 << 32, 0, NULL, NULL, &wide), EG_BAD_REQUEST, ctx,
-                  "unit 'axpy': n_samples 4294967296 is above 4294967295, the most its 32-bit NSAMPLES uniform counts") && wide == NULL,
+        eg_plan *wide_plan = NULL, *big = NULL;
+        check(refused(plan_n(ctx, axpy, EG_STRUCTURE_DEVICE, (int64_t)1 << 32, 0, NULL, NULL, &big), EG_BAD_REQUEST, ctx,
+                  "unit 'axpy': n_samples 4294967296 is above 4294967295, the most its 32-bit NSAMPLES uniform counts") && big == NULL,
               "a device plan of a unit that reads NSAMPLES over 2^32 - 1 samples is refused BAD_REQUEST naming the uniform");
-        check(plan_n(ctx, axpy, EG_STRUCTURE_DEVICE, ((int64_t)1 << 32) - 1, 0, NULL, NULL, &wide) == EG_OK && eg_plan_free(ctx, wide) == EG_OK,
+        check(plan_n(ctx, axpy, EG_STRUCTURE_DEVICE, ((int64_t)1 << 32) - 1, 0, NULL, NULL, &big) == EG_OK && eg_plan_free(ctx, big) == EG_OK,
               "a device plan of a unit that reads NSAMPLES over 2^32 - 1 samples is made (unbound)");
+        check(plan_n(ctx, wide, EG_STRUCTURE_DEVICE, (int64_t)1 << 32, 0, NULL, NULL, &wide_plan) == EG_OK && eg_plan_free(ctx, wide_plan) == EG_OK,
+              "a device plan of a unit of 8-byte addresses over 2^32 samples is made (unbound): its NSAMPLES slot holds the count");
     }
     check(refused(load(ctx, dev_lib, "nofn", 0xC5, &u), EG_FAULT, ctx, "lacks the function 'missing'"),
           "a device function the image lacks: FAULT naming it");
@@ -6381,14 +6466,15 @@ int main(int argc, char** argv) {
 
     /* Launches against the plain-C oracle. */
     const int64_t base[2] = { 0, 300 }, count[2] = { 300, N - 300 };
-    struct { eg_unit* unit; int64_t parts; const char* what; } runs[5] = {
+    struct { eg_unit* unit; int64_t parts; const char* what; } runs[6] = {
         { axpy, 0, "axpy, DEVICE whole, eagle's block" },
         { axpy, 2, "axpy, DEVICE (0,300),(300,700)" },
         { fat129, 0, "fat129 (nvcc 12.9 fatbin), DEVICE whole" },
         { hosted, 0, "axpyhosted (a cuda and a host record: the device reads the cuda one), DEVICE whole" },
+        { wide, 0, "axpywide (8-byte addresses, a UINT64 sample count) in the process of the 4-byte units, DEVICE whole" },
         { axpy64, 0, "axpy64, DEVICE whole, the meta's block 64" },
     };
-    for (int r = 0; r < 5; ++r) {
+    for (int r = 0; r < 6; ++r) {
         memset(y, 0, sizeof(y));
         cudaMemset(dy, 0, sizeof(y));
         cudaDeviceSynchronize();
@@ -6403,7 +6489,7 @@ int main(int argc, char** argv) {
         char what[160];
         snprintf(what, sizeof(what), "%s: launch, eg_sync, tiles 0, y bitwise == the plain-C oracle", runs[r].what);
         check(s == EG_OK && tiles == 0 && memcmp(y, want, sizeof(y)) == 0, what);
-        if (r < 4) eg_plan_free(ctx, p);
+        if (r < 5) eg_plan_free(ctx, p);
     }
 
     /* Binding and operation refusals (p: the axpy64 DEVICE plan, bound). */
@@ -6515,6 +6601,7 @@ int main(int argc, char** argv) {
     while_control_device(ctx, dev_lib);
     report_device(ctx, dev_lib);
     check_segmented_device(ctx, dev_lib);
+    check_segmented_int32_device(ctx, dev_lib);
     alloc_under_capture_rows(ctx);
     check_auto_device(ctx, dev_lib);
     fast_entries(ctx, dev_lib);
@@ -6560,7 +6647,7 @@ int main(int argc, char** argv) {
     fft_cross(ctx, host);
 
     /* Freeing with live handles: modules unloaded, stream destroyed, the primary context released. */
-    check(eg_unit_free(ctx, axpy) == EG_OK && eg_unit_free(ctx, axpy64) == EG_OK && eg_unit_free(ctx, axpb) == EG_OK && eg_unit_free(ctx, hosted) == EG_OK &&
+    check(eg_unit_free(ctx, axpy) == EG_OK && eg_unit_free(ctx, axpy64) == EG_OK && eg_unit_free(ctx, axpb) == EG_OK && eg_unit_free(ctx, hosted) == EG_OK && eg_unit_free(ctx, wide) == EG_OK &&
               eg_plane_free(ctx, px) == EG_OK,
           "eg_unit_free and eg_plane_free while plans still hold them");
     check(eg_ctx_free(ctx) == EG_OK && eg_ctx_free(host) == EG_OK, "eg_ctx_free of the device context with live handles");

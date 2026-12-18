@@ -176,7 +176,7 @@ typedef int32_t eg_wire_dtype;
 #define EG_DTYPE_REAL 0         /**< the unit's scalar_type: f64, f32, or in a banded unit an 8-byte cell crossing as unsigned 64-bit (eg_banded_pack) */
 #define EG_DTYPE_INT64 1        /**< signed 64-bit, and nothing else */
 #define EG_DTYPE_INT32 2        /**< signed 32-bit, and nothing else */
-#define EG_DTYPE_UINT32 3       /**< unsigned 32-bit (a mix counter; the NSAMPLES value and the finished counter of a 4-byte unit) */
+#define EG_DTYPE_UINT32 3       /**< unsigned 32-bit (a mix counter; the NSAMPLES value of a 4-byte unit; a finished counter of any unit) */
 #define EG_DTYPE_BOOL 4
 #define EG_DTYPE_BAND_PARTIAL 5 /**< 16 bytes: a partial sum of a BANDED unit's team plane */
 #define EG_DTYPE_UINT64 6       /**< unsigned 64-bit, a unit of 8-byte addresses only: its NSAMPLES value and a plane of its sample
@@ -328,7 +328,7 @@ struct eg_unit_keyed {
  *  every stage unit binds by name. */
 struct eg_unit_team_plane {
     uint32_t struct_size;
-    eg_wire_dtype dtype;      /**< REAL, INT32 or BAND_PARTIAL */
+    eg_wire_dtype dtype;      /**< REAL, INT32, BAND_PARTIAL, UINT32 or UINT64 (a unit of 8-byte addresses only): an unsigned plane holds sample numbers */
     eg_plane_unit unit;       /**< what a slice stands for */
     eg_plane_layout layout;   /**< the plane's own shape */
     eg_wide_layout wide;      /**< wide placement: the unit count and whether it is filled */
@@ -336,7 +336,8 @@ struct eg_unit_team_plane {
     int32_t target_slot;      /**< unit TARGET: the slot whose cells the slices stand for, else -1 */
     int32_t reserved0;
     int64_t per_lane;         /**< elements of one slice */
-    int64_t fill;             /**< value at the start of every run; read only when ``fill_promised`` is 1 and ``wide`` is NONE */
+    int64_t fill;             /**< value at the start of every run; read only when ``fill_promised`` is 1 and ``wide`` is NONE; on an unsigned
+                                   plane -1 is all ones and any other value is one of the plane's width */
     const char* name;         /**< joins the stage slot of that name; reasons (the scratch byte refusal) */
     int32_t target_stage;     /**< unit TARGET: index in the kernel's stages of the unit whose body holds ``target_slot``; -1: this unit */
     int32_t fill_promised;    /**< 1: ``fill`` is promised at the start of every run; 0: no fill is promised and ``fill`` is not read */

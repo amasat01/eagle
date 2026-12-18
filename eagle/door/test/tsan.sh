@@ -55,7 +55,7 @@ fi
 
 # The fixture unit library and the variants the test reads (FIXTURE_BLOCK in test/fixture_unit.c, the Makefile's names).
 cflags="-std=c11 -O2 -ffp-contract=off -Wall -Wextra -pedantic -Werror -I$root $sanitize"
-for fixture in unit:0 wrong_size:1 no_block:2 v1_tag:3 alt:4 other_major:5 lib_reserved:6; do
+for fixture in unit:0 wrong_size:1 no_block:2 alt:3 other_major:4 lib_reserved:5; do
     # shellcheck disable=SC2086
     "$cc" $cflags -DFIXTURE_BLOCK="${fixture#*:}" -fPIC -shared -fvisibility=hidden -o "$out/libfixture_${fixture%:*}.so" \
         "$door/test/fixture_unit.c" || exit 1
@@ -77,7 +77,7 @@ log="$out/door_test.log"
 # library (an uninstrumented module) are not seen unless ignore_noninstrumented_modules is off: both are asked for, so
 # a lock-order inversion is red on every system.
 TSAN_OPTIONS="halt_on_error=0 second_deadlock_stack=1 detect_deadlocks=1 ignore_noninstrumented_modules=0" "$out/door_test" "$out/libfixture_unit.so" \
-    "$out/libfixture_wrong_size.so" "$out/libfixture_no_block.so" "$out/libfixture_v1_tag.so" > "$log" 2>&1
+    "$out/libfixture_wrong_size.so" "$out/libfixture_no_block.so" > "$log" 2>&1
 status=$?
 
 # The rows that start threads, read from the source: the function each start_thread call sits in.

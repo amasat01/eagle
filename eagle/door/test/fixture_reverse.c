@@ -207,9 +207,7 @@ void lina_tape_host(void* const* params, int64_t base, int64_t count, int64_t n)
 }
 
 /* ---- the size block ---- */
-EXPORT extern const char eagle_abi_tag[];
 EXPORT extern const uint64_t eagle_layout_sizes[5];
-const char eagle_abi_tag[] = "aether-abi/2";
 const uint64_t eagle_layout_sizes[5] = { 40, sizeof(struct handle), 32, 4, 3 * sizeof(int64_t) };
 
 /* ---- the meta ---- */

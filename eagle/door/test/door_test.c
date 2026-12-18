@@ -7,7 +7,7 @@
  * here and to each other; then the refusals. Prints PASS/FAIL per check and
  * exits non-zero on any failure.
  *
- * Usage: door_test <fixture> <fixture: wrong size> <fixture: no size block> <fixture: v1 tag>
+ * Usage: door_test <fixture> <fixture: wrong size> <fixture: no size block>
  * The alternate fixture library (libfixture_alt.so) and the wide one (libfixture_wide.so, the fixture unit library built at
  * an address width of 8 bytes) are read from the directory of <fixture>.
  */
@@ -561,6 +561,97 @@ static void check_stage_vector(eg_ctx* ctx) {
           "stage vector: the split unit and its stages freed");
 }
 
+/* ---- an unsigned winner team plane -------------------------------------- */
+
+/* The oracle of "winsplit": y[i] is the least sample number j with key(x[j]) == i % 4, or -1 when no sample has that key. */
+static void winners_oracle(const double* x, int64_t n, double* want) {
+    for (int64_t i = 0; i < n; ++i) {
+        want[i] = -1.0;
+        for (int64_t j = 0; j < n; ++j)
+            if ((int64_t)x[j] == i % 4) { want[i] = (double)j; break; }
+    }
+}
+
+/* "winsplit" from the library at @p path, whose team plane is the unsigned sample number type @p word: the plane is filled all ones before
+ * every run (the second run's least numbers are larger than the first's), the team stage scatters the least sample number per key and the
+ * sample stage reads it back at the plane's width; equal to the oracle bitwise. "winfill" (fill -2) is refused at load, and "win64" in the
+ * library of 4-byte addresses. */
+static void check_stage_winners(eg_ctx* ctx, const char* path, const char* word, int wide_library) {
+    eg_unit *stages[2] = { NULL, NULL }, *split = NULL, *bad = NULL;
+    struct eg_unit_ref ref;
+    memset(&ref, 0, sizeof(ref));
+    ref.struct_size = sizeof(ref);
+    struct eg_unit_load_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.path = path;
+    d.unit = &ref;
+    d.deps = stages;
+    d.n_deps = 2;
+    char what[200];
+    ref.name = "winsplit";
+    memset(ref.digest, 0xDA, EG_DIGEST_BYTES);
+    snprintf(what, sizeof(what), "stage winners: the split unit with a %s team plane filled all ones loads with its stages in deps", word);
+    check(load_from(ctx, path, "winw", 0xD8, &stages[0]) == EG_OK && load_from(ctx, path, "winr", 0xD9, &stages[1]) == EG_OK &&
+              eg_unit_load(ctx, &d, &split) == EG_OK && split != NULL,
+          what);
+    ref.name = "winfill";
+    memset(ref.digest, 0xDB, EG_DIGEST_BYTES);
+    snprintf(what, sizeof(what), "stage winners: a %s team plane whose fill is -2 (neither all ones nor a %s) is refused by name", word, word);
+    check(eg_unit_load(ctx, &d, &bad) == EG_BAD_REQUEST && bad == NULL && reason_has(ctx, "fill -2"), what);
+    ref.name = "win64";
+    memset(ref.digest, 0xDC, EG_DIGEST_BYTES);
+    if (wide_library) {
+        check(eg_unit_load(ctx, &d, &bad) == EG_OK && bad != NULL && eg_unit_free(ctx, bad) == EG_OK,
+              "stage winners: a uint64 team plane loads in a unit of 8-byte addresses");
+    } else {
+        check(eg_unit_load(ctx, &d, &bad) == EG_BAD_REQUEST && bad == NULL && reason_has(ctx, "8-byte addresses"),
+              "stage winners: a uint64 team plane in a unit of 4-byte addresses is refused by name");
+    }
+    if (split == NULL) return;
+    const eg_structure structures[2] = { EG_STRUCTURE_HOST_SERIAL, EG_STRUCTURE_HOST_TEAM };
+    const int64_t n = 301;
+    for (int si = 0; si < 2; ++si) {
+        double* x = malloc(sizeof(double) * (size_t)n);
+        double* y = calloc((size_t)n, sizeof(double));
+        double* want = malloc(sizeof(double) * (size_t)n);
+        struct tensor tx, ty;
+        tensor_init(&tx, x, n, 64);
+        tensor_init(&ty, y, n, 64);
+        eg_plane *px = NULL, *py = NULL;
+        eg_plan* p = NULL;
+        const int32_t plane_slots[2] = { 0, 1 };
+        eg_status s = eg_plane_wrap(ctx, &tx.managed, &px);
+        if (s == EG_OK) s = eg_plane_wrap(ctx, &ty.managed, &py);
+        if (s == EG_OK) s = plan(ctx, split, structures[si], n, 0, NULL, NULL, &p);
+        eg_plane* const bound[2] = { py, px };
+        struct eg_bind_desc b;
+        memset(&b, 0, sizeof(b));
+        b.struct_size = sizeof(b);
+        b.n_planes = 2;
+        b.plane_slots = plane_slots;
+        b.planes = bound;
+        if (s == EG_OK) s = eg_bind(ctx, p, &b);
+        for (int run = 0; run < 2; ++run) {
+            /* run 0: keys 0, 1, 2 from sample 5 on, key 3 never; run 1: key 0 only from sample 200 on, keys 1 and 2 never */
+            for (int64_t i = 0; i < n; ++i)
+                x[i] = run == 0 ? (i < 5 ? -1.0 : (double)((i * 7) % 3)) : (i < 200 ? (double)(3 + i % 2) : 0.0);
+            winners_oracle(x, n, want);
+            uint64_t tiles = 0;
+            if (s == EG_OK) s = eg_launch(ctx, p, &tiles);
+            snprintf(what, sizeof(what), "stage winners: %s %s run %d: the least sample number per key, all ones where none won, bitwise",
+                     structures[si] == EG_STRUCTURE_HOST_SERIAL ? "HOST_SERIAL" : "HOST_TEAM", word, run);
+            check(s == EG_OK && memcmp(y, want, sizeof(double) * (size_t)n) == 0, what);
+        }
+        eg_plane_free(ctx, px);
+        eg_plane_free(ctx, py);
+        eg_plan_free(ctx, p);
+        free(x), free(y), free(want);
+    }
+    check(eg_unit_free(ctx, split) == EG_OK && eg_unit_free(ctx, stages[0]) == EG_OK && eg_unit_free(ctx, stages[1]) == EG_OK,
+          "stage winners: the split unit and its stages freed");
+}
+
 /* ---- a stage that runs once per run -------------------------------------- */
 
 /* "oncesplit": the sample stage doubles x, then the once stage stores n + 100 into t[0], once whatever the structure and the count, and with no sample the once value is the one of the identities (here n + 100 with n = 0).
@@ -929,10 +1020,8 @@ static int refused_with(eg_ctx* ctx, const char* path, const char* need1, const 
 static void check_size_block(eg_ctx* ctx, char** paths) {
     check(refused_with(ctx, paths[0], "sizeof(ScalarHandle)", "48"),
           "a wrong sizeof(ScalarHandle) in eagle_layout_sizes refused BAD_REQUEST, naming field and values");
-    check(refused_with(ctx, paths[1], "eagle_abi_tag", "does not export"),
+    check(refused_with(ctx, paths[1], "eagle_layout_sizes", "does not export"),
           "a library exporting no size block refused BAD_REQUEST, naming the symbol");
-    check(refused_with(ctx, paths[2], "aether-abi/1", "aether-abi/2"),
-          "a v1 eagle_abi_tag refused BAD_REQUEST, naming both tags");
 }
 
 /* eg_library_info answers without a context: the major the door's macro
@@ -11695,10 +11784,10 @@ static int run_finishing(eg_ctx* ctx, eg_unit* unit, double* k, int64_t* counter
     return ok;
 }
 
-/* The finished counter is a count of samples, so of the unit's address type: uint32 in a unit of 4-byte addresses, uint64 in one
- * of 8-byte addresses, read and set at that width; the other width is refused naming the slot. */
+/* The finished counter is a count of samples, read and set at the width its slot states: uint32 or uint64. A uint32 counter limits a plan
+ * to 2^32 - 1 samples whatever the address width; a uint64 counter is refused in a unit of 4-byte addresses, which counts no more. */
 static void check_finish_counter_widths(eg_ctx* ctx) {
-    static double k_narrow[RN], k_wide[RN];
+    static double k_narrow[RN], k_wide[RN], k_other[RN];
     eg_unit *narrow = NULL, *wide = NULL, *other = NULL;
     int64_t counter_narrow = 0, counter_wide = 0, reported_narrow = 0, reported_wide = 0;
     const int loaded = load(ctx, "count1", 0xD1, &narrow) == EG_OK && load_from(ctx, wide_library(), "count1", 0xD1, &wide) == EG_OK;
@@ -11714,9 +11803,21 @@ static void check_finish_counter_widths(eg_ctx* ctx) {
     check(narrow && plan(ctx, narrow, EG_STRUCTURE_HOST_TEAM, (int64_t)1 << 32, 0, NULL, NULL, &big) == EG_BAD_REQUEST && big == NULL
             && reason_has(ctx, "32-bit finished counter"),
         "a plan of 2^32 samples of a finishing unit of 4-byte addresses is refused BAD_REQUEST naming its uint32 finished counter");
-    check(load_from(ctx, wide_library(), "count1_counter_other", 0x7D, &other) == EG_BAD_REQUEST && other == NULL
-            && reason_has(ctx, "counter_slot 3 is not a uint64 LOOKUP slot (the finished counter of a unit of 8-byte addresses)"),
-        "a uint32 finished counter in a unit of 8-byte addresses is refused BAD_REQUEST naming the counter slot and the width");
+    int64_t counter_other = 0, reported_other = 0;
+    check(load_from(ctx, wide_library(), "count1_counter_other", 0x7D, &other) == EG_OK && other != NULL
+            && run_finishing(ctx, other, k_other, &counter_other, &reported_other) && memcmp(k_other, k_narrow, sizeof(k_other)) == 0
+            && counter_other == counter_narrow && reported_other == reported_narrow,
+        "a uint32 finished counter in a unit of 8-byte addresses loads and runs: the planes, the counter and the report equal the unit "
+        "of 4-byte addresses'");
+    big = NULL;
+    check(other && plan(ctx, other, EG_STRUCTURE_HOST_TEAM, (int64_t)1 << 32, 0, NULL, NULL, &big) == EG_BAD_REQUEST && big == NULL
+            && reason_has(ctx, "32-bit finished counter"),
+        "a plan of 2^32 samples of a unit of 8-byte addresses with a uint32 finished counter is refused BAD_REQUEST naming the counter");
+    eg_unit_free(ctx, other);
+    other = NULL;
+    check(load(ctx, "count1_counter_other", 0x7D, &other) == EG_BAD_REQUEST && other == NULL && reason_has(ctx, "'finished'")
+            && reason_has(ctx, "8-byte addresses"),
+        "a uint64 finished counter in a unit of 4-byte addresses is refused BAD_REQUEST naming the counter slot and the width");
     eg_unit_free(ctx, narrow);
     eg_unit_free(ctx, wide);
 }
@@ -12484,8 +12585,8 @@ static void check_slot_names(eg_ctx* ctx) {
 }
 
 int main(int argc, char** argv) {
-    if (argc != 5) {
-        fprintf(stderr, "usage: %s <fixture> <wrong size> <no size block> <v1 tag>\n", argv[0]);
+    if (argc != 4) {
+        fprintf(stderr, "usage: %s <fixture> <wrong size> <no size block>\n", argv[0]);
         return 2;
     }
     library_path = argv[1];
@@ -12565,6 +12666,8 @@ int main(int argc, char** argv) {
     check_fresh_load(ctx);
     check_unload_outside_lock(ctx);
     check_stage_vector(ctx);
+    check_stage_winners(ctx, library_path, "uint32", 0);
+    check_stage_winners(ctx, wide_library(), "uint64", 1);
     check_stage_once(ctx);
     check_stage_keys(ctx);
     check_stage_partial(ctx);
