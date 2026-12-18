@@ -45,7 +45,8 @@ void check_desc(const eg_runner_desc& d) {
 }
 
 /** @brief Check the step's plans: the first finishes, no other does, one sample count. */
-void check_plans(const eg_ctx& ctx, const eg_runner_desc& d) {
+void check_plans(const Context& ctx, const eg_runner_desc& d)
+{
     for (int i = 0; i < d.n_plans; ++i) check_handle(ctx.plans, d.plans[i], "eg_runner_desc.plans[i]");
     for (int i = 0; i < d.n_plans; ++i) {    // a SEGMENTED group is a runner's whole step, launched once per step and never recorded
         const eg_unit_s& u = *d.plans[i]->unit;
@@ -97,7 +98,9 @@ bool fused_wins(const StepsTable& table, std::int64_t width, std::int64_t k, dou
 
 /** @brief Resolve steps_reverse AUTO in @p d to PER_STEP or FUSED (see eg_runner_desc); a FUSED choice makes the window K,
  *  a PER_STEP one drops the K-step vjp from the derived units into @p kept. */
-void resolve_steps_reverse(const eg_ctx& ctx, eg_runner_desc& d, bool device, KeptDerived& kept) {
+void resolve_steps_reverse(
+    const Context& ctx, eg_runner_desc& d, bool device, KeptDerived& kept)
+{
     if (d.steps_reverse != EG_STEPS_REVERSE_AUTO) return;
     const eg_unit_s& unit = *d.plans[0]->unit;
     const std::int64_t k = unit.finish.steps;
@@ -135,7 +138,9 @@ void resolve_steps_reverse(const eg_ctx& ctx, eg_runner_desc& d, bool device, Ke
 /** @brief Refuse a step graph @p graph (entry @p index of the array) the runner cannot run once per step, by name: a graph of another context or
  *  side, a unit that advances more or fewer than one step per launch, one holding a run, a tape or a host node, a recorded run's graph not ended with EG_RECORD_DIFF, and (with EG_RUN_REORDER) a per-sample
  *  plane that only the graph touches, which the reorder would leave in sample order while the plans' move. */
-void check_step_graph(eg_ctx& ctx, const eg_runner_desc& d, bool device, eg_graph_s* graph, std::int32_t index) {
+void check_step_graph(Context& ctx, const eg_runner_desc& d, bool device,
+    eg_graph_s* graph, std::int32_t index)
+{
     const std::string name = "step_graphs[" + std::to_string(index) + "]";
     const bool on_device = ctx.dev_graphs.count(reinterpret_cast<DeviceGraph*>(graph)) != 0;
     if (!on_device && ctx.graphs.count(graph) == 0)
@@ -180,7 +185,8 @@ void check_step_graph(eg_ctx& ctx, const eg_runner_desc& d, bool device, eg_grap
 /** @brief Refuse the step graphs of @p d the runner cannot run once per step, by name: a malformed array, positions that decrease or lie past
  *  the last plan, a recorded or refined run with a graph after the first plan or one graph twice (its tape is the graph's own), then each
  *  graph (check_step_graph). */
-void check_step_graphs(eg_ctx& ctx, const eg_runner_desc& d, bool device) {
+void check_step_graphs(Context& ctx, const eg_runner_desc& d, bool device)
+{
     if (d.n_step_graphs < 0 || (d.n_step_graphs > 0 && d.step_graphs == nullptr))
         refuse(EG_BAD_REQUEST, "eg_runner_desc: n_step_graphs " + std::to_string(d.n_step_graphs) + " needs step_graphs");
     if (d.n_step_graphs == 0) return;
@@ -224,7 +230,9 @@ void check_slot_fill(const eg_runner_desc& d, bool device) {
 
 /** @brief eg_runner_new's checks of @p d both runners share (@p device: a DEVICE runner); steps_reverse AUTO is
  *  resolved in @p d (@p kept holds a derived set it had to shorten). */
-void check_runner(eg_ctx& ctx, eg_runner_desc& d, bool device, KeptDerived& kept) {
+void check_runner(
+    Context& ctx, eg_runner_desc& d, bool device, KeptDerived& kept)
+{
     check_desc(d);
     check_plans(ctx, d);
     check_slot_fill(d, device);
@@ -232,12 +240,14 @@ void check_runner(eg_ctx& ctx, eg_runner_desc& d, bool device, KeptDerived& kept
     resolve_steps_reverse(ctx, d, device, kept);
 }
 
-void step_graph_retain(const eg_ctx& ctx, eg_graph_s* graph) {
+void step_graph_retain(const Context& ctx, eg_graph_s* graph)
+{
     if (device_graph(ctx, graph)) device_graph_retain(graph);
     else graph_retain(graph);
 }
 
-void step_graph_release(eg_ctx& ctx, eg_graph_s* graph) {
+void step_graph_release(Context& ctx, eg_graph_s* graph)
+{
     if (device_graph(ctx, graph)) device_graph_release(ctx, graph);
     else graph_release(ctx, graph);
 }

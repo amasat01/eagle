@@ -150,10 +150,12 @@ static eg_plan* plan_in(struct rig* r, eg_structure structure, eg_unit* unit, in
     b.plane_slots = slots;
     b.planes = planes;
     const int32_t uslot = 1;
-    const void* uvalue = uniform_k;
+    const eg_value uvalue     = { .r = uniform_k != NULL ? *uniform_k : 0.0 };
+    const eg_value_kind ukind = EG_VALUE_REAL;
     if (uniform_k != NULL) {
         b.n_uniforms = 1;
         b.uniform_slots = &uslot;
+        b.uniform_kinds  = &ukind;
         b.uniform_values = &uvalue;
     }
     return eg_bind(r->ctx, plan, &b) == EG_OK ? plan : NULL;
@@ -2290,7 +2292,8 @@ static int lin_planes(struct rig* r, const struct run_units* ru, struct lin* l, 
     if (eg_plan_new(r->ctx, &pd, &l->plan) != EG_OK) return 0;
     const int32_t slots[] = { 0, 1, 2, 4 }, us[] = { 5, 6 };
     eg_plane* const planes[] = { l->px, l->pt, l->pd, l->pT };
-    const void* const uv[] = { &LA, &LB };
+    const eg_value_kind uk[] = { EG_VALUE_REAL, EG_VALUE_REAL };
+    const eg_value uv[]      = { { .r = LA }, { .r = LB } };
     struct eg_bind_desc b;
     memset(&b, 0, sizeof(b));
     b.struct_size = sizeof(b);
@@ -2299,6 +2302,7 @@ static int lin_planes(struct rig* r, const struct run_units* ru, struct lin* l, 
     b.planes = planes;
     b.n_uniforms = 2;
     b.uniform_slots = us;
+    b.uniform_kinds  = uk;
     b.uniform_values = uv;
     return eg_bind(r->ctx, l->plan, &b) == EG_OK;
 }
@@ -4553,7 +4557,14 @@ static void partial_store_rows(struct rig* r) {
  * the launch left passes to the plain launch before it, and the vjp runs the
  * listed samples alone, in the map's order. A vjp that reads no set, where its
  * launch ran over one, would differentiate every sample: refused by name. */
-enum set_case { SET_LISTED, SET_EMPTY, SET_VJP_READS_NO_SET };
+enum set_case {
+    SET_LISTED,
+    SET_EMPTY,
+    SET_VJP_READS_NO_SET,
+    SET_MAP_PAST_PLANE,
+    SET_COUNT_PAST_MAP_REPLAY,
+    SET_COUNT_PAST_MAP_REVERSE
+};
 
 static void set_row(struct rig* r, enum set_case which, const char* what)
 {
@@ -4609,10 +4620,31 @@ static void set_row(struct rig* r, enum set_case which, const char* what)
     } else {
         eg_plane *in[] = { px, pa }, *gr[] = { pgx, pga };
         ok = ok && end_diff(ctx, 3, vjps, &g) == EG_OK
-            && eg_graph_launch(ctx, g) == EG_OK
-            && reverse(ctx, g, pz, ps, 2, in, gr) == EG_OK;
-        down(r);
-        ok = ok && close_to(gx, want_x, N) && close_to(ga, want_a, N);
+            && eg_graph_launch(ctx, g) == EG_OK;
+        if (which == SET_COUNT_PAST_MAP_REPLAY
+            || which == SET_COUNT_PAST_MAP_REVERSE) {
+            live[0] = N + 1; /* the count is the caller's plane: raised after
+                                the launch, it is read again */
+            ok = ok
+                && refused(which == SET_COUNT_PAST_MAP_REPLAY
+                        ? eg_graph_launch(ctx, g)
+                        : reverse(ctx, g, pz, ps, 2, in, gr),
+                    EG_BAD_REQUEST, ctx,
+                    "the index count 8 is above the map's 7 entries");
+            down(r);
+        } else if (which == SET_MAP_PAST_PLANE) {
+            map[1] = 100; /* written after the launch: the reverse reads the map
+                             as it is now */
+            ok = ok
+                && refused(reverse(ctx, g, pz, ps, 2, in, gr), EG_FAULT, ctx,
+                    "unit 'sset_vjp'")
+                && reason_has(ctx, "index 100 outside its");
+            down(r);
+        } else {
+            ok = ok && reverse(ctx, g, pz, ps, 2, in, gr) == EG_OK;
+            down(r);
+            ok = ok && close_to(gx, want_x, N) && close_to(ga, want_a, N);
+        }
     }
     verdict(r, ok, what);
     if (g)
@@ -4620,6 +4652,59 @@ static void set_row(struct rig* r, enum set_case which, const char* what)
     eg_plan_free(ctx, f1);
     eg_plan_free(ctx, f2);
     eg_plan_free(ctx, f3);
+    release(r);
+}
+
+/* The same launch inside a WHILE of three passes, with a map entry written past
+ * its plane after the launch: the reverse re-runs the pass's launch over its
+ * saved copies before it reaches the vjp, and that re-run is refused naming the
+ * launch's own unit. */
+static void set_loop_row(struct rig* r, const char* what)
+{
+    eg_ctx* ctx = r->ctx;
+    double x[N], y[N], s[N], gx[N];
+    int32_t map[N]   = { 5, 1, 3, 0, 0, 0, 0 };
+    int32_t count[N] = { 3, 3, 3, 3, 3, 3, 3 };
+    uint32_t live[1] = { 3u };
+    struct tensor tx, ty, ts, tgx, tm, tl, tc;
+    for (int i = 0; i < N; ++i) {
+        x[i]  = 1.0 - 0.3 * i;
+        s[i]  = 1.25 - 0.5 * i + 0.1 * i * i;
+        y[i]  = 0.3 + i;
+        gx[i] = -7.0;
+    }
+    eg_plane *px = mk(r, &tx, N, x), *py = mk(r, &ty, N, y),
+             *ps = mk(r, &ts, N, s), *pgx = mk(r, &tgx, N, gx),
+             *pm = mk_i32(r, &tm, N, map),
+             *pl = mk_typed(r, &tl, 1, live, kDLUInt, 32),
+             *pc = mk_i32(r, &tc, N, count);
+    eg_unit *set = load(r, "sset", 0x34), *set_vjp = load(r, "sset_vjp", 0x35),
+            *tick  = load(r, "tick", 0x1e);
+    eg_plane *a2[] = { px, py, pm, pl }, *a4[] = { pc };
+    eg_plan *f2 = plan_with(r, set, 4, a2, NULL),
+            *f4 = plan_with(r, tick, 1, a4, NULL);
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, set_vjp } };
+    eg_graph* g = NULL;
+    up(r);
+    int ok = f2 && f4 && eg_record_begin(ctx) == EG_OK
+        && cond_open(ctx, EG_COND_WHILE, 0, pc, 0, 3) == EG_OK
+        && eg_launch(ctx, f2, NULL) == EG_OK
+        && eg_launch(ctx, f4, NULL) == EG_OK && eg_record_cond_end(ctx) == EG_OK
+        && end_diff(ctx, 1, vjps, &g) == EG_OK
+        && eg_graph_launch(ctx, g) == EG_OK;
+    eg_plane *in[] = { px }, *gr[] = { pgx };
+    map[1] = 100;
+    ok     = ok
+        && refused(
+            reverse(ctx, g, py, ps, 1, in, gr), EG_FAULT, ctx, "unit 'sset': ")
+        && reason_has(ctx, "index 100 outside its");
+    down(r);
+    verdict(r, ok, what);
+    if (g)
+        eg_graph_free(ctx, g);
+    eg_plan_free(ctx, f2);
+    eg_plan_free(ctx, f4);
     release(r);
 }
 
@@ -4635,6 +4720,18 @@ static void set_rows(struct rig* r)
     set_row(r, SET_VJP_READS_NO_SET,
         "a vjp that reads no set where its launch ran over one is refused "
         "BAD_REQUEST by name");
+    set_row(r, SET_MAP_PAST_PLANE,
+        "a map entry written past its plane after the launch is a FAULT naming "
+        "the vjp's unit and the entry when the graph is reversed");
+    set_loop_row(r,
+        "a map entry written past its plane after the launch is a FAULT naming "
+        "the launch's unit when the graph's loop is rebuilt for the reverse");
+    set_row(r, SET_COUNT_PAST_MAP_REPLAY,
+        "a count raised past the index map after the launch is refused "
+        "BAD_REQUEST by name when the graph is replayed");
+    set_row(r, SET_COUNT_PAST_MAP_REVERSE,
+        "a count raised past the index map after the launch is refused "
+        "BAD_REQUEST by name when the graph is reversed");
 }
 
 /* A reverse that is a split unit and reads the plane the launch finished (FINISHED): kset stores y[key[i]] = 2 x[i] with lanes that share a

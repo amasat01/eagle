@@ -90,7 +90,7 @@ void check_desc(const eg_fft_desc& d)
 
 /** @brief The plan @p d describes as it runs: an adjoint becomes the transform
  * that computes it. */
-std::unique_ptr<eg_fft_s> resolve(eg_ctx& ctx, const eg_fft_desc& d)
+std::unique_ptr<eg_fft_s> resolve(Context& ctx, const eg_fft_desc& d)
 {
     auto f     = std::make_unique<eg_fft_s>();
     f->ctx     = &ctx;
@@ -164,7 +164,7 @@ void check_plane(
 } // namespace
 
 /** @brief eg_fft_new: check, resolve, build the device plans, register. */
-void fft_new(eg_ctx& ctx, const eg_fft_desc* desc, eg_fft** out)
+void fft_new(Context& ctx, const eg_fft_desc* desc, eg_fft** out)
 {
     if (out == nullptr)
         refuse(EG_BAD_REQUEST, "eg_fft_new: out is NULL");
@@ -184,9 +184,9 @@ void fft_new(eg_ctx& ctx, const eg_fft_desc* desc, eg_fft** out)
 
 /** @brief eg_fft_run: check the planes, then run on the plan's target (or keep
  * the run while recording). */
-void fft_run(eg_ctx& ctx, eg_fft_s* plan, eg_plane_s* in, eg_plane_s* out)
+void fft_run(Context& ctx, eg_fft_s* plan, eg_plane_s* in, eg_plane_s* out)
 {
-    check_handle(ctx.ffts, plan, "plan");
+    check_handle(ctx.ffts, plan, "fft");
     check_handle(ctx.planes, in, "in");
     check_handle(ctx.planes, out, "out");
     check_plane(*plan, *in, true, "in");
@@ -209,7 +209,7 @@ void fft_run(eg_ctx& ctx, eg_fft_s* plan, eg_plane_s* in, eg_plane_s* out)
 
 /** @brief The adjoint of the transform as run: its direction and norm swap; a real transform becomes its partner with the Hermitian weight
  * (R2C's adjoint is C2R reading half of each interior bin, C2R's is R2C writing twice each interior bin). */
-eg_fft_s* fft_adjoint(eg_ctx& ctx, const eg_fft_s& plan)
+eg_fft_s* fft_adjoint(Context& ctx, const eg_fft_s& plan)
 {
     auto f        = std::make_unique<eg_fft_s>(plan);
     f->dev        = nullptr;
@@ -233,7 +233,7 @@ eg_fft_s* fft_adjoint(eg_ctx& ctx, const eg_fft_s& plan)
 }
 
 /** @brief Drop one reference to @p plan; the last one frees it. */
-void fft_release(eg_ctx& ctx, eg_fft_s* plan)
+void fft_release(Context& ctx, eg_fft_s* plan)
 {
     if (--plan->refs > 0)
         return;
@@ -244,7 +244,7 @@ void fft_release(eg_ctx& ctx, eg_fft_s* plan)
 }
 
 /** @brief Free every plan of @p ctx; a forked child makes no device call. */
-void fft_free_all(eg_ctx& ctx)
+void fft_free_all(Context& ctx)
 {
     for (eg_fft_s* plan : ctx.ffts) {
         if (plan->device && !forked(ctx))

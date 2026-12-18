@@ -18,13 +18,17 @@ namespace {
 /** @brief Marks @p ctx busy inside the callback of the host node called @p name for a scope. */
 class Busy {
 public:
-    Busy(eg_ctx& ctx, const std::string& name) : ctx_(ctx) { ctx_.in_host_node = &name; }
+    Busy(Context& ctx, const std::string& name)
+        : ctx_(ctx)
+    {
+        ctx_.in_host_node = &name;
+    }
     ~Busy() { ctx_.in_host_node = nullptr; }
     Busy(const Busy&) = delete;
     Busy& operator=(const Busy&) = delete;
 
 private:
-    eg_ctx& ctx_;
+    Context& ctx_;
 };
 
 /** @brief Refuse EG_FAULT naming @p node and @p what when the callback returned @p code. */
@@ -34,7 +38,9 @@ void check_returned(const eg_host_node_s& node, const char* what, std::int32_t c
 
 }  // namespace
 
-void host_node_new(eg_ctx& ctx, const eg_host_node_desc* desc, eg_host_node** out) {
+void host_node_new(
+    Context& ctx, const eg_host_node_desc* desc, eg_host_node** out)
+{
     if (out == nullptr) refuse(EG_BAD_REQUEST, "eg_host_node_new: out is NULL");
     *out = nullptr;
     const eg_host_node_desc d = read_input(desc, "eg_host_node_desc");
@@ -54,10 +60,13 @@ void host_node_new(eg_ctx& ctx, const eg_host_node_desc* desc, eg_host_node** ou
     *out = node.release();
 }
 
-void host_node_release(eg_ctx& ctx, eg_host_node_s* node) {
+void host_node_release(Context& ctx, eg_host_node_s* node)
+{
     if (--node->refs > 0) return;
     ctx.host_nodes.erase(node);
-    if (node->release != nullptr) ctx.owed.add(node);    // its release runs after the call's unlock (``eg_ctx_s::lock``)
+    if (node->release != nullptr)
+        ctx.owed.add(node); // its release runs after the call's unlock
+                            // (``Context::lock``)
     else delete node;
 }
 
@@ -72,7 +81,8 @@ std::vector<PlaneUse> host_node_uses(const Node& n) {
     return uses;
 }
 
-void host_node_run(eg_ctx& ctx, const Node& n) {
+void host_node_run(Context& ctx, const Node& n)
+{
     if (ctx.dev.ordinal >= 0) device_sync(ctx);    // every device plane is ready, and what the callback enqueues on the stream is ordered before the next segment
     std::vector<DLManagedTensorVersioned> views(n.hplanes.size());     // borrowed copies: no deleter, read-only unless declared written
     std::vector<DLManagedTensorVersioned*> pointers;
@@ -92,14 +102,20 @@ void host_node_run(eg_ctx& ctx, const Node& n) {
     check_returned(*n.host, "", n.host->fn(n.host->user, static_cast<std::int32_t>(views.size()), pointers.data()));
 }
 
-void host_vjp_run(eg_ctx& ctx, const eg_host_node_s& node, std::int32_t n, DLManagedTensorVersioned* const* primals, DLManagedTensorVersioned* const* adjoints_in, DLManagedTensorVersioned* const* adjoints_out) {
+void host_vjp_run(Context& ctx, const eg_host_node_s& node, std::int32_t n,
+    DLManagedTensorVersioned* const* primals,
+    DLManagedTensorVersioned* const* adjoints_in,
+    DLManagedTensorVersioned* const* adjoints_out)
+{
     const Busy busy(ctx, node.name);
     check_returned(node, " vjp", node.vjp(node.user, n, primals, adjoints_in, adjoints_out));
 }
 
 /** @brief Check a host call's request and make its node: the planes are declared once each, with a known access. */
-Node host_node_check(eg_ctx& ctx, eg_host_node_s* node, std::int32_t n_planes, eg_plane_s* const* planes, const std::uint32_t* access) {
-    check_handle(ctx.host_nodes, node, "host node");
+Node host_node_check(Context& ctx, eg_host_node_s* node, std::int32_t n_planes,
+    eg_plane_s* const* planes, const std::uint32_t* access)
+{
+    check_member(ctx.host_nodes, node, "host node");
     if (!node->caller_ref) refuse(EG_BAD_REQUEST, "host node '" + node->name + "': already freed by the caller");
     if (n_planes < 0 || (n_planes > 0 && (planes == nullptr || access == nullptr)))
         refuse(EG_BAD_REQUEST, "eg_host_call: n_planes " + std::to_string(n_planes) + " without planes and access");

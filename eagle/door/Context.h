@@ -42,6 +42,13 @@
 
 namespace eagle {
 namespace door {
+struct Context;
+} // namespace door
+} // namespace eagle
+using eagle::door::Context;
+
+namespace eagle {
+namespace door {
 
 /**
  * @brief Refuse a struct whose @p size is not this door's ``sizeof(T)``: the
@@ -232,6 +239,14 @@ struct SlotFacts {
 inline bool zeroed_out(const SlotFacts& s) { return s.role == EG_ROLE_PLANE_OUT && s.zeroed; }
 /** @brief A written plane the caller's own values stay in (a store target). */
 inline bool kept_out(const SlotFacts& s) { return s.role == EG_ROLE_PLANE_OUT && !s.zeroed; }
+
+/** @brief The fact of target record @p t named @p name, nullptr: it states none. */
+inline const eg_unit_fact* find_fact(const eg_unit_target& t, const char* name)
+{
+    for (std::int32_t i = 0; i < t.n_facts; ++i)
+        if (std::strcmp(t.facts[i]->name, name) == 0) return t.facts[i];
+    return nullptr;
+}
 
 /** @brief A compensation companion eagle makes beside the target the caller binds, and the fold it runs after each launch. */
 struct CompanionFacts {
@@ -470,7 +485,7 @@ inline bool compact(const DLTensor& t) {
 
 /** @brief One loaded unit: its library, its entry and the slot facts copied from its meta. */
 struct eg_unit_s {
-    eg_ctx* ctx = nullptr;
+    Context* ctx  = nullptr;
     void* library = nullptr;                  ///< dlopen handle, closed when ``refs`` drops to 0
     eg_unit_s* owed_next
         = nullptr; ///< while the unit waits in ``eagle::door::Owed`` for its
@@ -545,7 +560,7 @@ inline std::int64_t chunks_of(std::int64_t n, std::int64_t cells, std::int64_t c
 
 /** @brief A handle on one DLPack tensor eagle holds: reference-counted, the tensor's deleter called once. */
 struct eg_plane_s {
-    eg_ctx* ctx = nullptr;
+    Context* ctx                     = nullptr;
     DLManagedTensorVersioned* tensor = nullptr;
     int refs = 1;                             ///< the caller's reference plus one per binding and one per unreleased export
     bool caller_ref = true;
@@ -620,7 +635,7 @@ struct eg_plan_s {
         eagle::plugin::GRefMirror mirror{};
         alignas(8) unsigned char value[16] = {};
     };
-    eg_ctx* ctx = nullptr;
+    Context* ctx           = nullptr;
     eg_unit_s* unit = nullptr;
     eg_structure structure = EG_STRUCTURE_HOST_TEAM;
     std::int64_t n_samples = 0;
@@ -735,7 +750,7 @@ struct RunRecord;         ///< an EG_RUN_RECORD runner: its derived plans and la
 /** @brief The device part of a DEVICE runner (device/Device.cpp): its captured loop and the device
  *  cells it reads; freed with the runner (no device call in a forked child). */
 struct DeviceRun {
-    eg_ctx* ctx = nullptr;                    ///< set: a DEVICE runner
+    Context* ctx     = nullptr;               ///< set: a DEVICE runner
     DeviceLoop* loop = nullptr;               ///< captured at the first eg_run
     std::uint64_t cells = 0;                  ///< device [remaining, ran, total, live count, finished at last compaction, compactions] (uint32)
     std::uint64_t perm = 0, inv = 0, rcells = 0, rscratch = 0;   ///< a reordering set's permutation, [live32, span, fire, reorders, zero] and scratch
@@ -859,7 +874,7 @@ struct eg_recording_s;  // the recording in progress on a context (host/Record.c
  * norm of the transform that computes it, plus the Hermitian weight of the bins along the halved axis.
  */
 struct eg_fft_s {
-    eg_ctx* ctx = nullptr;
+    Context* ctx     = nullptr;
     bool device = false;                      ///< the context's target: cuFFT, else pocketfft
     eg_fft_kind kind = EG_FFT_C2C;            ///< as run: R2C^H runs C2R and C2R^H runs R2C
     bool forward = true;                      ///< the c2c direction (R2C is forward, C2R inverse)
@@ -883,7 +898,7 @@ struct eg_event_s {
 };
 
 struct eg_gemm_s {
-    eg_ctx* ctx = nullptr;
+    Context* ctx = nullptr;
     bool device = false;                      ///< the context's target: cuBLAS, else the reference loop
     bool f32 = false;                         ///< the float width of the three planes
     eagle::door::GemmCall call;               ///< the stored shapes, flags and m, n, k; its slots are unused
@@ -893,7 +908,7 @@ struct eg_gemm_s {
 
 /** @brief A caller's callback the door runs as one node (eg_host_node_new). */
 struct eg_host_node_s {
-    eg_ctx* ctx = nullptr;
+    Context* ctx = nullptr;
     std::string name;
     eg_host_fn fn = nullptr;
     eg_host_vjp_fn vjp = nullptr;             ///< NULL: no reverse
@@ -998,8 +1013,11 @@ struct Reason {
 }  // namespace door
 }  // namespace eagle
 
-/** @brief All door state of one caller. */
-struct eg_ctx_s {
+/** @brief All door state of one caller. The caller's ``eg_ctx*`` points at its
+ * head (``eg_ctx_s``), never at this. */
+struct eagle::door::Context {
+    eg_ctx_s* head = nullptr; ///< the caller's handle of this context;
+                              ///< ``eg_ctx_free`` tombstones it
     long pid = 0;                             ///< the process that made the context
     /// One call runs at a time; a second thread waits here (never taken in a forked child).
     ///
@@ -1054,15 +1072,69 @@ struct eg_ctx_s {
     }
 };
 
+/**
+ * @brief What the caller's ``eg_ctx*`` points at: a head of its own, never the
+ * context object. ``stamp`` is the address of a constant private to this
+ * library copy, set by ``eg_ctx_new`` and never cleared; ``eg_ctx_free`` marks
+ * the head freed and frees the body but keeps the head for the process (a
+ * tombstone), so a freed context is still checkable by the next call. ``stamp``
+ * stays the first member: it is the one word read before anything else.
+ */
+struct eg_ctx_s {
+    const void* stamp;
+    std::atomic<std::uint32_t> state;
+    std::uint32_t reserved0;
+    Context* body; ///< null once freed
+};
+static_assert(
+    std::is_standard_layout_v<eg_ctx_s> && offsetof(eg_ctx_s, stamp) == 0,
+    "the stamp is the head's first member");
+
+namespace eagle {
+namespace door {
+
+/** @brief The address that marks the contexts of this library copy (defined
+ * once, hidden: another copy's differs). */
+extern const char kCopyStamp;
+inline constexpr std::uint32_t kHeadLive = 1, kHeadFreed = 2;
+
+/** @brief What a caller's @p head is: absent, made by another library copy (its
+ * memory is not this copy's to read past the stamp), freed by the caller, or
+ * live. */
+enum class HeadKind { Absent, Foreign, Freed, Live };
+inline HeadKind head_kind(const eg_ctx* head) noexcept
+{
+    if (head == nullptr)
+        return HeadKind::Absent;
+    if (head->stamp != &kCopyStamp)
+        return HeadKind::Foreign;
+    return head->state.load(std::memory_order_acquire) == kHeadFreed
+        ? HeadKind::Freed
+        : HeadKind::Live;
+}
+
+/** @brief The reason a freed context gives (``eg_error``), the one text that
+ * needs no body. */
+inline constexpr const char* kContextFreed = "context: freed by the caller";
+
+} // namespace door
+} // namespace eagle
+
 /** @brief The id of the one member of @p ctx (``eg_ctx_info.member``, the value ``eg_plane_desc.device`` takes): the host
  *  member of a host-only context is 0; a device context's member carries the ordinal of the device it was made on. */
-inline std::int32_t member_id(const eg_ctx_s& ctx) { return ctx.dev.ordinal < 0 ? 0 : ctx.dev.ordinal; }
+inline std::int32_t member_id(const Context& ctx)
+{
+    return ctx.dev.ordinal < 0 ? 0 : ctx.dev.ordinal;
+}
 
 namespace eagle {
 namespace door {
 
 /** @brief True in a process other than the one that made @p ctx. */
-inline bool forked(const eg_ctx& ctx) { return ctx.pid != static_cast<long>(::getpid()); }
+inline bool forked(const Context& ctx)
+{
+    return ctx.pid != static_cast<long>(::getpid());
+}
 
 /**
  * @brief The context's call lock, held for a scope. A forked child holds nothing: it has one thread, and a lock
@@ -1072,7 +1144,9 @@ inline bool forked(const eg_ctx& ctx) { return ctx.pid != static_cast<long>(::ge
  */
 class Hold {
 public:
-    explicit Hold(eg_ctx& ctx) : ctx_(ctx) {
+    explicit Hold(Context& ctx)
+        : ctx_(ctx)
+    {
         if (forked(ctx)) return;
         const std::thread::id self = std::this_thread::get_id();
         if (ctx.holder.load(std::memory_order_relaxed) == self) {
@@ -1088,7 +1162,8 @@ public:
     Hold& operator=(const Hold&) = delete;
     /** @brief True when this thread already held the context's lock. */
     bool reentered() const { return reentered_; }
-    /** @brief Release before the context may be freed, then run what the call owes (the lock rule at ``eg_ctx_s::lock``). */
+    /** @brief Release before the context may be freed, then run what the call
+     * owes (the lock rule at ``Context::lock``). */
     void release() {
         if (!held_) return;
         held_ = false;
@@ -1099,7 +1174,7 @@ public:
     }
 
 private:
-    eg_ctx& ctx_;
+    Context& ctx_;
     bool held_ = false;
     bool reentered_ = false;
 };
@@ -1108,13 +1183,19 @@ private:
  * @brief Run @p body on @p ctx under the door's rules and return its status.
  *
  * A second thread waits until the running call returns. Refused before
- * @p body runs: a NULL context, a call made from inside a call on the same
- * thread, a forked child unless @p in_child, and a context refused at
- * creation unless @p in_refused.
+ * @p body runs: a NULL context, one made by another library copy, one the
+ * caller freed, a call made from inside a call on the same thread, a forked
+ * child unless @p in_child, and a context refused at creation unless @p
+ * in_refused.
  */
-template <class F>
-eg_status call(eg_ctx* ctx, F&& body, bool in_child = false, bool in_refused = false) noexcept {
-    if (ctx == nullptr) return EG_BAD_REQUEST;
+template<class F>
+eg_status call(eg_ctx* head, F&& body, bool in_child = false,
+    bool in_refused = false) noexcept
+{
+    if (head_kind(head) != HeadKind::Live)
+        return EG_BAD_REQUEST; // the reason of a freed one is ``eg_error``'s;
+                               // another copy's is not ours to write
+    Context* const ctx = head->body;
     Hold hold(*ctx);
     eg_status status = EG_OK;
     if (hold.reentered()) {
@@ -1160,23 +1241,115 @@ inline std::pair<std::int64_t, std::int64_t> rows_written(const eg_plan_s& plan,
     return { base / row, (end + row - 1) / row };
 }
 
-/** @brief Refuse @p handle unless @p set (a context's registry) holds it. */
-template <class H>
-void check_handle(const std::unordered_set<H*>& set, const H* handle, const char* what) {
-    if (handle == nullptr) refuse(EG_BAD_REQUEST, std::string(what) + " is NULL");
+/** @brief The word a refusal uses for the handle kind @p H. */
+template<class H>
+constexpr const char* kind_word();
+template<>
+constexpr const char* kind_word<eg_unit_s>()
+{
+    return "unit";
+}
+template<>
+constexpr const char* kind_word<eg_plane_s>()
+{
+    return "plane";
+}
+template<>
+constexpr const char* kind_word<eg_plan_s>()
+{
+    return "plan";
+}
+template<>
+constexpr const char* kind_word<eg_runner_s>()
+{
+    return "runner";
+}
+template<>
+constexpr const char* kind_word<eg_graph_s>()
+{
+    return "graph";
+}
+template<>
+constexpr const char* kind_word<eg_fft_s>()
+{
+    return "fft";
+}
+template<>
+constexpr const char* kind_word<eg_gemm_s>()
+{
+    return "gemm";
+}
+template<>
+constexpr const char* kind_word<eg_host_node_s>()
+{
+    return "host node";
+}
+template<>
+constexpr const char* kind_word<eg_event_s>()
+{
+    return "event";
+}
+
+/** @brief Refuse @p handle, named @p where in the refusal, unless @p set (a
+ * context's registry) holds it. A freed handle is no longer in the set; a
+ * handle the caller freed that a holder keeps is still in it and is refused by
+ * ``check_handle``. */
+template<class H>
+void check_member(const std::unordered_set<H*>& set, const H* handle,
+    const std::string& where)
+{
+    const std::string kind   = kind_word<H>();
+    const std::string prefix = where == kind ? kind : where + ": " + kind;
+    if (handle == nullptr)
+        refuse(EG_BAD_REQUEST, where + " is NULL");
     if (set.count(const_cast<H*>(handle)) == 0)
-        refuse(EG_BAD_REQUEST, std::string(what) +
-               " is not a live handle of this context (freed, or made by another context)");
+        refuse(EG_BAD_REQUEST,
+            prefix
+                + " is not a live handle of this context (freed, or made by "
+                  "another context)");
+}
+
+/** @brief How many replays by holders (a runner's loop, a graph's launch) this
+ * thread is inside: a handle the caller freed that a holder keeps is refused to
+ * a caller's entry, never to the holder's replay of it. */
+inline thread_local int replay_depth = 0;
+struct Replay {
+    Replay() { ++replay_depth; }
+    ~Replay() { --replay_depth; }
+    Replay(const Replay&)            = delete;
+    Replay& operator=(const Replay&) = delete;
+};
+
+/** @brief ``check_member``, and refuse a handle the caller freed that a holder
+ * (a graph, a runner, a plan) still keeps alive: every entry of the caller
+ * checks its handles with this; the holders' own replays do not go through it.
+ */
+template<class H>
+void check_handle(const std::unordered_set<H*>& set, const H* handle,
+    const std::string& where)
+{
+    check_member(set, handle, where);
+    if constexpr (requires { handle->caller_ref; }) {
+        if (!handle->caller_ref && replay_depth == 0)
+            refuse(EG_BAD_REQUEST,
+                std::string(kind_word<H>())
+                    + ": freed by the caller; what holds it still runs it, a "
+                      "call of the caller is refused ("
+                    + where + ")");
+    }
 }
 
 // Bodies of the exported functions (Context.cpp, Unit.cpp, Plane.cpp, Plan.cpp).
 eg_status ctx_new(const eg_ctx_settings* settings, eg_ctx** out) noexcept;
+/** @brief ``eg_ctx_free``'s last step: tombstone the head of @p ctx and free
+ * the context. */
+void ctx_delete(Context& ctx) noexcept;
 eg_status error_read(eg_ctx* ctx, char* buf, std::size_t cap, std::size_t* len) noexcept;
-void ctx_free_all(eg_ctx& ctx);
-bool ctx_close(eg_ctx& ctx);
-void ctx_info(eg_ctx& ctx, struct eg_ctx_info* out);
-void unit_load(eg_ctx& ctx, const eg_unit_load_desc* desc, eg_unit** out);
-void unit_release(eg_ctx& ctx, eg_unit_s* unit);
+void ctx_free_all(Context& ctx);
+bool ctx_close(Context& ctx);
+void ctx_info(Context& ctx, struct eg_ctx_info* out);
+void unit_load(Context& ctx, const eg_unit_load_desc* desc, eg_unit** out);
+void unit_release(Context& ctx, eg_unit_s* unit);
 /** @brief Why the caller may not bind slot @p slot of @p unit: the tail of the
  * refusal ("is the finished counter: ..."), or NULL when the caller may bind
  * it. The one place that decides it, read by eg_bind and by eg_unit_made_slots.
@@ -1185,65 +1358,84 @@ const char* made_reason(const eg_unit_s& unit, std::int32_t slot);
 /** @brief The slots the library supplies: those the caller may not bind and
  * those it may leave unbound (the AUTO mix counters), in slot order. */
 std::vector<std::int32_t> made_slots(const eg_unit_s& unit);
-void unit_made_slots(eg_ctx& ctx, const eg_unit_s* unit, std::int32_t cap,
+void unit_made_slots(Context& ctx, const eg_unit_s* unit, std::int32_t cap,
     std::int32_t* slots, std::int32_t* n);
 /** @brief eg_unit_slot_names: the names of the slots of @p unit, in slot order,
  * counted then filled. */
-void unit_slot_names(eg_ctx& ctx, const eg_unit_s* unit, std::int32_t cap,
+void unit_slot_names(Context& ctx, const eg_unit_s* unit, std::int32_t cap,
     const char** names, std::int32_t* n);
 /** @brief Drop one load of a unit library; the last one unloads it and closes the file it was read from. */
 void close_library(void* library);
-void plane_wrap(eg_ctx& ctx, DLManagedTensorVersioned* tensor, eg_plane** out);
-void plane_release(eg_ctx& ctx, eg_plane_s* plane);
-eg_plane_s* make_plane(eg_ctx& ctx, const DLDataType& dtype, std::vector<std::int64_t> shape, bool device = false,
-                       bool pinned = false, bool zero = true);
-void plane_new(eg_ctx& ctx, const eg_plane_desc* desc, eg_plane** out);
-void plane_dlpack(eg_ctx& ctx, eg_plane_s* plane, DLManagedTensorVersioned** out);
-void plan_new(eg_ctx& ctx, const eg_plan_desc* desc, eg_plan** out);
-void plan_free(eg_ctx& ctx, eg_plan_s* plan);
+void plane_wrap(Context& ctx, DLManagedTensorVersioned* tensor, eg_plane** out);
+void plane_release(Context& ctx, eg_plane_s* plane);
+eg_plane_s* make_plane(Context& ctx, const DLDataType& dtype,
+    std::vector<std::int64_t> shape, bool device = false, bool pinned = false,
+    bool zero = true);
+void plane_new(Context& ctx, const eg_plane_desc* desc, eg_plane** out);
+void plane_dlpack(
+    Context& ctx, eg_plane_s* plane, DLManagedTensorVersioned** out);
+void plan_new(Context& ctx, const eg_plan_desc* desc, eg_plan** out);
+void plan_free(Context& ctx, eg_plan_s* plan);
 
 /** @brief Make again the scratch planes sized by the target bound at @p slot (plane @p t). */
-void renew_target_scratch(eg_ctx& ctx, eg_plan_s& plan, int slot, const DLTensor& t);
-void plan_release(eg_ctx& ctx, eg_plan_s* plan);
-void plan_counters(eg_ctx& ctx, const eg_plan_s* plan, struct eg_plan_counters* out, std::uint32_t* mix, std::int32_t mix_cap, std::int32_t* n_mix);
+void renew_target_scratch(
+    Context& ctx, eg_plan_s& plan, int slot, const DLTensor& t);
+void plan_release(Context& ctx, eg_plan_s* plan);
+void plan_counters(Context& ctx, const eg_plan_s* plan,
+    struct eg_plan_counters* out, std::uint32_t* mix, std::int32_t mix_cap,
+    std::int32_t* n_mix);
 /** @brief The steps word of an AUTO plan (its unit has ``finish.steps_slot``): the caller's bound plane, else eagle's own cell (a DEVICE plan's is a device address). */
 void* steps_cell(const eg_plan_s& plan);
 void check_bound(const eg_plan_s& plan);
-void bind(eg_ctx& ctx, eg_plan_s* plan, const eg_bind_desc* desc);
-void clear(eg_ctx& ctx, eg_plan_s* plan, std::int32_t n_slots, const std::int32_t* slots);
-void set_count(eg_ctx& ctx, eg_plan_s* plan, std::uint32_t m);
-void banded_pack(eg_ctx& ctx, const double* in, std::uint64_t* out, std::uint64_t n);
-void banded_unpack(eg_ctx& ctx, const std::uint64_t* in, double* out, std::uint64_t n);
-void banded_pack_scalar(eg_ctx& ctx, double x, std::uint64_t* out);
+void bind(Context& ctx, eg_plan_s* plan, const eg_bind_desc* desc);
+void unbind(Context& ctx, eg_plan_s* plan, std::int32_t n_slots,
+    const std::int32_t* slots);
+/** @brief The 8-byte banded cell of @p x; a value outside the band is refused
+ * with aether's reason, naming @p what. */
+std::uint64_t banded_cell(double x, const std::string& what);
+void clear(Context& ctx, eg_plan_s* plan, std::int32_t n_slots,
+    const std::int32_t* slots);
+void set_count(Context& ctx, eg_plan_s* plan, std::uint32_t m);
+void banded_pack(
+    Context& ctx, const double* in, std::uint64_t* out, std::uint64_t n);
+void banded_unpack(
+    Context& ctx, const std::uint64_t* in, double* out, std::uint64_t n);
+void banded_pack_scalar(Context& ctx, double x, std::uint64_t* out);
 void bind_raw(eg_plan_s& plan, int slot, void* data, std::uint64_t count);
 /** @brief The sample count the plane @p t bound at @p slot of @p plan states in its handle or mirror (eg_bind's rule). */
 std::uint64_t bound_count(const eg_plan_s& plan, int slot, const DLTensor& t);
 /** @brief Copy @p bytes on one side: host memory, or device to device on @p dev (host/Reverse.cpp). */
-void copy_bytes(eg_ctx* dev, void* dst, const void* src, std::size_t bytes);
-void launch(eg_ctx& ctx, eg_plan_s* plan, std::uint64_t* tiles);
+void copy_bytes(Context* dev, void* dst, const void* src, std::size_t bytes);
+void launch(Context& ctx, eg_plan_s* plan, std::uint64_t* tiles);
 /** @brief ``eg_launch_block``: one launch of DEVICE plan @p plan with @p block threads per block in place of the unit's. */
-void launch_with_block(eg_ctx& ctx, eg_plan_s* plan, std::uint32_t block, std::uint64_t* tiles);
+void launch_with_block(
+    Context& ctx, eg_plan_s* plan, std::uint32_t block, std::uint64_t* tiles);
 /** @brief ``eg_plan_device_capacity``: the lanes @p plan's unit keeps resident on the card (``*resident``) and the wave a run launches at once (``*wave``). */
-void plan_device_capacity(eg_ctx& ctx, const eg_plan_s* plan, std::int64_t* resident, std::int64_t* wave);
+void plan_device_capacity(Context& ctx, const eg_plan_s* plan,
+    std::int64_t* resident, std::int64_t* wave);
 /** @brief ``eg_plan_partitions``: the plan's partitions as made, by the two-call array protocol. */
-void plan_partitions(eg_ctx& ctx, const eg_plan_s* plan, std::int32_t cap, std::int64_t* base, std::int64_t* count, std::int32_t* n);
+void plan_partitions(Context& ctx, const eg_plan_s* plan, std::int32_t cap,
+    std::int64_t* base, std::int64_t* count, std::int32_t* n);
 /** @brief ``eg_plan_tiles``: the tiles one launch of a host plan runs and the tile size of its team. */
-void plan_tiles(eg_ctx& ctx, const eg_plan_s* plan, std::uint64_t* tiles, std::uint64_t* tile_size);
+void plan_tiles(Context& ctx, const eg_plan_s* plan, std::uint64_t* tiles,
+    std::uint64_t* tile_size);
 /** @brief ``eg_runner_graph``: one run of @p runner recorded as a graph. */
-void runner_graph(eg_ctx& ctx, eg_runner_s* runner, eg_graph** out);
-void runner_new(eg_ctx& ctx, const eg_runner_desc* desc, eg_runner** out);
-void runner_free(eg_ctx& ctx, eg_runner_s* runner);
-void record_new(eg_ctx& ctx, eg_runner_s& runner, const eg_runner_desc& d);
-void record_free(eg_ctx& ctx, eg_runner_s& runner);
+void runner_graph(Context& ctx, eg_runner_s* runner, eg_graph** out);
+void runner_new(Context& ctx, const eg_runner_desc* desc, eg_runner** out);
+void runner_free(Context& ctx, eg_runner_s* runner);
+void record_new(Context& ctx, eg_runner_s& runner, const eg_runner_desc& d);
+void record_free(Context& ctx, eg_runner_s& runner);
 void record_reset(eg_runner_s& runner);
-void runner_reset(eg_ctx& ctx, eg_runner_s* runner);
+void runner_reset(Context& ctx, eg_runner_s* runner);
 void active_counters(ActiveState& a);
 void active_identity(ActiveState& a);
-void record_forward(eg_ctx& ctx, eg_runner_s& runner, eg_run_report* report);
+void record_forward(Context& ctx, eg_runner_s& runner, eg_run_report* report);
 /** @brief eg_run_events (host/Reverse.cpp). */
-void run_events(eg_ctx& ctx, eg_runner_s* runner, eg_plane_s* t_stop, eg_plane_s* status);
+void run_events(
+    Context& ctx, eg_runner_s* runner, eg_plane_s* t_stop, eg_plane_s* status);
 /** @brief eg_reverse; with @p handles false its planes need not be handles of the context (a graph's reverse binds buffers of its tape). */
-void reverse(eg_ctx& ctx, eg_runner_s* runner, const eg_bind_desc* seeds, const eg_bind_desc* grads, bool handles = true);
+void reverse(Context& ctx, eg_runner_s* runner, const eg_bind_desc* seeds,
+    const eg_bind_desc* grads, bool handles = true);
 /** @brief The primal slots of recorded runner @p runner (EG_RUN_RECORD, or refine with it) that carry a float plane: the taped states, which the
  *  run reads and overwrites, and the other planes it reads and gives a gradient for. */
 struct RunSlots {
@@ -1253,32 +1445,32 @@ RunSlots recorded_run_slots(const eg_runner_s& runner);
 /** @brief Whether @p runner's run can be reversed: an EG_RUN_RECORD runner (events refine included, when it was made with the flag). */
 bool run_reversible(const eg_runner_s& runner);
 /** @brief The run a recorded graph replays: the runner back at its start (eg_runner_reset), then its run, taped when it is an EG_RUN_RECORD runner. */
-void run_from_start(eg_ctx& ctx, eg_runner_s* runner);
-void runner_release(eg_ctx& ctx, eg_runner_s* runner);
-void run(eg_ctx& ctx, eg_runner_s* runner, eg_run_report* report);
-void run_loop(eg_ctx& ctx, eg_runner_s* runner, eg_run_report* report);
+void run_from_start(Context& ctx, eg_runner_s* runner);
+void runner_release(Context& ctx, eg_runner_s* runner);
+void run(Context& ctx, eg_runner_s* runner, eg_run_report* report);
+void run_loop(Context& ctx, eg_runner_s* runner, eg_run_report* report);
 /** @brief The look of a runner over an AUTO group with a segmented set (Look.cpp): check the request, attach the look to a new runner, run, reset, free. */
-void look_check(const eg_ctx& ctx, const eg_runner_desc& desc);
-void look_attach(eg_ctx& ctx, eg_runner_s& runner);
-void look_run(eg_ctx& ctx, eg_runner_s* runner, eg_run_report* report);
-void look_reset(eg_ctx& ctx, eg_runner_s& runner);
-void look_free(eg_ctx& ctx, eg_runner_s& runner);
-void seg_reset(eg_ctx& ctx, eg_plan_s& plan);
-void reduce(eg_ctx& ctx, const eg_reduce_desc* desc);
-void scan(eg_ctx& ctx, const eg_scan_desc* desc);
-void compact(eg_ctx& ctx, const eg_compact_desc* desc);
-void order_by_key(eg_ctx& ctx, const eg_order_desc* desc);
-void reorder(eg_ctx& ctx, const eg_reorder_desc* desc);
-void copy(eg_ctx& ctx, eg_plane_s* src, eg_plane_s* dst);
-void fft_new(eg_ctx& ctx, const eg_fft_desc* desc, eg_fft** out);
-void fft_run(eg_ctx& ctx, eg_fft_s* plan, eg_plane_s* in, eg_plane_s* out);
-void fft_release(eg_ctx& ctx, eg_fft_s* plan);
+void look_check(const Context& ctx, const eg_runner_desc& desc);
+void look_attach(Context& ctx, eg_runner_s& runner);
+void look_run(Context& ctx, eg_runner_s* runner, eg_run_report* report);
+void look_reset(Context& ctx, eg_runner_s& runner);
+void look_free(Context& ctx, eg_runner_s& runner);
+void seg_reset(Context& ctx, eg_plan_s& plan);
+void reduce(Context& ctx, const eg_reduce_desc* desc);
+void scan(Context& ctx, const eg_scan_desc* desc);
+void compact(Context& ctx, const eg_compact_desc* desc);
+void order_by_key(Context& ctx, const eg_order_desc* desc);
+void reorder(Context& ctx, const eg_reorder_desc* desc);
+void copy(Context& ctx, eg_plane_s* src, eg_plane_s* dst);
+void fft_new(Context& ctx, const eg_fft_desc* desc, eg_fft** out);
+void fft_run(Context& ctx, eg_fft_s* plan, eg_plane_s* in, eg_plane_s* out);
+void fft_release(Context& ctx, eg_fft_s* plan);
 /** @brief Free every transform plan of @p ctx (the context is closing). */
-void fft_free_all(eg_ctx& ctx);
+void fft_free_all(Context& ctx);
 /** @brief The transform that is the adjoint of @p plan as run, made on the same target and owned by the caller's reference alone (EG_RECORD_DIFF's tape frees it). */
-eg_fft_s* fft_adjoint(eg_ctx& ctx, const eg_fft_s& plan);
+eg_fft_s* fft_adjoint(Context& ctx, const eg_fft_s& plan);
 /** @brief eg_fft_run while recording: keep the run, false when the context is not recording. */
-bool record_fft(eg_ctx& ctx, eg_fft_s* plan, eg_plane_s* in, eg_plane_s* out);
+bool record_fft(Context& ctx, eg_fft_s* plan, eg_plane_s* in, eg_plane_s* out);
 
 /** @brief The largest extent or row stride cuBLAS takes (a C int). */
 constexpr std::int64_t kGemmMaxExtent = 2147483647;
@@ -1291,64 +1483,73 @@ std::pair<eg_gemm_s, eg_gemm_s> gemm_adjoints(const eg_gemm_s& g);
 /** @brief Whether a DEVICE plan of @p plan's unit queues the cuBLAS products (a gemm unit the door can route, see eg_door.h). */
 bool gemm_routed(const eg_plan_s& plan);
 /** @brief Read the gemm route of @p ctx's device class from @p rows (a device context; refused EG_FAULT when the table is malformed). Run once at eg_ctx_new. */
-void resolve_gemm_routes(eg_ctx& ctx, const eagle::policy::GemmRouteRow* rows, int count);
-void gemm_new(eg_ctx& ctx, const eg_gemm_desc* desc, eg_gemm** out);
-void gemm_run(eg_ctx& ctx, eg_gemm_s* gemm, eg_plane_s* a, eg_plane_s* b, eg_plane_s* c);
-void gemm_release(eg_ctx& ctx, eg_gemm_s* gemm);
+void resolve_gemm_routes(
+    Context& ctx, const eagle::policy::GemmRouteRow* rows, int count);
+void gemm_new(Context& ctx, const eg_gemm_desc* desc, eg_gemm** out);
+void gemm_run(
+    Context& ctx, eg_gemm_s* gemm, eg_plane_s* a, eg_plane_s* b, eg_plane_s* c);
+void gemm_release(Context& ctx, eg_gemm_s* gemm);
 /** @brief eg_gemm_run while recording on the host: keep the checked run, false when the context is not recording. */
-bool record_gemm(eg_ctx& ctx, eg_gemm_s* gemm, eg_plane_s* a, eg_plane_s* b, eg_plane_s* c);
-bool record_launch(eg_ctx& ctx, eg_plan_s* plan);
-bool record_run(eg_ctx& ctx, eg_runner_s* runner);
-void record_begin(eg_ctx& ctx);
-void record_cond_begin(eg_ctx& ctx, const eg_cond_desc* desc);
+bool record_gemm(
+    Context& ctx, eg_gemm_s* gemm, eg_plane_s* a, eg_plane_s* b, eg_plane_s* c);
+bool record_launch(Context& ctx, eg_plan_s* plan);
+bool record_run(Context& ctx, eg_runner_s* runner);
+void record_begin(Context& ctx);
+void record_cond_begin(Context& ctx, const eg_cond_desc* desc);
 /** @brief Refuse the counter, limit and brk of @p d (and a WHILE that has no way to stop) as eg_record_cond_begin does on host and device. */
-void check_loop_control(eg_ctx& ctx, const eg_cond_desc& d);
-void record_cond_arm(eg_ctx& ctx);
-void record_cond_end(eg_ctx& ctx);
-void record_fork_begin(eg_ctx& ctx);
-void record_fork_branch(eg_ctx& ctx);
-void record_fork_end(eg_ctx& ctx);
-void record_wait(eg_ctx& ctx, std::int32_t n_planes, eg_plane_s* const* planes);
-void record_end(eg_ctx& ctx, const eg_record_end_desc* desc, eg_graph** out);
-void record_abort(eg_ctx& ctx);
+void check_loop_control(Context& ctx, const eg_cond_desc& d);
+void record_cond_arm(Context& ctx);
+void record_cond_end(Context& ctx);
+void record_fork_begin(Context& ctx);
+void record_fork_branch(Context& ctx);
+void record_fork_end(Context& ctx);
+void record_wait(
+    Context& ctx, std::int32_t n_planes, eg_plane_s* const* planes);
+void record_end(Context& ctx, const eg_record_end_desc* desc, eg_graph** out);
+void record_abort(Context& ctx);
 /** @brief eg_graph_reverse; @p from_step: the seeds and gradients are planes of the caller's own (views over its buffers, not handles) and the
  *  tests of the replay were restored by step_tape_restore, not read from the device (a runner's step graph, host/Reverse.cpp). */
-void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* desc, bool from_step = false);
+void graph_reverse(Context& ctx, eg_graph_s* graph,
+    const eg_graph_reverse_desc* desc, bool from_step = false);
 /** @brief Zero @p bytes at @p data, on the context's stream for device memory. */
-void zero_memory(eg_ctx& ctx, bool device, void* data, std::size_t bytes);
+void zero_memory(Context& ctx, bool device, void* data, std::size_t bytes);
 /** @brief A plan of a derived unit over eagle's memory: one whole partition of @p n samples (host/Reverse.cpp). */
-eg_plan_s* inner_plan(eg_ctx& ctx, eg_unit_s* unit, eg_structure structure, std::int64_t n);
-void inner_free(eg_ctx& ctx, eg_plan_s*& p);
+eg_plan_s* inner_plan(
+    Context& ctx, eg_unit_s* unit, eg_structure structure, std::int64_t n);
+void inner_free(Context& ctx, eg_plan_s*& p);
 /** @brief The sum of @p x[0, count) as a canonical compensated pair in sample order, on @p threads threads (host/Reverse.cpp). */
 double sample_sum(const double* x, std::int64_t count, int threads);
 float sample_sum(const float* x, std::int64_t count, int threads);
 /** @brief Bind the by-value uniform of @p slot of @p p. */
 void bind_value(eg_plan_s& p, int slot, const void* value, std::size_t bytes);
 /** @brief eg_host_node_new / eg_host_node_release / eg_host_call (host/HostNode.cpp, host/Record.cpp). */
-void host_node_new(eg_ctx& ctx, const eg_host_node_desc* desc, eg_host_node** out);
-void host_node_release(eg_ctx& ctx, eg_host_node_s* node);
-void host_call(eg_ctx& ctx, eg_host_node_s* node, std::int32_t n_planes, eg_plane_s* const* planes, const std::uint32_t* access);
+void host_node_new(
+    Context& ctx, const eg_host_node_desc* desc, eg_host_node** out);
+void host_node_release(Context& ctx, eg_host_node_s* node);
+void host_call(Context& ctx, eg_host_node_s* node, std::int32_t n_planes,
+    eg_plane_s* const* planes, const std::uint32_t* access);
 /** @brief Checked units (host/Fault.cpp): set the fault cell of @p plan (or of every plan of a runner) to -1 before a launch, replay or run; read it after
  *  (a device plan: after the work queued on the stream) and refuse EG_FAULT "unit 'u': slot k ('name'): index i outside its N elements" when a check fired.
  *  Both are no-ops for a plan of an unchecked unit. */
-void fault_reset(eg_ctx& ctx, const eg_plan_s& plan);
-void fault_check(eg_ctx& ctx, const eg_plan_s& plan);
-void fault_reset(eg_ctx& ctx, const eg_runner_s& runner);
-void fault_check(eg_ctx& ctx, const eg_runner_s& runner);
+void fault_reset(Context& ctx, const eg_plan_s& plan);
+void fault_check(Context& ctx, const eg_plan_s& plan);
+void fault_reset(Context& ctx, const eg_runner_s& runner);
+void fault_check(Context& ctx, const eg_runner_s& runner);
 /** @brief The five event calls on a host context (Context.cpp); a device context never reaches them (device_events_check). */
-void event_new(eg_ctx& ctx, eg_event** out);
-void event_free(eg_ctx& ctx, eg_event* event);
-void event_record(eg_ctx& ctx, eg_event* event);
-void event_wait(eg_ctx& ctx, eg_event* event);
-void event_elapsed(eg_ctx& ctx, const eg_event* start, const eg_event* stop, double* ms);
-void graph_launch(eg_ctx& ctx, eg_graph_s* graph);
-void graph_free(eg_ctx& ctx, eg_graph_s* graph);
+void event_new(Context& ctx, eg_event** out);
+void event_free(Context& ctx, eg_event* event);
+void event_record(Context& ctx, eg_event* event);
+void event_wait(Context& ctx, eg_event* event);
+void event_elapsed(
+    Context& ctx, const eg_event* start, const eg_event* stop, double* ms);
+void graph_launch(Context& ctx, eg_graph_s* graph);
+void graph_free(Context& ctx, eg_graph_s* graph);
 /** @brief A reference to host graph @p graph for a runner that runs it per step, and its release (the last one frees the graph). */
 void graph_retain(eg_graph_s* graph);
-void graph_release(eg_ctx& ctx, eg_graph_s* graph);
+void graph_release(Context& ctx, eg_graph_s* graph);
 /** @brief Hold and release a step graph, host or device (a graph freed by its caller lives until its last runner is freed). */
-void step_graph_retain(const eg_ctx& ctx, eg_graph_s* graph);
-void step_graph_release(eg_ctx& ctx, eg_graph_s* graph);
+void step_graph_retain(const Context& ctx, eg_graph_s* graph);
+void step_graph_release(Context& ctx, eg_graph_s* graph);
 /** @brief Run the step's graphs and plans in step order: each graph of @p runner ahead of the plan it names, through @p run_graph and @p run_plan. */
 template <class GraphFn, class PlanFn>
 void run_step(const eg_runner_s& runner, GraphFn run_graph, PlanFn run_plan) {
@@ -1358,29 +1559,33 @@ void run_step(const eg_runner_s& runner, GraphFn run_graph, PlanFn run_plan) {
         if (p < runner.plans.size()) run_plan(runner.plans[p]);
     }
 }
-void graph_describe(eg_ctx& ctx, const eg_graph_s* graph, eg_graph_description* out);
+void graph_describe(
+    Context& ctx, const eg_graph_s* graph, eg_graph_description* out);
 class GraphShape;
 /** @brief What a call on one node of a built graph asks (``eg_graph_node_toggleable``, ``_enabled``, ``_enable``). */
 enum class NodeSwitch { Toggleable, Enabled, Set };
 /** @brief The three calls on node @p node of host graph @p graph: ``*value`` is the answer (Toggleable, Enabled) or the request (Set: 0 off, else on). Set refuses by name a node that cannot be switched. */
-void graph_node_switch(eg_ctx& ctx, eg_graph_s* graph, std::int32_t node, NodeSwitch op, std::int32_t* value);
+void graph_node_switch(Context& ctx, eg_graph_s* graph, std::int32_t node,
+    NodeSwitch op, std::int32_t* value);
 /** @brief ``eg_graph_host_table`` on host graph @p graph: the table of its launches, made again when the one held is stale. */
-void graph_host_table(eg_ctx& ctx, eg_graph_s* graph, const void** table);
+void graph_host_table(Context& ctx, eg_graph_s* graph, const void** table);
 /** @brief The shape of host graph @p graph (the recorded nodes' tree). */
-const GraphShape& graph_shape(eg_ctx& ctx, const eg_graph_s* graph);
-void record_drop_all(eg_ctx& ctx);
-bool device_planes(const eg_ctx& ctx, const char* op,
+const GraphShape& graph_shape(Context& ctx, const eg_graph_s* graph);
+void record_drop_all(Context& ctx);
+bool device_planes(const Context& ctx, const char* op,
     std::initializer_list<const eg_plane_s*> planes,
     bool across_members = false);
 /** @brief Whether @p src and @p dst of @p ctx are one host plane and one device plane (eg_copy's only mixed case). */
-bool planes_cross_sides(const eg_ctx& ctx, const eg_plane_s* src, const eg_plane_s* dst);
-bool device_plans(const eg_ctx& ctx, const eg_runner_desc* desc);
+bool planes_cross_sides(
+    const Context& ctx, const eg_plane_s* src, const eg_plane_s* dst);
+bool device_plans(const Context& ctx, const eg_runner_desc* desc);
 /** @brief The derived units of an AUTO runner that chose PER_STEP: the caller's set without the K-step vjp. */
 struct KeptDerived {
     std::vector<eg_derived_role> roles;
     std::vector<eg_unit*> units;
 };
-void check_runner(eg_ctx& ctx, eg_runner_desc& d, bool device, KeptDerived& kept);
+void check_runner(
+    Context& ctx, eg_runner_desc& d, bool device, KeptDerived& kept);
 /** @brief A plane the reorder moves: its first byte and element size. */
 struct Owned {
     char* data;
@@ -1406,9 +1611,11 @@ void check_report(const eg_run_report* report);
 void write_report(eg_run_report* report, eg_run_report r);
 
 /** @brief eg_runner_figures: fill @p out with the mode and the resolved launch of @p runner. */
-void runner_figures(eg_ctx& ctx, const eg_runner_s* runner, struct eg_runner_figures* out);
+void runner_figures(
+    Context& ctx, const eg_runner_s* runner, struct eg_runner_figures* out);
 /** @brief eg_plan_entry_figures: fill @p out with the device entries of the unit of @p plan. */
-void plan_entry_figures(eg_ctx& ctx, const eg_plan_s* plan, eg_entry_figures* out);
+void plan_entry_figures(
+    Context& ctx, const eg_plan_s* plan, eg_entry_figures* out);
 
 }  // namespace door
 }  // namespace eagle

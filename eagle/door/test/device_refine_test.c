@@ -132,7 +132,12 @@ int main(int argc, char** argv) {
         /* the uniforms: the oscillator a, dt, w in slots 5, 6, 7; the pendulum a, c, dt; tangent's in slot 4; two's in 5, 6 */
         const double uvals[3] = { pend ? 0.05 : 0.0, pend ? 0.2 : 0.05, pend ? 0.05 : 2.0 }, u_two[2] = { 0.8, 0.1 }, u_tan = 0.125;
         const int32_t us3[3] = { 5, 6, 7 }, us_two[2] = { 5, 6 }, us_tan[1] = { 4 };
-        const void *const uv3[3] = { &uvals[0], &uvals[1], &uvals[2] }, *const uv2[2] = { &u_two[0], &u_two[1] }, *const uv1[1] = { &u_tan };
+        const eg_value_kind uk[3]
+            = { EG_VALUE_REAL, EG_VALUE_REAL, EG_VALUE_REAL };
+        const eg_value uv3[3]
+            = { { .r = uvals[0] }, { .r = uvals[1] }, { .r = uvals[2] } },
+            uv2[2] = { { .r = u_two[0] }, { .r = u_two[1] } },
+            uv1[1] = { { .r = u_tan } };
         struct eg_bind_desc bd;
         memset(&bd, 0, sizeof(bd));
         bd.struct_size = sizeof(bd);
@@ -141,6 +146,7 @@ int main(int argc, char** argv) {
         bd.planes = planes;
         bd.n_uniforms = grid ? 0 : tangent ? 1 : two ? 2 : 3;
         bd.uniform_slots = tangent ? us_tan : two ? us_two : us3;
+        bd.uniform_kinds  = uk;
         bd.uniform_values = tangent ? uv1 : two ? uv2 : uv3;
         struct eg_plan_desc pd;
         memset(&pd, 0, sizeof(pd));

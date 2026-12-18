@@ -431,7 +431,8 @@ static void free_while_recording(eg_ctx* ctx, const char* dev_lib, eg_plan* keep
 static eg_status bind(eg_ctx* ctx, eg_plan* p, eg_plane* y, eg_plane* x, eg_plane* v, double a) {
     eg_plane* planes[3] = { y, x, v };
     const int32_t slots[3] = { 0, 1, 2 }, uslot[1] = { 3 };
-    const void* values[1] = { &a };
+    const eg_value_kind kinds[1] = { EG_VALUE_REAL };
+    const eg_value values[1]     = { { .r = a } };
     struct eg_bind_desc b;
     memset(&b, 0, sizeof(b));
     b.struct_size = sizeof(b);
@@ -440,6 +441,7 @@ static eg_status bind(eg_ctx* ctx, eg_plan* p, eg_plane* y, eg_plane* x, eg_plan
     b.planes = planes;
     b.n_uniforms = 1;
     b.uniform_slots = uslot;
+    b.uniform_kinds  = kinds;
     b.uniform_values = values;
     return eg_bind(ctx, p, &b);
 }
@@ -5677,6 +5679,24 @@ static void device_diff_leaves(eg_ctx* ctx) {
          eg_sync(ctx) == EG_OK && cudaMemcpy(got, dplane, sizeof(got), cudaMemcpyDeviceToHost) == cudaSuccess;
     for (int j = 0; ok && j < LANES; ++j) ok = got[j] == host_plane[host_order[j]];
     check(ok, "eg_reorder in a graph ended with EG_RECORD_DIFF replays as a reorder: every lane holds what the order gathers");
+    { /* a recording that holds a reorder has no device reverse: its own words
+         come before any plane of the call is looked at (pin is no plane of the
+         graph) */
+        eg_plane* const outputs[1] = { pin };
+        eg_plane* const seeds[1]   = { pin };
+        struct eg_graph_reverse_desc rv;
+        memset(&rv, 0, sizeof(rv));
+        rv.struct_size = sizeof(rv);
+        rv.n_seeds     = 1;
+        rv.outputs     = outputs;
+        rv.seeds       = seeds;
+        check(ok && g != NULL
+                && refused(eg_graph_reverse(ctx, g, &rv), EG_NOT_WRITTEN, ctx,
+                    "the transpose of eg_reorder is not written for a device "
+                    "recording"),
+            "a reorder-only recording's reverse is refused by its own words "
+            "before any plane check");
+    }
     if (g) eg_graph_free(ctx, g);
     eg_plane_free(ctx, pplane);
     cudaFree(dplane);
@@ -6413,7 +6433,8 @@ int main(int argc, char** argv) {
     eg_plane* hplanes[2] = { phy, phx };
     const int32_t hslots[2] = { 0, 1 }, huslots[2] = { 2, 3 };
     const double b = 0.5;
-    const void* hvalues[2] = { &a, &b };
+    const eg_value_kind hkinds[2] = { EG_VALUE_REAL, EG_VALUE_REAL };
+    const eg_value hvalues[2]     = { { .r = a }, { .r = b } };
     struct eg_bind_desc hb;
     memset(&hb, 0, sizeof(hb));
     hb.struct_size = sizeof(hb);
@@ -6422,6 +6443,7 @@ int main(int argc, char** argv) {
     hb.planes = hplanes;
     hb.n_uniforms = 2;
     hb.uniform_slots = huslots;
+    hb.uniform_kinds  = hkinds;
     hb.uniform_values = hvalues;
     s = plan(ctx, axpb, EG_STRUCTURE_HOST_TEAM, 0, NULL, NULL, &hp);
     if (s == EG_OK) s = eg_bind(ctx, hp, &hb);

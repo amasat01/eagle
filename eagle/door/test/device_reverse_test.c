@@ -75,8 +75,12 @@ static eg_unit* load(eg_ctx* ctx, const char* path, const char* name, const uint
     return eg_unit_load(ctx, &d, &u) == EG_OK ? u : NULL;
 }
 
-static struct eg_bind_desc binds(int32_t n_planes, const int32_t* slots, eg_plane* const* planes, int32_t n_uniforms,
-                                 const int32_t* uslots, const void* const* values) {
+static struct eg_bind_desc binds(int32_t n_planes, const int32_t* slots,
+    eg_plane* const* planes, int32_t n_uniforms, const int32_t* uslots,
+    const eg_value* values)
+{
+    static const eg_value_kind real[3] = { EG_VALUE_REAL, EG_VALUE_REAL,
+        EG_VALUE_REAL }; /* every uniform of these units is a real */
     struct eg_bind_desc d;
     memset(&d, 0, sizeof(d));
     d.struct_size = sizeof(d);
@@ -85,6 +89,7 @@ static struct eg_bind_desc binds(int32_t n_planes, const int32_t* slots, eg_plan
     d.planes = planes;
     d.n_uniforms = n_uniforms;
     d.uniform_slots = uslots;
+    d.uniform_kinds  = real;
     d.uniform_values = values;
     return d;
 }
@@ -222,7 +227,7 @@ int main(int argc, char** argv) {
                                       dplane(ctx, &s, none, N, kDLBool, 8), ps ? dplane(ctx, &s, cps, N, kDLFloat, 64) : NULL };
         const int32_t slots[6] = { 0, 1, 2, ps ? 4 : 3, mask_slot, c_slot }, us[2] = { c_slot, dt_slot };
         const double c = 0.3, dt = 0.01;
-        const void* const uv[2] = { &c, &dt };
+        const eg_value uv[2] = { { .r = c }, { .r = dt } };
         const struct eg_bind_desc bd = ps ? binds(6, slots, planes, 1, us + 1, uv + 1) : binds(5, slots, planes, 2, us, uv);
         struct eg_plan_desc pd;
         memset(&pd, 0, sizeof(pd));

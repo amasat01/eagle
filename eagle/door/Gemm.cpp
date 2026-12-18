@@ -75,7 +75,8 @@ void check_plane(const eg_gemm_s& g, const eg_plane_s& p, std::int64_t rows, std
 
 }  // namespace
 
-void gemm_new(eg_ctx& ctx, const eg_gemm_desc* desc, eg_gemm** out) {
+void gemm_new(Context& ctx, const eg_gemm_desc* desc, eg_gemm** out)
+{
     if (out == nullptr) refuse(EG_BAD_REQUEST, "eg_gemm_new: out is NULL");
     *out = nullptr;
     const eg_gemm_desc d = read_input(desc, "eg_gemm_desc");
@@ -108,7 +109,9 @@ std::pair<eg_gemm_s, eg_gemm_s> gemm_adjoints(const eg_gemm_s& g) {
     return { a, b };
 }
 
-void gemm_run(eg_ctx& ctx, eg_gemm_s* gemm, eg_plane_s* a, eg_plane_s* b, eg_plane_s* c) {
+void gemm_run(
+    Context& ctx, eg_gemm_s* gemm, eg_plane_s* a, eg_plane_s* b, eg_plane_s* c)
+{
     check_handle(ctx.gemms, gemm, "gemm");
     for (const auto& p : { std::pair<eg_plane_s*, const char*>{ a, "a" }, { b, "b" }, { c, "c" } }) check_handle(ctx.planes, p.first, p.second);
     const GemmCall& k = gemm->call;
@@ -121,7 +124,8 @@ void gemm_run(eg_ctx& ctx, eg_gemm_s* gemm, eg_plane_s* a, eg_plane_s* b, eg_pla
     else if (!record_gemm(ctx, gemm, a, b, c)) host::gemm_exec(*gemm, *a, *b, *c);
 }
 
-void gemm_release(eg_ctx& ctx, eg_gemm_s* gemm) {
+void gemm_release(Context& ctx, eg_gemm_s* gemm)
+{
     if (--gemm->refs > 0) return;
     ctx.gemms.erase(gemm);
     delete gemm;

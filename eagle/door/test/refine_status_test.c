@@ -112,7 +112,10 @@ int main(int argc, char** argv) {
                 planes[np_] = host_plane(ctx, &tdn, n, done, kDLBool, 8); slots[np_++] = 4;
             }
             const int32_t us_tan[1] = { 4 }, us_two[2] = { 5, 6 };
-            const void* const uv_tan[1] = { &u_tan }, *uv_two[2] = { &u_two[0], &u_two[1] };
+            const eg_value_kind uk_tan[1] = { EG_VALUE_REAL },
+                                uk_two[2] = { EG_VALUE_REAL, EG_VALUE_REAL };
+            const eg_value uv_tan[1]      = { { .r = u_tan } },
+                           uv_two[2] = { { .r = u_two[0] }, { .r = u_two[1] } };
             struct eg_bind_desc bd;
             memset(&bd, 0, sizeof(bd));
             bd.struct_size = sizeof(bd);
@@ -121,6 +124,7 @@ int main(int argc, char** argv) {
             bd.planes = planes;
             bd.n_uniforms = grid ? 0 : tangent ? 1 : 2;
             bd.uniform_slots = tangent ? us_tan : us_two;
+            bd.uniform_kinds  = tangent ? uk_tan : uk_two;
             bd.uniform_values = tangent ? uv_tan : uv_two;
             eg_plan* plan = NULL;
             struct eg_plan_desc pd;

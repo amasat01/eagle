@@ -88,7 +88,8 @@ std::pair<char*, int> view(const eg_plan_s& plan, std::int32_t slot, std::int64_
 
 }  // namespace
 
-void gemm_handle_make(eg_ctx& ctx, std::uint64_t stream) {
+void gemm_handle_make(Context& ctx, std::uint64_t stream)
+{
     const Cublas& b = cublas();
     if (ctx.dev.gemm_handles.count(stream) != 0) return;
     void* handle = nullptr;
@@ -100,19 +101,24 @@ void gemm_handle_make(eg_ctx& ctx, std::uint64_t stream) {
     ctx.dev.gemm_handles[stream] = reinterpret_cast<std::uint64_t>(handle);
 }
 
-void gemm_handle_drop(eg_ctx& ctx, std::uint64_t stream) noexcept {
+void gemm_handle_drop(Context& ctx, std::uint64_t stream) noexcept
+{
     const auto at = ctx.dev.gemm_handles.find(stream);
     if (at == ctx.dev.gemm_handles.end()) return;
     cublas().destroy(reinterpret_cast<void*>(at->second));
     ctx.dev.gemm_handles.erase(at);
 }
 
-void gemm_handles_free(eg_ctx& ctx) noexcept {
+void gemm_handles_free(Context& ctx) noexcept
+{
     for (const auto& h : ctx.dev.gemm_handles) cublas().destroy(reinterpret_cast<void*>(h.second));
     ctx.dev.gemm_handles.clear();
 }
 
-void gemm_product(const eg_ctx& ctx, std::uint64_t stream, const GemmCall& c, bool f32, const void* a, int ld_a, const void* b, int ld_b, void* out, int ld_c) {
+void gemm_product(const Context& ctx, std::uint64_t stream, const GemmCall& c,
+    bool f32, const void* a, int ld_a, const void* b, int ld_b, void* out,
+    int ld_c)
+{
     const Cublas& cb = cublas();
     const auto at = ctx.dev.gemm_handles.find(stream);
     if (at == ctx.dev.gemm_handles.end()) refuse(EG_FAULT, "no cuBLAS handle was made for the stream in scope");

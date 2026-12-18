@@ -46,7 +46,8 @@ static size_t bytes_of(int i) { return i < 4 ? N * sizeof(double) : N; }
 static eg_status bind(eg_ctx* ctx, eg_plan* plan, eg_plane* const* p) {
     const int32_t slots[5] = { S_T, S_V, S_X, S_TFINAL, S_TERM }, uslot[1] = { S_DT };
     const double dt = DT;
-    const void* values[1] = { &dt };
+    const eg_value_kind kinds[1] = { EG_VALUE_REAL };
+    const eg_value values[1]     = { { .r = dt } };
     struct eg_bind_desc b;
     memset(&b, 0, sizeof(b));
     b.struct_size = sizeof(b);
@@ -55,6 +56,7 @@ static eg_status bind(eg_ctx* ctx, eg_plan* plan, eg_plane* const* p) {
     b.planes = p;
     b.n_uniforms = 1;
     b.uniform_slots = uslot;
+    b.uniform_kinds  = kinds;
     b.uniform_values = values;
     return eg_bind(ctx, plan, &b);
 }

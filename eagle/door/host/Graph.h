@@ -78,7 +78,8 @@ struct Node {
 struct Bytes {
     std::vector<std::uint64_t> words;
     std::shared_ptr<char> dev;
-    explicit Bytes(std::size_t n = 0, eg_ctx* on = nullptr) {
+    explicit Bytes(std::size_t n = 0, Context* on = nullptr)
+    {
         if (on == nullptr) {
             words.assign((n + 7) / 8, 0);
             return;
@@ -169,7 +170,8 @@ struct LoopTape {
 /** @brief The tape of a graph ended with EG_RECORD_DIFF. */
 struct GraphDiff {
     std::vector<eg_plane_s*> planes;            ///< every plane a launch binds, once
-    eg_ctx* dev = nullptr;                      ///< the context of a DEVICE graph (its buffers and vjps live on the device), else null
+    Context* dev = nullptr; ///< the context of a DEVICE graph (its buffers and
+                            ///< vjps live on the device), else null
     std::vector<DiffNode> nodes;                ///< the launches by their ordinal, then the other leaves by theirs
     ReversePlan plan;                           ///< the launches in the order the forward runs them, WHILE bodies unrolled
     std::vector<TestSave> saved;                ///< per ``plan.tests``: what the last replay's test saw
@@ -191,18 +193,22 @@ std::string host_node_label(const Node& n);
 /** @brief The planes host call @p n touches, as the shape records them: a plane declared READ is read, WRITE is written, both is in place. */
 std::vector<PlaneUse> host_node_uses(const Node& n);
 /** @brief Check a host call's request (handles, the access of each plane, no plane twice) and make its node; nothing is held yet. */
-Node host_node_check(eg_ctx& ctx, eg_host_node_s* node, std::int32_t n_planes, eg_plane_s* const* planes, const std::uint32_t* access);
+Node host_node_check(Context& ctx, eg_host_node_s* node, std::int32_t n_planes,
+    eg_plane_s* const* planes, const std::uint32_t* access);
 /** @brief Run host call @p n now on the calling thread: on a device context the stream is synchronized first; the callback runs with the context marked busy.
  *  A nonzero return is EG_FAULT "host node '<name>' failed (<code>)". */
-void host_node_run(eg_ctx& ctx, const Node& n);
+void host_node_run(Context& ctx, const Node& n);
 /** @brief Call the vjp of host node @p node with the four arrays (host/HostNode.cpp), under the same rules; a failure is EG_FAULT naming the node. */
-void host_vjp_run(eg_ctx& ctx, const eg_host_node_s& node, std::int32_t n, DLManagedTensorVersioned* const* primals, DLManagedTensorVersioned* const* adjoints_in, DLManagedTensorVersioned* const* adjoints_out);
+void host_vjp_run(Context& ctx, const eg_host_node_s& node, std::int32_t n,
+    DLManagedTensorVersioned* const* primals,
+    DLManagedTensorVersioned* const* adjoints_in,
+    DLManagedTensorVersioned* const* adjoints_out);
 /** @brief Take / drop the references a recorded node holds (its plans, runner, transform, product, planes and host node). */
 void node_hold(const Node& n);
-void node_drop(eg_ctx& ctx, const Node& n);
+void node_drop(Context& ctx, const Node& n);
 /** @brief eg_host_call while a device recording is open: the capture ends before the call and the call becomes a step of the graph that eg_graph_launch runs between
  *  that capture and the next; refused NOT_WRITTEN inside a conditional arm, a fork branch or a WHILE (device/Device.cpp). */
-void device_record_host_node(eg_ctx& ctx, Node&& node);
+void device_record_host_node(Context& ctx, Node&& node);
 
 /** @brief What one launch of a step graph left for its reverse: the tape's snapshots (the planes a later leaf overwrote), the windowed loops'
  *  checkpoints, the tests the launch saw and the value of every plane of the graph after it. Kept per step of a checkpoint window. */
@@ -213,15 +219,15 @@ struct StepTape {
     std::vector<Bytes> planes;                  ///< by GraphDiff::planes
 };
 /** @brief Keep what the last launch of step graph @p graph (a DIFF graph) left, into @p out; and put it back before that step's reverse. */
-void step_tape_save(eg_ctx& ctx, eg_graph_s* graph, StepTape& out);
-void step_tape_restore(eg_ctx& ctx, eg_graph_s* graph, const StepTape& tape);
+void step_tape_save(Context& ctx, eg_graph_s* graph, StepTape& out);
+void step_tape_restore(Context& ctx, eg_graph_s* graph, const StepTape& tape);
 /** @brief A plane of a step graph's tape: whether the graph reads it before any node writes it, and whether it writes it. */
 struct StepPlane {
     eg_plane_s* plane = nullptr;
     bool input = false, written = false;
     std::string unreversed;     ///< the name of a host node that writes the plane and declares no reverse; empty if none
 };
-std::vector<StepPlane> step_graph_planes(eg_ctx& ctx, eg_graph_s* graph);
+std::vector<StepPlane> step_graph_planes(Context& ctx, eg_graph_s* graph);
 /** @brief A float plane with a running adjoint (@p adjoint, the plane's element count of floats of the plane's width, in the plane's own sample order). */
 struct StepAdjoint {
     eg_plane_s* plane = nullptr;
@@ -235,7 +241,8 @@ struct StepReverseInfo {
 /** @brief Reverse the last launch of step graph @p graph over @p states: a plane the graph writes is seeded with its adjoint and gets it REPLACED
  *  by what flows to it through the graph's reads (zero when the graph never reads it first); a plane it only reads gets that ADDED. Planes of
  *  the graph not listed have no adjoint: neither seeded nor written. */
-void graph_reverse_step(eg_ctx& ctx, eg_graph_s* graph, const std::vector<StepAdjoint>& states, StepReverseInfo& info);
+void graph_reverse_step(Context& ctx, eg_graph_s* graph,
+    const std::vector<StepAdjoint>& states, StepReverseInfo& info);
 
 /** @brief The tape of a graph ended with EG_RECORD_DIFF
  * (host/GraphReverse.cpp): @p plan from GraphShape::reverse_plan, @p launches
@@ -243,17 +250,20 @@ void graph_reverse_step(eg_ctx& ctx, eg_graph_s* graph, const std::vector<StepAd
  * their ordinal; refuses what the reverse does not cover. It allocates no plane
  * memory and makes no device call, so a device recording runs it while its
  * capture is open; diff_allocate makes the tape's memory. */
-std::unique_ptr<GraphDiff> diff_plan(eg_ctx& ctx, const std::vector<eg_plan_s*>& launches, const std::vector<const Node*>& others, const ReversePlan& plan, const eg_record_end_desc& desc);
+std::unique_ptr<GraphDiff> diff_plan(Context& ctx,
+    const std::vector<eg_plan_s*>& launches,
+    const std::vector<const Node*>& others, const ReversePlan& plan,
+    const eg_record_end_desc& desc);
 /** @brief The memory of the tape @p diff that diff_plan laid out: the window
  * checkpoints, the plane copies and the adjoint transforms. Refuses only with
  * FAULT; the caller frees the tape with diff_free, after a refusal too. */
-void diff_allocate(eg_ctx& ctx, GraphDiff& diff);
+void diff_allocate(Context& ctx, GraphDiff& diff);
 /** @brief Refuse what has no gradient to pull back among @p others (the copies, reduces, transforms, products and runs of the recording, in order): a reduce
  *  with an op other than sum (BAD_REQUEST), a 2-D or companion float sum, a run of a runner that is not EG_RUN_RECORD (NOT_WRITTEN), a runner run twice (BAD_REQUEST). */
 void leaf_checks(const std::vector<const Node*>& others);
 /** @brief Whether leaf @p leaf ran at the last replay, from the tests the replay saved. */
 bool leaf_ran(const GraphDiff& diff, std::size_t leaf);
-void diff_free(eg_ctx& ctx, GraphDiff& diff);
+void diff_free(Context& ctx, GraphDiff& diff);
 /** @brief Refuse a launch of the graph when a plan of @p diff was rebound since eg_record_end; after a launch, @p diff_launched marks it. */
 void diff_check_launch(const GraphDiff& diff);
 void diff_launched(GraphDiff& diff);

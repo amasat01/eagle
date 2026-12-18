@@ -17,7 +17,8 @@ bool on_device(const eg_plan_s& plan) { return plan.structure == EG_STRUCTURE_DE
 
 }  // namespace
 
-void fault_reset(eg_ctx& ctx, const eg_plan_s& plan) {
+void fault_reset(Context& ctx, const eg_plan_s& plan)
+{
     if (plan.fault == nullptr) return;
     const DLTensor& t = plan.fault->tensor->dl_tensor;
     void* cells = static_cast<char*>(t.data) + t.byte_offset;
@@ -25,7 +26,8 @@ void fault_reset(eg_ctx& ctx, const eg_plan_s& plan) {
     else std::memcpy(cells, kClear, sizeof(kClear));
 }
 
-void fault_check(eg_ctx& ctx, const eg_plan_s& plan) {
+void fault_check(Context& ctx, const eg_plan_s& plan)
+{
     if (plan.fault == nullptr) return;
     const DLTensor& t = plan.fault->tensor->dl_tensor;
     const void* cells = static_cast<const char*>(t.data) + t.byte_offset;
@@ -37,17 +39,23 @@ void fault_check(eg_ctx& ctx, const eg_plan_s& plan) {
     const std::int64_t slot = seen[0];
     if (slot < 0 || slot >= static_cast<std::int64_t>(unit.slots.size()))
         refuse(EG_FAULT, "unit '" + unit.name + "': the fault cell names slot " + std::to_string(slot) + ", which the unit does not have");
+    // An index map's word names a sample of the plan, not an element of a plane: the fault states the plan's samples.
+    if (slot == unit.index_map_slot)
+        refuse(EG_FAULT, "unit '" + unit.name + "': slot " + std::to_string(slot) + " ('" + unit.slots[static_cast<std::size_t>(slot)].name + "'): index map entry " +
+               std::to_string(seen[1]) + " names no sample of the plan's " + std::to_string(plan.n_samples));
     const eg_plane_s* bound = plan.bindings[static_cast<std::size_t>(slot)].plane;
     const std::string extent = bound != nullptr ? std::to_string(elements(bound->tensor->dl_tensor)) : std::to_string(plan.bindings[static_cast<std::size_t>(slot)].handle.samples);
     refuse(EG_FAULT, "unit '" + unit.name + "': slot " + std::to_string(slot) + " ('" + unit.slots[static_cast<std::size_t>(slot)].name + "'): index " +
            std::to_string(seen[1]) + " outside its " + extent + " elements");
 }
 
-void fault_reset(eg_ctx& ctx, const eg_runner_s& runner) {
+void fault_reset(Context& ctx, const eg_runner_s& runner)
+{
     for (const eg_plan_s* p : runner.plans) fault_reset(ctx, *p);
 }
 
-void fault_check(eg_ctx& ctx, const eg_runner_s& runner) {
+void fault_check(Context& ctx, const eg_runner_s& runner)
+{
     for (const eg_plan_s* p : runner.plans) fault_check(ctx, *p);
 }
 

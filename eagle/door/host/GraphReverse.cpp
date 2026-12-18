@@ -222,7 +222,9 @@ std::vector<VjpLink> link_vjp(const GraphDiff& d, const DiffNode& node, const eg
 }
 
 /** @brief ((src[0] + src[1]) + ...) over @p count elements of @p es bytes, in the order of @p src, on the host or queued on @p dev. */
-Bytes ordered_sum(eg_ctx* dev, std::vector<Contribution>& src, std::size_t count, std::size_t es) {
+Bytes ordered_sum(Context* dev, std::vector<Contribution>& src,
+    std::size_t count, std::size_t es)
+{
     if (dev != nullptr) {
         Bytes out(count * es, dev);
         copy_bytes(dev, out.data(), src.front().bytes.data(), count * es);
@@ -244,7 +246,9 @@ Bytes ordered_sum(eg_ctx* dev, std::vector<Contribution>& src, std::size_t count
 }
 
 /** @brief The sum over the first @p count samples of @p x, a compensated pair in sample order, as a one-element plane. */
-Bytes sum_over_samples(eg_ctx* dev, const Bytes& x, std::int64_t count, std::size_t es, int threads) {
+Bytes sum_over_samples(Context* dev, const Bytes& x, std::int64_t count,
+    std::size_t es, int threads)
+{
     Bytes out(es, dev);
     if (dev != nullptr) {
         Bytes pair(2 * es, dev);
@@ -547,7 +551,11 @@ bool leaf_ran(const GraphDiff& diff, std::size_t leaf) {
     return true;
 }
 
-std::unique_ptr<GraphDiff> diff_plan(eg_ctx& ctx, const std::vector<eg_plan_s*>& launches, const std::vector<const Node*>& others, const ReversePlan& plan, const eg_record_end_desc& desc) {
+std::unique_ptr<GraphDiff> diff_plan(Context& ctx,
+    const std::vector<eg_plan_s*>& launches,
+    const std::vector<const Node*>& others, const ReversePlan& plan,
+    const eg_record_end_desc& desc)
+{
     if (desc.n_vjps < 0 || (desc.n_vjps > 0 && desc.vjps == nullptr)) refuse(EG_BAD_REQUEST, "eg_record_end_desc.n_vjps without vjps");
     check_input_array(desc.vjps, desc.n_vjps, "eg_node_vjp");
     if (desc.n_constants < 0
@@ -809,7 +817,7 @@ std::unique_ptr<GraphDiff> diff_plan(eg_ctx& ctx, const std::vector<eg_plan_s*>&
     return diff;
 }
 
-void diff_allocate(eg_ctx& ctx, GraphDiff& diff)
+void diff_allocate(Context& ctx, GraphDiff& diff)
 {
     for (DiffNode& n : diff.nodes)
         if (n.fft != nullptr)
@@ -846,7 +854,8 @@ void diff_allocate(eg_ctx& ctx, GraphDiff& diff)
     }
 }
 
-void diff_free(eg_ctx& ctx, GraphDiff& diff) {
+void diff_free(Context& ctx, GraphDiff& diff)
+{
     for (eg_plane_s* p : diff.planes) plane_release(ctx, p);
     for (const DiffNode& n : diff.nodes) {
         if (n.vjp != nullptr) unit_release(ctx, n.vjp);
@@ -869,7 +878,32 @@ void diff_launched(GraphDiff& diff) {
     diff.launched = true;
 }
 
-void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* desc, bool from_step) {
+/** @brief Refuse by name every node of @p tape whose transpose is not written
+ * for its side (a device recording): this runs before any plane of the call is
+ * looked at, so the refusal is the tape's own words, not a plane's. */
+void reversible(const GraphDiff& tape)
+{
+    if (tape.dev == nullptr)
+        return;
+    for (const DiffNode& n : tape.nodes) {
+        if (n.kind == Node::Reduce && n.reduce.op != EG_REDUCE_SUM)
+            refuse(EG_NOT_WRITTEN,
+                "eg_graph_reverse: the transpose of a minimum or maximum "
+                "eg_reduce is not written for a device recording");
+        if (n.kind == Node::Scan)
+            refuse(EG_NOT_WRITTEN,
+                "eg_graph_reverse: the transpose of eg_scan is not written for "
+                "a device recording");
+        if (n.kind == Node::Reorder)
+            refuse(EG_NOT_WRITTEN,
+                "eg_graph_reverse: the transpose of eg_reorder is not written "
+                "for a device recording");
+    }
+}
+
+void graph_reverse(Context& ctx, eg_graph_s* graph,
+    const eg_graph_reverse_desc* desc, bool from_step)
+{
     if (ctx.rec != nullptr || ctx.dev_rec != nullptr) refuse(EG_BAD_REQUEST, "eg_graph_reverse while recording (eg_record_begin .. eg_record_end)");
     GraphDiff* tape = nullptr;
     if (device_graph(ctx, graph)) {
@@ -880,8 +914,10 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
     }
     if (tape == nullptr) refuse(EG_BAD_REQUEST, "eg_graph_reverse: the graph was not ended with EG_RECORD_DIFF");
     GraphDiff& d = *tape;
-    eg_ctx* const D = d.dev;       // a DEVICE graph: its buffers, vjp launches and sums are queued on the context's stream
+    Context* const D = d.dev; // a DEVICE graph: its buffers, vjp launches and
+                              // sums are queued on the context's stream
     if (!d.launched) refuse(EG_BAD_REQUEST, "eg_graph_reverse: the graph was never launched (eg_graph_launch)");
+    reversible(d);
     if (D != nullptr && !from_step) device_diff_read_saved(*D, d);    // the tests the last replay saw: one read-back (a step graph's reverse restores them)
     for (const GraphDiff::PlanMark& m : d.marks) {
         if (m.plan->binds != m.binds)
@@ -898,13 +934,21 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
     const std::size_t n_leaves = d.plan.leaves.size();
     // A DEVICE graph may hold host planes (the ends of a host<->device copy): their adjoints live in host memory, the device planes' in device memory.
     const auto is_host = [](const eg_plane_s& p) { return tensor(p).device.device_type == kDLCPU || tensor(p).device.device_type == kDLCUDAHost; };
-    const auto dev_of = [&](const eg_plane_s& p) -> eg_ctx* { return D != nullptr && !is_host(p) ? D : nullptr; };
-    const auto cross = [&](eg_ctx* dst_dev, eg_ctx* src_dev, void* dst, const void* src, std::size_t bytes) {    // a copy between buffers of either side
-        if (dst_dev != nullptr && src_dev != nullptr) copy_bytes(D, dst, src, bytes);
-        else if (dst_dev != nullptr) device_write(*D, dst, src, bytes);
-        else if (src_dev != nullptr) device_read(*D, src, dst, bytes);
-        else std::memcpy(dst, src, bytes);
+    const auto dev_of  = [&](const eg_plane_s& p) -> Context* {
+        return D != nullptr && !is_host(p) ? D : nullptr;
     };
+    const auto cross
+        = [&](Context* dst_dev, Context* src_dev, void* dst, const void* src,
+              std::size_t bytes) { // a copy between buffers of either side
+              if (dst_dev != nullptr && src_dev != nullptr)
+                  copy_bytes(D, dst, src, bytes);
+              else if (dst_dev != nullptr)
+                  device_write(*D, dst, src, bytes);
+              else if (src_dev != nullptr)
+                  device_read(*D, src, dst, bytes);
+              else
+                  std::memcpy(dst, src, bytes);
+          };
     const auto checked = [&](eg_plane_s* given, int k, const char* what, bool write) {
         const std::string at = std::string("eg_graph_reverse_desc.") + what + "[" + std::to_string(k) + "]";
         check_handle(ctx.planes, given, at.c_str());
@@ -1209,8 +1253,10 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
                                         tensor(*b.plane)));
                         }
                     }
+                    fault_reset(ctx, *rp);
                     if (D != nullptr) device_launch_prefix(*rp, primal.n_samples, primal.n_samples);
                     else host::run_plan(*rp, threads);
+                    fault_check(ctx, *rp);
                 } catch (...) {
                     inner_free(ctx, rp);
                     throw;
@@ -1279,11 +1325,6 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
                                  // the sum; a minimum or maximum gives it to
                                  // its winner
                 if (node.reduce.op != EG_REDUCE_SUM) {
-                    if (D != nullptr)
-                        refuse(EG_NOT_WRITTEN,
-                            "eg_graph_reverse: the transpose of a minimum or "
-                            "maximum eg_reduce is not written for a device "
-                            "recording");
                     // The winner is found again by the forward's own reduce
                     // over the values it read, asked for its position: one
                     // lane, the lowest among equals, none (the lane n) for a
@@ -1324,10 +1365,6 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
                 break;
             }
             case Node::Scan: { // the suffix scan of the adjoint of out
-                if (D != nullptr)
-                    refuse(EG_NOT_WRITTEN,
-                        "eg_graph_reverse: the transpose of eg_scan is not "
-                        "written for a device recording");
                 Bytes bar(byte_count(plane_of(in)));
                 const std::int32_t* winners
                     = nullptr; // the forward's own, when it wrote them
@@ -1345,10 +1382,6 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
                                   // repeated index: the scatter-add through
                                   // the order the forward ran with,
                                   // bar_p[order[j]] += bar_p'[j]
-                if (D != nullptr)
-                    refuse(EG_NOT_WRITTEN,
-                        "eg_graph_reverse: the transpose of eg_reorder is not "
-                        "written for a device recording");
                 const int order_plane = node.kept_reads.front();
                 const std::int64_t n  = elements(tensor(plane_of(order_plane)));
                 const std::uint32_t* order
@@ -1516,7 +1549,9 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
             continue;
         }
         const eg_plan_s& primal = *node.plan;
-        eg_ctx* const LD = primal.structure == EG_STRUCTURE_DEVICE ? D : nullptr;    // a host launch's vjp runs on the host over host memory
+        Context* const LD       = primal.structure == EG_STRUCTURE_DEVICE
+            ? D
+            : nullptr; // a host launch's vjp runs on the host over host memory
         if (D != nullptr && LD == nullptr) device_sync(*D);                          // what the device leaves it reads is ready first
         if (node.vjp == nullptr && !node.constant) {
             if (flows && upstream_asked(i)) refuse(EG_BAD_REQUEST, "eg_graph_reverse: a gradient flows through launch " + std::to_string(d.plan.leaves[i].node) + " (unit '" + primal.unit->name + "'), which has no vjp");
@@ -1604,8 +1639,10 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
                 owned_views.push_back(std::make_unique<View>(plane, compensation.back().data()));
                 vp->bindings[static_cast<std::size_t>(c.slot)].plane = owned_views.back()->get();
             }
+            fault_reset(ctx, *vp);
             if (LD != nullptr) device_launch_prefix(*vp, primal.n_samples, primal.n_samples);
             else host::run_plan(*vp, threads);
+            fault_check(ctx, *vp);
         } catch (...) {
             inner_free(ctx, vp);
             throw;
@@ -1733,13 +1770,15 @@ void graph_reverse(eg_ctx& ctx, eg_graph_s* graph, const eg_graph_reverse_desc* 
 
 namespace {
 
-GraphDiff& step_tape_of(eg_ctx& ctx, eg_graph_s* graph) {
+GraphDiff& step_tape_of(Context& ctx, eg_graph_s* graph)
+{
     GraphDiff* tape = device_graph(ctx, graph) ? device_graph_diff(ctx, graph) : (check_handle(ctx.graphs, graph, "graph"), graph->diff.get());
     if (tape == nullptr) refuse(EG_BAD_REQUEST, "step_graph: the graph was not ended with EG_RECORD_DIFF");
     return *tape;
 }
 
-Bytes clone(eg_ctx* D, const void* from, std::size_t bytes) {
+Bytes clone(Context* D, const void* from, std::size_t bytes)
+{
     Bytes out(bytes, D);
     copy_bytes(D, out.data(), from, bytes);
     return out;
@@ -1747,9 +1786,10 @@ Bytes clone(eg_ctx* D, const void* from, std::size_t bytes) {
 
 }  // namespace
 
-void step_tape_save(eg_ctx& ctx, eg_graph_s* graph, StepTape& out) {
+void step_tape_save(Context& ctx, eg_graph_s* graph, StepTape& out)
+{
     GraphDiff& d = step_tape_of(ctx, graph);
-    eg_ctx* const D = d.dev;
+    Context* const D = d.dev;
     if (D != nullptr) device_diff_read_saved(*D, d);
     out = StepTape();
     out.saved = d.saved;
@@ -1764,9 +1804,10 @@ void step_tape_save(eg_ctx& ctx, eg_graph_s* graph, StepTape& out) {
     for (eg_plane_s* p : d.planes) out.planes.push_back(clone(D, live(*p), byte_count(*p)));
 }
 
-void step_tape_restore(eg_ctx& ctx, eg_graph_s* graph, const StepTape& tape) {
+void step_tape_restore(Context& ctx, eg_graph_s* graph, const StepTape& tape)
+{
     GraphDiff& d = step_tape_of(ctx, graph);
-    eg_ctx* const D = d.dev;
+    Context* const D = d.dev;
     d.saved = tape.saved;
     for (std::size_t i = 0; i < d.snapshots.size(); ++i)
         if (d.snapshots[i].alias < 0) copy_bytes(D, d.snapshots[i].bytes.data(), tape.snapshots[i].data(), d.snapshots[i].size);
@@ -1780,7 +1821,8 @@ void step_tape_restore(eg_ctx& ctx, eg_graph_s* graph, const StepTape& tape) {
     d.launched = true;
 }
 
-std::vector<StepPlane> step_graph_planes(eg_ctx& ctx, eg_graph_s* graph) {
+std::vector<StepPlane> step_graph_planes(Context& ctx, eg_graph_s* graph)
+{
     GraphDiff& d = step_tape_of(ctx, graph);
     std::vector<StepPlane> out(d.planes.size());
     const std::vector<char> input = graph_inputs(d);
@@ -1796,9 +1838,11 @@ std::vector<StepPlane> step_graph_planes(eg_ctx& ctx, eg_graph_s* graph) {
     return out;
 }
 
-void graph_reverse_step(eg_ctx& ctx, eg_graph_s* graph, const std::vector<StepAdjoint>& states, StepReverseInfo& info) {
+void graph_reverse_step(Context& ctx, eg_graph_s* graph,
+    const std::vector<StepAdjoint>& states, StepReverseInfo& info)
+{
     GraphDiff& d = step_tape_of(ctx, graph);
-    eg_ctx* const D = d.dev;
+    Context* const D                             = d.dev;
     const std::vector<StepPlane> planes_of_graph = step_graph_planes(ctx, graph);
     struct Entry {
         const StepAdjoint* state;

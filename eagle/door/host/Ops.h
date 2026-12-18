@@ -31,13 +31,14 @@ struct ReduceOp {
     std::int64_t first = 0;       ///< a one-column reduce reads the samples [first, first + n) of ``in`` (and ``comp``)
 };
 
-ReduceOp reduce_check(const eg_ctx& ctx, const eg_reduce_desc& desc);
+ReduceOp reduce_check(const Context& ctx, const eg_reduce_desc& desc);
 void reduce_exec(const ReduceOp& r, int threads);
 
 /** @brief Check the fold of the rows of a cell: ``desc.comp`` holds the compensation rows of a sum, or the rows of the lanes that won (@p lanes
  *  is then the same plane) of a minimum or maximum, which folds pairs (value, lane) and writes the value, or with @p position the lane of the
  *  winner (@p samples when there is none). */
-ReduceOp cell_reduce_check(const eg_ctx& ctx, eg_reduce_desc desc, bool position, std::int64_t samples);
+ReduceOp cell_reduce_check(const Context& ctx, eg_reduce_desc desc,
+    bool position, std::int64_t samples);
 
 /** @brief A checked scan: the two planes, the op, the form and the element type (see Ops.cpp). */
 struct ScanOp {
@@ -50,7 +51,7 @@ struct ScanOp {
     std::int64_t n = 0;
 };
 
-ScanOp scan_check(const eg_ctx& ctx, const eg_scan_desc& desc);
+ScanOp scan_check(const Context& ctx, const eg_scan_desc& desc);
 /** @brief Run the checked scan @p s on at most @p threads threads: the blocks and the order of their totals depend on
  *  the extent alone, so every result is the same bits at any thread count. */
 void scan_exec(const ScanOp& s, int threads);
@@ -74,7 +75,7 @@ struct CompactOp {
     std::int64_t n = 0;
 };
 
-CompactOp compact_check(const eg_ctx& ctx, const eg_compact_desc& desc);
+CompactOp compact_check(const Context& ctx, const eg_compact_desc& desc);
 void compact_exec(const CompactOp& c, int threads);
 
 /** @brief A checked sort by key: the three planes, the key bound and the
@@ -87,7 +88,7 @@ struct OrderOp {
     std::int64_t n     = 0;
 };
 
-OrderOp order_check(const eg_ctx& ctx, const eg_order_desc& desc);
+OrderOp order_check(const Context& ctx, const eg_order_desc& desc);
 /** @brief Run the checked sort @p o on at most @p threads threads: the stable
  * permutation is one value, so every thread count gives the same bits. Refuses
  * (EG_BAD_REQUEST) with the number of keys outside [0, bound). */
@@ -113,7 +114,7 @@ struct ReorderOp {
     std::int64_t n    = 0;
 };
 
-ReorderOp reorder_check(const eg_ctx& ctx, const eg_reorder_desc& desc);
+ReorderOp reorder_check(const Context& ctx, const eg_reorder_desc& desc);
 /** @brief Run the checked reorder @p r on at most @p threads threads:
  * afterwards ``p[j]`` holds what ``p[order[j]]`` held, the same bytes at any
  * thread count. Refuses (EG_BAD_REQUEST) with the number of entries outside [0,
@@ -137,7 +138,7 @@ bool overlaps(const DLTensor& a, const DLTensor& b);
 /** @brief Refuse @p plane unless it is compact and (when @p write) writable; @p what names it in the reason. */
 void check_access(const eg_plane_s& plane, bool write, const char* what);
 
-void copy_check(const eg_ctx& ctx, eg_plane_s* src, eg_plane_s* dst);
+void copy_check(const Context& ctx, eg_plane_s* src, eg_plane_s* dst);
 void copy_exec(const eg_plane_s& src, const eg_plane_s& dst);
 
 /** @brief Run the checked transform @p plan once, @p in -> @p out, on at most @p threads threads (host/Fft.cpp):

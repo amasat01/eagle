@@ -301,7 +301,8 @@ int main(int argc, char** argv) {
         eg_plane* planes[MAXS] = { NULL };
         int32_t slots[MAXS], uslots[MAXS];
         double uvals[MAXS];
-        const void* uptr[MAXS];
+        eg_value_kind ukinds[MAXS];
+        eg_value uptr[MAXS];
         int nplanes = 0, nuni = 0, slot = 0;
 #ifdef EG_PAIR_DEVICE
         void* dev[MAXS] = { NULL };
@@ -314,7 +315,8 @@ int main(int argc, char** argv) {
             }
             if (strcmp(q->kind, "uni") == 0) {
                 uvals[nuni] = q->uni;
-                uptr[nuni] = &uvals[nuni];
+                ukinds[nuni]   = EG_VALUE_REAL;
+                uptr[nuni]     = (eg_value){ .r = uvals[nuni] };
                 uslots[nuni++] = slot++;
                 continue;
             }
@@ -348,6 +350,7 @@ int main(int argc, char** argv) {
         b.planes = planes;
         b.n_uniforms = nuni;
         b.uniform_slots = uslots;
+        b.uniform_kinds  = ukinds;
         b.uniform_values = uptr;
 #ifdef EG_PAIR_DEVICE
         if (cudaDeviceSynchronize() != cudaSuccess) s = EG_FAULT;   /* the copies land before the context's stream reads them */

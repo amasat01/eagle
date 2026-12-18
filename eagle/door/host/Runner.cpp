@@ -121,8 +121,9 @@ void restore(ActiveState& a, const std::vector<Owned>& owned) {
  *  ``every_launches`` launches (the step graph, then the plans over the live prefix), then a compaction when the finished count moved
  *  since the last one, then the reorder when the compaction fired it; the planes land back in sample
  *  order at the end. Counts iterations, compactions and reorders of this run. */
-void run_active(eg_ctx& ctx, eg_runner_s& runner, int threads, std::int64_t& iterations, std::int64_t& compactions,
-                std::int64_t& reorders) {
+void run_active(Context& ctx, eg_runner_s& runner, int threads,
+    std::int64_t& iterations, std::int64_t& compactions, std::int64_t& reorders)
+{
     ActiveState& a = runner.act;
     a.threads = threads;
     eg_plan_s& first = *runner.plans[0];
@@ -254,13 +255,15 @@ void active_identity(ActiveState& a) {
 }
 
 /** @brief Zero @p bytes at @p data, on the context's stream for device memory. */
-void zero_memory(eg_ctx& ctx, bool device, void* data, std::size_t bytes) {
+void zero_memory(Context& ctx, bool device, void* data, std::size_t bytes)
+{
     if (device) device_zero(ctx, data, bytes);
     else std::memset(data, 0, bytes);
 }
 
 /** @brief eg_runner_new: check the request and keep a reference to each plan. */
-void runner_new(eg_ctx& ctx, const eg_runner_desc* desc, eg_runner** out) {
+void runner_new(Context& ctx, const eg_runner_desc* desc, eg_runner** out)
+{
     if (out == nullptr) refuse(EG_BAD_REQUEST, "eg_runner_new: out is NULL");
     *out = nullptr;
     eg_runner_desc d = read_input(desc, "eg_runner_desc");
@@ -305,7 +308,8 @@ void runner_new(eg_ctx& ctx, const eg_runner_desc* desc, eg_runner** out) {
 }
 
 /** @brief A plan's SEGMENTED state back to a new plan's: sorts again at its next launch, from zero classes and stale marks, with no kept arrangement. */
-void seg_reset(eg_ctx& ctx, eg_plan_s& p) {
+void seg_reset(Context& ctx, eg_plan_s& p)
+{
     p.finished = 0;
     p.seg.sorted = false;
     p.seg.stale_now = 0;
@@ -321,7 +325,8 @@ void seg_reset(eg_ctx& ctx, eg_plan_s& p) {
 }
 
 /** @brief eg_runner_reset: the state eg_runner_new left, so the next eg_run starts the batch over. */
-void runner_reset(eg_ctx& ctx, eg_runner_s* runner) {
+void runner_reset(Context& ctx, eg_runner_s* runner)
+{
     check_handle(ctx.runners, runner, "runner");
     if (ctx.rec != nullptr || ctx.dev_rec != nullptr)
         refuse(EG_BAD_REQUEST, "eg_runner_reset while recording (eg_record_begin .. eg_record_end): reset between runs");
@@ -357,7 +362,8 @@ void runner_reset(eg_ctx& ctx, eg_runner_s* runner) {
 }
 
 /** @brief eg_runner_free: drop the runner's plan references. */
-void runner_free(eg_ctx& ctx, eg_runner_s* runner) {
+void runner_free(Context& ctx, eg_runner_s* runner)
+{
     ctx.runners.erase(runner);
     for (const eg_step_graph& s : runner->step_graphs) step_graph_release(ctx, s.graph);
     look_free(ctx, *runner);
@@ -374,21 +380,25 @@ void runner_free(eg_ctx& ctx, eg_runner_s* runner) {
 }
 
 /** @brief Drop one reference to @p runner (the caller's or a graph's); the last frees it. */
-void runner_release(eg_ctx& ctx, eg_runner_s* runner) {
+void runner_release(Context& ctx, eg_runner_s* runner)
+{
     if (--runner->refs == 0) runner_free(ctx, runner);
 }
 
 /** @brief eg_run: check the report, then run the loop and fill it. */
-void run(eg_ctx& ctx, eg_runner_s* runner, eg_run_report* report) {
+void run(Context& ctx, eg_runner_s* runner, eg_run_report* report)
+{
     check_handle(ctx.runners, runner, "runner");
     if (ctx.rec == nullptr && ctx.dev_rec == nullptr) check_report(report);   // a recorded run fills no report
+    const Replay replaying;
     for (const eg_plan_s* p : runner->plans) check_bound(*p);
     if (record_run(ctx, runner)) return;
     if (runner->record != nullptr) record_forward(ctx, *runner, report);
     else run_loop(ctx, runner, report);
 }
 
-void runner_graph(eg_ctx& ctx, eg_runner_s* runner, eg_graph** out) {
+void runner_graph(Context& ctx, eg_runner_s* runner, eg_graph** out)
+{
     check_handle(ctx.runners, runner, "runner");
     if (out == nullptr) refuse(EG_BAD_REQUEST, "eg_runner_graph: the graph pointer is NULL");
     record_begin(ctx);
@@ -401,7 +411,8 @@ void runner_graph(eg_ctx& ctx, eg_runner_s* runner, eg_graph** out) {
     }
 }
 
-void run_from_start(eg_ctx& ctx, eg_runner_s* runner) {
+void run_from_start(Context& ctx, eg_runner_s* runner)
+{
     runner_reset(ctx, runner);
     if (runner->record != nullptr) {
         record_forward(ctx, *runner, nullptr);
@@ -414,7 +425,9 @@ void run_from_start(eg_ctx& ctx, eg_runner_s* runner) {
     }
 }
 
-void runner_figures(eg_ctx& ctx, const eg_runner_s* runner, struct eg_runner_figures* out) {
+void runner_figures(
+    Context& ctx, const eg_runner_s* runner, struct eg_runner_figures* out)
+{
     check_handle(ctx.runners, runner, "runner");
     const DeviceRun& r = runner->dev;
     struct eg_runner_figures f{};
@@ -440,7 +453,8 @@ void runner_figures(eg_ctx& ctx, const eg_runner_s* runner, struct eg_runner_fig
 
 /** @brief Re-sync the counter to the mask, launch the step until done or the cap, and fill
  *  @p report when given (``_until_done.Runner._run`` and ``_host_loop._run_host_loop``, plain loop). */
-void run_loop(eg_ctx& ctx, eg_runner_s* runner, eg_run_report* report) {
+void run_loop(Context& ctx, eg_runner_s* runner, eg_run_report* report)
+{
     eg_plan_s& first = *runner->plans[0];
     const FinishFacts& f = first.unit->finish;
     const std::int64_t n = first.n_samples;

@@ -22,6 +22,9 @@
 #include <map>
 #include <mutex>
 #include <numeric>
+#include <optional>
+#include <string>
+#include <vector>
 
 namespace eagle {
 namespace door {
@@ -35,11 +38,6 @@ void check_reserved_members(const eg_unit_slot& r, const std::string& what)
 {
     check_reserved(r.reserved0, what + ".reserved0");
     static_assert(reserved_count<eg_unit_slot>() == 1);
-}
-void check_reserved_members(const eg_unit_companion& r, const std::string& what)
-{
-    check_reserved(r.reserved0, what + ".reserved0");
-    static_assert(reserved_count<eg_unit_companion>() == 1);
 }
 void check_reserved_members(const eg_unit_keyed& r, const std::string& what)
 {
@@ -55,7 +53,23 @@ void check_reserved_members(
 void check_reserved_members(const eg_unit_dispatch& r, const std::string& what)
 {
     check_reserved(r.reserved0, what + ".reserved0");
-    static_assert(reserved_count<eg_unit_dispatch>() == 1);
+    check_reserved(r.reserved1, what + ".reserved1");
+    static_assert(reserved_count<eg_unit_dispatch>() == 2);
+}
+void check_reserved_members(const eg_unit_group_scratch& r, const std::string& what)
+{
+    check_reserved(r.reserved0, what + ".reserved0");
+    static_assert(reserved_count<eg_unit_group_scratch>() == 1);
+}
+void check_reserved_members(const eg_unit_cell& r, const std::string& what)
+{
+    check_reserved(r.reserved0, what + ".reserved0");
+    static_assert(reserved_count<eg_unit_cell>() == 1);
+}
+void check_reserved_members(const eg_library_meta& r, const std::string& what)
+{
+    check_reserved(r.reserved0, what + ".reserved0");
+    static_assert(reserved_count<eg_library_meta>() == 1);
 }
 void check_reserved_members(
     const eg_unit_plane_axes& r, const std::string& what)
@@ -233,9 +247,7 @@ void read_finish(const eg_unit_meta& m, eg_unit_s& unit) {
         }
         if (f.n_events < 0) refuse(EG_BAD_REQUEST, what + "n_events " + std::to_string(f.n_events) + " (>= 0)");
         unit.finish = FinishFacts{ true, f.mask_slot, f.counter_slot, f.steps, f.steps_slot, f.steps_max, f.flags,
-                                   f.fp64_ops_ir > 0 ? f.fp64_ops_ir : f.step_ops > 0 ? f.step_ops : 0, f.n_events,
-                                   read_steps_table(f.host_steps_reverse, "unit '" + unit.name + "' finish host_steps_reverse"),
-                                   read_steps_table(f.device_steps_reverse, "unit '" + unit.name + "' finish device_steps_reverse") };
+                                   f.fp64_ops_ir > 0 ? f.fp64_ops_ir : f.step_ops > 0 ? f.step_ops : 0, f.n_events, {}, {} };
     }
 }
 
@@ -255,7 +267,7 @@ void read_fault(const eg_unit_meta& m, eg_unit_s& unit) {
 }
 
 /** @brief Read the companions and cells of @p body: the slots eagle makes, the fold entries and the rows' fold. */
-void read_made(const eg_unit_body& body, void* library, bool device_only, eg_unit_s& unit) {
+void read_made(const eg_unit_body& body, eg_unit_s& unit) {
     const std::string who = "meta that contradicts itself: unit '" + unit.name + "' ";
     const std::int32_t n = static_cast<std::int32_t>(unit.slots.size());
     const auto accum = [&](std::int32_t slot, const char* what) -> SlotFacts& {
@@ -273,14 +285,8 @@ void read_made(const eg_unit_body& body, void* library, bool device_only, eg_uni
         accum(c.target_slot, "companion target");
         if (c.slot == c.target_slot || comp.made)
             refuse(EG_BAD_REQUEST, who + "companion slot " + std::to_string(c.slot) + " is its own target or listed twice");
-        if (c.host_fold_entry == nullptr && c.device_fold_function == nullptr)
-            refuse(EG_NOT_WRITTEN, "unit '" + unit.name + "': the companion '" + comp.name + "' has no host fold entry and no device fold function");
-        void* sym = c.host_fold_entry != nullptr ? ::dlsym(library, c.host_fold_entry) : nullptr;
-        if (c.host_fold_entry != nullptr && sym == nullptr && !device_only)
-            refuse(EG_FAULT, "unit '" + unit.name + "': the library lacks the fold entry '" + c.host_fold_entry + "'");
         comp.made = true;
-        unit.companions.push_back({ c.slot, c.target_slot, reinterpret_cast<exec::HostEntryV2>(sym),
-                                    c.device_fold_function != nullptr ? c.device_fold_function : "", 0 });
+        unit.companions.push_back({ c.slot, c.target_slot, nullptr, "", 0 });
     }
     if (body.n_cells > 0 && (unit.stages.empty() || body.cell_row != 0)) {    // a split unit's cells have no rows of its own: its stages state theirs
         if (body.cell_row < 1) refuse(EG_BAD_REQUEST, who + "cell_row " + std::to_string(body.cell_row) + " with cells");
@@ -531,7 +537,7 @@ void read_stages(const eg_unit_meta& m, eg_unit_s& unit) {
 }
 
 /** @brief Check the body and launch records and copy the slot facts into @p unit. */
-void read_body(const eg_unit_meta& m, void* library, bool device_only, eg_unit_s& unit) {
+void read_body(const eg_unit_meta& m, eg_unit_s& unit) {
     const eg_unit_body body
         = read_record(m.body, "unit '" + unit.name + "' body");
     if (body.access < EG_ACCESS_SAMPLE_LOCAL || body.access > EG_ACCESS_CROSS_SAMPLE_WRITE)
@@ -550,7 +556,7 @@ void read_body(const eg_unit_meta& m, void* library, bool device_only, eg_unit_s
         const SlotFacts& l = unit.slots[static_cast<std::size_t>(s.like)];
         if (l.role != EG_ROLE_LOOKUP) refuse(EG_BAD_REQUEST, at + " names slot '" + l.name + "', role " + std::to_string(l.role) + ", which is not a LOOKUP");
     }
-    read_made(body, library, device_only, unit);
+    read_made(body, unit);
     read_dispatch(body, unit);
     read_team_planes(body, unit);
     read_finish(m, unit);
@@ -602,6 +608,13 @@ void read_body(const eg_unit_meta& m, void* library, bool device_only, eg_unit_s
         unit.active_map_slot = launch.active_map_slot;
         unit.active_count_slot = launch.active_count_slot;
     }
+    if (unit.index_map_slot >= 0 && unit.fault_slot < 0)
+        refuse(EG_BAD_REQUEST,
+            "unit '" + unit.name + "' reads a lookup set (index map slot "
+                + std::to_string(unit.index_map_slot)
+                + ") the caller binds, and its generated map read is not "
+                  "range-checked: build it checked (EG_UNIT_CHECKED with a "
+                  "fault_slot)");
     if (unit.fault_slot >= 0) {    // the fault cell is the door's own: no launch record may name it
         const std::pair<std::int32_t, const char*> named[] = { { launch.active_map_slot, "active map" }, { launch.active_count_slot, "active count" },
                                                                { launch.index_map_slot, "index map" }, { launch.index_count_slot, "index count" } };
@@ -672,21 +685,6 @@ void read_body(const eg_unit_meta& m, void* library, bool device_only, eg_unit_s
             f.axes.push_back(axis);
         }
     }
-    for (const bool device : { false, true }) {    // the thread box of each side
-        const eg_unit_box* stated = device ? launch.device_box : launch.host_box;
-        if (stated == nullptr) continue;
-        const char* side = device ? "device" : "host";
-        const eg_unit_box box
-            = read_record(stated, "unit '" + unit.name + "' " + side + "_box");
-        if (box.axis < 0 || box.t < 2 || box.stride < 1)
-            refuse(EG_BAD_REQUEST, "meta that contradicts itself: unit '" + unit.name + "' " + side + "_box needs axis >= 0, t >= 2 "
-                   "and stride >= 1, got " + std::to_string(box.axis) + ", " + std::to_string(box.t) + ", " +
-                   std::to_string(box.stride));
-        if (unit.active_map_slot != -1 || unit.index_count_slot != -1)
-            refuse(EG_NOT_WRITTEN, "unit '" + unit.name + "': a " + side + " thread box with an active set or an index set is not written");
-        (device ? unit.dev_box_t : unit.box_t) = box.t;
-        (device ? unit.dev_box_stride : unit.box_stride) = box.stride;
-    }
 }
 
 /** @brief Find the unit named by @p ref (name AND digest) in the library's tree. */
@@ -733,6 +731,17 @@ void check_size_block(void* library, const std::string& unit) {
     } catch (const std::runtime_error& e) {
         refuse(EG_BAD_REQUEST, e.what());
     }
+}
+
+/**
+ * @brief The unit's address_bytes must be the index field of the library's ``eagle_layout_sizes``, for every record this
+ * runtime reads, with or without an entry. A library that exports no block (a device image alone) has nothing to compare.
+ */
+void check_address_bytes(void* library, const std::string& unit, std::int32_t address_bytes) {
+    const auto* sizes = static_cast<const std::uint64_t*>(::dlsym(library, plugin::kEagleLayoutSymbol));
+    if (sizes != nullptr && static_cast<std::uint64_t>(address_bytes) != sizes[3])    // the index field of eagle_layout_sizes
+        refuse(EG_BAD_REQUEST, "unit '" + unit + "': address_bytes " + std::to_string(address_bytes) +
+               " but the library's eagle_layout_sizes states an index of " + std::to_string(sizes[3]) + " bytes");
 }
 
 /** @brief The one table of valid (role, what, form) links: EG_LINK_RULES, expanded, never copied. */
@@ -989,9 +998,14 @@ std::int64_t check_membership(
     return g.max_size;
 }
 
+/** @brief The records of the target keys this runtime reads: "host" always, "cuda" on a device context. */
+struct OwnTargets {
+    std::optional<eg_unit_target> host, device;
+};
+
 /** @brief Copy the group record (eg_unit_group) and check it against the unit's
  * launch and slots; eg_plan_new refuses a unit that has one. */
-void read_group(const eg_unit_meta& m, eg_unit_s& unit)
+void read_group(const eg_unit_meta& m, const OwnTargets& own, eg_unit_s& unit)
 {
     if (m.group == nullptr)
         return;
@@ -1023,6 +1037,11 @@ void read_group(const eg_unit_meta& m, eg_unit_s& unit)
         refuse(EG_BAD_REQUEST,
             bad + "n_scratch " + std::to_string(g.n_scratch)
                 + " without scratch");
+    for (const std::optional<eg_unit_target>* t : { &own.host, &own.device })
+        if (t->has_value() && (*t)->n_realisations != g.n_scratch)
+            refuse(EG_BAD_REQUEST,
+                bad + "has " + std::to_string(g.n_scratch) + " scratch entries and the record of target '" + (*t)->key
+                    + "' states " + std::to_string((*t)->n_realisations) + " realisations");
     GroupFacts& f      = unit.group_record;
     std::int64_t total = 0;
     for (std::int32_t i = 0; i < g.n_scratch; ++i) {
@@ -1086,15 +1105,21 @@ void read_group(const eg_unit_meta& m, eg_unit_s& unit)
             refuse(EG_BAD_REQUEST,
                 named + "is a WORK array of rank " + std::to_string(s.rank)
                     + " (one scalar per lane: rank 0)");
-        for (const auto& [member, value] :
-            { std::pair{ "host_realisation", s.host_realisation },
-                std::pair{ "device_realisation", s.device_realisation } })
+        std::int32_t realised[2] = { EG_SCRATCH_LOCAL, EG_SCRATCH_LOCAL };
+        for (const bool device : { false, true }) {
+            const std::optional<eg_unit_target>& t = device ? own.device : own.host;
+            if (!t.has_value()) continue;
+            if (t->n_realisations > 0 && t->realisations == nullptr)
+                refuse(EG_BAD_REQUEST, bad + "target '" + t->key + "' counts realisations it does not carry");
+            const std::int32_t value = t->realisations[i];
             if (value != EG_SCRATCH_LOCAL && value != EG_SCRATCH_PLANE)
                 refuse(EG_BAD_REQUEST,
-                    named + member + " " + std::to_string(value)
-                        + " is neither LOCAL nor PLANE");
+                    named + "realisation " + std::to_string(value) + " of target '" + t->key
+                        + "' is neither LOCAL nor PLANE");
+            realised[device ? 1 : 0] = value;
+        }
         GroupScratchFacts plane{ s.name, s.dtype, s.elements, s.bytes,
-            s.host_realisation, s.device_realisation, s.kind, -1 };
+            realised[0], realised[1], s.kind, -1 };
         if (s.slot != -1 || plane.in_plane(false) || plane.in_plane(true))
             plane.slot = made_lookup_slot(s.slot, s.dtype, unit, named,
                 plane.in_plane(false) || plane.in_plane(true) ? "PLANE" : "LOCAL scratch entry");
@@ -1142,6 +1167,141 @@ void read_group(const eg_unit_meta& m, eg_unit_s& unit)
     }
 }
 
+/** @brief The facts a runtime's key may state, each with its kind (the host runtime's key states none). */
+struct FactRule {
+    const char* name;
+    std::int32_t kind;
+};
+constexpr FactRule kDeviceFacts[] = { { EG_FACT_IMAGE, EG_FACT_TEXT }, { EG_FACT_IMAGE_SIZE, EG_FACT_TEXT },
+    { EG_FACT_IMAGE_FORMAT, EG_FACT_NUMBER }, { EG_FACT_COMPILER, EG_FACT_TEXT }, { EG_FACT_FLAGS, EG_FACT_TEXT },
+    { EG_FACT_PTX_ISA, EG_FACT_NUMBER }, { EG_FACT_PERSIST_FUNCTION, EG_FACT_TEXT }, { EG_FACT_RANGE_FUNCTION, EG_FACT_TEXT } };
+
+/** @brief Refuse, naming it, a fact of record @p t that its key does not know, of the wrong kind or stated twice, and an
+ *  image that is not whole (its size, its format and its function are all stated) or facts without an image. */
+void check_facts(const eg_unit_target& t, bool device, const std::string& at) {
+    if (t.n_facts < 0 || (t.n_facts > 0 && t.facts == nullptr))
+        refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + at + " n_facts " + std::to_string(t.n_facts) + " without facts");
+    std::vector<std::string> seen;
+    for (std::int32_t i = 0; i < t.n_facts; ++i) {
+        const eg_unit_fact f = read_record(t.facts[i], at + " fact " + std::to_string(i));
+        if (f.name == nullptr) refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + at + " fact " + std::to_string(i) + " has no name");
+        const FactRule* rule = nullptr;
+        if (device)
+            for (const FactRule& r : kDeviceFacts)
+                if (std::strcmp(r.name, f.name) == 0) rule = &r;
+        if (rule == nullptr) refuse(EG_NOT_WRITTEN, at + " states the fact '" + f.name + "', which this runtime does not know");
+        if (f.kind != rule->kind || (f.kind == EG_FACT_TEXT && f.text == nullptr))
+            refuse(EG_BAD_REQUEST, at + ": the fact '" + f.name + "' is of kind " + std::to_string(f.kind) + ", this runtime reads kind " +
+                   std::to_string(rule->kind) + (f.kind == rule->kind ? " with its text" : ""));
+        for (const std::string& n : seen)
+            if (n == f.name) refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + at + " states the fact '" + f.name + "' twice");
+        seen.push_back(f.name);
+    }
+    if (!device || t.n_facts == 0) return;
+    const auto number = [&](const char* name) { const eg_unit_fact* f = find_fact(t, name); return f != nullptr ? f->number : 0; };
+    if (find_fact(t, EG_FACT_IMAGE) == nullptr)
+        refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + at + " states facts of a device image and no 'image'");
+    if (find_fact(t, EG_FACT_IMAGE_SIZE) == nullptr || t.entry == nullptr)
+        refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + at + " names a device image and no 'image_size' or no entry (its function)");
+    if (find_fact(t, EG_FACT_IMAGE_FORMAT) == nullptr || number(EG_FACT_IMAGE_FORMAT) < EG_FACT_IMAGE_FORMAT_PTX ||
+        number(EG_FACT_IMAGE_FORMAT) > EG_FACT_IMAGE_FORMAT_FATBIN)
+        refuse(EG_NOT_WRITTEN, at + ": 'image_format' is " + (find_fact(t, EG_FACT_IMAGE_FORMAT) == nullptr ? std::string("not stated") : std::to_string(number(EG_FACT_IMAGE_FORMAT))) +
+               " (PTX 1, CUBIN 2 and FATBIN 3 are written)");
+}
+
+/** @brief Find the records of this runtime's keys among the unit's target records; refuse two records of one key (any key).
+ *  Another key's record is never read beyond its key. */
+OwnTargets find_own_targets(const eg_unit_meta& m, const eg_unit_s& unit) {
+    const std::string who = "meta that contradicts itself: unit '" + unit.name + "' ";
+    if (m.address_bytes != 4 && m.address_bytes != 8)
+        refuse(EG_BAD_REQUEST, who + "address_bytes " + std::to_string(m.address_bytes) + " is neither 4 nor 8");
+    if (m.n_targets < 0 || (m.n_targets > 0 && m.targets == nullptr))
+        refuse(EG_BAD_REQUEST, who + "n_targets " + std::to_string(m.n_targets) + " without targets");
+    OwnTargets own;
+    std::vector<std::string> keys;
+    for (std::int32_t i = 0; i < m.n_targets; ++i) {
+        const eg_unit_target* in = m.targets[i];
+        if (in == nullptr || in->struct_size < offsetof(eg_unit_target, key) + sizeof(in->key) || in->key == nullptr)
+            refuse(EG_BAD_REQUEST, who + "target record " + std::to_string(i) + " is NULL, too short to name its key or names none");
+        for (const std::string& k : keys)
+            if (k == in->key) refuse(EG_BAD_REQUEST, who + "has two target records of key '" + in->key + "'");
+        keys.push_back(in->key);
+        const bool host = std::strcmp(in->key, EG_TARGET_KEY_HOST) == 0;
+        const bool device = std::strcmp(in->key, EG_TARGET_KEY_CUDA) == 0 && unit.ctx->dev.ordinal >= 0;
+        if (!host && !device) continue;
+        const std::string at = "unit '" + unit.name + "' target '" + in->key + "'";
+        (host ? own.host : own.device) = read_record(in, at);
+        check_facts(*(host ? own.host : own.device), !host, at);
+    }
+    return own;
+}
+
+/** @brief The thread box one record states: the unit's box of that side. */
+void read_box(const eg_unit_target& t, bool device, eg_unit_s& unit) {
+    if (t.box == nullptr) return;
+    const std::string at = "unit '" + unit.name + "' target '" + t.key + "' box";
+    const eg_unit_box box = read_record(t.box, at);
+    if (box.axis < 0 || box.t < 2 || box.stride < 1)
+        refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + at + " needs axis >= 0, t >= 2 and stride >= 1, got " +
+               std::to_string(box.axis) + ", " + std::to_string(box.t) + ", " + std::to_string(box.stride));
+    if (unit.active_map_slot != -1 || unit.index_count_slot != -1)
+        refuse(EG_NOT_WRITTEN, "unit '" + unit.name + "': a " + t.key + " thread box with an active set or an index set is not written");
+    (device ? unit.dev_box_t : unit.box_t) = box.t;
+    (device ? unit.dev_box_stride : unit.box_stride) = box.stride;
+}
+
+/** @brief Read one own record into @p unit: its entry, thread box, steps_reverse rows and the fold of each companion.
+ *  @p named_fold gets, per companion, whether this record names a fold. */
+void read_target(const eg_unit_target& t, bool device, bool device_only, void* library,
+                 std::vector<bool>& named_fold, eg_unit_s& unit) {
+    const std::string at = "unit '" + unit.name + "' target '" + t.key + "'";
+    if (!device && t.entry != nullptr) {
+        void* sym = ::dlsym(library, t.entry);
+        if (sym == nullptr && !device_only)
+            refuse(EG_FAULT, "unit '" + unit.name + "': the library lacks its host entry '" + t.entry + "'");
+        unit.host_entry = reinterpret_cast<exec::HostEntryV2>(sym);
+        if (sym != nullptr) check_size_block(library, unit.name);
+    }
+    read_box(t, device, unit);
+    if (t.steps_reverse != nullptr && !unit.finish.present)
+        refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + at + " states steps_reverse rows and the unit has no finish");
+    (device ? unit.finish.device_reverse : unit.finish.host_reverse) = read_steps_table(t.steps_reverse, at + " steps_reverse");
+    const std::int32_t companions = static_cast<std::int32_t>(unit.companions.size());
+    if (t.n_folds != companions || (t.n_folds > 0 && t.folds == nullptr))
+        refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + at + " states " + std::to_string(t.n_folds) + " folds, the body has " +
+               std::to_string(companions) + " companions");
+    for (std::int32_t i = 0; i < t.n_folds; ++i) {
+        if (t.folds[i] == nullptr) continue;
+        named_fold[static_cast<std::size_t>(i)] = true;
+        CompanionFacts& c = unit.companions[static_cast<std::size_t>(i)];
+        if (device) {
+            c.device_fold_name = t.folds[i];
+            continue;
+        }
+        void* sym = ::dlsym(library, t.folds[i]);
+        if (sym == nullptr && !device_only)
+            refuse(EG_FAULT, "unit '" + unit.name + "': the library lacks the fold entry '" + t.folds[i] + "'");
+        c.fold = reinterpret_cast<exec::HostEntryV2>(sym);
+    }
+}
+
+/** @brief Read the records of this runtime's own keys (``eg_unit_meta.targets``) into @p unit. A library built for the
+ *  device alone (an image, no host code) loads on a device context; a host plan of it is refused at eg_plan_new. */
+OwnTargets read_targets(const eg_unit_meta& m, void* library, eg_unit_s& unit) {
+    const OwnTargets own = find_own_targets(m, unit);
+    const bool device_only = own.device && find_fact(*own.device, EG_FACT_IMAGE) != nullptr;
+    if (own.host || own.device) check_address_bytes(library, unit.name, m.address_bytes);
+    std::vector<bool> named_fold(unit.companions.size(), false);
+    if (own.host) read_target(*own.host, false, device_only, library, named_fold, unit);
+    if (own.device) read_target(*own.device, true, device_only, library, named_fold, unit);
+    if (own.host || own.device)
+        for (std::size_t i = 0; i < named_fold.size(); ++i)
+            if (!named_fold[i])
+                refuse(EG_NOT_WRITTEN, "unit '" + unit.name + "': the companion '" + unit.slots[static_cast<std::size_t>(unit.companions[i].slot)].name +
+                       "' has no fold entry in the records this runtime reads");
+    return own;
+}
+
 /** @brief Check the unit-level members and resolve the host entry. */
 void read_unit(const eg_unit_meta& m, void* library, eg_unit_s& unit) {
     if ((m.flags & ~(EG_UNIT_CALLER_CARDS | EG_UNIT_CHECKED)) != 0)
@@ -1157,24 +1317,7 @@ void read_unit(const eg_unit_meta& m, void* library, eg_unit_s& unit) {
         refuse(EG_BAD_REQUEST, "meta that contradicts itself: unit '" + unit.name + "' n_stages " +
                std::to_string(m.n_stages));
     read_stages(m, unit);
-    if (m.device_image_format < EG_IMAGE_NONE || m.device_image_format > EG_IMAGE_FATBIN)
-        refuse(EG_NOT_WRITTEN, "unit '" + unit.name + "': unknown device_image_format " +
-               std::to_string(m.device_image_format));
-    if (m.device_image != nullptr && m.device_image_format == EG_IMAGE_NONE)
-        refuse(EG_BAD_REQUEST, "meta that contradicts itself: unit '" + unit.name +
-               "' names a device image of format NONE");
-    // A library built for the device alone (the device image, no host code) loads on a device context as the
-    // old device plugin does (it drops host_entry); a host plan of it is refused at eg_plan_new.
-    const bool device_only = unit.ctx->dev.ordinal >= 0 && m.device_image != nullptr;
-    if (m.host_entry != nullptr) {
-        void* sym = ::dlsym(library, m.host_entry);
-        if (sym == nullptr && !device_only)
-            refuse(EG_FAULT, "unit '" + unit.name + "': the library lacks its host entry '" +
-                   m.host_entry + "'");
-        unit.host_entry = reinterpret_cast<exec::HostEntryV2>(sym);
-        if (sym != nullptr) check_size_block(library, unit.name);
-    }
-    read_body(m, library, device_only, unit);
+    read_body(m, unit);
     for (std::size_t i = 0; i < unit.stages.size(); ++i)
         if ((unit.stages[i].grid == EG_GRID_KEYS || unit.stages[i].space == EG_STAGE_KEYS) && (unit.stages[i].keyed < 0 || unit.stages[i].keyed >= static_cast<std::int32_t>(unit.keyed.size())))
             refuse(EG_BAD_REQUEST, "meta that contradicts itself: unit '" + unit.name + "' stage " + std::to_string(i) + " ranges over keys (a team grid KEYS or a stage space KEYS) and has keyed " +
@@ -1198,8 +1341,9 @@ void read_unit(const eg_unit_meta& m, void* library, eg_unit_s& unit) {
     if (!unit.stages.empty() && unit.derived.present && unit.derived.role != EG_DERIVED_STEP_VJP)
         refuse(EG_NOT_WRITTEN, "unit '" + unit.name + "': a split unit with a derived role other than a step vjp is not written");
     read_gemm(m, unit);
-    read_group(m, unit);
-    if (unit.ctx->dev.ordinal >= 0 && m.device_image != nullptr) device_unit_load(unit, m, library);
+    const OwnTargets own = read_targets(m, library, unit);
+    read_group(m, own, unit);
+    if (own.device && find_fact(*own.device, EG_FACT_IMAGE) != nullptr) device_unit_load(unit, *own.device, library);
 }
 
 /** @brief Check the load description (flags, path, unit reference, deps). */
@@ -1218,7 +1362,44 @@ eg_unit_ref read_desc(const eg_unit_load_desc& d) {
 
 /** @brief Resolve the stages of the split unit @p unit against @p deps (or the unit itself) and join the slot names ONCE: per stage slot the
  *  source slot, the team plane, the cell rows (or their compensation) it is, or the cell it reads; the sample count has none. */
-void resolve_stages(eg_ctx& ctx, const eg_unit_load_desc& d, eg_unit_s& unit) {
+/**
+ * @brief Every reference a load takes on another unit (a stage, a branch, the
+ * planned set), kept in one place: a load that does not reach ``commit`` gives
+ * them all back, so a failure at any step leaves each dependency's count as it
+ * was. The loaded unit's own fields (``StageFacts::held``, ``SegFacts::held``,
+ * ``auto_seg``) say what it releases when it is freed after a commit.
+ */
+class Loading {
+public:
+    explicit Loading(Context& ctx)
+        : ctx_(ctx)
+    {
+    }
+    ~Loading()
+    {
+        for (eg_unit_s* dep : taken_)
+            unit_release(ctx_, dep);
+    }
+    Loading(const Loading&)            = delete;
+    Loading& operator=(const Loading&) = delete;
+    /** @brief Take one reference on @p dep until ``commit``. */
+    void take(eg_unit_s* dep)
+    {
+        taken_.reserve(taken_.size() + 1);
+        ++dep->refs;
+        taken_.push_back(dep);
+    }
+    /** @brief The load succeeded: the loaded unit owns the references now. */
+    void commit() noexcept { taken_.clear(); }
+
+private:
+    Context& ctx_;
+    std::vector<eg_unit_s*> taken_;
+};
+
+void resolve_stages(
+    Context& ctx, const eg_unit_load_desc& d, eg_unit_s& unit, Loading& loading)
+{
     const std::string who = "meta that contradicts itself: unit '" + unit.name + "' ";
     try {
         for (std::size_t i = 0; i < unit.stages.size(); ++i) {
@@ -1248,7 +1429,7 @@ void resolve_stages(eg_ctx& ctx, const eg_unit_load_desc& d, eg_unit_s& unit) {
                         slot_name(su, su.finish.counter_slot) != slot_name(unit, unit.finish.counter_slot) || su.finish.steps != unit.finish.steps)
                         refuse(EG_NOT_WRITTEN, at + ": a finishing stage whose finish (mask slot, counter slot, steps) is not the source unit's is not written");
                 }
-                ++su.refs;
+                loading.take(&su);
                 st.held = true;
             }
             const eg_unit_s& su = *st.unit;
@@ -1418,8 +1599,6 @@ void resolve_stages(eg_ctx& ctx, const eg_unit_load_desc& d, eg_unit_s& unit) {
             if (!joined) refuse(EG_BAD_REQUEST, who + "team plane '" + unit.team_planes[k].name + "' joins no stage slot");
         }
     } catch (...) {
-        for (StageFacts& st : unit.stages)
-            if (st.held) --st.unit->refs;
         unit.stages.clear();
         unit.split_cells.clear();
         throw;
@@ -1429,7 +1608,9 @@ void resolve_stages(eg_ctx& ctx, const eg_unit_load_desc& d, eg_unit_s& unit) {
 /** @brief An AUTO group that names its segmented set: the first branch unit must be in deps with the group's units resolved (it is the plan the
  *  runner steps while the group runs segmented), every branch unit's own record must be that group's (name and k), and the set must be the one
  *  that unit resolved: the same branch units in order and the same classify unit, a static selector. One AUTO group per unit may name a set. */
-void resolve_auto(eg_ctx& ctx, const eg_unit_load_desc& d, eg_unit_s& unit) {
+void resolve_auto(
+    Context& ctx, const eg_unit_load_desc& d, eg_unit_s& unit, Loading& loading)
+{
     const DispatchFacts* group = nullptr;
     for (const DispatchFacts& f : unit.dispatches)
         if (f.strategy == EG_DISPATCH_AUTO && f.names_set) {
@@ -1464,7 +1645,7 @@ void resolve_auto(eg_ctx& ctx, const eg_unit_load_desc& d, eg_unit_s& unit) {
         refuse(EG_BAD_REQUEST, who + "names the branch unit '" + planned->name + "' first: load it with the group's units in deps to plan the group");
     if (S.dynamic || S.classify != classify || S.branches != branches)
         refuse(EG_BAD_REQUEST, who + "names a segmented set that '" + planned->name + "' does not run: a static selector over the same classify unit and branch units in order");
-    ++planned->refs;
+    loading.take(planned);
     unit.auto_seg = planned;
 }
 
@@ -1472,7 +1653,9 @@ void resolve_auto(eg_ctx& ctx, const eg_unit_load_desc& d, eg_unit_s& unit) {
  *  record against the group's (name and k), and join the units' slots to the plan's: the branch unit's slots, then each other unit's slot that no
  *  earlier slot names, in unit order (branches, then the classify unit or the sweep). Eagle's own planes (offsets, class, stale, the sweep's map
  *  and count) join no caller slot. A branch loaded with no deps stays a plain unit (it is one of another unit's deps); planning it is refused. */
-void resolve_segmented(eg_ctx& ctx, const eg_unit_load_desc& d, eg_unit_s& unit) {
+void resolve_segmented(
+    Context& ctx, const eg_unit_load_desc& d, eg_unit_s& unit, Loading& loading)
+{
     const DispatchFacts* group = nullptr;
     for (const DispatchFacts& f : unit.dispatches)
         if (f.branch_record) group = &f;
@@ -1490,7 +1673,7 @@ void resolve_segmented(eg_ctx& ctx, const eg_unit_load_desc& d, eg_unit_s& unit)
         };
         const auto member = [&](eg_unit_s* m, const char* what) {
             if (m != &unit) {
-                ++m->refs;
+                loading.take(m);
                 S.held.push_back(m);
             }
             for (const SlotFacts& sl : m->slots)
@@ -1629,7 +1812,6 @@ void resolve_segmented(eg_ctx& ctx, const eg_unit_load_desc& d, eg_unit_s& unit)
             }
         S.present = true;
     } catch (...) {
-        for (eg_unit_s* h : S.held) --h->refs;
         S = SegFacts{};
         throw;
     }
@@ -1698,9 +1880,11 @@ void* open_library(const char* path) {
 
 void close_library(void* library) {
     const std::lock_guard<std::mutex> guard(library_lock);
+    const auto held = std::find_if(open_libraries.begin(), open_libraries.end(),
+        [library](const auto& open) { return open.second.handle == library; });
+    if (held == open_libraries.end())
+        return; // a handle this door did not open: not its to close
     ::dlclose(library);
-    auto held = open_libraries.begin();
-    while (held->second.handle != library) ++held;
     if (--held->second.loads > 0) return;
     const int fd = held->second.fd;
     open_libraries.erase(held);
@@ -1716,7 +1900,8 @@ void close_library(void* library) {
 }
 
 /** @brief eg_unit_load: open, find, check, resolve; the library stays open while referenced. */
-void unit_load(eg_ctx& ctx, const eg_unit_load_desc* desc, eg_unit** out) {
+void unit_load(Context& ctx, const eg_unit_load_desc* desc, eg_unit** out)
+{
     if (out == nullptr) refuse(EG_BAD_REQUEST, "eg_unit_load: out is NULL");
     *out = nullptr;
     const eg_unit_ref ref = read_desc(read_input(desc, "eg_unit_load_desc"));
@@ -1726,6 +1911,7 @@ void unit_load(eg_ctx& ctx, const eg_unit_load_desc* desc, eg_unit** out) {
     unit->ctx     = &ctx;
     void* library = open_library(desc->path);
     unit->library = library;
+    Loading loading(ctx);
     try {
         void* sym = ::dlsym(library, EG_UNIT_LIBRARY_META_SYMBOL);
         if (sym == nullptr)
@@ -1741,10 +1927,14 @@ void unit_load(eg_ctx& ctx, const eg_unit_load_desc* desc, eg_unit** out) {
         std::memcpy(unit->digest.data(), m.digest, EG_DIGEST_BYTES);
         read_unit(m, library, *unit);
         if (!unit->stages.empty())
-            resolve_stages(ctx, read_input(desc, "eg_unit_load_desc"), *unit);
-        resolve_segmented(ctx, read_input(desc, "eg_unit_load_desc"), *unit);
-        resolve_auto(ctx, read_input(desc, "eg_unit_load_desc"), *unit);
+            resolve_stages(
+                ctx, read_input(desc, "eg_unit_load_desc"), *unit, loading);
+        resolve_segmented(
+            ctx, read_input(desc, "eg_unit_load_desc"), *unit, loading);
+        resolve_auto(
+            ctx, read_input(desc, "eg_unit_load_desc"), *unit, loading);
         ctx.units.insert(unit.get());
+        loading.commit();
         *out = unit.release();
     } catch (...) {
         device_unit_free(*unit);
@@ -1785,7 +1975,7 @@ std::vector<std::int32_t> made_slots(const eg_unit_s& unit)
 
 /** @brief eg_unit_made_slots: the slots the library supplies, counted then
  * filled. */
-void unit_made_slots(eg_ctx& ctx, const eg_unit_s* unit, std::int32_t cap,
+void unit_made_slots(Context& ctx, const eg_unit_s* unit, std::int32_t cap,
     std::int32_t* slots, std::int32_t* n)
 {
     check_handle(ctx.units, unit, "unit");
@@ -1806,7 +1996,7 @@ void unit_made_slots(eg_ctx& ctx, const eg_unit_s* unit, std::int32_t cap,
 
 /** @brief eg_unit_slot_names: the slot table of the unit, counted then filled.
  */
-void unit_slot_names(eg_ctx& ctx, const eg_unit_s* unit, std::int32_t cap,
+void unit_slot_names(Context& ctx, const eg_unit_s* unit, std::int32_t cap,
     const char** names, std::int32_t* n)
 {
     check_handle(ctx.units, unit, "unit");
@@ -1826,7 +2016,8 @@ void unit_slot_names(eg_ctx& ctx, const eg_unit_s* unit, std::int32_t cap,
 
 /** @brief Drop one reference to @p unit; the last one owes the close of its
  * library (``Owed``). */
-void unit_release(eg_ctx& ctx, eg_unit_s* unit) {
+void unit_release(Context& ctx, eg_unit_s* unit)
+{
     if (--unit->refs > 0) return;
     ctx.units.erase(unit);
     for (StageFacts& st : unit->stages)

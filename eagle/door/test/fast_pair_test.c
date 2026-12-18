@@ -93,7 +93,8 @@ static eg_plan* plan_bound(eg_ctx* ctx, eg_unit* unit, int64_t n, int64_t parts,
     int32_t slots[MAXP];
     for (int i = 0; i < nspecs; ++i) slots[i] = specs[i].slot;
     const int32_t us[1] = { uslot };
-    const void* values[1] = { &uvalue };
+    const eg_value_kind kinds[1] = { EG_VALUE_REAL };
+    const eg_value values[1]     = { { .r = uvalue } };
     struct eg_bind_desc b;
     memset(&b, 0, sizeof(b));
     b.struct_size = sizeof(b);
@@ -102,6 +103,7 @@ static eg_plan* plan_bound(eg_ctx* ctx, eg_unit* unit, int64_t n, int64_t parts,
     b.planes = r->p;
     b.n_uniforms = 1;
     b.uniform_slots = us;
+    b.uniform_kinds  = kinds;
     b.uniform_values = values;
     if (eg_bind(ctx, plan, &b) != EG_OK) {
         eg_plan_free(ctx, plan);

@@ -2,21 +2,38 @@
 
 /**
  * @file eg_unit_meta.h
- * @brief The typed unit meta below ``eg_unit_meta`` of eg_door.h
- *        (``eagle-door/1``, EG_META_SCHEMA_MAJOR 1): the body, launch, finish,
- *        team and group records and every record and closed set they need.
+ * @brief The unit meta: the constant data every unit library carries and the
+ *        runtime reads when it loads a unit (EG_META_SCHEMA_MAJOR 2). The
+ *        library tree, the unit, its stages, body, launch, finish, team,
+ *        group, derived, gemm and target records, and every closed set they
+ *        need. This header stands alone: a unit library's meta source includes
+ *        it and nothing of the run door; ``eg_door.h`` includes it.
  *
- * RULES (every struct below follows them, on top of eg_door.h's meta rules).
+ * Every unit library links ONE generated C translation unit of constant data
+ * next to its kernel texts and exports ONE symbol:
+ *
+ *     const struct eg_library_meta* eg_unit_library_meta(void);
+ *
+ * (C linkage, default visibility, no side effects, no constructors). The
+ * runtime reaches it with dlsym on the library's own handle, so two libraries
+ * never collide.
+ *
+ * RULES (every struct below follows them).
  *  - Constant data only. Every record is ``const``, reached by a pointer or a
  *    pointer array with a count; no function pointers, no code runs at load.
  *    The only relocations are pointers to other constant data of the same
  *    library (names, arrays, records).
- *  - Each record starts with ``uint32_t struct_size``, set to its ``sizeof``:
- *    ``eg_unit_load`` refuses a record of any other size, naming it and both
- *    sizes, and a non-zero reserved member, naming it. Any change of a record
- *    moves EG_META_SCHEMA_MAJOR. A generated meta writes every member, and a
- *    hand-written one must too: a C initializer that omits a member leaves 0,
- *    which names slot 0, not -1.
+ *  - One version: ``eg_library_meta.schema_major`` equals EG_META_SCHEMA_MAJOR,
+ *    else ``eg_unit_load`` refuses the library: ``unit meta of schema major N:
+ *    this runtime reads major M``. Any change of a record, a closed set or
+ *    of what a unit library exports moves the major; nothing is appended
+ *    within it.
+ *  - Each record starts with ``uint32_t struct_size``, which equals the
+ *    runtime's ``sizeof`` of that record; any other size is refused by
+ *    ``eg_unit_load``: ``<record>: size N, this runtime's is M``, and so is a
+ *    non-zero reserved member, naming it. A generated
+ *    meta writes every member, and a hand-written one must too: a C
+ *    initializer that omits a member leaves 0, which names slot 0, not -1.
  *  - Closed sets are ``int32_t`` with the values defined here. A value or a
  *    flag bit eagle does not know is refused by ``eg_unit_load`` with
  *    EG_NOT_WRITTEN naming the unit and the member; it is never ignored.
@@ -24,19 +41,12 @@
  *    plain numbers travel as parallel arrays of the same count.
  *  - A slot is named by its INDEX in its unit's ``eg_unit_body.slots`` (the
  *    index ``eg_bind`` takes). A name is kept only where a person reads it in
- *    a reason, where the caller resolves a declaration, or where two units
- * meet: across the units of one kernel (a source unit and its stage units) a
- *    team plane, a keyed plane or a cell is joined by NAME, as eg_door.h's
+ *    a reason, where the caller resolves a declaration, or where two units meet:
+ *    across the units of one kernel (a source unit and its stage units) a
+ *    team plane, a keyed plane or a cell is joined by NAME, as the
  *    ``eg_unit_stage`` cells are. ``eg_unit_load`` resolves every such name
  *    ONCE into index maps (source slot -> stage slot, per stage); no name is
  *    looked up after the load call returns.
- *  - Device image: ``eg_unit_meta.device_image`` names the image's BYTES
- *    symbol; its length is read from the SIZE symbol the meta names (a
- *    ``const uint64_t`` named by ``eg_unit_meta.device_image_size``), so the
- *    meta is generated before the compile. ``device_image_bytes`` is written 0
- *    by the generator. The compile step must export both symbols with C linkage
- *    and default visibility from the unit library. ``device_image_size`` is
- * NULL when ``device_image`` is NULL.
  *  - EG_SCALAR_BANDED on a host structure is refused by ``eg_plan_new`` with
  *    EG_NOT_WRITTEN.
  *  - Names are NUL-terminated ASCII. Flags are 0 / 1. Absence is NULL, -1 or a
@@ -44,41 +54,107 @@
  *  - Contradictions inside the tree (an index out of range, a slot of the
  *    wrong role or dtype for its use, a count that disagrees) are refused by
  *    ``eg_unit_load`` with EG_BAD_REQUEST ("meta that contradicts itself").
- *  - The same tree serves the host and the device unit: per-target facts
- *    (the thread box, a companion's fold entry) have one member per target;
- *    everything else is shared. No symbol or function name is derived from
- *    another by a rule: each is a member.
+ *  - TARGET RECORDS. What one target makes of a unit (its entry, thread box,
+ *    companion folds, scratch realisations, steps_reverse table and the
+ *    library's own facts) lives in one ``eg_unit_target`` per target, keyed by
+ *    the target id of the library that serves it; everything else is shared.
+ *    A runtime reads the record of its own key and no other: a unit with no
+ *    record of that key has nothing this runtime runs. No symbol or function
+ *    name is derived from another by a rule: each is a member or a fact.
  */
 #ifndef EG_UNIT_META_H
 #define EG_UNIT_META_H
 
-#include "eg_door.h"
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
+/* ---- version and the exported symbol --------------------------------------
+ */
+
+#define EG_META_SCHEMA_MAJOR 2u
+#define EG_UNIT_LIBRARY_META_SYMBOL "eg_unit_library_meta"
+/** Bytes of a unit digest. The unit's builder defines what it hashes; the
+ * runtime only compares. */
+#define EG_DIGEST_BYTES 32
+
+/* ---- target keys, fact names, image formats ------------------------------
+ * One source for the words a unit library's meta writes and a runtime reads. */
+
+/** The key of a target record is the target id of the runtime that reads it. */
+#define EG_TARGET_KEY_HOST "host"
+#define EG_TARGET_KEY_CUDA "cuda"
+
+/** The names of the facts of the device runtime's key (``eg_unit_fact.name``). */
+#define EG_FACT_IMAGE "image"
+#define EG_FACT_IMAGE_SIZE "image_size"
+#define EG_FACT_IMAGE_FORMAT "image_format"
+#define EG_FACT_COMPILER "compiler"
+#define EG_FACT_FLAGS "flags"
+#define EG_FACT_PTX_ISA "ptx_isa"
+#define EG_FACT_PERSIST_FUNCTION "persist_function"
+#define EG_FACT_RANGE_FUNCTION "range_function"
+
+/** The values of the ``image_format`` fact. */
+#define EG_FACT_IMAGE_FORMAT_PTX 1
+#define EG_FACT_IMAGE_FORMAT_CUBIN 2
+#define EG_FACT_IMAGE_FORMAT_FATBIN 3
+
 /* ---- closed sets --------------------------------------------------------- */
+
+/** Order of a fold: ``eg_unit_cell.op`` and ``eg_reduce_desc.op`` of the run
+ * door. */
+typedef int32_t eg_reduce_op;
+#define EG_REDUCE_SUM 0
+#define EG_REDUCE_MAX 1
+#define EG_REDUCE_MIN 2
+#define EG_REDUCE_ALL 3 /**< over a uint8 mask */
+#define EG_REDUCE_ANY                                                          \
+    4 /**< the or over a uint8 mask; 0 when no element is set */
+
+/** What a derived unit is to a runner (``eg_unit_derived.role``,
+ * ``eg_runner_desc.derived_roles``). Every derived unit is built before the
+ * runner; the runtime only runs them. */
+typedef int32_t eg_derived_role;
+#define EG_DERIVED_TAPE 0       /**< the one-step taping twin (record) */
+#define EG_DERIVED_TAPE_FUSED 1 /**< the K-step taping twin (record) */
+#define EG_DERIVED_STEP_VJP 2   /**< the per-step vjp (reverse) */
+#define EG_DERIVED_FUSED_VJP 3  /**< the K-step vjp (steps_reverse fused) */
+#define EG_DERIVED_REFINE_ENTRY                                                \
+    4 /**< the event refine entry (events refine)                              \
+       */
+#define EG_DERIVED_REFINE_NEWTON                                               \
+    5 /**< refine entry + its jvp in the event time */
+#define EG_DERIVED_REFINE_VJP                                                  \
+    6 /**< vjp of the refine entry (refine + record) */
+#define EG_DERIVED_STATE_GUARD 7 /**< the state guard (refine) */
+#define EG_DERIVED_STATE_GUARD_VJP                                             \
+    8 /**< vjp of the state guard (refine + record) */
+
+/** Matrix product flags: ``eg_unit_gemm_call.flags`` and ``eg_gemm_desc.flags``
+ * of the run door. */
+#define EG_GEMM_TRANS_A (1u << 0) /**< op(A) = A^T: A is stored (k, m) */
+#define EG_GEMM_TRANS_B (1u << 1) /**< op(B) = B^T: B is stored (n, k) */
+#define EG_GEMM_TRANS_C                                                        \
+    (1u << 2) /**< C is stored through a transposed view: (n, m) */
+#define EG_GEMM_ACCUMULATE                                                     \
+    (1u << 3) /**< C += product (beta 1); without: C = product (beta 0) */
 
 /** ``eg_unit_meta.pattern``: how eagle loads and launches a unit. */
 typedef int32_t eg_unit_pattern;
 #define EG_PATTERN_PURE 0 /**< the serial v2 entry over samples (the one pattern written) */
 
-/** ``eg_unit_meta.scalar_type``: what Real is on the wire. eg_door.h states
- *  0 and 1; BANDED is 2. */
+/** ``eg_unit_meta.scalar_type``: what Real is on the wire. */
 typedef int32_t eg_scalar_type;
 #define EG_SCALAR_FLOAT64 0
 #define EG_SCALAR_FLOAT32 1
 #define EG_SCALAR_BANDED 2 /**< banded accumulators: every REAL slot is an 8-byte cell crossing as unsigned 64-bit, made with eg_banded_pack; a host structure refuses it as EG_NOT_WRITTEN */
 
-/** ``eg_unit_meta.device_image_format`` (the values eg_door.h states). */
-typedef int32_t eg_image_format;
-#define EG_IMAGE_NONE                                                          \
-    0 /**< no device image (a unit naming ``device_image`` with NONE is        \
-         refused, EG_BAD_REQUEST) */
-#define EG_IMAGE_PTX 1
-#define EG_IMAGE_CUBIN 2
-#define EG_IMAGE_FATBIN 3
+/** ``eg_unit_fact.kind``: which member of a fact holds its value. */
+#define EG_FACT_TEXT 0   /**< ``text`` holds the value; ``number`` is 0 */
+#define EG_FACT_NUMBER 1 /**< ``number`` holds the value; ``text`` is NULL */
 
 /** What a slot holds; decides how eagle binds it (contract Role, same order). */
 typedef int32_t eg_slot_role;
@@ -135,9 +211,8 @@ typedef int32_t eg_plane_layout;
 #define EG_LAYOUT_FLAT 0        /**< (per_lane * units,) */
 #define EG_LAYOUT_PLANE_MAJOR 1 /**< (per_lane, units), (units,) when per_lane is 1 */
 
-/** Whether a plane holds a placed wide value, and the UNIT COUNT that follows.
- * Value 1 is not a layout (every scratch plane a placement makes is tiled by
- * warp) and is refused. */
+/** Whether a plane holds a placed wide value, and the UNIT COUNT that follows. Value 1 is not a layout (every scratch
+ *  plane a placement makes is tiled by warp) and is refused. */
 typedef int32_t eg_wide_layout;
 #define EG_WIDE_NONE 0        /**< not a wide value: units from ``unit``; filled with ``fill`` */
 #define EG_WIDE_WARP_TILED 2  /**< a wide value tiled by warp: device units rounded up to whole warps of 32, host one unit; never filled */
@@ -178,6 +253,14 @@ typedef int32_t eg_steps_regime;
 
 /* ---- records ------------------------------------------------------------- */
 
+/** A unit named file-independently: its name and digest, never a path. */
+struct eg_unit_ref {
+    uint32_t struct_size;
+    uint32_t reserved0;
+    const char* name;
+    uint8_t digest[EG_DIGEST_BYTES];
+};
+
 /** One argument slot of a unit's entry, at its position in the argument list.
  *  For a split kernel's source unit, the slots are what the caller binds over
  *  all stages; eagle passes each to the stage slot of the same name. */
@@ -192,22 +275,16 @@ struct eg_unit_slot {
     int32_t reserved0;
     const int64_t* shape;     /**< ``rank`` extents, NULL when rank is 0; the plane is (*shape, lanes) unless the role has a runtime length */
     const uint8_t* gather;    /**< with EG_SLOT_GATHER: 1 for each lane axis the compact plane varies along (m, the count eg_bind checks); required, with ``n_gather`` equal to ``n_lane_axes``, on a unit whose launch has lane axes */
-    const char* name; /**< the declared name: the caller resolves names to
-                         slots; eagle's reasons quote it; joins a stage slot */
+    const char* name;         /**< the declared name: the caller resolves names to slots; eagle's reasons quote it; joins a stage slot */
 };
 
 /** A companion plane of a compensated keyed sum: eagle makes it zeroed at
- *  eg_bind (the caller never passes it) and folds it into its target. */
+ *  eg_bind (the caller never passes it) and folds it into its target. The
+ *  entry that folds it is a target's (``eg_unit_target.folds``, same index). */
 struct eg_unit_companion {
     uint32_t struct_size;
     int32_t slot;             /**< the companion's slot (eagle-made) */
     int32_t target_slot;      /**< the slot it compensates */
-    int32_t reserved0;
-    const char*
-        host_fold_entry; /**< host symbol of the entry that folds it into the
-                            target (eg_launch after the unit), NULL: none */
-    const char* device_fold_function; /**< the fold function's name inside the
-                                         unit's device image, NULL: none */
 };
 
 /** A cell: a reduction over samples kept in rows of ``cell_row`` samples, folded
@@ -218,8 +295,8 @@ struct eg_unit_companion {
  *  held. Partitions that leave a gap between them are folded over their span. */
 struct eg_unit_cell {
     uint32_t struct_size;
-    eg_reduce_op op; /**< the fold (eg_door.h's reduce op); another op is
-                        refused NOT_WRITTEN */
+    eg_reduce_op op; /**< the fold (EG_REDUCE_*); an op the runtime does not
+                        fold a cell by is refused NOT_WRITTEN */
     uint32_t internal;        /**< 1: only a later stage reads it and the caller never declared it: eagle's own, not handed back */
     int32_t columns;          /**< components of the cell, >= 1 */
     const int32_t* slots;     /**< ``columns`` row-plane slots in THIS unit, NULL: this unit binds none (a source unit's internal cell) */
@@ -228,6 +305,7 @@ struct eg_unit_cell {
                                     *   of the lane that won each row (a real holding a whole number), and then folds pairs (value, lane): the larger (smaller)
                                     *   value wins, equal values go to the lower lane, a NaN never wins, and no winner has the lane ``nSamples``. */
     uint32_t position;        /**< 1: the cell takes the lane of the winner instead of its value (needs ``comp_slots``; MAX and MIN only) */
+    uint32_t reserved0;
 };
 
 /** A plane keyed by kept lane axes, owned by eagle between stages (eg_bind sizes
@@ -289,8 +367,7 @@ struct eg_unit_dispatch {
     int32_t stale_slot;       /**< SEGMENTED with a dynamic selector: per-sample stale mask eagle makes, else -1 */
     int32_t offsets_slot;     /**< a branch unit: the K+1 run offsets eagle makes, else -1 */
     const struct eg_unit_ref* classify; /**< a static-selector branch unit: the classify unit (passed in deps), NULL: none */
-    const char*
-        name; /**< the group's name: the caller's resolve step and reasons */
+    const char* name;         /**< the group's name: the caller's resolve step and reasons */
     int32_t k;                /**< the group's branches: the mix is k uint32, the offsets k+1 int64 */
     int32_t reserved0;
     const struct eg_unit_ref* const* branches; /**< a branch unit: k refs (passed in deps); branches[j] runs over the run of class j, the
@@ -300,6 +377,7 @@ struct eg_unit_dispatch {
                                           classify set, sweep NULL) or dynamic (stale_slot and sweep set, classify NULL); any other mix is refused */
     const struct eg_branch_cost* const* branch_costs; /**< AUTO: k entries, branches[j]'s cost; NULL: not stated (AUTO runs as built) */
     uint32_t cost_flags;      /**< EG_DISPATCH_FUSED_VECTORISED, EG_DISPATCH_VECTOR_STATED; 0: none stated */
+    uint32_t reserved1;
 };
 
 #define EG_BRANCH_VECTORISED (1u << 0)   /**< eg_branch_cost.flags: this branch's host loop vectorises */
@@ -380,14 +458,9 @@ struct eg_unit_launch {
     int32_t index_count_slot;         /**< the caller's prefix count; set without a map slot: a prefix set, -1: none */
     int32_t n_plane_axes;
     int64_t group;                    /**< lanes per compaction group (eg_runner_new), >= 1 */
-    const char* const*
-        lane_labels; /**< n_lane_axes labels, an entry NULL: unlabelled; the
-                        caller maps label=extent to n_samples */
+    const char* const* lane_labels;   /**< n_lane_axes labels, an entry NULL: unlabelled; the caller maps label=extent to n_samples */
     const int64_t* lane_extents;      /**< n_lane_axes extents, -1: runtime (the first axis only) */
     const struct eg_unit_plane_axes* const* plane_axes; /**< eg_bind's shape check of named-axis sinks */
-    const struct eg_unit_box* host_box; /**< the host entry's box, NULL: none */
-    const struct eg_unit_box*
-        device_box; /**< the device function's box, NULL: none */
 };
 
 /** The measured rows of steps_reverse AUTO: a row is (state width, K, narrowest
@@ -420,17 +493,9 @@ struct eg_unit_finish {
     int64_t steps_max;        /**< AUTO: the most steps one launch takes, >= 1; else 0 */
     int64_t step_ops;         /**< one step's operation count (cadence, chunk length), -1: not counted */
     int64_t fp64_ops_ir;      /**< one step's 64-bit float operations counted in the IR, -1: not counted */
-    const struct eg_unit_steps_table*
-        host_steps_reverse; /**< NULL: no rows, AUTO picks PER_STEP */
-    const struct eg_unit_steps_table*
-        device_steps_reverse; /**< NULL: no rows, AUTO picks PER_STEP */
     int32_t n_events;         /**< the comparisons of the stop rule (its `or` leaves, in operand order), counted by the
                                    library; 0: none. Event i of a GUARD link is the i-th of them */
     int32_t reserved1;
-    const char* device_persist_function; /**< AUTO: the persistent entry in the
-                                            device image, NULL: not stated */
-    const char* device_range_function; /**< AUTO: the contiguous-range entry in
-                                          the device image, NULL: not stated */
 };
 
 /** The team a stage runs on (eg_unit_stage.team). Slot indices are into the
@@ -450,7 +515,9 @@ struct eg_unit_team {
 };
 
 /** Where one target holds a group's scratch entry
- * (``eg_unit_group_scratch.host_realisation`` and ``device_realisation``). */
+ * (``eg_unit_target.realisations``, one per entry of
+ * ``eg_unit_group.scratch``): each target states its own, and only the plan's
+ * target's decides whether eagle makes a plane. */
 typedef int32_t eg_scratch_realisation;
 #define EG_SCRATCH_LOCAL 0 /**< an array of the unit's own text, on the stack of the thread that runs the group */
 #define EG_SCRATCH_PLANE 1 /**< a plane eagle makes at ``eg_plan_new``: ``slot`` names the LOOKUP slot the entry reads it through */
@@ -473,14 +540,7 @@ struct eg_unit_group_scratch {
                             of a value (a unit's scratch is never a BAND_PARTIAL
                             or UINT32 plane) */
     int32_t rank;        /**< the length of ``shape``: 0 for a scalar value */
-    eg_scratch_realisation
-        host_realisation; /**< where the host entry holds it: LOCAL (the unit's
-                             own text) or PLANE (eagle makes it at
-                             ``eg_plan_new``). A zero-filled member is LOCAL */
-    eg_scratch_realisation
-        device_realisation; /**< the same for the device function: each target
-                               states its own, and only the plan's target's
-                               decides whether eagle makes a plane */
+    int32_t reserved0;
     const int64_t* shape; /**< ``rank`` extents of one value, each >= 1, NULL
                              when rank is 0 */
     int64_t elements; /**< scalars per group: the group's size bound times the
@@ -542,7 +602,7 @@ struct eg_unit_group {
                          indices of PLANE_IN or written (MUTABLE, PLANE_OUT,
                          OUT) plane slots, NULL when 0. ``eg_bind`` refuses a
                          call that binds overlapping memory to two of them when
-                         one is written */
+                         one is written. Absent: none */
     int32_t n_distinct;            /**< the length of ``distinct_slots`` */
     int32_t reserved1;
     int32_t order_slot; /**< KEY: the slot of the INT32 LOOKUP plane eagle makes
@@ -688,7 +748,7 @@ struct eg_unit_link {
  *  (0 included) BAD_REQUEST; a recorded refine run takes window 1 only. */
 struct eg_unit_derived {
     uint32_t struct_size;
-    eg_derived_role role;     /**< EG_DERIVED_* (eg_door.h) */
+    eg_derived_role role;     /**< EG_DERIVED_* */
     int32_t of_unit;          /**< the primal's index in the library table (a taping twin shares its name) */
     int32_t tape_slot;
     int32_t n_taped;
@@ -713,13 +773,13 @@ struct eg_unit_derived {
 /**
  * A unit that is one dense contraction states ``eg_unit_meta.gemm``: the matrix
  * products the library lowered it to. The library states them; eagle lowers
- * nothing. A unit with the member still carries its full kernel
- * (``host_entry``) and its device function, because a HOST plan of it runs that
- * kernel's own loop, bit for bit as without the member, and so does a DEVICE
- * plan the door cannot route. A DEVICE plan the door can route (one partition;
- * not split, segmented, with cells, companions, an index set or an active set)
- * runs the stated products through cuBLAS on the context's stream INSTEAD of
- * the kernel, in a recording or not, and sets EG_ENTRY_GEMM in
+ * nothing. A unit with the member still carries its full kernel (each target
+ * record's ``entry``), because a HOST plan of it runs that kernel's own loop,
+ * bit for bit as without the member, and so does a DEVICE plan the door cannot
+ * route. A DEVICE plan the door can route (one partition; not split, segmented,
+ * with cells, companions, an index set or an active set) runs the stated
+ * products through cuBLAS on the context's stream INSTEAD of the kernel, in a
+ * recording or not, and sets EG_ENTRY_GEMM in
  * ``eg_plan_entry_figures``; a DEVICE runner launches the kernel. cuBLAS is
  * opened at run time (libcublas.so.13, then .12), never linked; a routable
  * DEVICE plan whose cuBLAS cannot be opened is EG_FAULT naming the files tried,
@@ -772,6 +832,158 @@ struct eg_unit_gemm {
     int64_t lane_fanin;                           /**< the other operand's free extent: a PER_LANE extent is n_samples / it; 0: none */
     const struct eg_unit_gemm_call* const* calls; /**< n_calls records, run in order */
 };
+
+/* ---- target records ------------------------------------------------------ */
+
+/**
+ * One fact a library states about its own build of a unit, by name, in its
+ * target record. Only the library that wrote the record and the runtime of its
+ * key read it; under its key the runtime refuses, by name, a fact name it does
+ * not know and a fact of the wrong kind. The facts of the device runtime's key,
+ * each stated only with a value:
+ * ``image`` (TEXT: the symbol of the device image's bytes), ``image_size``
+ * (TEXT: the symbol of a ``const uint64_t`` holding the image's byte count,
+ * written at compile time), ``image_format`` (NUMBER: 1 ptx, 2 cubin, 3
+ * fatbin),
+ * ``compiler`` (TEXT: the compiler that made the image), ``flags`` (TEXT: its
+ * flags, as given), ``ptx_isa`` (NUMBER: the PTX ISA of the image's PTX, major
+ * * 10 + minor; ``eg_unit_load`` refuses an image with no machine code for the
+ * device whose PTX is newer than the driver takes), ``persist_function`` and
+ * ``range_function`` (TEXT: the persistent and the contiguous-range entries of
+ * a unit whose finish steps are AUTO). The unit library exports every symbol a
+ * fact names with C linkage and default visibility. The host runtime's key
+ * states none.
+ */
+struct eg_unit_fact {
+    uint32_t struct_size;
+    int32_t kind;     /**< EG_FACT_TEXT or EG_FACT_NUMBER */
+    const char* name; /**< the fact's name, unique in its record; the record
+                         lists its facts sorted by name */
+    const char* text; /**< TEXT: the value; NUMBER: NULL */
+    int64_t number;   /**< NUMBER: the value; TEXT: 0 */
+};
+
+/**
+ * What one target makes of a unit (``eg_unit_meta.targets``): written by the
+ * library that serves the target, read only by the runtime whose key is
+ * ``key``. The records of a unit are sorted by key and the keys are unique;
+ * under its key the runtime refuses, by name, two records of one key and a fold
+ * or realisation count that disagrees with the body.
+ */
+struct eg_unit_target {
+    uint32_t struct_size;
+    int32_t n_folds; /**< ``eg_unit_body.n_companions`` */
+    int32_t
+        n_realisations; /**< ``eg_unit_group.n_scratch``; 0 without a group */
+    int32_t n_facts;
+    const char* key; /**< the target id of the library that wrote the record */
+    const char* entry; /**< the unit's entry on this target: the host symbol of
+                          the serial entry, or the kernel name inside the device
+                          image; NULL: none */
+    const struct eg_unit_box* box; /**< the entry's thread box, NULL: none */
+    const struct eg_unit_steps_table*
+        steps_reverse; /**< the measured rows steps_reverse AUTO reads on this
+                          target
+                            (``eg_runner_desc.steps_reverse``), NULL: no rows,
+                          AUTO picks PER_STEP */
+    const char* const*
+        folds; /**< ``n_folds`` entries, one per ``eg_unit_body.companions`` in
+                  order: the entry that folds that companion into its target
+                  (after the unit's launch), an entry NULL: none; NULL when
+                  ``n_folds`` is 0 */
+    const eg_scratch_realisation*
+        realisations; /**< ``n_realisations`` entries, one per
+                         ``eg_unit_group.scratch`` in order: LOCAL (the unit's
+                         own text) or PLANE (eagle makes it at
+                           ``eg_plan_new``); NULL when 0 */
+    const struct eg_unit_fact* const*
+        facts; /**< ``n_facts`` facts of the library's own, sorted by name */
+};
+
+/* ---- the unit and the library -------------------------------------------- */
+
+/** What the unit of a stage ranges over (``eg_unit_stage.space``). */
+#define EG_STAGE_LANES 0 /**< the lanes of the launch */
+#define EG_STAGE_RUN                                                           \
+    1 /**< the run: one call, after the stages before it folded their cells    \
+         (no team) */
+#define EG_STAGE_KEYS                                                          \
+    2 /**< the keys of the keyed record ``keyed``: one call over the keys,     \
+         after the stages before it folded the keyed plane (no team) */
+
+/** One stage of a split unit: the stage unit by reference, its cells and team.
+ */
+struct eg_unit_stage {
+    uint32_t struct_size;
+    int32_t n_cells_in, n_cells_out;
+    int32_t space; /**< EG_STAGE_*; a stage that ranges over the run or the keys
+                      has no team */
+    const struct eg_unit_ref* unit;
+    const char* const* cells_in;
+    const char* const* cells_out;
+    const struct eg_unit_team* team; /**< NULL: no team */
+    int32_t keyed; /**< space KEYS: the record in the unit's keyed table whose
+                      keys the stage ranges over; else -1 */
+    int32_t reserved0;
+};
+
+/** One unit of the library. */
+struct eg_unit_meta {
+    uint32_t struct_size;
+    uint32_t flags; /**< EG_UNIT_CALLER_CARDS, EG_UNIT_CHECKED; other bits are
+                       refused */
+    const char* name;
+    uint8_t digest[EG_DIGEST_BYTES];
+    eg_unit_pattern pattern;
+    eg_scalar_type scalar_type; /**< FLOAT64, FLOAT32, or BANDED: a REAL slot is
+                                   an 8-byte cell crossing as unsigned 64-bit,
+                                   made with eg_banded_pack (refused on a host
+                                   structure as not written) */
+    int32_t n_stages;           /**< 0: not a split unit */
+    int32_t reserved1;
+    const struct eg_unit_stage* const* stages;
+    const struct eg_unit_body* body;
+    const struct eg_unit_launch* launch;
+    const struct eg_unit_finish* finish;   /**< NULL: no finish */
+    const struct eg_unit_derived* derived; /**< NULL: a primal unit */
+    const struct eg_unit_gemm* gemm; /**< NULL: none; the matrix products a
+                                        DEVICE plan runs instead of a kernel */
+    int32_t fault_slot; /**< CHECKED UNIT (EG_UNIT_CHECKED): the SHARED int64
+                           LOOKUP slot of 2 cells (slot ordinal, index) the
+                           unit's generated checks claim (see ``eg_unit_load``);
+                           not read without the flag */
+    int32_t reserved2;
+    const struct eg_unit_group* group; /**< NULL: the unit has no group; else
+                                          the set of lanes its body runs over */
+    int32_t address_bytes; /**< 4 or 8: the width of the unit's addresses
+                              (the index width of its build);
+                              ``eg_unit_load`` refuses a value other than the
+                              one the library's
+                                ``eagle_layout_sizes`` states */
+    int32_t n_targets;
+    const struct eg_unit_target* const*
+        targets; /**< ``n_targets`` records sorted by key, keys unique (TARGET
+                    RECORDS) */
+};
+
+/** The top of the tree: what ``eg_unit_library_meta`` returns. */
+struct eg_library_meta {
+    uint32_t struct_size;
+    uint32_t schema_major; /**< EG_META_SCHEMA_MAJOR of the meta's build;
+                              another value is refused */
+    uint32_t n_units;
+    uint32_t reserved0;
+    const struct eg_unit_meta* const* units;
+};
+
+/** The exported symbol's type (the runtime dlsyms EG_UNIT_LIBRARY_META_SYMBOL).
+ */
+typedef const struct eg_library_meta* (*eg_unit_library_meta_fn)(void);
+
+/** The function every unit library defines (EG_UNIT_LIBRARY_META_SYMBOL);
+ * declared here so a unit library including this header has its definition
+ * checked. The runtime never links it: it reaches it by dlsym. */
+const struct eg_library_meta* eg_unit_library_meta(void);
 
 #ifdef __cplusplus
 }

@@ -10,6 +10,8 @@
 #include "eagle/door/host/Team.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
 #include <functional>
 #include <limits>
 #include <numeric>
@@ -152,14 +154,196 @@ std::vector<exec::Partition> read_partitions(const eg_plan_desc& d) {
     return parts;
 }
 
-/** @brief The bytes a uniform of wire dtype @p dtype occupies in a unit of @p scalar. */
-std::size_t uniform_bytes(std::int32_t dtype, std::int32_t scalar) {
+/** @brief What a uniform slot holds on the wire (the slot's dtype, and for a
+ * real the unit's scalar). */
+enum class Wire { Int32, UInt32, Int64, Float32, Float64, Banded, Bool };
+
+Wire wire_of(std::int32_t dtype, std::int32_t scalar)
+{
     switch (dtype) {
-        case EG_DTYPE_REAL: return scalar == EG_SCALAR_FLOAT32 ? 4 : 8;
-        case EG_DTYPE_INT64: return 8;
-        case EG_DTYPE_INT32:
-        case EG_DTYPE_UINT32: return 4;
-        default: return 1;  // EG_DTYPE_BOOL (eg_unit_load refuses the rest)
+    case EG_DTYPE_REAL:
+        return scalar == EG_SCALAR_FLOAT32 ? Wire::Float32
+            : scalar == EG_SCALAR_BANDED   ? Wire::Banded
+                                           : Wire::Float64;
+    case EG_DTYPE_INT64:
+        return Wire::Int64;
+    case EG_DTYPE_INT32:
+        return Wire::Int32;
+    case EG_DTYPE_UINT32:
+        return Wire::UInt32;
+    default:
+        return Wire::Bool; // EG_DTYPE_BOOL (eg_unit_load refuses the rest)
+    }
+}
+
+std::size_t wire_bytes(Wire w)
+{
+    switch (w) {
+    case Wire::Int64:
+    case Wire::Float64:
+    case Wire::Banded:
+        return 8;
+    case Wire::Int32:
+    case Wire::UInt32:
+    case Wire::Float32:
+        return 4;
+    default:
+        return 1;
+    }
+}
+
+const char* wire_name(Wire w)
+{
+    switch (w) {
+    case Wire::Int32:
+        return "int32";
+    case Wire::UInt32:
+        return "uint32";
+    case Wire::Int64:
+        return "int64";
+    case Wire::Float32:
+        return "float32";
+    case Wire::Float64:
+        return "float64";
+    case Wire::Banded:
+        return "banded real";
+    default:
+        return "bool";
+    }
+}
+
+/** @brief The number of a uniform as text, for a refusal. */
+std::string value_text(eg_value_kind kind, const eg_value& v)
+{
+    if (kind == EG_VALUE_BOOL)
+        return v.i == 0 ? "false" : v.i == 1 ? "true" : std::to_string(v.i);
+    if (kind == EG_VALUE_INT)
+        return std::to_string(v.i);
+    char text[40];
+    std::snprintf(text, sizeof text, "%.17g", v.r);
+    return text;
+}
+
+/** @brief Whether the whole value @p r fits the integer wire @p w (its range,
+ * both ends). */
+bool whole_fits(double r, Wire w)
+{
+    switch (w) {
+    case Wire::Int32:
+        return r >= -2147483648.0 && r <= 2147483647.0;
+    case Wire::UInt32:
+        return r >= 0.0 && r <= 4294967295.0;
+    default:
+        return r >= -9223372036854775808.0 && r < 9223372036854775808.0;
+    }
+}
+
+bool int_fits(std::int64_t i, Wire w)
+{
+    switch (w) {
+    case Wire::Int32:
+        return i >= std::numeric_limits<std::int32_t>::min()
+            && i <= std::numeric_limits<std::int32_t>::max();
+    case Wire::UInt32:
+        return i >= 0 && i <= std::numeric_limits<std::uint32_t>::max();
+    default:
+        return true;
+    }
+}
+
+/** @brief Whether the whole number @p i is what @p d, its conversion to a
+ * float, holds. */
+bool round_trips(double d, std::int64_t i)
+{
+    return d < 9223372036854775808.0 && static_cast<std::int64_t>(d) == i;
+}
+
+/** @brief The wire bytes of one uniform: @p kind and @p v converted to the wire
+ * type of @p slot of @p unit, written to @p out (at most 8 bytes); a value that
+ * does not convert to itself is refused naming the unit, the slot and the
+ * reason. */
+void uniform_from(const eg_unit_s& unit, int slot, eg_value_kind kind,
+    const eg_value& v, unsigned char* out)
+{
+    const SlotFacts& sf = unit.slots[static_cast<std::size_t>(slot)];
+    const Wire w        = wire_of(sf.dtype, unit.scalar_type);
+    const auto no       = [&](const std::string& reason) {
+        refuse(EG_BAD_REQUEST,
+            "unit '" + unit.name + "': slot " + std::to_string(slot) + " ('"
+                + sf.name + "'): " + value_text(kind, v) + " " + reason);
+    };
+    if (kind != EG_VALUE_INT && kind != EG_VALUE_REAL && kind != EG_VALUE_BOOL)
+        refuse(EG_BAD_REQUEST,
+            "unit '" + unit.name + "': slot " + std::to_string(slot) + " ('"
+                + sf.name + "'): value kind " + std::to_string(kind)
+                + " is not EG_VALUE_INT, EG_VALUE_REAL or EG_VALUE_BOOL");
+    if (kind == EG_VALUE_BOOL && v.i != 0 && v.i != 1)
+        no("is not 0 or 1");
+    switch (w) {
+    case Wire::Int32:
+    case Wire::UInt32:
+    case Wire::Int64: {
+        std::int64_t i = v.i;
+        if (kind == EG_VALUE_INT && !int_fits(i, w))
+            no(std::string("does not fit ") + wire_name(w));
+        if (kind == EG_VALUE_REAL) {
+            if (!std::isfinite(v.r))
+                no("is not finite");
+            if (v.r != std::trunc(v.r))
+                no("is not a whole number");
+            if (!whole_fits(v.r, w))
+                no(std::string("does not fit ") + wire_name(w));
+            i = static_cast<std::int64_t>(v.r);
+        }
+        const std::uint32_t u = static_cast<std::uint32_t>(i);
+        std::memcpy(out,
+            w == Wire::Int64 ? static_cast<const void*>(&i)
+                             : static_cast<const void*>(&u),
+            wire_bytes(w));
+        return;
+    }
+    case Wire::Float32:
+    case Wire::Float64:
+    case Wire::Banded: {
+        if (kind == EG_VALUE_BOOL)
+            no("is a bool");
+        double r = v.r;
+        if (kind == EG_VALUE_INT) {
+            const double held = w == Wire::Float32
+                ? static_cast<double>(static_cast<float>(v.i))
+                : static_cast<double>(v.i);
+            if (!round_trips(held, v.i))
+                no(std::string("is not exact in ")
+                    + (w == Wire::Float32 ? "float32" : "float64"));
+            r = static_cast<double>(v.i);
+        } else if (!std::isfinite(r)) {
+            no("is not finite");
+        }
+        if (w == Wire::Banded) {
+            const std::uint64_t cell = banded_cell(r,
+                "unit '" + unit.name + "': slot " + std::to_string(slot) + " ('"
+                    + sf.name + "'): " + value_text(kind, v));
+            std::memcpy(out, &cell, sizeof cell);
+        } else if (w == Wire::Float32) {
+            // beyond float32's range the cast is undefined: compare first
+            if (std::fabs(r)
+                > static_cast<double>(std::numeric_limits<float>::max()))
+                no("does not fit float32");
+            const float f = static_cast<float>(r);
+            std::memcpy(out, &f, sizeof f);
+        } else {
+            std::memcpy(out, &r, sizeof r);
+        }
+        return;
+    }
+    default: {
+        if (kind == EG_VALUE_REAL)
+            no("is not a bool");
+        if (kind == EG_VALUE_INT && v.i != 0 && v.i != 1)
+            no("is not 0 or 1");
+        *out = static_cast<unsigned char>(v.i);
+        return;
+    }
     }
 }
 
@@ -460,13 +644,20 @@ void check_distinct(const eg_plan_s& plan, const std::vector<bool>& seen,
 }
 
 /** @brief Check every entry of @p d before any binding changes (a bind is all or none). */
-void check_bind(const eg_ctx& ctx, const eg_plan_s& plan, const eg_bind_desc& d) {
+void check_bind(
+    const Context& ctx, const eg_plan_s& plan, const eg_bind_desc& d)
+{
     if (d.flags != 0)
         refuse(EG_BAD_REQUEST, "eg_bind_desc.flags: unknown bits " + std::to_string(d.flags));
-    if (d.n_planes < 0 || d.n_uniforms < 0 ||
-        (d.n_planes > 0 && (d.plane_slots == nullptr || d.planes == nullptr)) ||
-        (d.n_uniforms > 0 && (d.uniform_slots == nullptr || d.uniform_values == nullptr)))
-        refuse(EG_BAD_REQUEST, "eg_bind_desc: counts without their arrays");
+    if (d.n_planes < 0 || d.n_uniforms < 0
+        || (d.n_planes > 0 && (d.plane_slots == nullptr || d.planes == nullptr))
+        || (d.n_uniforms > 0
+            && (d.uniform_slots == nullptr || d.uniform_kinds == nullptr
+                || d.uniform_values == nullptr)))
+        refuse(EG_BAD_REQUEST,
+            "eg_bind_desc: counts without their arrays (n_planes needs "
+            "plane_slots and planes, n_uniforms needs uniform_slots, "
+            "uniform_kinds and uniform_values)");
     const int n_slots = static_cast<int>(plan.bindings.size());
     std::vector<bool> seen(n_slots, false);
     const auto take = [&](int slot, bool plane) {
@@ -493,8 +684,10 @@ void check_bind(const eg_ctx& ctx, const eg_plan_s& plan, const eg_bind_desc& d)
     }
     for (int i = 0; i < d.n_uniforms; ++i) {
         take(d.uniform_slots[i], false);
-        if (d.uniform_values[i] == nullptr)
-            refuse(EG_BAD_REQUEST, "uniform for slot " + std::to_string(d.uniform_slots[i]) + " is NULL");
+        unsigned char wire[8];
+        uniform_from(*plan.unit, d.uniform_slots[i], d.uniform_kinds[i],
+            d.uniform_values[i],
+            wire); // every value converts before any is stored
     }
     if (plan.unit->index_map_slot >= 0) check_index_set(plan, d);
     const auto bound_plane = [&](int slot) -> const eg_plane_s* {    // this call's plane for the slot, else the one it holds
@@ -582,7 +775,9 @@ DLDataType cell_row_dtype(CellElement element) {
 
 /** @brief The scratch plane of team plane @p t: per_lane elements per unit, the units counted by the plane's unit (a TARGET plane's from @p cells, the
  *  cells of the caller's target plane); a placed wide value is one unit on the host, whole warps of 32 on the device. Full of its fill, made once. */
-static eg_plane_s* make_team_plane(eg_ctx& ctx, const eg_unit_s& unit, const TeamPlaneFacts& t, std::int64_t n, bool device, std::int64_t cells) {
+static eg_plane_s* make_team_plane(Context& ctx, const eg_unit_s& unit,
+    const TeamPlaneFacts& t, std::int64_t n, bool device, std::int64_t cells)
+{
     const std::int64_t count = t.unit == EG_UNIT_ONCE ? 1 : t.unit == EG_UNIT_KEY ? key_count(unit, unit.keyed[static_cast<std::size_t>(t.keyed)], n)
                              : t.unit == EG_UNIT_TARGET ? chunks_of(n, cells, unit.scatter_chunks) * cells : n;
     const std::int64_t units = t.wide != EG_WIDE_WARP_TILED ? count : device ? (count + 31) / 32 * 32 : 1;
@@ -594,7 +789,8 @@ static eg_plane_s* make_team_plane(eg_ctx& ctx, const eg_unit_s& unit, const Tea
 }
 
 /** @brief eg_plan_new: a host or DEVICE plan of the unit over checked partitions. */
-void plan_new(eg_ctx& ctx, const eg_plan_desc* desc, eg_plan** out) {
+void plan_new(Context& ctx, const eg_plan_desc* desc, eg_plan** out)
+{
     if (out == nullptr) refuse(EG_BAD_REQUEST, "eg_plan_new: out is NULL");
     *out = nullptr;
     const eg_plan_desc d = read_input(desc, "eg_plan_desc");
@@ -893,7 +1089,8 @@ void plan_new(eg_ctx& ctx, const eg_plan_desc* desc, eg_plan** out) {
 }
 
 /** @brief eg_plan_free: drop the plan's plane and unit references. */
-void plan_free(eg_ctx& ctx, eg_plan_s* plan) {
+void plan_free(Context& ctx, eg_plan_s* plan)
+{
     ctx.plans.erase(plan);
     for (eg_plan_s::Binding& b : plan->bindings)
         if (b.plane != nullptr) plane_release(ctx, b.plane);
@@ -915,7 +1112,8 @@ void plan_free(eg_ctx& ctx, eg_plan_s* plan) {
 }
 
 /** @brief Drop one reference to @p plan (the caller's or a runner's); the last frees it. */
-void plan_release(eg_ctx& ctx, eg_plan_s* plan) {
+void plan_release(Context& ctx, eg_plan_s* plan)
+{
     if (--plan->refs == 0) plan_free(ctx, plan);
 }
 
@@ -942,12 +1140,14 @@ void fill_extents(eg_plan_s& plan, int slot, const DLTensor& t) {
     }
 }
 
-void renew_target_scratch(eg_ctx& ctx, eg_plan_s& plan, int slot, const DLTensor& t);
+void renew_target_scratch(
+    Context& ctx, eg_plan_s& plan, int slot, const DLTensor& t);
 
 /** @brief Restart what eagle owns beside the target in @p slot, whose plane is @p t: its compensation companion,
  *  zeroed (in place when the target's shape and dtype are those it was made for, else made again), and an
  *  ordered scatter's target scratch, made again sized by the target. */
-void renew_owned(eg_ctx& ctx, eg_plan_s& plan, int slot, const DLTensor& t) {
+void renew_owned(Context& ctx, eg_plan_s& plan, int slot, const DLTensor& t)
+{
     for (const CompanionFacts& c : plan.unit->companions) {     // a new target: its companion, zeroed, of its shape and dtype
         if (c.target != slot) continue;
         eg_plane_s* held = plan.bindings[c.slot].plane;
@@ -975,7 +1175,9 @@ void renew_owned(eg_ctx& ctx, eg_plan_s& plan, int slot, const DLTensor& t) {
 
 /** @brief Make again the scratch planes sized by the target bound at @p slot, whose plane is @p t: an ordered scatter's partial
  *  sums, and the planes a split unit's launches write and read beside the target. */
-void renew_target_scratch(eg_ctx& ctx, eg_plan_s& plan, int slot, const DLTensor& t) {
+void renew_target_scratch(
+    Context& ctx, eg_plan_s& plan, int slot, const DLTensor& t)
+{
     for (std::size_t k = 0; k < plan.unit->team_planes.size(); ++k) {
         const TeamPlaneFacts& tp = plan.unit->team_planes[k];
         if (tp.unit != EG_UNIT_TARGET || tp.target != slot) continue;
@@ -987,7 +1189,9 @@ void renew_target_scratch(eg_ctx& ctx, eg_plan_s& plan, int slot, const DLTensor
 }
 
 /** @brief eg_clear: zero each named output plane and what eagle owns beside it, in the stream order of @p ctx. */
-void clear(eg_ctx& ctx, eg_plan_s* plan, std::int32_t n_slots, const std::int32_t* slots) {
+void clear(Context& ctx, eg_plan_s* plan, std::int32_t n_slots,
+    const std::int32_t* slots)
+{
     check_handle(ctx.plans, plan, "plan");
     if (ctx.rec != nullptr || ctx.dev_rec != nullptr)
         refuse(EG_BAD_REQUEST, "eg_clear while recording (eg_record_begin .. eg_record_end): clear between launches, outside the recording");
@@ -1020,8 +1224,63 @@ void clear(eg_ctx& ctx, eg_plan_s* plan, std::int32_t n_slots, const std::int32_
     }
 }
 
+/** @brief eg_plan_unbind: drop the planes of the named slots; every check runs
+ * before the first plane is dropped. */
+void unbind(Context& ctx, eg_plan_s* plan, std::int32_t n_slots,
+    const std::int32_t* slots)
+{
+    check_handle(ctx.plans, plan, "plan");
+    if (ctx.rec != nullptr || ctx.dev_rec != nullptr)
+        refuse(EG_BAD_REQUEST,
+            "eg_plan_unbind while recording (eg_record_begin .. "
+            "eg_record_end): unbind outside the recording");
+    if (n_slots < 0 || (n_slots > 0 && slots == nullptr))
+        refuse(EG_BAD_REQUEST, "eg_plan_unbind: n_slots without its array");
+    if (plan->refs > (plan->caller_ref ? 1 : 0))
+        refuse(EG_BAD_REQUEST,
+            "plan: held by a graph or runner; unbind it after they are freed");
+    const int n_all = static_cast<int>(plan->bindings.size());
+    std::vector<bool> seen(static_cast<std::size_t>(n_all), false);
+    for (std::int32_t i = 0; i < n_slots; ++i) {
+        const int slot = slots[i];
+        if (slot < 0 || slot >= n_all)
+            refuse(EG_BAD_REQUEST,
+                "unknown slot " + std::to_string(slot) + " (the unit has "
+                    + std::to_string(n_all) + ")");
+        const SlotFacts& s = plan->unit->slots[static_cast<std::size_t>(slot)];
+        const std::string name
+            = "slot " + std::to_string(slot) + " ('" + s.name + "')";
+        if (s.role == EG_ROLE_UNIFORM)
+            refuse(EG_BAD_REQUEST,
+                name + " is a uniform: a uniform is rebound, never unbound");
+        if (const char* why = made_reason(*plan->unit, slot))
+            refuse(EG_BAD_REQUEST, name + " " + why);
+        if (plan->bindings[static_cast<std::size_t>(slot)].plane == nullptr)
+            refuse(EG_BAD_REQUEST, name + " is unbound");
+        if (seen[static_cast<std::size_t>(slot)])
+            refuse(EG_BAD_REQUEST, name + " unbound twice in one call");
+        seen[static_cast<std::size_t>(slot)] = true;
+    }
+    std::vector<eg_plane_s*> dropped;
+    {
+        const TableRebinding rebinding(
+            ctx.table_gate); // waits for the host table runs in progress
+        ++plan->binds;
+        for (std::int32_t i = 0; i < n_slots; ++i) {
+            eg_plan_s::Binding& b
+                = plan->bindings[static_cast<std::size_t>(slots[i])];
+            dropped.push_back(b.plane);
+            b.plane = nullptr;
+            b.bound = false;
+        }
+    }
+    for (eg_plane_s* p : dropped)
+        plane_release(ctx, p); // a deleter runs after the gate opens
+}
+
 /** @brief eg_set_count: write @p m into the bound index count plane, in the stream order of @p ctx. */
-void set_count(eg_ctx& ctx, eg_plan_s* plan, std::uint32_t m) {
+void set_count(Context& ctx, eg_plan_s* plan, std::uint32_t m)
+{
     check_handle(ctx.plans, plan, "plan");
     if (ctx.rec != nullptr || ctx.dev_rec != nullptr)
         refuse(EG_BAD_REQUEST, "eg_set_count while recording (eg_record_begin .. eg_record_end): set the count between replays");
@@ -1048,7 +1307,9 @@ bool gemm_routed(const eg_plan_s& plan) {
 
 /** @brief eg_plan_entry_figures: the device entries of the plan's unit as read at load; a host plan, a routed gemm unit or a
  *  unit with no device function of its own has none (a routed gemm unit sets EG_ENTRY_GEMM). */
-void plan_entry_figures(eg_ctx& ctx, const eg_plan_s* plan, eg_entry_figures* out) {
+void plan_entry_figures(
+    Context& ctx, const eg_plan_s* plan, eg_entry_figures* out)
+{
     check_handle(ctx.plans, plan, "plan");
     const eg_unit_s& u = *plan->unit;
     eg_entry_figures f{};
@@ -1085,7 +1346,10 @@ void read_cell(const eg_plan_s& plan, const void* at, void* out, std::size_t byt
 }  // namespace
 
 /** @brief eg_plan_counters: the finished counter, the steps word and every AUTO group's mix counters, read now. */
-void plan_counters(eg_ctx& ctx, const eg_plan_s* plan, struct eg_plan_counters* out, std::uint32_t* mix, std::int32_t mix_cap, std::int32_t* n_mix) {
+void plan_counters(Context& ctx, const eg_plan_s* plan,
+    struct eg_plan_counters* out, std::uint32_t* mix, std::int32_t mix_cap,
+    std::int32_t* n_mix)
+{
     check_handle(ctx.plans, plan, "plan");
     if (n_mix == nullptr) refuse(EG_BAD_REQUEST, "eg_plan_counters: n_mix is NULL");
     const eg_unit_s& u = *plan->unit;
@@ -1132,7 +1396,8 @@ std::uint64_t bound_count(const eg_plan_s& plan, int slot, const DLTensor& t) {
 }
 
 /** @brief eg_bind: check every entry, then replace the named slots. */
-void bind(eg_ctx& ctx, eg_plan_s* plan, const eg_bind_desc* desc) {
+void bind(Context& ctx, eg_plan_s* plan, const eg_bind_desc* desc)
+{
     check_handle(ctx.plans, plan, "plan");
     if (ctx.rec != nullptr || ctx.dev_rec != nullptr)
         refuse(EG_BAD_REQUEST, "eg_bind while recording (eg_record_begin .. eg_record_end): bind before recording, a recorded launch replays the planes it was recorded with");
@@ -1163,15 +1428,16 @@ void bind(eg_ctx& ctx, eg_plan_s* plan, const eg_bind_desc* desc) {
     for (int i = 0; i < d.n_uniforms; ++i) {
         const int slot = d.uniform_slots[i];
         eg_plan_s::Binding& b = plan->bindings[slot];
-        std::memcpy(b.value, d.uniform_values[i],
-                    uniform_bytes(plan->unit->slots[slot].dtype, plan->unit->scalar_type));
+        uniform_from(*plan->unit, slot, d.uniform_kinds[i], d.uniform_values[i],
+            b.value);
         b.bound = true;
         plan->params[slot] = b.value;
     }
 }
 
 /** @brief Whether @p desc names a DEVICE plan (the runner then runs on the device). */
-bool device_plans(const eg_ctx& ctx, const eg_runner_desc* desc) {
+bool device_plans(const Context& ctx, const eg_runner_desc* desc)
+{
     const eg_runner_desc d = read_input(desc, "eg_runner_desc");
     for (std::int32_t i = 0; d.plans != nullptr && i < d.n_plans; ++i)
         if (ctx.plans.count(d.plans[i]) != 0 && d.plans[i]->structure == EG_STRUCTURE_DEVICE) return true;
@@ -1186,7 +1452,9 @@ void bind_raw(eg_plan_s& plan, int slot, void* data, std::uint64_t count) {
 
 /** @brief eg_launch: the host team (or the serial reference) over each partition; a DEVICE plan
  *  queues one kernel launch per partition on the context's stream (eg_sync waits for them). */
-void launch_with_block(eg_ctx& ctx, eg_plan_s* plan, std::uint32_t block, std::uint64_t* tiles) {
+void launch_with_block(
+    Context& ctx, eg_plan_s* plan, std::uint32_t block, std::uint64_t* tiles)
+{
     check_handle(ctx.plans, plan, "plan");
     const eg_unit_s& u = *plan->unit;
     const std::string who = "launch of unit '" + u.name + "' with a block of its own: ";
@@ -1203,14 +1471,18 @@ void launch_with_block(eg_ctx& ctx, eg_plan_s* plan, std::uint32_t block, std::u
     launch(ctx, plan, tiles);
 }
 
-void plan_device_capacity(eg_ctx& ctx, const eg_plan_s* plan, std::int64_t* resident, std::int64_t* wave) {
+void plan_device_capacity(Context& ctx, const eg_plan_s* plan,
+    std::int64_t* resident, std::int64_t* wave)
+{
     check_handle(ctx.plans, plan, "plan");
     if (resident == nullptr || wave == nullptr) refuse(EG_BAD_REQUEST, "eg_plan_device_capacity: resident or wave is NULL");
     if (plan->structure != EG_STRUCTURE_DEVICE) refuse(EG_NOT_WRITTEN, "a host plan has no device capacity, which is a read of a device plan; a host plan is sized by the samples it was bound over, its partitions and the tiles one launch runs");
     device_capacity(*plan, resident, wave);
 }
 
-void plan_partitions(eg_ctx& ctx, const eg_plan_s* plan, std::int32_t cap, std::int64_t* base, std::int64_t* count, std::int32_t* n) {
+void plan_partitions(Context& ctx, const eg_plan_s* plan, std::int32_t cap,
+    std::int64_t* base, std::int64_t* count, std::int32_t* n)
+{
     check_handle(ctx.plans, plan, "plan");
     if (n == nullptr) refuse(EG_BAD_REQUEST, "eg_plan_partitions: n is NULL");
     const auto have = static_cast<std::int32_t>(plan->parts.size());
@@ -1221,7 +1493,9 @@ void plan_partitions(eg_ctx& ctx, const eg_plan_s* plan, std::int32_t cap, std::
     for (std::int32_t i = 0; i < have; ++i) base[i] = plan->parts[static_cast<std::size_t>(i)].base, count[i] = plan->parts[static_cast<std::size_t>(i)].count;
 }
 
-void plan_tiles(eg_ctx& ctx, const eg_plan_s* plan, std::uint64_t* tiles, std::uint64_t* tile_size) {
+void plan_tiles(Context& ctx, const eg_plan_s* plan, std::uint64_t* tiles,
+    std::uint64_t* tile_size)
+{
     check_handle(ctx.plans, plan, "plan");
     if (tiles == nullptr || tile_size == nullptr) refuse(EG_BAD_REQUEST, "eg_plan_tiles: tiles or tile_size is NULL");
     const eg_unit_s& u = *plan->unit;
@@ -1234,7 +1508,8 @@ void plan_tiles(eg_ctx& ctx, const eg_plan_s* plan, std::uint64_t* tiles, std::u
     for (const exec::Partition& p : plan->parts) *tiles += team ? exec::HostTeam::tile_count(p, 0) : (p.count > 0 ? 1 : 0);
 }
 
-void launch(eg_ctx& ctx, eg_plan_s* plan, std::uint64_t* tiles) {
+void launch(Context& ctx, eg_plan_s* plan, std::uint64_t* tiles)
+{
     check_handle(ctx.plans, plan, "plan");
     check_bound(*plan);
     ++plan->launches;

@@ -47,6 +47,7 @@
  */
 #include "eagle/door/eg_door.h"
 #include "eagle/door/eg_unit_meta.h"
+#include "target_rows.h"
 
 #include <stdint.h>
 #include <string.h>
@@ -242,24 +243,45 @@ void mscale_open_vjp_host(void* const* params, int64_t base, int64_t count, int6
     (void)n;
     for (int64_t i = base; i < base + count; ++i) H(2)[i] = MASK(0)[i] ? 0.0 : 2.0 * H(1)[i];
 }
-/* slots: x, y, map, count; the entry maps the positions of the set to lanes
- * itself */
+/* The write contract of the fault cell of a checked unit: claim cell 0 (the
+ * violated slot) with one atomic compare-and-swap from -1, and only the winner
+ * writes the index. */
+static void claim(void* cells, int64_t slot, int64_t index)
+{
+    int64_t* cell     = cells;
+    int64_t unclaimed = -1;
+    if (__atomic_compare_exchange_n(
+            &cell[0], &unclaimed, slot, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        __atomic_store_n(&cell[1], index, __ATOMIC_RELEASE);
+}
+#define LANE(i) ((int64_t)((const struct handle*)params[i])->samples)
+/* slots: x, y, map, count, fault; the entry maps the positions of the set to
+ * lanes itself, and a lane outside the plane it names skips and is claimed in
+ * the fault cell */
 void sset_host(void* const* params, int64_t base, int64_t count, int64_t n)
 {
     (void)n;
     for (int64_t t = base; t < base + count; ++t) {
         const int64_t i = I32(2)[t];
-        H(1)[i]         = 2.0 * H(0)[i];
+        if (i < 0 || i >= LANE(0)) {
+            claim(((const struct handle*)params[4])->data, 0, i);
+            continue;
+        }
+        H(1)[i] = 2.0 * H(0)[i];
     }
 }
-/* slots: bar_y, bar_x, kept, map, count */
+/* slots: bar_y, bar_x, kept, map, count, fault */
 void sset_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n)
 {
     (void)n;
     for (int64_t t = base; t < base + count; ++t) {
         const int64_t i = I32(3)[t];
-        H(1)[i]         = 2.0 * H(0)[i];
-        H(2)[i]         = 0.0;
+        if (i < 0 || i >= LANE(0)) {
+            claim(((const struct handle*)params[5])->data, 0, i);
+            continue;
+        }
+        H(1)[i] = 2.0 * H(0)[i];
+        H(2)[i] = 0.0;
     }
 }
 /* slots: bar_y, bar_x, kept */
@@ -489,10 +511,20 @@ SLOT(s_kbar, EG_ROLE_LOOKUP, "bar_y");
 SLOT(s_kkept, EG_ROLE_PLANE_OUT, "kept");
 SLOT_T(s_map, EG_ROLE_LOOKUP, EG_DTYPE_INT32, "active_map");
 SLOT_T(s_live, EG_ROLE_LOOKUP, EG_DTYPE_UINT32, "active_count");
+static const int64_t fault_shape[] = { 2 };
+static const struct eg_unit_slot s_fault
+    = { .struct_size = sizeof(struct eg_unit_slot),
+          .flags     = EG_SLOT_SHARED,
+          .role      = EG_ROLE_LOOKUP,
+          .dtype     = EG_DTYPE_INT64,
+          .rank      = 1,
+          .like_slot = -1,
+          .shape     = fault_shape,
+          .name      = "fault" };
 static const struct eg_unit_slot* const sset_slots[]
-    = { &s_x, &s_ky, &s_map, &s_live };
+    = { &s_x, &s_ky, &s_map, &s_live, &s_fault };
 static const struct eg_unit_slot* const sset_vjp_slots[]
-    = { &s_bar_y, &s_bar_x, &s_kept, &s_map, &s_live };
+    = { &s_bar_y, &s_bar_x, &s_kept, &s_map, &s_live, &s_fault };
 static const struct eg_unit_slot* const mscale_slots[] = { &s_x, &s_t, &s_y };
 static const struct eg_unit_slot* const mscale_vjp_slots[] = { &s_t, &s_bar_y, &s_bar_x, &s_kept };
 static const struct eg_unit_slot* const kset_slots[] = { &s_x, &s_at, &s_ky };
@@ -509,8 +541,8 @@ static const struct eg_unit_slot* const cscale_vjp_slots[] = { &s_cnt, &s_bar_y,
 BODY(cscale_body, cscale_slots, 3);
 BODY(cscale_vjp_body, cscale_vjp_slots, 3);
 BODY(iscale_body, iscale_slots, 3);
-BODY(sset_body, sset_slots, 4);
-BODY(sset_vjp_body, sset_vjp_slots, 5);
+BODY(sset_body, sset_slots, 5);
+BODY(sset_vjp_body, sset_vjp_slots, 6);
 BODY(sset_plain_vjp_body, sset_vjp_slots, 3);
 BODY(mscale_body, mscale_slots, 3);
 BODY(mscale_vjp_body, mscale_vjp_slots, 4);
@@ -524,8 +556,7 @@ CROSS_BODY(ksw_body, ksw_slots, 4);
 CROSS_BODY(ksb_body, ksb_slots, 5);
 BODY(iscale_vjp_body, iscale_vjp_slots, 3);
 static const struct eg_unit_slot* const scale_vjp_comp_slots[] = { &s_x, &s_w, &s_bar_y, &s_bar_x, &s_bar_w_acc, &s_bar_w_c };
-static const struct eg_unit_companion comp_bar_w = { .struct_size = sizeof(struct eg_unit_companion), .slot = 5, .target_slot = 4,
-                                                     .host_fold_entry = "scale_vjp_comp_fold_host", .device_fold_function = "scale_vjp_comp_fold" };
+static const struct eg_unit_companion comp_bar_w = { .struct_size = sizeof(struct eg_unit_companion), .slot = 5, .target_slot = 4 };
 static const struct eg_unit_companion* const comp_list[] = { &comp_bar_w };
 static const struct eg_unit_body scale_vjp_comp_body = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_CROSS_SAMPLE_WRITE, .n_slots = 6,
                                                          .n_companions = 1, .slots = scale_vjp_comp_slots, .companions = comp_list };
@@ -534,9 +565,7 @@ static const struct eg_unit_slot* const kadd_slots[]
 static const struct eg_unit_companion comp_acc
     = { .struct_size            = sizeof(struct eg_unit_companion),
           .slot                 = 3,
-          .target_slot          = 2,
-          .host_fold_entry      = "kadd_fold_host",
-          .device_fold_function = "kadd_fold" };
+          .target_slot          = 2 };
 static const struct eg_unit_companion* const kadd_companions[] = { &comp_acc };
 static const struct eg_unit_body kadd_body
     = { .struct_size    = sizeof(struct eg_unit_body),
@@ -691,60 +720,69 @@ VJP_OF(d_scale_tape_vjp, 0, 5, scale_tape_links);
 VJP_OF(d_scale_open_vjp, 0, 4, scale_open_links);
 
 #define DIGEST(c) { c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c }
+/* The records of a unit: "host" with its entry and, with a device image, "cuda" with the image's function (and the fold of each companion). */
 #ifdef EG_GRAPH_IMAGE
-#define IMAGE(function) .device_image = "graph__image", .device_image_size = "graph__image_size", .device_function = function, \
-    .device_image_format = EG_IMAGE_FATBIN
+#define UNIT_TARGETS(symbol_, function_) HOST_AND_IMAGE_TARGETS(symbol_, function_, "graph__image", "graph__image_size")
+#define UNIT_FOLD_TARGETS(symbol_, function_, host_fold_, device_fold_)                                                      \
+    CUDA_AND_HOST_TARGETS((.entry = function_, IMAGE_FACTS("graph__image", "graph__image_size", EG_FACT_IMAGE_FORMAT_FATBIN), \
+                              .n_folds = 1, .folds = (const char* const[]){ device_fold_ }),                                 \
+        (.entry = symbol_, .n_folds = 1, .folds = (const char* const[]){ host_fold_ }))
 #else
-#define IMAGE(function) .device_image_format = EG_IMAGE_NONE
+#define UNIT_TARGETS(symbol_, function_) HOST_TARGET(.entry = symbol_)
+#define UNIT_FOLD_TARGETS(symbol_, function_, host_fold_, device_fold_) \
+    HOST_TARGET(.entry = symbol_, .n_folds = 1, .folds = (const char* const[]){ host_fold_ })
 #endif
-#define NO_IMAGE .device_image_format = EG_IMAGE_NONE
-#define UNIT(var, name_, byte, entry, body_, derived_, image_)                                                        \
+#define UNIT_OF(var, name_, byte, targets_, body_, derived_)                                                          \
     static const struct eg_unit_meta var = { .struct_size = sizeof(struct eg_unit_meta), .name = name_,             \
                                              .digest = DIGEST(byte), .pattern = EG_PATTERN_PURE,                    \
-                                             .scalar_type = EG_SCALAR_FLOAT64, .host_entry = entry, image_,         \
+                                             .scalar_type = EG_SCALAR_FLOAT64, targets_,                            \
                                              .body = &body_, .launch = &launch, .finish = NULL, .derived = derived_ }
-UNIT(u_scale, "scale", 0x10, "scale_host", scale_body, NULL, IMAGE("scale"));
-UNIT(u_scale_vjp, "scale_vjp", 0x11, "scale_vjp_host", scale_vjp_body, &d_scale_vjp, IMAGE("scale_vjp"));
-UNIT(u_square, "square", 0x12, "square_host", square_body, NULL, IMAGE("square"));
-UNIT(u_square_vjp, "square_vjp", 0x13, "square_vjp_host", square_vjp_body, &d_square_vjp, IMAGE("square_vjp"));
-UNIT(u_mul2, "mul2", 0x14, "mul2_host", mul2_body, NULL, IMAGE("mul2"));
-UNIT(u_mul2_vjp, "mul2_vjp", 0x15, "mul2_vjp_host", mul2_vjp_body, &d_mul2_vjp, IMAGE("mul2_vjp"));
-UNIT(u_uscale, "uscale", 0x16, "uscale_host", uscale_body, NULL, NO_IMAGE);
-UNIT(u_uscale_vjp, "uscale_vjp", 0x17, "uscale_vjp_host", uscale_vjp_body, &d_uscale_vjp, NO_IMAGE);
-UNIT(u_scale_tape_vjp, "scale_tape_vjp", 0x18, "scale_vjp_host", scale_vjp_body, &d_scale_tape_vjp, NO_IMAGE);
-UNIT(u_scale_open_vjp, "scale_open_vjp", 0x19, "scale_vjp_host", scale_vjp_body, &d_scale_open_vjp, NO_IMAGE);
+#define UNIT(var, name_, byte, symbol_, body_, derived_, function_) \
+    UNIT_OF(var, name_, byte, UNIT_TARGETS(symbol_, function_), body_, derived_)
+#define UNIT_HOST(var, name_, byte, symbol_, body_, derived_) \
+    UNIT_OF(var, name_, byte, HOST_TARGET(.entry = symbol_), body_, derived_)
+UNIT(u_scale, "scale", 0x10, "scale_host", scale_body, NULL, "scale");
+UNIT(u_scale_vjp, "scale_vjp", 0x11, "scale_vjp_host", scale_vjp_body, &d_scale_vjp, "scale_vjp");
+UNIT(u_square, "square", 0x12, "square_host", square_body, NULL, "square");
+UNIT(u_square_vjp, "square_vjp", 0x13, "square_vjp_host", square_vjp_body, &d_square_vjp, "square_vjp");
+UNIT(u_mul2, "mul2", 0x14, "mul2_host", mul2_body, NULL, "mul2");
+UNIT(u_mul2_vjp, "mul2_vjp", 0x15, "mul2_vjp_host", mul2_vjp_body, &d_mul2_vjp, "mul2_vjp");
+UNIT_HOST(u_uscale, "uscale", 0x16, "uscale_host", uscale_body, NULL);
+UNIT_HOST(u_uscale_vjp, "uscale_vjp", 0x17, "uscale_vjp_host", uscale_vjp_body, &d_uscale_vjp);
+UNIT_HOST(u_scale_tape_vjp, "scale_tape_vjp", 0x18, "scale_vjp_host", scale_vjp_body, &d_scale_tape_vjp);
+UNIT_HOST(u_scale_open_vjp, "scale_open_vjp", 0x19, "scale_vjp_host", scale_vjp_body, &d_scale_open_vjp);
 
-UNIT(u_fan, "fan", 0x1a, "fan_host", fan_body, NULL, IMAGE("fan"));
-UNIT(u_fan_vjp, "fan_vjp", 0x1b, "fan_vjp_host", fan_vjp_body, &d_fan_vjp, IMAGE("fan_vjp"));
-UNIT(u_norm2, "norm2", 0x1c, "norm2_host", norm2_body, NULL, IMAGE("norm2"));
-UNIT(u_norm2_vjp, "norm2_vjp", 0x1d, "norm2_vjp_host", norm2_vjp_body, &d_norm2_vjp, IMAGE("norm2_vjp"));
-UNIT(u_tick, "tick", 0x1e, "tick_host", tick_body, NULL, IMAGE("tick"));
-UNIT(u_scale_scatter_vjp, "scale_scatter_vjp", 0x1f, "scale_vjp_host", scale_scatter_vjp_body, &d_scale_vjp, IMAGE("scale_vjp"));
+UNIT(u_fan, "fan", 0x1a, "fan_host", fan_body, NULL, "fan");
+UNIT(u_fan_vjp, "fan_vjp", 0x1b, "fan_vjp_host", fan_vjp_body, &d_fan_vjp, "fan_vjp");
+UNIT(u_norm2, "norm2", 0x1c, "norm2_host", norm2_body, NULL, "norm2");
+UNIT(u_norm2_vjp, "norm2_vjp", 0x1d, "norm2_vjp_host", norm2_vjp_body, &d_norm2_vjp, "norm2_vjp");
+UNIT(u_tick, "tick", 0x1e, "tick_host", tick_body, NULL, "tick");
+UNIT(u_scale_scatter_vjp, "scale_scatter_vjp", 0x1f, "scale_vjp_host", scale_scatter_vjp_body, &d_scale_vjp, "scale_vjp");
 
-UNIT(u_iscale, "iscale", 0x20, "iscale_host", iscale_body, NULL, IMAGE("iscale"));
-UNIT(u_iscale_vjp, "iscale_vjp", 0x21, "iscale_vjp_host", iscale_vjp_body, &d_iscale_vjp, IMAGE("iscale_vjp"));
+UNIT(u_iscale, "iscale", 0x20, "iscale_host", iscale_body, NULL, "iscale");
+UNIT(u_iscale_vjp, "iscale_vjp", 0x21, "iscale_vjp_host", iscale_vjp_body, &d_iscale_vjp, "iscale_vjp");
 
-UNIT(u_cscale, "cscale", 0x23, "cscale_host", cscale_body, NULL, IMAGE("cscale"));
-UNIT(u_cscale_vjp, "cscale_vjp", 0x24, "cscale_vjp_host", cscale_vjp_body, &d_cscale_vjp, IMAGE("cscale_vjp"));
+UNIT(u_cscale, "cscale", 0x23, "cscale_host", cscale_body, NULL, "cscale");
+UNIT(u_cscale_vjp, "cscale_vjp", 0x24, "cscale_vjp_host", cscale_vjp_body, &d_cscale_vjp, "cscale_vjp");
 
-UNIT(u_kadd, "kadd", 0x25, "kadd_host", kadd_body, NULL, IMAGE("kadd"));
+UNIT_OF(u_kadd, "kadd", 0x25, UNIT_FOLD_TARGETS("kadd_host", "kadd", "kadd_fold_host", "kadd_fold"), kadd_body, NULL);
 UNIT(u_kadd_vjp, "kadd_vjp", 0x26, "kadd_vjp_host", kadd_vjp_body, &d_kadd_vjp,
-    IMAGE("kadd_vjp"));
+    "kadd_vjp");
 UNIT(u_kadd_plain, "kadd_plain", 0x27, "kadd_plain_host", kadd_plain_body, NULL,
-    IMAGE("kadd_plain"));
+    "kadd_plain");
 UNIT(u_kadd_plain_vjp, "kadd_plain_vjp", 0x28, "kadd_vjp_host", kadd_vjp_body,
-    &d_kadd_plain_vjp, IMAGE("kadd_vjp"));
+    &d_kadd_plain_vjp, "kadd_vjp");
 UNIT(u_kadd_two, "kadd_two", 0x29, "kadd_two_host", kadd_two_body, NULL,
-    IMAGE("kadd_two"));
+    "kadd_two");
 UNIT(u_kadd_two_vjp, "kadd_two_vjp", 0x2a, "kadd_two_vjp_host",
-    kadd_two_vjp_body, &d_kadd_two_vjp, IMAGE("kadd_two_vjp"));
+    kadd_two_vjp_body, &d_kadd_two_vjp, "kadd_two_vjp");
 
-UNIT(u_mscale, "mscale", 0x2b, "mscale_host", mscale_body, NULL, IMAGE("mscale"));
-UNIT(u_mscale_vjp, "mscale_vjp", 0x2c, "mscale_vjp_host", mscale_vjp_body, &d_mscale_vjp, IMAGE("mscale_vjp"));
+UNIT(u_mscale, "mscale", 0x2b, "mscale_host", mscale_body, NULL, "mscale");
+UNIT(u_mscale_vjp, "mscale_vjp", 0x2c, "mscale_vjp_host", mscale_vjp_body, &d_mscale_vjp, "mscale_vjp");
 UNIT(u_mscale_open_vjp, "mscale_open_vjp", 0x2d, "mscale_open_vjp_host", mscale_open_vjp_body, &d_mscale_open_vjp,
-    IMAGE("mscale_open_vjp"));
-UNIT(u_kset, "kset", 0x2e, "kset_host", kset_body, NULL, IMAGE("kset"));
-UNIT(u_kset_vjp, "kset_vjp", 0x2f, "kset_vjp_host", kset_vjp_body, &d_kset_vjp, IMAGE("kset_vjp"));
+    "mscale_open_vjp");
+UNIT(u_kset, "kset", 0x2e, "kset_host", kset_body, NULL, "kset");
+UNIT(u_kset_vjp, "kset_vjp", 0x2f, "kset_vjp_host", kset_vjp_body, &d_kset_vjp, "kset_vjp");
 static const struct eg_unit_launch set_launch
     = { .struct_size         = sizeof(struct eg_unit_launch),
           .n_lane_axes       = 0,
@@ -765,30 +803,33 @@ static const struct eg_unit_launch set_vjp_launch
           .index_count_slot  = 4,
           .n_plane_axes      = 0,
           .group             = 1 };
-#define SET_UNIT(var, name_, byte, entry, body_, launch_, derived_)            \
+#define SET_UNIT(                                                              \
+    var, name_, byte, symbol_, body_, launch_, derived_, flags_, fault_)       \
     static const struct eg_unit_meta var                                       \
         = { .struct_size   = sizeof(struct eg_unit_meta),                      \
               .name        = name_,                                            \
               .digest      = DIGEST(byte),                                     \
               .pattern     = EG_PATTERN_PURE,                                  \
               .scalar_type = EG_SCALAR_FLOAT64,                                \
-              .host_entry  = entry,                                            \
-              NO_IMAGE,                                                        \
-              .body    = &body_,                                               \
-              .launch  = &launch_,                                             \
-              .finish  = NULL,                                                 \
-              .derived = derived_ }
-SET_UNIT(u_sset, "sset", 0x34, "sset_host", sset_body, set_launch, NULL);
+              HOST_TARGET(.entry = symbol_),                                   \
+              .body       = &body_,                                            \
+              .launch     = &launch_,                                          \
+              .finish     = NULL,                                              \
+              .derived    = derived_,                                          \
+              .flags      = flags_,                                            \
+              .fault_slot = fault_ }
+SET_UNIT(u_sset, "sset", 0x34, "sset_host", sset_body, set_launch, NULL,
+    EG_UNIT_CHECKED, 4);
 SET_UNIT(u_sset_vjp, "sset_vjp", 0x35, "sset_vjp_host", sset_vjp_body,
-    set_vjp_launch, &d_sset_vjp);
+    set_vjp_launch, &d_sset_vjp, EG_UNIT_CHECKED, 5);
 SET_UNIT(u_sset_plain_vjp, "sset_plain_vjp", 0x36, "sset_plain_vjp_host",
-    sset_plain_vjp_body, launch, &d_sset_vjp);
-UNIT(u_retire, "retire", 0x30, "retire_host", retire_body, NULL, IMAGE("retire"));
+    sset_plain_vjp_body, launch, &d_sset_vjp, 0u, 0);
+UNIT(u_retire, "retire", 0x30, "retire_host", retire_body, NULL, "retire");
 
 /* the split reverse of kset: the two stages are units of their own over the slots they name, "win" the plane eagle makes beside the
  * target "bar_y" (slot 3) and fills with all ones at the start of every launch */
-UNIT(u_ksw, "ksw", 0x31, "ksw_host", ksw_body, NULL, NO_IMAGE);
-UNIT(u_ksb, "ksb", 0x32, "ksb_host", ksb_body, NULL, NO_IMAGE);
+UNIT_HOST(u_ksw, "ksw", 0x31, "ksw_host", ksw_body, NULL);
+UNIT_HOST(u_ksb, "ksb", 0x32, "ksb_host", ksb_body, NULL);
 static const struct eg_unit_ref ksw_ref = { .struct_size = sizeof(struct eg_unit_ref), .name = "ksw", .digest = DIGEST(0x31) };
 static const struct eg_unit_ref ksb_ref = { .struct_size = sizeof(struct eg_unit_ref), .name = "ksb", .digest = DIGEST(0x32) };
 static const struct eg_unit_stage ksw_stage = { .struct_size = sizeof(struct eg_unit_stage), .unit = &ksw_ref };
@@ -800,13 +841,12 @@ static const struct eg_unit_team_plane win_plane = {
 static const struct eg_unit_team_plane* const kset_split_planes[] = { &win_plane };
 static const struct eg_unit_body kset_split_body = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_CROSS_SAMPLE_WRITE,
     .n_slots = 6, .n_team_planes = 1, .scatter_chunks = 1, .slots = kset_split_slots, .team_planes = kset_split_planes };
-static const struct eg_unit_meta u_kset_split_vjp = { .struct_size = sizeof(struct eg_unit_meta), .name = "kset_split_vjp", .digest = DIGEST(0x33),
-    .pattern = EG_PATTERN_PURE, .scalar_type = EG_SCALAR_FLOAT64, .host_entry = NULL, NO_IMAGE, .n_stages = 2, .stages = kset_split_stages,
+static const struct eg_unit_meta u_kset_split_vjp = { .struct_size = sizeof(struct eg_unit_meta), .address_bytes = EG_TEST_ADDRESS_BYTES, .name = "kset_split_vjp", .digest = DIGEST(0x33),
+    .pattern = EG_PATTERN_PURE, .scalar_type = EG_SCALAR_FLOAT64, .n_stages = 2, .stages = kset_split_stages,
     .body = &kset_split_body, .launch = &launch, .derived = &d_kset_split_vjp };
 
-static const struct eg_unit_meta u_scale_vjp_comp = { .struct_size = sizeof(struct eg_unit_meta), .name = "scale_vjp_comp", .digest = DIGEST(0x22), .pattern = EG_PATTERN_PURE,
-                                                      .scalar_type = EG_SCALAR_FLOAT64, .host_entry = "scale_vjp_comp_host", IMAGE("scale_vjp_comp"),
-                                                      .body = &scale_vjp_comp_body, .launch = &launch, .derived = &d_scale_vjp_comp };
+UNIT_OF(u_scale_vjp_comp, "scale_vjp_comp", 0x22,
+    UNIT_FOLD_TARGETS("scale_vjp_comp_host", "scale_vjp_comp", "scale_vjp_comp_fold_host", "scale_vjp_comp_fold"), scale_vjp_comp_body, &d_scale_vjp_comp);
 
 static const struct eg_unit_meta* const units[] = { &u_scale, &u_scale_vjp,
     &u_square, &u_square_vjp, &u_mul2, &u_mul2_vjp, &u_uscale, &u_uscale_vjp,
@@ -819,7 +859,6 @@ static const struct eg_unit_meta* const units[] = { &u_scale, &u_scale_vjp,
 static const struct eg_library_meta library
     = { .struct_size    = sizeof(struct eg_library_meta),
           .schema_major = EG_META_SCHEMA_MAJOR,
-          .schema_minor = 0,
           .n_units      = 39,
           .units        = units };
 const struct eg_library_meta* eg_unit_library_meta(void) { return &library; }

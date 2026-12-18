@@ -41,9 +41,10 @@ namespace door {
 struct Buf {
     std::vector<std::uint64_t> words;
     std::shared_ptr<char> dev;      ///< a DEVICE record's bytes
-    eg_ctx* ctx = nullptr;
+    Context* ctx      = nullptr;
     std::size_t bytes = 0;
-    void resize(std::size_t n, eg_ctx* on = nullptr) {
+    void resize(std::size_t n, Context* on = nullptr)
+    {
         if (on == nullptr) {
             words.assign((n + 7) / 8, 0);
             return;
@@ -185,7 +186,8 @@ std::size_t elem_bytes(const DLTensor& t) { return static_cast<std::size_t>(t.dt
 }  // namespace
 
 /** @brief Copy @p bytes on one side: host memory, or device to device on @p dev. */
-void copy_bytes(eg_ctx* dev, void* dst, const void* src, std::size_t bytes) {
+void copy_bytes(Context* dev, void* dst, const void* src, std::size_t bytes)
+{
     if (dev != nullptr) device_copy_bytes(*dev, dst, src, bytes);
     else std::memcpy(dst, src, bytes);
 }
@@ -193,22 +195,27 @@ void copy_bytes(eg_ctx* dev, void* dst, const void* src, std::size_t bytes) {
 namespace {
 
 /** @brief diff::gatherColumns on the host (on @p threads threads), or queued on @p dev's stream (@p index on the device). */
-void gather(eg_ctx* dev, void* dst, std::int64_t dst_ld, const void* src, std::int64_t src_ld, const std::int64_t* index,
-            std::int64_t count, std::int64_t rows, std::size_t bytes, int threads) {
+void gather(Context* dev, void* dst, std::int64_t dst_ld, const void* src,
+    std::int64_t src_ld, const std::int64_t* index, std::int64_t count,
+    std::int64_t rows, std::size_t bytes, int threads)
+{
     if (dev != nullptr) device_columns(*dev, 0, dst, dst_ld, src, src_ld, index, count, rows, static_cast<unsigned>(bytes), 0);
     else diff::gatherColumns(dst, dst_ld, src, src_ld, index, count, rows, bytes, threads);
 }
 
 /** @brief The int64 steps word of a K-step launch: written on the host, or filled on @p dev's stream. */
-void set_word(eg_ctx* dev, Buf& word, std::int64_t k) {
+void set_word(Context* dev, Buf& word, std::int64_t k)
+{
     if (dev != nullptr) device_columns(*dev, 2, word.data(), 1, nullptr, 0, nullptr, 1, 1, 8, k);
     else std::memcpy(word.data(), &k, sizeof(k));
 }
 
 /** @brief Run @p plan over its first @p count samples: the host team, or one device launch with the block of @p of samples. */
 void run_on(eg_plan_s& plan, int threads, std::int64_t count, std::int64_t of) {
+    fault_reset(*plan.ctx, plan);
     if (plan.structure == EG_STRUCTURE_DEVICE) device_launch_prefix(plan, count, of);
     else host::run_prefix(plan, threads, count);
+    fault_check(*plan.ctx, plan);
 }
 
 }  // namespace
@@ -217,7 +224,9 @@ void run_on(eg_plan_s& plan, int threads, std::int64_t count, std::int64_t of) {
  * @p n samples, made by ``plan_new`` as a caller's plan is, so it owns every
  * plane its unit needs (cell rows, mix counters, segment state, key order, team
  * scratch). */
-eg_plan_s* inner_plan(eg_ctx& ctx, eg_unit_s* unit, eg_structure structure, std::int64_t n) {
+eg_plan_s* inner_plan(
+    Context& ctx, eg_unit_s* unit, eg_structure structure, std::int64_t n)
+{
     eg_plan_desc desc{ };
     desc.struct_size = sizeof(desc);
     desc.unit        = unit;
@@ -230,7 +239,8 @@ eg_plan_s* inner_plan(eg_ctx& ctx, eg_unit_s* unit, eg_structure structure, std:
     plan->caller_ref = false;
     return plan;
 }
-void inner_free(eg_ctx& ctx, eg_plan_s*& p) {
+void inner_free(Context& ctx, eg_plan_s*& p)
+{
     if (p == nullptr) return;
     for (eg_plan_s::Binding& b :
         p->bindings) // a derived plan binds raw memory and borrowed views,
@@ -259,7 +269,9 @@ const Carried* made_plane(const RunRecord& r, int s) {
 std::string field(const char* unit, const std::string& name) { return std::string(unit) + ".derived." + name; }
 
 /** @brief The derived unit of @p role in the runner description; refuses what is missing or not written. */
-eg_unit_s* derived_of(const eg_ctx& ctx, const eg_runner_desc& d, eg_derived_role role, bool refine = false) {
+eg_unit_s* derived_of(const Context& ctx, const eg_runner_desc& d,
+    eg_derived_role role, bool refine = false)
+{
     eg_unit_s* found = nullptr;
     for (std::int32_t i = 0; i < d.n_derived; ++i) {
         const std::string at = "derived_units[" + std::to_string(i) + "]";
@@ -606,7 +618,8 @@ void refine_setup(RunRecord& r, const eg_unit_s& pu, eg_unit_s* newton, eg_unit_
 }
 
 /** @brief The planes of the runner's step graphs, each once: a plane is an input or written if any graph reads it first or writes it. */
-std::vector<StepPlane> step_planes(eg_ctx& ctx, const eg_runner_s& runner) {
+std::vector<StepPlane> step_planes(Context& ctx, const eg_runner_s& runner)
+{
     std::vector<StepPlane> out;
     for (const eg_step_graph& g : runner.step_graphs)
         for (const StepPlane& sp : step_graph_planes(ctx, g.graph)) {
@@ -625,7 +638,8 @@ std::vector<StepPlane> step_planes(eg_ctx& ctx, const eg_runner_s& runner) {
 }  // namespace
 
 /** @brief eg_runner_new with EG_RUN_RECORD: check the derived record against the primal and keep the twin and the vjp. */
-void record_new(eg_ctx& ctx, eg_runner_s& runner, const eg_runner_desc& d) {
+void record_new(Context& ctx, eg_runner_s& runner, const eg_runner_desc& d)
+{
     const bool ev = d.events == EG_EVENTS_REFINE, rec = (d.flags & EG_RUN_RECORD) != 0;
     const bool refine = ev && !rec;    // events refine without a record
     const bool rrefine = ev && rec;    // events refine, recorded: the reverse of a refined run
@@ -961,7 +975,8 @@ void record_new(eg_ctx& ctx, eg_runner_s& runner, const eg_runner_desc& d) {
 }
 
 /** @brief Drop the runner's derived plans and units. */
-void record_free(eg_ctx& ctx, eg_runner_s& runner) {
+void record_free(Context& ctx, eg_runner_s& runner)
+{
     RunRecord* r = runner.record;
     if (r == nullptr) return;
     inner_free(ctx, r->fwd);
@@ -1009,22 +1024,29 @@ void bind_refine(eg_plan_s& plan, const std::vector<RSlot>& slots, const eg_plan
 }
 
 /** @brief One event operation over @p q: on the host (on @p threads threads), or queued on @p D's stream (the planes are device addresses). */
-template <class T>
-void apply_event(eg_ctx* D, const events::EventPlanes<T>& q, std::uint32_t op, int threads) {
+template<class T>
+void apply_event(
+    Context* D, const events::EventPlanes<T>& q, std::uint32_t op, int threads)
+{
     if (D != nullptr) device_event_op(*D, static_cast<unsigned>(sizeof(T)), op, &q);
     else events::applyHost(q, op, threads);
 }
 
 /** @brief events refine after the twin's forward (``RefinePass.run`` and ``events_refine_host``): locate each stop inside
  *  its stop step, run the guard vjp, test grazing, refuse by name, commit the refined states. */
-template <class T>
-void refine_pass(eg_ctx& ctx, eg_runner_s& runner, RunRecord& r, int threads) {
+template<class T>
+void refine_pass(Context& ctx, eg_runner_s& runner, RunRecord& r, int threads)
+{
     RefineRun& f = *r.rf;
     eg_plan_s& primal = *runner.plans[0];
     const std::int64_t n = primal.n_samples;
     const std::size_t es = sizeof(T);
-    eg_ctx* D = primal.structure == EG_STRUCTURE_DEVICE ? &ctx : nullptr;   // a DEVICE refine: eagle's planes and every round on the device
-    /// Host bytes of a device buffer (rounded up to whole words), or the buffer itself on the host.
+    Context* D           = primal.structure == EG_STRUCTURE_DEVICE
+        ? &ctx
+        : nullptr; // a DEVICE refine: eagle's planes and every round on the
+                   // device
+    /// Host bytes of a device buffer (rounded up to whole words), or the buffer
+    /// itself on the host.
     const auto host_of = [&](Buf& b, std::size_t bytes, std::vector<char>& tmp) -> const char* {
         if (D == nullptr) return b.data();
         tmp.assign((bytes + 3) / 4 * 4, 0);
@@ -1152,10 +1174,10 @@ void refine_pass(eg_ctx& ctx, eg_runner_s& runner, RunRecord& r, int threads) {
  *  step per launch, a checkpoint before the first step of each window, until done or max_steps. */
 /** @brief What one forward step of a recorded run reads, shared by the forward and by the reverse's recompute of a window in the caller's layout. */
 struct ForwardEnv {
-    eg_ctx& ctx;
+    Context& ctx;
     eg_runner_s& runner;
     RunRecord& r;
-    eg_ctx* D;
+    Context* D;
     int threads;
     const char* mask;
     std::size_t mb;
@@ -1197,7 +1219,8 @@ void forward_plans(ForwardEnv& e, std::int64_t j, std::int64_t k) {
     }
 }
 
-void record_forward(eg_ctx& ctx, eg_runner_s& runner, eg_run_report* report) {
+void record_forward(Context& ctx, eg_runner_s& runner, eg_run_report* report)
+{
     RunRecord& r = *runner.record;
     if (r.live)
         refuse(EG_BAD_REQUEST, "eg_run: the previous recorded run is not reversed yet; eg_reverse it before recording again");
@@ -1206,7 +1229,9 @@ void record_forward(eg_ctx& ctx, eg_runner_s& runner, eg_run_report* report) {
     const DerivedFacts& t = r.twin_unit->derived;
     if (r.fwd == nullptr) r.fwd = inner_plan(ctx, r.twin_unit, primal.structure, n);
     eg_plan_s& fwd = *r.fwd;
-    eg_ctx* D = primal.structure == EG_STRUCTURE_DEVICE ? &ctx : nullptr;   // a DEVICE record: eagle's planes on the device
+    Context* D     = primal.structure == EG_STRUCTURE_DEVICE
+        ? &ctx
+        : nullptr; // a DEVICE record: eagle's planes on the device
     r.steps.resize(static_cast<std::size_t>(n) * 8, D);
     r.fword.resize(8, D);
     r.dummy.resize(static_cast<std::size_t>(r.width * std::max<std::int64_t>(n, 1)) * r.scalar, D);
@@ -1396,7 +1421,9 @@ void record_forward(eg_ctx& ctx, eg_runner_s& runner, eg_run_report* report) {
 namespace {
 
 /** @brief One bound caller plane of a reverse, checked against what it binds, and, with @p handles_of, to be a plane of that context. */
-char* caller_plane(const eg_ctx* handles_of, bool dev, eg_plane_s* p, const DLTensor& like, std::int64_t elements_, const std::string& what) {
+char* caller_plane(const Context* handles_of, bool dev, eg_plane_s* p,
+    const DLTensor& like, std::int64_t elements_, const std::string& what)
+{
     if (handles_of != nullptr) check_handle(handles_of->planes, p, what.c_str());
     const DLTensor& t = p->tensor->dl_tensor;
     if (t.dtype.code != like.dtype.code || t.dtype.bits != like.dtype.bits || t.dtype.lanes != like.dtype.lanes)
@@ -1417,8 +1444,10 @@ void put_columns(char* dst, std::int64_t n, const char* src, std::int64_t m, con
             std::memcpy(dst + static_cast<std::size_t>(r * n + cols[s]) * bytes, src + static_cast<std::size_t>(r * m + s) * bytes, bytes);
 }
 
-void put(eg_ctx* dev, char* dst, std::int64_t n, const char* src, std::int64_t m, const std::int64_t* cols, std::int64_t count,
-         std::int64_t rows, std::size_t bytes) {
+void put(Context* dev, char* dst, std::int64_t n, const char* src,
+    std::int64_t m, const std::int64_t* cols, std::int64_t count,
+    std::int64_t rows, std::size_t bytes)
+{
     if (dev != nullptr) device_columns(*dev, 3, dst, n, src, m, cols, count, rows, static_cast<unsigned>(bytes), 0);
     else put_columns(dst, n, src, m, cols, count, rows, bytes);
 }
@@ -1467,13 +1496,18 @@ struct RefineExtra {
 
 /** @brief The refine vjp of a recorded refine run: seed it with the end-state cotangent and the implicit-function guard seed,
  *  launch it once, and select the cotangent the step reverse starts from (events.py ``RefineReverse.seeds``). */
-template <class T>
-void refine_reverse(eg_ctx& ctx, eg_runner_s& runner, RunRecord& r, const std::vector<const char*>& seed, int threads, RefineExtra& out) {
+template<class T>
+void refine_reverse(Context& ctx, eg_runner_s& runner, RunRecord& r,
+    const std::vector<const char*>& seed, int threads, RefineExtra& out)
+{
     RefineRun& f = *r.rf;
     eg_plan_s& primal = *runner.plans[0];
     const std::int64_t n = primal.n_samples;
     const std::size_t es = sizeof(T);
-    eg_ctx* D = primal.structure == EG_STRUCTURE_DEVICE ? &ctx : nullptr;   // a DEVICE record: the refine vjp and its planes on the device
+    Context* D           = primal.structure == EG_STRUCTURE_DEVICE
+        ? &ctx
+        : nullptr; // a DEVICE record: the refine vjp and its planes on the
+                   // device
     const auto buf_of = [&](int b) { return f.bufs[static_cast<std::size_t>(b)].buf.data(); };
     std::vector<Buf> xbar(r.taped.size());
     out.pre.resize(r.taped.size());
@@ -1581,7 +1615,9 @@ double sample_sum(const double* x, std::int64_t count, int threads) { return pai
 float sample_sum(const float* x, std::int64_t count, int threads) { return pair_sum(x, count, threads).value(); }
 
 /** @brief eg_reverse (``RunReverse.__call__`` / ``_run`` and ``diff_reverse_host``). */
-void reverse(eg_ctx& ctx, eg_runner_s* runner, const eg_bind_desc* seeds_in, const eg_bind_desc* grads_in, bool handles) {
+void reverse(Context& ctx, eg_runner_s* runner, const eg_bind_desc* seeds_in,
+    const eg_bind_desc* grads_in, bool handles)
+{
     if (runner->record == nullptr) refuse(EG_BAD_REQUEST, "eg_reverse: the runner is not recorded (no EG_RUN_RECORD)");
     if (ctx.rec != nullptr) refuse(EG_NOT_WRITTEN, "eg_reverse inside a recording is not written in this build of the door");
     RunRecord& r = *runner->record;
@@ -1592,7 +1628,9 @@ void reverse(eg_ctx& ctx, eg_runner_s* runner, const eg_bind_desc* seeds_in, con
     const eg_unit_s& pu = *primal.unit;
     const std::int64_t n = primal.n_samples, W = r.window;
     const std::size_t np = pu.slots.size();
-    eg_ctx* D = primal.structure == EG_STRUCTURE_DEVICE ? &ctx : nullptr;   // a DEVICE record: its planes on the device
+    Context* D           = primal.structure == EG_STRUCTURE_DEVICE
+        ? &ctx
+        : nullptr; // a DEVICE record: its planes on the device
     const bool on_dev = D != nullptr;
     const auto slot_ok = [&](std::int32_t s, const char* what, int i) {
         if (!in_range(s, np))
@@ -2217,17 +2255,24 @@ void record_reset(eg_runner_s& runner) {
 }
 
 /** @brief eg_run_events: the last refine run's stop times and statuses. */
-void run_events(eg_ctx& ctx, eg_runner_s* runner, eg_plane_s* t_stop, eg_plane_s* status) {
+void run_events(
+    Context& ctx, eg_runner_s* runner, eg_plane_s* t_stop, eg_plane_s* status)
+{
     check_handle(ctx.runners, runner, "runner");
+    if (t_stop != nullptr)
+        check_handle(ctx.planes, t_stop, "t_stop");
+    if (status != nullptr)
+        check_handle(ctx.planes, status, "status");
     if (runner->record == nullptr || runner->record->rf == nullptr || !runner->record->rf->done)
         refuse(EG_BAD_REQUEST, "eg_run_events: no refine run");
     RunRecord& r = *runner->record;
     RefineRun& f = *r.rf;
     const std::int64_t n = runner->plans[0]->n_samples;
-    eg_ctx* D = runner->plans[0]->structure == EG_STRUCTURE_DEVICE ? &ctx : nullptr;   // a device refine: device planes out
+    Context* D           = runner->plans[0]->structure == EG_STRUCTURE_DEVICE
+        ? &ctx
+        : nullptr; // a device refine: device planes out
     const auto check = [&](eg_plane_s* p, std::uint8_t code, std::uint8_t bits, const char* what) -> char* {
         if (p == nullptr) return nullptr;
-        check_handle(ctx.planes, p, what);
         const DLTensor& t = p->tensor->dl_tensor;
         if (t.dtype.code != code || t.dtype.bits != bits || t.dtype.lanes != 1 || elements(t) != n || !compact(t) ||
             t.device.device_type != (D != nullptr ? kDLCUDA : kDLCPU))
