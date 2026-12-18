@@ -1548,7 +1548,7 @@ static void stage_once_device(eg_ctx* ctx, const char* dev_lib) {
         uint64_t tiles = 0;
         int ok = load_split(ctx, dev_lib, "donce", 0xE9, 2, names, bytes, deps, &unit) &&
                  plan_n(ctx, unit, EG_STRUCTURE_DEVICE, n, 0, NULL, NULL, &p) == EG_OK && bind_planes(ctx, p, 3, slots, planes) == EG_OK &&
-                 eg_launch(ctx, p, &tiles) == EG_OK;
+                 eg_launch(ctx, p, &tiles) == EG_OK && eg_sync(ctx) == EG_OK;
         if (ok && n > 0) cudaMemcpy(y, dy, (size_t)n * sizeof(double), cudaMemcpyDeviceToHost);
         if (ok) cudaMemcpy(t, dt, sizeof(double), cudaMemcpyDeviceToHost);
         int doubled = ok;
@@ -3954,6 +3954,18 @@ static void persist_refusals(eg_ctx* ctx, const char* dev_lib, eg_unit* dosc) {
 /* dosc32 (an int32 steps word) and doscwide (8-byte addresses, a uint64 finished counter) through the runner, fused and persistent:
  * the door writes each steps word and zeroes and reads each counter at the width its slot states, so both leave dosc's bits and its
  * report (dosc is the oracle: the same kernel body over the other widths). */
+/* Leave all ones in the small blocks the device pool hands out next on @p stream: a cell the door then makes on that stream holds
+ * zero only where the door zeroed it, so a read past the cell's stated width sees all ones instead of a zero that hides it. */
+static int poison_small_blocks(cudaStream_t stream) {
+    void* blocks[64] = { NULL };
+    int ok = 1;
+    for (int k = 0; k < 64; ++k)
+        ok = ok && cudaMallocAsync(&blocks[k], 64, stream) == cudaSuccess && cudaMemsetAsync(blocks[k], 0xFF, 64, stream) == cudaSuccess;
+    for (int k = 0; k < 64; ++k)
+        if (blocks[k] != NULL) cudaFreeAsync(blocks[k], stream);
+    return ok;
+}
+
 static void persist_widths(eg_ctx* ctx, const char* dev_lib, eg_unit* dosc, int64_t small, int64_t big) {
     eg_unit *narrow = NULL, *wide = NULL, *wide32 = NULL;
     check(load(ctx, dev_lib, "dosc32", 0xCB, &narrow) == EG_OK && load(ctx, dev_lib, "doscwide", 0xCC, &wide) == EG_OK &&
@@ -3964,6 +3976,8 @@ static void persist_widths(eg_ctx* ctx, const char* dev_lib, eg_unit* dosc, int6
         eg_unit_free(ctx, narrow), eg_unit_free(ctx, wide), eg_unit_free(ctx, wide32);
         return;
     }
+    cudaStream_t poison = NULL;
+    if (cudaStreamCreateWithFlags(&poison, cudaStreamNonBlocking) != cudaSuccess) poison = NULL;
     const int64_t budgets[2] = { 1000, 37 };
     int ran_ok[3] = { 1, 1, 1 }, same_ok[3] = { 1, 1, 1 };
     for (int si = 0; si < 2; ++si)
@@ -3981,7 +3995,10 @@ static void persist_widths(eg_ctx* ctx, const char* dev_lib, eg_unit* dosc, int6
             for (int ui = 0; ui < 3; ++ui) {
                 struct osc_data got;
                 struct eg_run_report r;
-                const int ran = osc_runner_run(ctx, units[ui], &in, 0, budgets[bi], &r, &got, NULL);
+                /* the 4-byte counter of the 8-byte unit is made on a stream whose pool blocks hold all ones: a wider read is not zero */
+                const int poisoned = units[ui] != wide32 || (eg_stream_use(ctx, (uint64_t)(uintptr_t)poison) == EG_OK && poison_small_blocks(poison));
+                const int ran = poisoned && osc_runner_run(ctx, units[ui], &in, 0, budgets[bi], &r, &got, NULL);
+                if (units[ui] == wide32) eg_stream_use(ctx, 0);
                 ran_ok[ui] &= ran;
                 same_ok[ui] &= ran && memcmp(got.x, want.x, (size_t)in.n * sizeof(double)) == 0 &&
                                memcmp(got.k, want.k, (size_t)in.n * sizeof(int32_t)) == 0 && memcmp(got.term, want.term, (size_t)in.n) == 0 &&
@@ -4010,6 +4027,7 @@ static void persist_widths(eg_ctx* ctx, const char* dev_lib, eg_unit* dosc, int6
     eg_unit_free(ctx, narrow);
     eg_unit_free(ctx, wide);
     eg_unit_free(ctx, wide32);
+    if (poison != NULL) cudaStreamSynchronize(poison), cudaStreamDestroy(poison);
 }
 
 static void persist_rows(eg_ctx* ctx, const char* dev_lib) {
