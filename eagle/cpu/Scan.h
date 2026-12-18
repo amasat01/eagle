@@ -32,7 +32,7 @@ struct Scan {
         const T& init = 0, int team = exec::host_max_threads())
     {
         const idx_t N         = arr.samples();
-        const idx_t blockSize = std::min(blockSize_, N);
+        const idx_t blockSize = std::min<idx_t>(blockSize_, N);
         const idx_t numBlocks
             = filtering::detail::ScanCore::countBlocks<blockSize_>(N, blockSize);
 

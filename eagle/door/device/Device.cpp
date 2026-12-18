@@ -888,7 +888,7 @@ void launch_split(const eg_plan_s& plan) {
         std::vector<void*> params(n_slots);
         std::vector<plugin::ScalarHandle> handles(n_slots);
         std::vector<plugin::GRefMirror> mirrors(n_slots);
-        std::uint32_t n32 = static_cast<std::uint32_t>(plan.n_samples);
+        std::uint32_t n32 = plan.samples32;    // the count eg_plan_new checked against the NSAMPLES uniform
         for (std::size_t j = 0; j < n_slots; ++j) {
             if (st.row_of[j] >= 0 || st.comp_of[j] >= 0) {    // the rows this stage writes into a cell: eagle's
                 const std::size_t c = static_cast<std::size_t>(st.row_of[j] >= 0 ? st.row_of[j] : st.comp_of[j]);
@@ -995,7 +995,7 @@ namespace seg = host::seg;
 void classify_on_device(const eg_plan_s& plan) {
     const SegFacts& g = plan.unit->seg;
     const std::int64_t n = plan.n_samples;
-    std::uint32_t n32 = static_cast<std::uint32_t>(n);
+    std::uint32_t n32 = plan.samples32;
     std::vector<seg::Owned> none;
     std::vector<void*> p = seg::params_of(plan, static_cast<std::size_t>(g.k), *g.classify, none, &n32);
     run_kernel(*plan.unit, reinterpret_cast<CUfunction>(g.classify->function), p, exec::Partition{ 0, n, n }, reinterpret_cast<CUstream>(static_cast<std::uint64_t>(plan.ctx->dev.stream)), 256);
@@ -1015,7 +1015,7 @@ void launch_segmented(const eg_plan_s& plan) {
     const unsigned K = static_cast<unsigned>(g.k);
     if (n == 0) return;
     const std::string at = "unit '" + plan.unit->name + "': dispatch group '" + g.name + "': ";
-    std::uint32_t n32 = static_cast<std::uint32_t>(n);
+    std::uint32_t n32 = plan.samples32;
     if (!g.dynamic) classify_on_device(plan);    // the classes of every sample, in sample order
     std::vector<seg::Owned> owned = seg::collect(plan, !g.dynamic, true);
     if (g.dynamic)    // the class and stale planes are slot-indexed scratch to the units: moved with the sort like the planes they sit beside, kept in sample order

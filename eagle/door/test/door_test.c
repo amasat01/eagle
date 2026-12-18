@@ -8,7 +8,8 @@
  * exits non-zero on any failure.
  *
  * Usage: door_test <fixture> <fixture: wrong size> <fixture: no size block> <fixture: v1 tag>
- * The alternate fixture library (libfixture_alt.so) is read from the directory of <fixture>.
+ * The alternate fixture library (libfixture_alt.so) and the wide one (libfixture_wide.so, the fixture unit library built at
+ * an address width of 8 bytes) are read from the directory of <fixture>.
  */
 #define _POSIX_C_SOURCE 200809L
 /* macOS hides dlopen's RTLD_NOLOAD under a strict POSIX request unless its own extensions are asked for too */
@@ -91,9 +92,14 @@ static int failures = 0;
  * refuses a device context for want of a device, where a door without it refuses them NOT_WRITTEN. */
 static int device_group = 0;
 static const char* library_path = NULL;
+/* The bits of the control planes (steps word, class plane) of the units of library_path: 64, or 32 over the index32 library. */
+static int index_bits = 64;
+
+/* Opens every row's name while the rows run a second time over another library (empty otherwise). */
+static const char* row_prefix = "";
 
 static void check(int ok, const char* what) {
-    printf("%s  %s\n", ok ? "PASS" : "FAIL", what);
+    printf("%s  %s%s\n", ok ? "PASS" : "FAIL", row_prefix, what);
     if (!ok) ++failures;
 }
 
@@ -174,6 +180,24 @@ static eg_status load(
     eg_ctx* ctx, const char* name, uint8_t digest_byte, eg_unit** out)
 {
     return load_from(ctx, library_path, name, digest_byte, out);
+}
+
+/* The path of the wide fixture library: the fixture unit library built at an address width of 8 bytes, beside <fixture>. */
+static const char* wide_library(void) {
+    static char path[4096];
+    const char* slash = strrchr(library_path, '/');
+    const size_t head = slash ? (size_t)(slash - library_path) + 1 : 0;
+    snprintf(path, sizeof(path), "%.*slibfixture_wide.so", (int)head, library_path);
+    return path;
+}
+
+/* The path of the index32 fixture library: the fixture unit library whose control planes are int32, beside <fixture>. */
+static const char* index32_library(void) {
+    static char path[4096];
+    const char* slash = strrchr(library_path, '/');
+    const size_t head = slash ? (size_t)(slash - library_path) + 1 : 0;
+    snprintf(path, sizeof(path), "%.*slibfixture_index32.so", (int)head, library_path);
+    return path;
 }
 
 static eg_status plan(eg_ctx* ctx, eg_unit* unit, eg_structure structure, int64_t n,
@@ -1474,6 +1498,16 @@ static void check_reduce(eg_ctx* ctx) {
     all = all && reduce_do(ctx, NULL, po, NULL, EG_REDUCE_SUM, EG_REDUCE_COMPENSATED, 0) == EG_BAD_REQUEST;
     check(all, "eg_reduce refuses each op/dtype/policy pair the host does not serve NOT_WRITTEN and each "
                "shape, dtype, flag or handle fault BAD_REQUEST, by name");
+    uint64_t u64[3] = { ((uint64_t)1 << 40) + 7, ((uint64_t)1 << 33) + 1, ((uint64_t)1 << 63) + 5 }, u64_min = 0, u64_max = 0;
+    struct tensor t64, t64_min, t64_max;
+    eg_plane *p64 = wrap(ctx, &t64, u64, 3, kDLUInt, 64), *p64_min = wrap(ctx, &t64_min, &u64_min, 1, kDLUInt, 64),
+             *p64_max = wrap(ctx, &t64_max, &u64_max, 1, kDLUInt, 64);
+    check(p64 && p64_min && p64_max && reduce_do(ctx, p64, p64_min, NULL, EG_REDUCE_MIN, EG_REDUCE_COMPENSATED, 0) == EG_OK && u64_min == u64[1]
+            && reduce_do(ctx, p64, p64_max, NULL, EG_REDUCE_MAX, EG_REDUCE_COMPENSATED, 0) == EG_OK && u64_max == u64[2],
+        "eg_reduce uint64 min and max over values above 2^32 give the smallest and the largest element");
+    eg_plane_free(ctx, p64);
+    eg_plane_free(ctx, p64_min);
+    eg_plane_free(ctx, p64_max);
 
     /* copy */
     static double src[K], dst[K];
@@ -3714,22 +3748,12 @@ static void check_wrap_limits(eg_ctx* ctx)
 
 static eg_unit* seg_group(eg_ctx* ctx, int dynamic);
 
-/* A plan counts what the structures it will use hold, by the facts of its unit: a unit with a 64-bit index map runs over more than
- * 2^31 - 1 lanes; a 32-bit holder (index map, active map, segment permutation, a cell's position, the finished counter, the NSAMPLES
- * uniform) refuses a count above it by name, and accepts the count at it. The refusals come before any allocation. */
-static void check_sample_limits(eg_ctx* ctx) {
-    const int64_t wide_n = ((int64_t)1 << 31) + 8, most32 = INT32_MAX, most_u32 = UINT32_MAX;
-    eg_unit *lanes64 = NULL, *lanes = NULL, *active = NULL, *finish = NULL, *vecs = NULL, *cellpos = NULL;
-    check(load(ctx, "lanes64", 0x93, &lanes64) == EG_OK && load(ctx, "lanes", 0x91, &lanes) == EG_OK && load(ctx, "count1a", 0xE1, &active) == EG_OK &&
-              load(ctx, "count1i", 0x81, &finish) == EG_OK && load(ctx, "vecs", 0x71, &vecs) == EG_OK && load(ctx, "cellpos", 0xF1, &cellpos) == EG_OK,
-          "sample limits: eg_unit_load lanes64, lanes, count1a, count1i, vecs and cellpos");
-    if (!lanes64 || !lanes || !active || !finish || !vecs || !cellpos) return;
-    /* a 64-bit index map: a plan over 2^31 + 8 lanes runs the four lanes of its map, some past 2^31 - 1, each result 2 * lane + 1 (the
-     * plane out holds one result per map entry) */
+/* Plan @p unit (lanes64: an index set with a 64-bit map) over @p n lanes on a host structure and run the four lanes @p lane_of of its
+ * map; 1 when each result is 2 * lane + 1 (the plane out holds one result per map entry, so no plane of n lanes is made). */
+static int run_lanes64(eg_ctx* ctx, eg_unit* unit, int64_t n, const int64_t lane_of[4]) {
     static double out[4];
     static int64_t map[4];
     static uint32_t count = 4;
-    const int64_t lane_of[4] = { 3, ((int64_t)1 << 31) + 1, most32, wide_n - 1 };
     struct tensor tout, tm, tc;
     memcpy(map, lane_of, sizeof(map));
     eg_plane *pout = wrap(ctx, &tout, out, 4, kDLFloat, 64), *pm = wrap(ctx, &tm, map, 4, kDLInt, 64), *pc = wrap(ctx, &tc, &count, 1, kDLUInt, 32);
@@ -3742,12 +3766,44 @@ static void check_sample_limits(eg_ctx* ctx) {
     bd.plane_slots = slots;
     bd.planes = planes;
     eg_plan* p = NULL;
-    int ok = pout && pm && pc && plan(ctx, lanes64, EG_STRUCTURE_HOST_TEAM, wide_n, 0, NULL, NULL, &p) == EG_OK && eg_bind(ctx, p, &bd) == EG_OK &&
+    int ok = unit && pout && pm && pc && plan(ctx, unit, EG_STRUCTURE_HOST_TEAM, n, 0, NULL, NULL, &p) == EG_OK && eg_bind(ctx, p, &bd) == EG_OK &&
              eg_launch(ctx, p, NULL) == EG_OK;
     for (int i = 0; ok && i < 4; ++i) ok = out[i] == 2.0 * (double)lane_of[i] + 1.0;
-    check(ok, "eg_plan_new: a unit with a 64-bit index map plans 2^31 + 8 lanes on a host structure and runs a four-entry map over lanes past 2^31 - 1, each result 2 * lane + 1");
     eg_plan_free(ctx, p);
     eg_plane_free(ctx, pout), eg_plane_free(ctx, pm), eg_plane_free(ctx, pc);
+    return ok;
+}
+
+/* A plan counts what the structures it will use hold, by the facts of its unit: a unit with a 64-bit index map runs over more than
+ * 2^31 - 1 lanes; a 32-bit holder (index map, active map, segment permutation, a cell's position, the finished counter, the NSAMPLES
+ * uniform) refuses a count above it by name, and accepts the count at it. The refusals come before any allocation. */
+static void check_sample_limits(eg_ctx* ctx) {
+    const int64_t wide_n = ((int64_t)1 << 31) + 8, most32 = INT32_MAX, most_u32 = UINT32_MAX;
+    eg_unit *lanes64 = NULL, *lanes = NULL, *active = NULL, *finish = NULL, *vecs = NULL, *cellpos = NULL;
+    check(load(ctx, "lanes64", 0x93, &lanes64) == EG_OK && load(ctx, "lanes", 0x91, &lanes) == EG_OK && load(ctx, "count1a", 0xE1, &active) == EG_OK &&
+              load(ctx, "count1i", 0x81, &finish) == EG_OK && load(ctx, "vecs", 0x71, &vecs) == EG_OK && load(ctx, "cellpos", 0xF1, &cellpos) == EG_OK,
+          "sample limits: eg_unit_load lanes64, lanes, count1a, count1i, vecs and cellpos");
+    if (!lanes64 || !lanes || !active || !finish || !vecs || !cellpos) return;
+    /* a 64-bit index map: a plan over 2^31 + 8 lanes runs the four lanes of its map, some past 2^31 - 1, each result 2 * lane + 1 */
+    const int64_t lane_of[4] = { 3, ((int64_t)1 << 31) + 1, most32, wide_n - 1 };
+    check(run_lanes64(ctx, lanes64, wide_n, lane_of),
+          "eg_plan_new: a unit with a 64-bit index map plans 2^31 + 8 lanes on a host structure and runs a four-entry map over lanes past 2^31 - 1, each result 2 * lane + 1");
+    eg_plan* p = NULL;
+    /* the unit's own address type: a unit of 4-byte addresses counts at most 2^32 - 1 samples with no other holder, the same unit built
+     * at 8 bytes plans past it and runs its map over lanes past 2^32 - 1 */
+    const int64_t past_u32 = most_u32 + 1;
+    for (int si = 0; si < 2; ++si) {
+        const eg_structure st = si ? EG_STRUCTURE_HOST_SERIAL : EG_STRUCTURE_HOST_TEAM;
+        check(plan(ctx, lanes64, st, past_u32, 0, NULL, NULL, &p) == EG_BAD_REQUEST && p == NULL && reason_has(ctx, "the most its 32-bit address counts"),
+              "eg_plan_new: n_samples of 2^32 on a unit of 4-byte addresses with no sample-count slot and no 32-bit holder is refused BAD_REQUEST naming its 32-bit address");
+    }
+    check(plan(ctx, lanes64, EG_STRUCTURE_HOST_TEAM, most_u32, 0, NULL, NULL, &p) == EG_OK && eg_plan_free(ctx, p) == EG_OK,
+          "eg_plan_new: n_samples of 2^32 - 1 on a unit of 4-byte addresses is accepted");
+    eg_unit* wide64 = NULL;
+    const int64_t wide_lane_of[4] = { 3, past_u32 + 1, most_u32, past_u32 + 7 };
+    check(load_from(ctx, wide_library(), "lanes64", 0x93, &wide64) == EG_OK && run_lanes64(ctx, wide64, past_u32 + 8, wide_lane_of),
+          "eg_plan_new: the same unit built at 8-byte addresses plans 2^32 + 8 lanes and runs a four-entry map over lanes past 2^32 - 1, each result 2 * lane + 1");
+    eg_unit_free(ctx, wide64);
     /* each narrow holder: refused above its limit by name on either host structure, accepted at it */
     const struct { eg_unit* unit; int64_t most; const char* holder; } narrow[5] = {
         { lanes, most32, "32-bit index map" }, { active, most32, "32-bit active map" }, { cellpos, most32, "32-bit lane of a cell's position" },
@@ -4697,6 +4753,7 @@ static void check_auto_several_active(eg_ctx* ctx) {
     static unsigned char mask[RN], mask0[RN];
     struct tensor t[3], tw;
     count_inputs(k, limit, mask);
+    memset(w, 0, sizeof(w));    /* the plain plan adds into w: each run of the row starts from zero */
     memcpy(mask0, mask, RN);
     int64_t launches = 0, finished = 0;
     count_oracle(limit, mask0, 1, 100000, want_k, &launches, &finished);
@@ -4776,7 +4833,7 @@ static void check_auto_several(eg_ctx* ctx, eg_unit* ua) {
     /* a steps word the caller bound is refused: the runner owns it here */
     static double word[1];
     struct tensor tw;
-    eg_plane* pw = wrap(ctx, &tw, word, 1, kDLInt, 64);
+    eg_plane* pw = wrap(ctx, &tw, word, 1, kDLInt, (uint8_t)index_bits);
     eg_plan* pb = count_plan(ctx, ua, EG_STRUCTURE_HOST_TEAM, k, limit, mask, tb);
     const int32_t steps_slot = 4;
     struct eg_bind_desc bd;
@@ -4860,7 +4917,8 @@ static eg_plane* wrap_nd(eg_ctx* ctx, struct tensor* t, void* data, uint8_t code
     return eg_plane_wrap(ctx, &t->managed, &p) == EG_OK ? p : NULL;
 }
 
-static void check_slot_kinds(eg_ctx* ctx) {
+/* "vecs" of the library at @p path (a unit of 4-byte addresses, or of 8-byte addresses whose sample count is 64-bit). */
+static void check_slot_kinds(eg_ctx* ctx, const char* path) {
     enum { M = 1000, TL = 7 };
     static double v[3 * M], v0[3 * M], w[3 * M], mm[4 * M], o[M], table[TL];
     static int32_t idx[M];
@@ -4876,7 +4934,7 @@ static void check_slot_kinds(eg_ctx* ctx) {
     eg_plane *pv = wrap_nd(ctx, &tv, v, kDLFloat, 64, 2, 3, M, 0), *pw = wrap_nd(ctx, &tw, w, kDLFloat, 64, 2, 3, M, 0),
              *pmm = wrap_nd(ctx, &tmm, mm, kDLFloat, 64, 3, 2, 2, M), *pi = wrap_nd(ctx, &ti, idx, kDLInt, 32, 1, M, 0, 0),
              *pt = wrap_nd(ctx, &tt, table, kDLFloat, 64, 1, TL, 0, 0), *po = wrap_nd(ctx, &to, o, kDLFloat, 64, 1, M, 0, 0);
-    int ok = pv && pw && pmm && pi && pt && po && load(ctx, "vecs", 0x71, &unit) == EG_OK;
+    int ok = pv && pw && pmm && pi && pt && po && load_from(ctx, path, "vecs", 0x71, &unit) == EG_OK;
     if (!ok) {
         check(0, "vecs: unit and planes made");
         return;
@@ -6208,6 +6266,78 @@ static void check_set_count(eg_ctx* ctx, eg_unit* axpb) {
     eg_unit_free(ctx, ul);
 }
 
+/* One door serves units of 4-byte and of 8-byte addresses side by side; the sample count's slot of each is its own address type. */
+static void check_both_widths(eg_ctx* ctx) {
+    eg_unit *narrow = NULL, *wide = NULL, *other = NULL;
+    double y_narrow[4] = { 0 }, y_wide[4] = { 0 };
+    const double want[4] = { 3.0, 5.0, 7.0, 9.0 };
+    check(load(ctx, "axpb", 0xA1, &narrow) == EG_OK && load_from(ctx, wide_library(), "axpb", 0xA1, &wide) == EG_OK
+            && launch_axpb4(ctx, narrow, y_narrow) == EG_OK && launch_axpb4(ctx, wide, y_wide) == EG_OK
+            && memcmp(y_narrow, want, sizeof(want)) == 0 && memcmp(y_wide, want, sizeof(want)) == 0,
+        "one door loads a unit of 4-byte addresses and the same unit built at 8 bytes, and runs each to y = 2 x + 1");
+    eg_unit_free(ctx, narrow);
+    eg_unit_free(ctx, wide);
+    check(load(ctx, "vecs_nn_other", 0x7A, &other) == EG_BAD_REQUEST && other == NULL
+            && reason_has(ctx, "unit 'vecs_nn_other' slot 5 ('nn'): the sample count of a unit of 4-byte addresses is UINT32, its address type"),
+        "a unit of 4-byte addresses whose sample count's slot is UINT64 is refused BAD_REQUEST naming the slot and its address type");
+    check(load_from(ctx, wide_library(), "vecs_nn_other", 0x7A, &other) == EG_BAD_REQUEST && other == NULL
+            && reason_has(ctx, "unit 'vecs_nn_other' slot 5 ('nn'): the sample count of a unit of 8-byte addresses is UINT64, its address type"),
+        "a unit of 8-byte addresses whose sample count's slot is UINT32 is refused BAD_REQUEST naming the slot and its address type");
+    check(load(ctx, "vecs_idx64", 0x7B, &other) == EG_BAD_REQUEST && other == NULL
+            && reason_has(ctx, "unit 'vecs_idx64' slot 3 ('idx'): a UINT64 plane holds a sample number of a unit of 8-byte addresses, and this "
+                               "unit's addresses are 4 bytes"),
+        "a uint64 plane in a unit of 4-byte addresses, whose sample numbers are uint32, is refused BAD_REQUEST naming the slot");
+}
+
+/* A uint64 plane holds a sample number of a unit of 8-byte addresses: a winner plane the caller fills with all ones, folded by an
+ * unsigned minimum of lane numbers, ends with each element's lowest lane that reached its finished value; a per-sample uint64 plane
+ * carries values above 2^32 whole. */
+static void check_uint64_planes(eg_ctx* ctx) {
+    enum { WN = 40, WK = 6 };
+    eg_unit* wide = NULL;
+    eg_plan* pl = NULL;
+    double val[WN], best[WK];
+    int32_t key[WN];
+    uint64_t win[WK], tag[WN], want_win[WK], want_tag[WN];
+    for (int i = 0; i < WN; ++i) key[i] = (7 * i + 3) % (WK - 1), val[i] = (double)((5 * i) % 9);    /* element WK - 1: no lane */
+    for (int k = 0; k < WK; ++k) best[k] = -1.0, win[k] = UINT64_MAX, want_win[k] = UINT64_MAX;
+    for (int i = 0; i < WN; ++i)
+        if (val[i] > best[key[i]]) best[key[i]] = val[i];    /* each element's finished value: the maximum of its lanes */
+    for (int i = WN - 1; i >= 0; --i)    /* the reference: walking lanes down, the last match is the lowest lane */
+        if (val[i] == best[key[i]]) want_win[key[i]] = (uint64_t)i;
+    for (int i = 0; i < WN; ++i) tag[i] = ((uint64_t)1 << 33) + (uint64_t)i * 0x100000001ull, want_tag[i] = tag[i] + ((uint64_t)1 << 32);
+    struct tensor tv, tk, tb, tw, tt;
+    eg_plane* p[5] = { wrap(ctx, &tv, val, WN, kDLFloat, 64), wrap(ctx, &tk, key, WN, kDLInt, 32), wrap(ctx, &tb, best, WK, kDLFloat, 64),
+                       wrap(ctx, &tw, win, WK, kDLUInt, 64), wrap(ctx, &tt, tag, WN, kDLUInt, 64) };
+    const int32_t slots[5] = { 0, 1, 2, 3, 4 };
+    struct eg_bind_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.n_planes = 5;
+    d.plane_slots = slots;
+    d.planes = p;
+    const eg_status loaded = load_from(ctx, wide_library(), "winners", 0x7C, &wide);
+    const int ran = loaded == EG_OK && p[0] && p[1] && p[2] && p[3] && p[4] && plan(ctx, wide, EG_STRUCTURE_HOST_TEAM, WN, 0, NULL, NULL, &pl) == EG_OK
+                    && eg_bind(ctx, pl, &d) == EG_OK && eg_launch(ctx, pl, NULL) == EG_OK;
+    check(ran && memcmp(win, want_win, sizeof(win)) == 0,
+        "a uint64 winner plane filled with all ones and folded by an unsigned minimum of lane numbers holds each element's lowest "
+        "winning lane, and all ones where no lane reached it");
+    check(ran && memcmp(tag, want_tag, sizeof(tag)) == 0, "values above 2^32 survive a round trip through a per-sample uint64 plane");
+    eg_plan_free(ctx, pl);
+    for (int i = 0; i < 5; ++i) eg_plane_free(ctx, p[i]);
+    eg_unit_free(ctx, wide);
+    eg_unit* narrow = NULL;
+    check(load(ctx, "winners", 0x7C, &narrow) == EG_BAD_REQUEST && narrow == NULL
+            && reason_has(ctx, "unit 'winners' slot 3 ('winner'): a UINT64 plane holds a sample number of a unit of 8-byte addresses"),
+        "the uint64 winner plane of a unit of 4-byte addresses, whose winner planes are uint32, is refused BAD_REQUEST naming the slot");
+    eg_unit* counter64 = NULL;
+    check(load_from(ctx, wide_library(), "count1_mask64", 0x7E, &counter64) == EG_NOT_WRITTEN && counter64 == NULL
+            && reason_has(ctx, "unit 'count1_mask64' slot 2 ('mask'): a UINT64 mask is not written")
+            && load_from(ctx, wide_library(), "count1_limit64", 0x7F, &counter64) == EG_NOT_WRITTEN && counter64 == NULL
+            && reason_has(ctx, "unit 'count1_limit64' slot 1 ('limit'): a UINT64 uniform is not written"),
+        "a uint64 mask and a uint64 uniform, neither a plane of sample numbers, are each refused NOT_WRITTEN naming the slot");
+}
+
 /* The target records of a unit: a host runtime reads the record of its own key and no other, and refuses what that record says wrongly by name. */
 static void check_target_records(eg_ctx* ctx) {
     eg_unit *other = NULL, *plain = NULL, *ignoring = NULL;
@@ -6254,6 +6384,11 @@ static void check_target_records(eg_ctx* ctx) {
     check(load(ctx, "axpb_address_width", 0xFF, &other) == EG_BAD_REQUEST && other == NULL
             && reason_has(ctx, "address_bytes 2 is neither 4 nor 8"),
         "an address width of neither 4 nor 8 is refused BAD_REQUEST naming it");
+    check(load(ctx, "axpb_address_16", 0xFF, &other) == EG_BAD_REQUEST && other == NULL
+            && reason_has(ctx, "address_bytes 16 is neither 4 nor 8"),
+        "an address width of 16 is refused BAD_REQUEST naming it");
+    check_both_widths(ctx);
+    check_uint64_planes(ctx);
     check(load(ctx, "axpb_host_folds", 0xFC, &other) == EG_BAD_REQUEST && other == NULL
             && reason_has(ctx, "target 'host' states 1 folds, the body has 0 companions"),
         "a record whose fold count disagrees with the body is refused BAD_REQUEST naming both counts");
@@ -6281,7 +6416,7 @@ static void check_target_records(eg_ctx* ctx) {
         const size_t head = slash ? (size_t)(slash - library_path) + 1 : 0;
         snprintf(other_major, sizeof(other_major), "%.*slibfixture_other_major.so", (int)head, library_path);
         check(load_from(ctx, other_major, "axpb", 0xA1, &other) == EG_BAD_REQUEST && other == NULL
-                && reason_has(ctx, "unit meta of schema major 3: this eagle reads major 2"),
+                && reason_has(ctx, "unit meta of schema major 4: this eagle reads major 3"),
             "a unit meta of another major is refused BAD_REQUEST naming both majors");
     }
 }
@@ -9534,7 +9669,8 @@ static void check_integer_plane_reorder(eg_ctx* ctx)
 }
 
 /* The calls that do not run an integer type refuse it by name; eg_scan runs a
- * uint64 plane. One row per call and type pins which. */
+ * uint64 plane, and eg_reduce runs it by MIN and MAX only. One row per call and
+ * type pins which. */
 static void check_integer_plane_refusals(eg_ctx* ctx)
 {
     for (int ti = 0; ti < INT_PLANE_TYPES; ++ti) {
@@ -9552,9 +9688,9 @@ static void check_integer_plane_refusals(eg_ctx* ctx)
             && reduce_do(
                    ctx, pin, pone, NULL, EG_REDUCE_SUM, EG_REDUCE_FIXED, 0)
                 == EG_NOT_WRITTEN
-            && reason_has(ctx, "is not one the host reduce runs");
+            && reason_has(ctx, t->bits == 64 ? "dtype uint64 is served by ops MIN and MAX only" : "is not one the host reduce runs");
         snprintf(what, sizeof(what),
-            "eg_reduce of a plane of type %s: NOT_WRITTEN naming the dtype", t->name);
+            "eg_reduce SUM of a plane of type %s: NOT_WRITTEN naming the dtype", t->name);
         check(ok, what);
         if (t->code == kDLUInt && t->bits == 64) {
             ok = pin && pout && scan_do(ctx, pin, pout, EG_SCAN_SUM, 0) == EG_OK
@@ -11059,6 +11195,20 @@ static void* load_and_free_units(void* arg)
     return NULL;
 }
 
+/* The thread sanitizer's runtime on macOS walks the loader's list of images
+   without a lock whenever a library is opened or closed, so two threads doing
+   either at once crash inside the runtime itself, whatever the door does. Under
+   the sanitizer there the row therefore keeps every library open from the main
+   thread while the others load and free units: every door path of load, launch
+   and close still races, and only the real mapping and unmapping of a library
+   does not happen; the unsanitized stress row (test/unit_churn_stress_test.c)
+   covers that on every system. Everywhere else the churn is whole. */
+#if defined(__APPLE__) && (defined(__SANITIZE_THREAD__) || (defined(__has_feature) && __has_feature(thread_sanitizer)))
+#define CHURN_HOLDS_LIBRARIES_OPEN 1
+#else
+#define CHURN_HOLDS_LIBRARIES_OPEN 0
+#endif
+
 /* Units loaded and freed from several threads, closing their libraries as they
    go, while one thread launches: every launch is the closed form, and no
    thread's call fails. */
@@ -11084,6 +11234,13 @@ static void check_unit_churn_amid_launch(eg_ctx* ctx, const char* refused_path)
     check(ready, "unit churn fixture: axpb loaded, planned and bound");
     if (!ready)
         return;
+    void* held[2] = { NULL, NULL };
+    if (CHURN_HOLDS_LIBRARIES_OPEN) {
+        held[0] = dlopen(library_path, RTLD_LAZY);
+        held[1] = dlopen(refused_path, RTLD_LAZY);
+        check(held[0] != NULL && held[1] != NULL,
+            "unit churn: both libraries held open by the main thread for the row");
+    }
     struct churn churn[CHURN_THREADS];
     pthread_t th[CHURN_THREADS];
     int started = 0;
@@ -11105,6 +11262,9 @@ static void check_unit_churn_amid_launch(eg_ctx* ctx, const char* refused_path)
         pthread_join(th[i], NULL);
         failed += churn[i].failed;
     }
+    for (int i = 0; i < 2; ++i)
+        if (held[i] != NULL)
+            dlclose(held[i]);
     check(started == CHURN_THREADS && launches == CHURN_LAUNCHES && wrong == 0
             && failed == 0,
         "units loaded, refused and freed on three threads while a fourth "
@@ -11488,8 +11648,9 @@ static void check_counters_run(eg_ctx* ctx) {
     int ok = 1;
     for (int bound = 0; bound < 2; ++bound) {
         struct tensor t[3], tw;
-        int64_t word = 7;
-        eg_plane* pw = wrap(ctx, &tw, &word, 1, kDLInt, 64);
+        int64_t word64 = 7;
+        int32_t word32 = 7;
+        eg_plane* pw = wrap(ctx, &tw, index_bits == 32 ? (void*)&word32 : (void*)&word64, 1, kDLInt, (uint8_t)index_bits);
         count_inputs(k, limit, mask);
         memset(mask, 0, sizeof(mask));
         eg_plan* p = count_plan(ctx, ua, EG_STRUCTURE_HOST_TEAM, k, limit, mask, t);
@@ -11500,7 +11661,7 @@ static void check_counters_run(eg_ctx* ctx) {
         rep.struct_size = sizeof(rep);
         struct eg_plan_counters c;
         ok = ok && p && pw && (!bound || bind_steps(ctx, p, pw) == EG_OK) && eg_runner_new(ctx, &d, &r) == EG_OK && eg_run(ctx, r, &rep) == EG_OK &&
-             counters_of(ctx, p, &c, NULL, 0, &(int32_t){ 0 }) == EG_OK && c.finished == RN && rep.finished == RN && (!bound || word == c.steps);
+             counters_of(ctx, p, &c, NULL, 0, &(int32_t){ 0 }) == EG_OK && c.finished == RN && rep.finished == RN && (!bound || (index_bits == 32 ? word32 : word64) == c.steps);
         steps_seen[bound] = c.steps;
         if (!bound) memcpy(k_own, k, sizeof(k));
         else ok = ok && memcmp(k, k_own, sizeof(k)) == 0;
@@ -11511,6 +11672,85 @@ static void check_counters_run(eg_ctx* ctx) {
     check(ok && steps_seen[0] > 0 && steps_seen[0] == steps_seen[1],
           "eg_run over a caller-bound steps word: the planes, the last budget and the finished count equal the run over eagle's own word");
     eg_unit_free(ctx, ua);
+}
+
+/* One run of a finishing unit to done over the count inputs: its planes in k, its finished counter and the report's count. */
+static int run_finishing(eg_ctx* ctx, eg_unit* unit, double* k, int64_t* counter, int64_t* reported) {
+    static double limit[RN];
+    static unsigned char mask[RN];
+    struct tensor t[3];
+    count_inputs(k, limit, mask);
+    eg_plan* p = unit ? count_plan(ctx, unit, EG_STRUCTURE_HOST_TEAM, k, limit, mask, t) : NULL;
+    eg_runner* r = NULL;
+    const struct eg_runner_desc d = runner_desc(&p, 1, 1000);
+    struct eg_run_report rep;
+    memset(&rep, 0, sizeof(rep));
+    rep.struct_size = sizeof(rep);
+    struct eg_plan_counters c;
+    const int ok = p && eg_runner_new(ctx, &d, &r) == EG_OK && eg_run(ctx, r, &rep) == EG_OK && counters_of(ctx, p, &c, NULL, 0, &(int32_t){ 0 }) == EG_OK;
+    *counter = ok ? c.finished : -1;
+    *reported = ok ? rep.finished : -1;
+    eg_runner_free(ctx, r);
+    eg_plan_free(ctx, p);
+    return ok;
+}
+
+/* The finished counter is a count of samples, so of the unit's address type: uint32 in a unit of 4-byte addresses, uint64 in one
+ * of 8-byte addresses, read and set at that width; the other width is refused naming the slot. */
+static void check_finish_counter_widths(eg_ctx* ctx) {
+    static double k_narrow[RN], k_wide[RN];
+    eg_unit *narrow = NULL, *wide = NULL, *other = NULL;
+    int64_t counter_narrow = 0, counter_wide = 0, reported_narrow = 0, reported_wide = 0;
+    const int loaded = load(ctx, "count1", 0xD1, &narrow) == EG_OK && load_from(ctx, wide_library(), "count1", 0xD1, &wide) == EG_OK;
+    const int ran = loaded && run_finishing(ctx, narrow, k_narrow, &counter_narrow, &reported_narrow) && run_finishing(ctx, wide, k_wide, &counter_wide, &reported_wide);
+    check(ran && memcmp(k_narrow, k_wide, sizeof(k_narrow)) == 0 && counter_wide == counter_narrow && reported_wide == reported_narrow && reported_wide > 0,
+        "a unit of 8-byte addresses counts finished samples in its uint64 counter: the planes, the counter and the report equal the "
+        "unit of 4-byte addresses'");
+    eg_plan* big = NULL;
+    check(wide && plan(ctx, wide, EG_STRUCTURE_HOST_TEAM, (int64_t)1 << 32, 0, NULL, NULL, &big) == EG_OK && big != NULL,
+        "a plan of a finishing unit of 8-byte addresses counts 2^32 samples: its uint64 finished counter holds them");
+    eg_plan_free(ctx, big);
+    big = NULL;
+    check(narrow && plan(ctx, narrow, EG_STRUCTURE_HOST_TEAM, (int64_t)1 << 32, 0, NULL, NULL, &big) == EG_BAD_REQUEST && big == NULL
+            && reason_has(ctx, "32-bit finished counter"),
+        "a plan of 2^32 samples of a finishing unit of 4-byte addresses is refused BAD_REQUEST naming its uint32 finished counter");
+    check(load_from(ctx, wide_library(), "count1_counter_other", 0x7D, &other) == EG_BAD_REQUEST && other == NULL
+            && reason_has(ctx, "counter_slot 3 is not a uint64 LOOKUP slot (the finished counter of a unit of 8-byte addresses)"),
+        "a uint32 finished counter in a unit of 8-byte addresses is refused BAD_REQUEST naming the counter slot and the width");
+    eg_unit_free(ctx, narrow);
+    eg_unit_free(ctx, wide);
+}
+
+/* The units whose steps word and class planes are int32 (the width a unit states for an index) run every row of the AUTO steps,
+ * the counters and the SEGMENTED groups to the results the int64 units give, each against the same reference; a steps plane of
+ * the other width is refused naming the slot. */
+static void check_index32_control_planes(eg_ctx* ctx) {
+    const char* int64_library = library_path;
+    library_path = index32_library();
+    index_bits = 32;
+    row_prefix = "int32 control planes: ";
+    check_auto(ctx);
+    check_auto_several_active(ctx);
+    check_counters_run(ctx);
+    check_auto_look(ctx);
+    check_segmented_runner(ctx);
+    check_segmented_drift(ctx);
+    eg_unit* ua = NULL;
+    static double k[RN], limit[RN];
+    static unsigned char mask[RN];
+    struct tensor t[3], tw;
+    int64_t wide = 7;
+    count_inputs(k, limit, mask);
+    eg_plan* p = load(ctx, "countA", 0xF1, &ua) == EG_OK ? count_plan(ctx, ua, EG_STRUCTURE_HOST_TEAM, k, limit, mask, t) : NULL;
+    eg_plane* pw = wrap(ctx, &tw, &wide, 1, kDLInt, 64);
+    check(p && pw && bind_steps(ctx, p, pw) == EG_BAD_REQUEST && reason_has(ctx, "slot 4 ('steps'): dtype (code 0, bits 64) is not the slot's"),
+        "an int64 plane bound at an int32 steps slot is refused BAD_REQUEST naming the slot");
+    eg_plan_free(ctx, p);
+    eg_plane_free(ctx, pw);
+    eg_unit_free(ctx, ua);
+    row_prefix = "";
+    index_bits = 64;
+    library_path = int64_library;
 }
 
 /* The mix counters of a two-group AUTO unit, eagle's and the caller's. */
@@ -12293,10 +12533,13 @@ int main(int argc, char** argv) {
     check_active_set(ctx);
     check_auto(ctx);
     check_auto_several_active(ctx);
+    check_index32_control_planes(ctx);
+    check_finish_counter_widths(ctx);
     check_caller_active_set(ctx);
     check_counters(ctx);
     check_cell_rows(ctx);
-    check_slot_kinds(ctx);
+    check_slot_kinds(ctx, library_path);
+    check_slot_kinds(ctx, wide_library());
     check_mask_dtypes(ctx);
     check_index_sets(ctx);
     check_groups(ctx);

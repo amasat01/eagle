@@ -140,6 +140,8 @@ struct RefineRun {
     int tau = -1, h = -1;           ///< buffers: the candidate time; the step (-1: the primal plane h_primal)
     int h_primal = -1;
     Buf nsteps, status, which, lo, hi, tstop, zero;
+    Buf applied;                    ///< the twin's applied steps widened to int64: what the events step reads
+    std::size_t nsteps_bytes = 0;   ///< the width the refine units state for their step plane (EG_WHAT_STEPS): 4, 8, 0 for none
     bool done = false;              ///< a refine run finished: status and t_stop are readable
     eg_no_event on_no_event = EG_NO_EVENT_REFUSE;
 };
@@ -163,9 +165,11 @@ struct RunRecord {
     bool fused = false;             ///< the twin is the K-step one (EG_DERIVED_TAPE_FUSED)
     std::int64_t max_k = 1;         ///< steps one launch fuses at most (the twin's finish)
     Buf fword;                      ///< the forward's steps word (fused_steps_slot)
+    std::size_t fword_bytes = 8;    ///< the width of the twin's fused_steps_slot: 4 or 8
     bool recorded = false;          ///< events refine with EG_RUN_RECORD: checkpoints kept, window 1, the refine vjp in rf
     std::size_t step_bytes = 0;     ///< the width of the vjp's step plane (EG_WHAT_STEPS), 0: none
-    Buf steps;                      ///< applied steps, int64 per sample
+    Buf steps;                      ///< applied steps per sample, steps_bytes each
+    std::size_t steps_bytes = 8;    ///< the width of the twin's steps_slot: 4 (int32) or 8 (int64)
     Buf dummy;                      ///< the forward's tape: one row of width * n, never written
     Buf tape;                       ///< a refine run's tape: one row of width * n, written (the state before each stop step)
     std::vector<std::vector<Buf>> pool;   ///< checkpoints: pool[k][state]
@@ -204,10 +208,32 @@ void gather(Context* dev, void* dst, std::int64_t dst_ld, const void* src,
 }
 
 /** @brief The int64 steps word of a K-step launch: written on the host, or filled on @p dev's stream. */
-void set_word(Context* dev, Buf& word, std::int64_t k)
+void set_word(Context* dev, Buf& word, std::size_t bytes, std::int64_t k)
 {
-    if (dev != nullptr) device_columns(*dev, 2, word.data(), 1, nullptr, 0, nullptr, 1, 1, 8, k);
-    else std::memcpy(word.data(), &k, sizeof(k));
+    if (dev != nullptr) device_columns(*dev, 2, word.data(), 1, nullptr, 0, nullptr, 1, 1, static_cast<unsigned>(bytes), k);
+    else put_index(word.data(), bytes, 0, k);
+}
+
+/** @brief The applied steps of the first @p n samples (@p steps, @p bytes each: the twin's steps slot), widened; read back
+ *  first from a DEVICE record. */
+std::vector<std::int64_t> widened_steps(Context* dev, Buf& steps, std::size_t bytes, std::int64_t n)
+{
+    const std::size_t count = static_cast<std::size_t>(std::max<std::int64_t>(n, 0));
+    std::vector<char> host(count * bytes);
+    if (dev != nullptr && count > 0) device_read(*dev, steps.data(), host.data(), host.size());
+    else if (count > 0) std::memcpy(host.data(), steps.data(), host.size());
+    std::vector<std::int64_t> out(count);
+    for (std::size_t i = 0; i < count; ++i) out[i] = index_at(host.data(), bytes, i);
+    return out;
+}
+
+/** @brief Store @p values into @p plane at @p bytes each (the width its slot states), into device memory for a DEVICE record. */
+void store_steps(Context* dev, Buf& plane, std::size_t bytes, const std::vector<std::int64_t>& values)
+{
+    std::vector<char> host(values.size() * bytes);
+    for (std::size_t i = 0; i < values.size(); ++i) put_index(host.data(), bytes, i, values[i]);
+    if (dev != nullptr) device_write(*dev, plane.data(), host.data(), host.size());
+    else std::memcpy(plane.data(), host.data(), host.size());
 }
 
 /** @brief Run @p plan over its first @p count samples: the host team, or one device launch with the block of @p of samples. */
@@ -257,7 +283,13 @@ void bind_value(eg_plan_s& p, int slot, const void* value, std::size_t bytes) {
 }
 namespace {
 
-void bind_int64(eg_plan_s& p, int slot, std::int64_t v) { bind_value(p, slot, &v, sizeof(v)); }
+/** @brief Bind the uniform at @p slot to @p v at the width its slot states (INT32 or INT64). */
+void bind_index(eg_plan_s& p, int slot, std::int64_t v) {
+    unsigned char word[8] = {};
+    const std::size_t bytes = index_bytes(p.unit->slots[static_cast<std::size_t>(slot)].dtype);
+    put_index(word, bytes, 0, v);
+    bind_value(p, slot, word, bytes);
+}
 
 /** @brief The plane eagle made for twin slot @p s (a filled uniform or the start copy), or null. */
 const Carried* made_plane(const RunRecord& r, int s) {
@@ -321,6 +353,14 @@ void check_slot(const eg_unit_s& u, std::int32_t slot, const std::string& name, 
                "') has the wrong role or dtype");
 }
 
+/** @brief check_slot for a control slot whose width is the unit's to state: int32 or int64. */
+void check_index_slot(const eg_unit_s& u, std::int32_t slot, const std::string& name, std::int32_t role) {
+    check_slot(u, slot, name, role, -1);
+    const SlotFacts& s = u.slots[static_cast<std::size_t>(slot)];
+    if (!index_dtype(s.dtype))
+        refuse(EG_BAD_REQUEST, field(u.name.c_str(), name) + " " + std::to_string(slot) + " ('" + s.name + "') is not an int32 or int64 slot");
+}
+
 bool in_range(std::int32_t slot, std::size_t n) { return slot >= 0 && slot < static_cast<std::int32_t>(n); }
 
 
@@ -338,6 +378,13 @@ void refine_setup(RunRecord& r, const eg_unit_s& pu, eg_unit_s* newton, eg_unit_
     ++newton->refs;
     ++guard->refs;
     f->on_no_event = d.on_no_event;
+    const auto step_width = [&](const SlotFacts& sf, const std::string& at) {    // the Newton and the refine vjp read one step plane
+        const std::size_t bytes = index_bytes(sf.dtype);
+        if (f->nsteps_bytes != 0 && f->nsteps_bytes != bytes)
+            refuse(EG_BAD_REQUEST, at + ": a step plane of " + std::to_string(bytes) + " bytes beside one of " + std::to_string(f->nsteps_bytes) +
+                   " (the refine units read one step plane)");
+        f->nsteps_bytes = bytes;
+    };
     const std::size_t np = pu.slots.size();
     int start_of = -1;   // the primal time plane the twin copies at run start
     for (const Carried& c : r.reads)
@@ -409,7 +456,8 @@ void refine_setup(RunRecord& r, const eg_unit_s& pu, eg_unit_s* newton, eg_unit_
         RSlot& out = f->nslots[static_cast<std::size_t>(l.slot)];
         if (common(*newton, l, at, out)) continue;
         if (l.what == EG_WHAT_STEPS) {
-            if (sf.role != EG_ROLE_PLANE_IN || sf.dtype != EG_DTYPE_INT64) refuse(EG_BAD_REQUEST, field(nn, at) + ": a step plane is a per-sample int64 slot");
+            if (sf.role != EG_ROLE_PLANE_IN || !index_dtype(sf.dtype)) refuse(EG_BAD_REQUEST, field(nn, at) + ": a step plane is a per-sample int32 or int64 slot");
+            step_width(sf, field(nn, at));
             out = { RSlot::STEPS, -1 };
         } else if (l.what == EG_WHAT_TIME0) {
             if (sf.role != EG_ROLE_PLANE_IN || l.of_slot != start_of)
@@ -551,7 +599,8 @@ void refine_setup(RunRecord& r, const eg_unit_s& pu, eg_unit_s* newton, eg_unit_
         const bool per_sample_real = sf.role == EG_ROLE_PLANE_IN && sf.dtype == EG_DTYPE_REAL;
         const bool mutable_real = sf.role == EG_ROLE_MUTABLE && sf.dtype == EG_DTYPE_REAL;
         if (l.what == EG_WHAT_STEPS) {
-            if (sf.role != EG_ROLE_PLANE_IN || sf.dtype != EG_DTYPE_INT64) refuse(EG_BAD_REQUEST, field(rn, at) + ": a step plane is a per-sample int64 slot");
+            if (sf.role != EG_ROLE_PLANE_IN || !index_dtype(sf.dtype)) refuse(EG_BAD_REQUEST, field(rn, at) + ": a step plane is a per-sample int32 or int64 slot");
+            step_width(sf, field(rn, at));
             out = { RSlot::STEPS, -1 };
         } else if (l.what == EG_WHAT_TIME0 && l.form == EG_FORM_VALUE) {
             if (sf.role != EG_ROLE_PLANE_IN || l.of_slot != start_of)
@@ -698,7 +747,7 @@ void record_new(Context& ctx, eg_runner_s& runner, const eg_runner_desc& d)
     const char* tn = twin->name.c_str();
     if (t.time0_slot != -1) check_slot(*twin, t.time0_slot, "time0_slot", EG_ROLE_PLANE_IN, -1);
     if (fused) {
-        check_slot(*twin, t.fused_steps_slot, "fused_steps_slot", EG_ROLE_LOOKUP, EG_DTYPE_INT64);
+        check_index_slot(*twin, t.fused_steps_slot, "fused_steps_slot", EG_ROLE_LOOKUP);
         if (runner.active) refuse(EG_NOT_WRITTEN, "the K-step twin with an active set is not written in this build of the door");
         if (!twin->finish.present || (twin->finish.steps != EG_STEPS_AUTO && twin->finish.steps < 1))
             refuse(EG_BAD_REQUEST, "unit '" + twin->name + "': the K-step twin's finish names the steps one launch takes");
@@ -708,8 +757,8 @@ void record_new(Context& ctx, eg_runner_s& runner, const eg_runner_desc& d)
     if (!fused && twin->finish.present && twin->finish.steps_slot >= 0)
         refuse(EG_BAD_REQUEST, "unit '" + twin->name + "': a one-step taping twin takes no steps word");
     check_slot(*twin, t.tape_slot, "tape_slot", EG_ROLE_OUT, -1);
-    check_slot(*twin, t.steps_slot, "steps_slot", EG_ROLE_MUTABLE, EG_DTYPE_INT64);
-    check_slot(*twin, t.tape_on_slot, "tape_on_slot", EG_ROLE_UNIFORM, EG_DTYPE_INT64);
+    check_index_slot(*twin, t.steps_slot, "steps_slot", EG_ROLE_MUTABLE);
+    check_index_slot(*twin, t.tape_on_slot, "tape_on_slot", EG_ROLE_UNIFORM);
     const SlotFacts& tape = twin->slots[static_cast<std::size_t>(t.tape_slot)];
     if (t.tape_rows < 1) refuse(EG_BAD_REQUEST, field(tn, "tape_rows") + " " + std::to_string(t.tape_rows) + " < 1");
     if (tape.rank != 1 || tape.shape[0] < 1 || tape.shape[0] % t.tape_rows != 0)
@@ -796,6 +845,8 @@ void record_new(Context& ctx, eg_runner_s& runner, const eg_runner_desc& d)
     ++twin->refs;
     if (vjp != nullptr) ++vjp->refs;
     r->window = window;
+    r->steps_bytes = index_bytes(twin->slots[static_cast<std::size_t>(t.steps_slot)].dtype);
+    if (fused) r->fword_bytes = index_bytes(twin->slots[static_cast<std::size_t>(t.fused_steps_slot)].dtype);
     r->width = t.tape_rows;
     r->budget = static_cast<std::int64_t>(d.memory_budget);
     r->scalar = pu.scalar_type == EG_SCALAR_FLOAT32 ? 4 : 8;
@@ -1068,7 +1119,8 @@ void refine_pass(Context& ctx, eg_runner_s& runner, RunRecord& r, int threads)
         max_rows = std::max(max_rows, b.rows);
     }
     f.zero.resize(static_cast<std::size_t>(max_rows * n) * es, D);
-    f.nsteps.resize(static_cast<std::size_t>(n) * 8, D);
+    f.nsteps.resize(static_cast<std::size_t>(n) * std::max<std::size_t>(f.nsteps_bytes, 1), D);
+    f.applied.resize(static_cast<std::size_t>(n) * 8, D);
     f.status.resize(static_cast<std::size_t>(n), D);
     f.which.resize(static_cast<std::size_t>(n), D);
     f.lo.resize(static_cast<std::size_t>(n) * es, D);
@@ -1076,13 +1128,12 @@ void refine_pass(Context& ctx, eg_runner_s& runner, RunRecord& r, int threads)
     f.tstop.resize(static_cast<std::size_t>(n) * es, D);
     f.done = false;
     std::vector<char> tmp;
-    const std::int64_t* applied = reinterpret_cast<const std::int64_t*>(r.steps.data());
-    {   // the steps before each sample's stop step
-        const std::int64_t* seen = reinterpret_cast<const std::int64_t*>(host_of(r.steps, static_cast<std::size_t>(n) * 8, tmp));
-        std::vector<std::int64_t> before(static_cast<std::size_t>(n));
-        for (std::int64_t i = 0; i < n; ++i) before[static_cast<std::size_t>(i)] = std::max<std::int64_t>(seen[i] - 1, 0);
-        if (D != nullptr) device_write(*D, f.nsteps.data(), before.data(), before.size() * 8);
-        else std::memcpy(f.nsteps.data(), before.data(), before.size() * 8);
+    {   // the applied steps as the events step reads them (int64), and the steps before each sample's stop step
+        const std::vector<std::int64_t> seen = widened_steps(D, r.steps, r.steps_bytes, n);
+        store_steps(D, f.applied, 8, seen);
+        std::vector<std::int64_t> before(seen.size());
+        for (std::size_t i = 0; i < seen.size(); ++i) before[i] = std::max<std::int64_t>(seen[i] - 1, 0);
+        if (f.nsteps_bytes != 0) store_steps(D, f.nsteps, f.nsteps_bytes, before);
     }
     const T* h = f.h >= 0 ? reinterpret_cast<const T*>(f.bufs[static_cast<std::size_t>(f.h)].buf.data())
                           : reinterpret_cast<const T*>(plane_bytes(*primal.bindings[static_cast<std::size_t>(f.h_primal)].plane));
@@ -1104,7 +1155,7 @@ void refine_pass(Context& ctx, eg_runner_s& runner, RunRecord& r, int threads)
     }
     const eg_plane_s& mask = *primal.bindings[static_cast<std::size_t>(primal.unit->finish.mask_slot)].plane;
     p.terminated = reinterpret_cast<const std::uint8_t*>(plane_bytes(mask));
-    p.applied = applied;
+    p.applied = reinterpret_cast<const std::int64_t*>(f.applied.data());
     p.t0 = reinterpret_cast<const T*>(start);
     p.h = h;
     p.status = reinterpret_cast<std::int8_t*>(f.status.data());
@@ -1205,7 +1256,7 @@ void forward_plans(ForwardEnv& e, std::int64_t j, std::int64_t k) {
     ActiveState& act = runner.act;
     const std::int64_t n = runner.plans[0]->n_samples;
     const std::int64_t live = runner.active && e.D == nullptr ? static_cast<std::int64_t>(act.count) : n;   // a device launch covers all n: the kernel reads the count itself
-    if (r.fused) set_word(e.D, r.fword, k);
+    if (r.fused) set_word(e.D, r.fword, r.fword_bytes, k);
     if (live > 0) run_on(fwd, e.threads, live, n);
     if (runner.active && (j + k) % act.every_steps == 0) {
         ++act.compactions;
@@ -1232,15 +1283,15 @@ void record_forward(Context& ctx, eg_runner_s& runner, eg_run_report* report)
     Context* D     = primal.structure == EG_STRUCTURE_DEVICE
         ? &ctx
         : nullptr; // a DEVICE record: eagle's planes on the device
-    r.steps.resize(static_cast<std::size_t>(n) * 8, D);
-    r.fword.resize(8, D);
+    r.steps.resize(static_cast<std::size_t>(n) * r.steps_bytes, D);
+    r.fword.resize(r.fword_bytes, D);
     r.dummy.resize(static_cast<std::size_t>(r.width * std::max<std::int64_t>(n, 1)) * r.scalar, D);
     const bool refine = r.rf != nullptr;
     if (refine) r.tape.resize(static_cast<std::size_t>(r.width * std::max<std::int64_t>(n, 1)) * r.scalar, D);
     const auto take = [&](Carried& c) {
         if (c.kind == Carried::STEPS) {
             c.src = r.steps.data();
-            c.bytes = 8;
+            c.bytes = r.steps_bytes;
             c.rows = 1;
             return;
         }
@@ -1285,7 +1336,7 @@ void record_forward(Context& ctx, eg_runner_s& runner, eg_run_report* report)
         const int s = static_cast<int>(i);
         if (s == t.steps_slot) bind_raw(fwd, s, r.steps.data(), static_cast<std::uint64_t>(n));
         else if (s == t.tape_slot) bind_raw(fwd, s, refine ? r.tape.data() : r.dummy.data(), static_cast<std::uint64_t>(n));
-        else if (s == t.tape_on_slot) bind_int64(fwd, s, refine ? 1 : 0);
+        else if (s == t.tape_on_slot) bind_index(fwd, s, refine ? 1 : 0);
         else if (r.fused && s == t.fused_steps_slot) bind_raw(fwd, s, r.fword.data(), 1);
         else if (s == r.twin_unit->active_map_slot)
             bind_raw(fwd, s, D != nullptr ? reinterpret_cast<void*>(runner.dev.map) : static_cast<void*>(runner.act.map.data()), static_cast<std::uint64_t>(n));
@@ -1307,7 +1358,7 @@ void record_forward(Context& ctx, eg_runner_s& runner, eg_run_report* report)
     const bool reordering = runner.active && runner.act.reorder;
     if (reordering) {
         owned = owned_planes(runner);
-        owned.push_back({ r.steps.data(), 8 });
+        owned.push_back({ r.steps.data(), r.steps_bytes });
         for (Carried& c : r.reads)
             if (c.kind == Carried::START) owned.push_back({ c.own.data(), c.bytes });
         // a refined run keeps the start of each stop step in the
@@ -1394,8 +1445,8 @@ void record_forward(Context& ctx, eg_runner_s& runner, eg_run_report* report)
         else active_restore(act, owned);
     }
     if (D != nullptr) {   // the twin counted on the device: the primal's counter follows
-        device_read(*D, reinterpret_cast<const void*>(fwd.device_counter), &fwd.finished, sizeof(fwd.finished));
-        copy_bytes(D, reinterpret_cast<void*>(primal.device_counter), reinterpret_cast<const void*>(fwd.device_counter), sizeof(fwd.finished));
+        device_read(*D, reinterpret_cast<const void*>(fwd.device_counter), fwd.finished.data(), fwd.finished.bytes());
+        copy_bytes(D, reinterpret_cast<void*>(primal.device_counter), reinterpret_cast<const void*>(fwd.device_counter), fwd.finished.bytes());
     }
     primal.finished = fwd.finished;
     if (refine) {
@@ -1553,18 +1604,14 @@ void refine_reverse(Context& ctx, eg_runner_s& runner, RunRecord& r,
     bind_refine(*f.rvjp, f.vslots, primal, r, f, n, es, start);
     run_on(*f.rvjp, threads, n, n);
     apply_event(D, sel, events::kOpSelect, threads);
-    std::vector<char> steps_host, status_host;   // a device run: the steps and statuses read back for the stop order
-    const std::int64_t* steps_at = reinterpret_cast<const std::int64_t*>(r.steps.data());
+    std::vector<char> status_host;   // a device run: the statuses read back for the stop order
     const std::int8_t* status_at = q.status;
     if (D != nullptr) {
-        steps_host.resize(static_cast<std::size_t>(std::max<std::int64_t>(n, 1)) * 8);
         status_host.assign(static_cast<std::size_t>((n + 3) / 4 * 4), 0);
-        device_read(*D, r.steps.data(), steps_host.data(), static_cast<std::size_t>(n) * 8);
         device_read(*D, f.status.data(), status_host.data(), status_host.size());
-        steps_at = reinterpret_cast<const std::int64_t*>(steps_host.data());
         status_at = reinterpret_cast<const std::int8_t*>(status_host.data());
     }
-    out.steps.assign(steps_at, steps_at + n);
+    out.steps = widened_steps(D, r.steps, r.steps_bytes, n);
     events::reverseSteps(out.steps.data(), status_at, n);
     for (const auto& [b, slot] : f.pgrads) {   // one canonical sum in sample order (pair 0)
         std::vector<reduce::canonical::Partial<T, aether::SumOp<T>>> one;
@@ -1743,10 +1790,10 @@ void reverse(Context& ctx, eg_runner_s* runner, const eg_bind_desc* seeds_in,
     for (Carried& c : r.state) bind_raw(rec, c.twin_slot, c.buf.data(), static_cast<std::uint64_t>(m));
     for (Carried& c : r.reads) bind_raw(rec, c.twin_slot, c.buf.data(), static_cast<std::uint64_t>(m));
     Buf rword;
-    rword.resize(8, D);
+    rword.resize(r.fword_bytes, D);
     if (r.fused) bind_raw(rec, t.fused_steps_slot, rword.data(), 1);
     bind_raw(rec, t.tape_slot, tape.data(), static_cast<std::uint64_t>(m));
-    bind_int64(rec, t.tape_on_slot, 1);
+    bind_index(rec, t.tape_on_slot, 1);
     // An active-set twin reads the identity map over its pass's slots (the pass's samples are in stop order), counted per launch.
     std::vector<std::int32_t> identity(static_cast<std::size_t>(std::max<std::int64_t>(m, 1)));
     for (std::size_t i = 0; i < identity.size(); ++i) identity[i] = static_cast<std::int32_t>(i);
@@ -1815,13 +1862,9 @@ void reverse(Context& ctx, eg_runner_s* runner, const eg_bind_desc* seeds_in,
     std::vector<Buf> out_state(r.taped.size());
     for (std::size_t k = 0; k < r.taped.size(); ++k) out_state[k].resize(static_cast<std::size_t>(r.taped[k].rows * n) * r.scalar, D);
     std::vector<std::vector<std::pair<double, double>>> partials(r.grads.size());
-    std::vector<std::int64_t> device_steps;   // a DEVICE record's applied steps, read back for the stop order
-    if (D != nullptr && n > 0) {
-        device_steps.resize(static_cast<std::size_t>(n));
-        device_read(*D, r.steps.data(), device_steps.data(), static_cast<std::size_t>(n) * 8);
-    }
-    const std::int64_t* all_steps = !extra.steps.empty() ? extra.steps.data() : D != nullptr ? device_steps.data()
-                                                                                            : reinterpret_cast<const std::int64_t*>(r.steps.data());
+    std::vector<std::int64_t> recorded_steps;   // the record's applied steps, widened (read back from a DEVICE record), for the stop order
+    if (extra.steps.empty()) recorded_steps = widened_steps(D, r.steps, r.steps_bytes, n);
+    const std::int64_t* all_steps = !extra.steps.empty() ? extra.steps.data() : recorded_steps.data();
     Buf dcols, dorder, dslots;   // a DEVICE reverse's gather index, sample order and per-checkpoint slots
     const int threads = host::team_threads(ctx);
     // A step graph's reverse recomputes each window in the caller's layout over the caller's planes: what it overwrites is kept here and put back.
@@ -1829,7 +1872,7 @@ void reverse(Context& ctx, eg_runner_s* runner, const eg_bind_desc* seeds_in,
     std::vector<Buf> kept;
     std::vector<std::pair<char*, std::size_t>> kept_at;
     ActiveState act_kept;
-    std::uint32_t finished_kept = 0;
+    std::int64_t finished_kept = 0;
     struct GraphShare {
         std::size_t grad;       // index in r.grads
         eg_plane_s* plane;
@@ -1847,7 +1890,7 @@ void reverse(Context& ctx, eg_runner_s* runner, const eg_bind_desc* seeds_in,
     const bool reordering = graphed && runner->active && runner->act.reorder;
     if (reordering) {
         no_owned = owned_planes(*runner);
-        no_owned.push_back({ r.steps.data(), 8 });
+        no_owned.push_back({ r.steps.data(), r.steps_bytes });
         for (Carried& c : r.reads)
             if (c.kind == Carried::START) no_owned.push_back({ c.own.data(), c.bytes });
     }
@@ -1866,7 +1909,7 @@ void reverse(Context& ctx, eg_runner_s* runner, const eg_bind_desc* seeds_in,
         for (const Carried& c : r.reads)
             if (c.kind == Carried::PLANE) keep(c.src, static_cast<std::size_t>(c.rows * n) * c.bytes);
         for (const StepPlane& sp : step_planes(ctx, *runner)) keep(plane_bytes(*sp.plane), static_cast<std::size_t>(elements(sp.plane->tensor->dl_tensor)) * elem_bytes(sp.plane->tensor->dl_tensor));
-        keep(r.steps.data(), static_cast<std::size_t>(n) * 8);
+        keep(r.steps.data(), static_cast<std::size_t>(n) * r.steps_bytes);
         for (const StepPlane& sp : step_planes(ctx, *runner)) {    // a plane the graph overwrites that takes a gradient: the kernel's share goes into the graph's reverse
             if (!sp.written) continue;
             for (std::size_t s = 0; s < primal.bindings.size(); ++s) {
@@ -1970,8 +2013,7 @@ void reverse(Context& ctx, eg_runner_s* runner, const eg_bind_desc* seeds_in,
                         std::vector<std::int64_t> applied(static_cast<std::size_t>(n));
                         for (std::int64_t i = 0; i < n; ++i)    // the steps each sample had applied at the window's start, in the planes' slot order
                             applied[static_cast<std::size_t>(reordering ? as.inv[static_cast<std::size_t>(i)] : i)] = std::min(steps_final[static_cast<std::size_t>(i)], c);
-                        if (D != nullptr) device_write(*D, r.steps.data(), applied.data(), static_cast<std::size_t>(n) * 8);
-                        else std::memcpy(r.steps.data(), applied.data(), static_cast<std::size_t>(n) * 8);
+                        store_steps(D, r.steps, r.steps_bytes, applied);
                         eg_plan_s& fwd = *r.fwd;
                         const std::size_t mw = fenv.mb;
                         std::uint32_t set = 0;
@@ -2015,7 +2057,7 @@ void reverse(Context& ctx, eg_runner_s* runner, const eg_bind_desc* seeds_in,
                     for (std::int64_t j = c; j < c + len;) {
                         const std::int64_t k = r.fused ? std::min(r.max_k, c + len - j) : 1;   // the forward's launch shape, never across a window
                         if (graphed) load_post(j, live[static_cast<std::size_t>(j)], true);
-                        if (r.fused) set_word(D, rword, k);
+                        if (r.fused) set_word(D, rword, r.fword_bytes, k);
                         rec_count = static_cast<std::uint32_t>(live[static_cast<std::size_t>(j)]);
                         if (D != nullptr && r.twin_unit->active_map_slot >= 0) device_write(*D, dcount.data(), &rec_count, sizeof(rec_count));
                         run_on(rec, threads, live[static_cast<std::size_t>(j)], m);

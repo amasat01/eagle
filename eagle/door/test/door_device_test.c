@@ -3417,15 +3417,13 @@ static void fast_entries(eg_ctx* ctx, const char* dev_lib) {
         auto_run_free(ctx, &r);
     }
     /* a count that would wrap the uint32 fetch counter: n plus one overshooting
-     * fetch per lane must stay below 2^32 (2^32 itself is already refused by
-     * the plan: the NSAMPLES uniform and the runner's finished counter are
-     * uint32) */
+     * fetch per lane must stay below 2^32 (2^32 itself is refused by the plan:
+     * the unit's finished counter is uint32) */
     struct auto_run big;
     auto_run_new(ctx, unit, (int64_t)1 << 32, 1024, 0, NULL, NULL, &big);
     check(refused(big.plan_status, EG_BAD_REQUEST, ctx,
-              "n_samples 4294967296 is above 4294967295"),
-        "a device plan over 2^32 - 1 samples is refused BAD_REQUEST by name "
-        "(the NSAMPLES uniform is uint32)");
+              "n_samples 4294967296 is above 4294967295, the most its 32-bit finished counter counts"),
+        "a device plan of a finishing unit over 2^32 - 1 samples is refused BAD_REQUEST naming its finished counter");
     auto_run_free(ctx, &big);
     const int64_t huge[2] = { ((int64_t)1 << 32) - 1, ((int64_t)1 << 32) - ((int64_t)1 << 21) };
     for (int i = 0; i < 2; ++i) {
@@ -3922,6 +3920,14 @@ static void lookup_device(eg_ctx* ctx, const char* dev_lib) {
     eg_unit* unit = NULL;
     check(load(ctx, dev_lib, "dlookup", 0xDD, &unit) == EG_OK, "eg_unit_load dlookup (a checked lookup set on the device)");
     if (unit == NULL) return;
+    {
+        eg_plan* wide = NULL;
+        check(refused(plan_n(ctx, unit, EG_STRUCTURE_DEVICE, (int64_t)1 << 31, 0, NULL, NULL, &wide), EG_BAD_REQUEST, ctx,
+                  "unit 'dlookup': n_samples 2147483648 is above 2147483647, the most its 32-bit index map counts") && wide == NULL,
+              "a device plan of a unit with a 32-bit index map over 2^31 - 1 samples is refused BAD_REQUEST naming the map");
+        check(plan_n(ctx, unit, EG_STRUCTURE_DEVICE, ((int64_t)1 << 31) - 1, 0, NULL, NULL, &wide) == EG_OK && eg_plan_free(ctx, wide) == EG_OK,
+              "a device plan of a unit with a 32-bit index map over 2^31 - 1 samples is made (unbound)");
+    }
     for (int i = 0; i < SM; ++i) x[i] = (double)i * 0.5 - 3.0, y0[i] = -1.0;
     for (int i = 0; i < ENTRIES; ++i) map[i] = (i * 5 + 3) % SM;
     double *dy = dev_doubles(y0, SM), *dx = dev_doubles(x, SM);
@@ -6312,9 +6318,22 @@ int main(int argc, char** argv) {
     }
 
     /* Units. */
-    eg_unit *axpy = NULL, *axpy64 = NULL, *u = NULL, *fat129 = NULL;
+    eg_unit *axpy = NULL, *axpy64 = NULL, *u = NULL, *fat129 = NULL, *hosted = NULL;
     check(load(ctx, dev_lib, "axpy", 0xC1, &axpy) == EG_OK && load(ctx, dev_lib, "axpy64", 0xC2, &axpy64) == EG_OK,
           "eg_unit_load axpy and axpy64 (fatbin image, module and function per unit)");
+    check(load(ctx, dev_lib, "axpyhosted", 0xC7, &hosted) == EG_OK,
+          "a unit with a cuda and a host record loads on a device context (its host entry is not in the library)");
+    check(refused(load(ctx, dev_lib, "axpytwocuda", 0xC8, &u), EG_BAD_REQUEST, ctx,
+              "unit 'axpytwocuda' has two target records of key 'cuda'") && u == NULL,
+          "a unit with two cuda records is refused BAD_REQUEST on a device context naming the unit and the key");
+    {
+        eg_plan* wide = NULL;
+        check(refused(plan_n(ctx, axpy, EG_STRUCTURE_DEVICE, (int64_t)1 << 32, 0, NULL, NULL, &wide), EG_BAD_REQUEST, ctx,
+                  "unit 'axpy': n_samples 4294967296 is above 4294967295, the most its 32-bit NSAMPLES uniform counts") && wide == NULL,
+              "a device plan of a unit that reads NSAMPLES over 2^32 - 1 samples is refused BAD_REQUEST naming the uniform");
+        check(plan_n(ctx, axpy, EG_STRUCTURE_DEVICE, ((int64_t)1 << 32) - 1, 0, NULL, NULL, &wide) == EG_OK && eg_plan_free(ctx, wide) == EG_OK,
+              "a device plan of a unit that reads NSAMPLES over 2^32 - 1 samples is made (unbound)");
+    }
     check(refused(load(ctx, dev_lib, "nofn", 0xC5, &u), EG_FAULT, ctx, "lacks the function 'missing'"),
           "a device function the image lacks: FAULT naming it");
     check(refused(load(ctx, dev_lib, "noimg", 0xC6, &u), EG_FAULT, ctx, "lacks its device image 'absent__image'"),
@@ -6362,13 +6381,14 @@ int main(int argc, char** argv) {
 
     /* Launches against the plain-C oracle. */
     const int64_t base[2] = { 0, 300 }, count[2] = { 300, N - 300 };
-    struct { eg_unit* unit; int64_t parts; const char* what; } runs[4] = {
+    struct { eg_unit* unit; int64_t parts; const char* what; } runs[5] = {
         { axpy, 0, "axpy, DEVICE whole, eagle's block" },
         { axpy, 2, "axpy, DEVICE (0,300),(300,700)" },
         { fat129, 0, "fat129 (nvcc 12.9 fatbin), DEVICE whole" },
+        { hosted, 0, "axpyhosted (a cuda and a host record: the device reads the cuda one), DEVICE whole" },
         { axpy64, 0, "axpy64, DEVICE whole, the meta's block 64" },
     };
-    for (int r = 0; r < 4; ++r) {
+    for (int r = 0; r < 5; ++r) {
         memset(y, 0, sizeof(y));
         cudaMemset(dy, 0, sizeof(y));
         cudaDeviceSynchronize();
@@ -6383,7 +6403,7 @@ int main(int argc, char** argv) {
         char what[160];
         snprintf(what, sizeof(what), "%s: launch, eg_sync, tiles 0, y bitwise == the plain-C oracle", runs[r].what);
         check(s == EG_OK && tiles == 0 && memcmp(y, want, sizeof(y)) == 0, what);
-        if (r < 3) eg_plan_free(ctx, p);
+        if (r < 4) eg_plan_free(ctx, p);
     }
 
     /* Binding and operation refusals (p: the axpy64 DEVICE plan, bound). */
@@ -6540,7 +6560,7 @@ int main(int argc, char** argv) {
     fft_cross(ctx, host);
 
     /* Freeing with live handles: modules unloaded, stream destroyed, the primary context released. */
-    check(eg_unit_free(ctx, axpy) == EG_OK && eg_unit_free(ctx, axpy64) == EG_OK && eg_unit_free(ctx, axpb) == EG_OK &&
+    check(eg_unit_free(ctx, axpy) == EG_OK && eg_unit_free(ctx, axpy64) == EG_OK && eg_unit_free(ctx, axpb) == EG_OK && eg_unit_free(ctx, hosted) == EG_OK &&
               eg_plane_free(ctx, px) == EG_OK,
           "eg_unit_free and eg_plane_free while plans still hold them");
     check(eg_ctx_free(ctx) == EG_OK && eg_ctx_free(host) == EG_OK, "eg_ctx_free of the device context with live handles");

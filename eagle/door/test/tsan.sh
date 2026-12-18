@@ -5,11 +5,12 @@
 # their own flags), the fixture unit libraries and test/door_test.c, all with -fsanitize=thread, and runs the test.
 # The threaded rows are the rows of door_test.c that start threads (through its start_thread, which prints a THREAD line
 # naming the row). Exits non-zero on any sanitizer report, on a FAIL row, and on a threaded row that did not run; its
-# last line says how many threaded rows ran and how many threads they started.
+# last line says how many threaded rows ran and how many threads they started, and on macOS names the held-open form
+# of the library churn row.
 #
-#   AETHER_INCLUDE=<aether include dir> FACTS=<facts header> sh test/tsan.sh
+#   AETHER_INCLUDE=<aether include dir> INTEGERS_DIR=<integer header dir> FACTS=<facts header> sh test/tsan.sh
 #
-# AETHER_INCLUDE, FACTS, DOOR_ROWS: as for the Makefile (DOOR_ROWS defaults to the door's own host rows).
+# AETHER_INCLUDE, INTEGERS_DIR, FACTS, DOOR_ROWS: as for the Makefile (DOOR_ROWS defaults to the door's own host rows).
 # OUT: the build directory (default: build/tsan here). CC, CXX: the compilers (default: cc, c++); both take
 # -fsanitize=thread on Linux and macOS, and the script reads no other path of the system.
 
@@ -21,6 +22,7 @@ out=${OUT:-$door/build/tsan}
 rows=${DOOR_ROWS:-$door/test/rows/host/eagle_door_rows.h}
 sanitize="-fsanitize=thread -g"
 test -d "${AETHER_INCLUDE:?set AETHER_INCLUDE to the include directory of an installed aether}" || { echo "AETHER_INCLUDE: no directory $AETHER_INCLUDE"; exit 1; }
+test -f "${INTEGERS_DIR:?set INTEGERS_DIR to the directory holding raptor_integers.h}/raptor_integers.h" || { echo "INTEGERS_DIR: no raptor_integers.h in $INTEGERS_DIR"; exit 1; }
 test -f "${FACTS:?set FACTS to the facts header of the build}" || { echo "FACTS: no file $FACTS"; exit 1; }
 test -f "$rows" || { echo "DOOR_ROWS: no file $rows"; exit 1; }
 mkdir -p "$out" || exit 1
@@ -34,7 +36,7 @@ for group in core host absent; do
         extra=""
         [ "$source" = Context.cpp ] && extra="-include $rows"
         # shellcheck disable=SC2086 # the flags lines are word lists
-        "$cxx" $flags $sanitize -include "$FACTS" -I"$root" -I"$AETHER_INCLUDE" $extra -c "$door/$source" -o "$object" || exit 1
+        "$cxx" $flags $sanitize -include "$FACTS" -I"$root" -I"$AETHER_INCLUDE" -I"$INTEGERS_DIR" $extra -c "$door/$source" -o "$object" || exit 1
         objects="$objects $object"
     done
 done
@@ -58,6 +60,14 @@ for fixture in unit:0 wrong_size:1 no_block:2 v1_tag:3 alt:4 other_major:5 lib_r
     "$cc" $cflags -DFIXTURE_BLOCK="${fixture#*:}" -fPIC -shared -fvisibility=hidden -o "$out/libfixture_${fixture%:*}.so" \
         "$door/test/fixture_unit.c" || exit 1
 done
+# The same fixture unit built with 8-byte addresses (the Makefile's FIXTURE_WIDE).
+# shellcheck disable=SC2086
+"$cc" $cflags -DEG_TEST_ADDRESS_BYTES=8 -fPIC -shared -fvisibility=hidden -o "$out/libfixture_wide.so" \
+    "$door/test/fixture_unit.c" || exit 1
+# The same fixture unit built with int32 control planes (the Makefile's FIXTURE_INDEX32).
+# shellcheck disable=SC2086
+"$cc" $cflags -DEG_TEST_INDEX_BYTES=4 -fPIC -shared -fvisibility=hidden -o "$out/libfixture_index32.so" \
+    "$door/test/fixture_unit.c" || exit 1
 # shellcheck disable=SC2086
 "$cc" $cflags -DEG_TEST_DIR="\"$door/test\"" -o "$out/door_test" "$door/test/door_test.c" -L"$out" -leagle_door \
     -Wl,-rpath,"$out" -lm -pthread || exit 1
@@ -82,7 +92,11 @@ fails=$(grep -c '^FAIL' "$log")
 grep -A30 '^WARNING: ThreadSanitizer' "$log"
 grep '^FAIL' "$log"
 [ -z "$missing" ] || echo "threaded rows that did not run: $(echo $missing)"
-summary="$(grep -c . "$out/rows_ran") of $(grep -c . "$out/rows_expected") threaded rows ran ($threads threads), $reports sanitizer report(s), $fails FAIL row(s), test exit $status"
+# On macOS the sanitizer's runtime cannot see two threads open or close libraries at once, so the library churn row runs
+# with the libraries held open (see check_unit_churn_amid_launch); the line says so.
+form=""
+[ "$(uname -s)" = Darwin ] && form="; unit churn row in its held-open form: libraries kept open by the main thread, the unsanitized stress row covers the real map and unmap"
+summary="$(grep -c . "$out/rows_ran") of $(grep -c . "$out/rows_expected") threaded rows ran ($threads threads), $reports sanitizer report(s), $fails FAIL row(s), test exit $status$form"
 if [ "$status" = 0 ] && [ "$reports" = 0 ] && [ "$fails" = 0 ] && [ -z "$missing" ]; then
     echo "PASS  $summary"
 else

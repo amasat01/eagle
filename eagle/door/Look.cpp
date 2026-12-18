@@ -72,7 +72,7 @@ void live_mix(Context& ctx, eg_plan_s& first, eg_plan_s& seg, bool device,
         mask = mask_bytes.data();
     } else {
         if (classify) host::classify_host(seg, host::team_threads(ctx));
-        classes = seg.seg.cls;
+        for (std::size_t i = 0; i < classes.size(); ++i) classes[i] = seg.seg.cls_at(i);    // the class plane at the width the unit states
     }
     count_live(classes, mask, width, n, mix);
 }
@@ -238,7 +238,7 @@ void look_run(Context& ctx, eg_runner_s* runner, eg_run_report* report)
     if (finished != n && total > 0) {
         look(0, true);
         if (L.state.current == pol::Policy::Segmented) {
-            seg.finished = static_cast<std::uint32_t>(finished);
+            seg.finished = finished;
             if (device) device_mask_count(ctx, static_cast<const char*>(mt.data) + mt.byte_offset, n, mt.dtype.bits / 8u, seg.device_counter);
             const int threads = host::team_threads(ctx);
             while (L.state.current == pol::Policy::Segmented && steps < total && finished != n) {

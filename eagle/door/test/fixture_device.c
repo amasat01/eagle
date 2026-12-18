@@ -78,6 +78,20 @@ UNIT(unit_boxdev, "boxdev", 0xC3, EG_SCALAR_FLOAT64, "fixture", "axpy", launch_b
 UNIT(unit_banded, "banded", 0xC4, EG_SCALAR_BANDED, "fixture", "axpy", launch_any, NULL);
 UNIT(unit_nofn, "nofn", 0xC5, EG_SCALAR_FLOAT64, "fixture", "missing", launch_any, NULL);
 UNIT(unit_noimg, "noimg", 0xC6, EG_SCALAR_FLOAT64, "absent", "axpy", launch_any, NULL);
+/* axpy with a "cuda" and a "host" record, the host entry absent from this library; and axpy with two "cuda" records */
+static const struct eg_unit_meta unit_axpyhosted = {
+    .struct_size = sizeof(struct eg_unit_meta), .name = "axpyhosted", .digest = DIGEST(0xC7), .pattern = EG_PATTERN_PURE,
+    .scalar_type = EG_SCALAR_FLOAT64,
+    CUDA_AND_HOST_TARGETS((.entry = "axpy", IMAGE_FACTS("fixture__image", "fixture__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)),
+        (.entry = "axpy_host")),
+    .body = &body, .launch = &launch_any };
+static const struct eg_unit_meta unit_axpytwocuda = {
+    .struct_size = sizeof(struct eg_unit_meta), .name = "axpytwocuda", .digest = DIGEST(0xC8), .pattern = EG_PATTERN_PURE,
+    .scalar_type = EG_SCALAR_FLOAT64, .address_bytes = EG_TEST_ADDRESS_BYTES, .n_targets = 2,
+    .targets = (const struct eg_unit_target* const[]){
+        EG_TEST_TARGET(EG_TARGET_KEY_CUDA, .entry = "axpy", IMAGE_FACTS("fixture__image", "fixture__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)),
+        EG_TEST_TARGET(EG_TARGET_KEY_CUDA, .entry = "axpy", IMAGE_FACTS("fixture__image", "fixture__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)) },
+    .body = &body, .launch = &launch_any };
 
 static const struct eg_unit_ref split_ref = { .struct_size = sizeof(struct eg_unit_ref), .name = "dsplit", .digest = DIGEST(0xF1) };
 static const struct eg_unit_stage split_stage = { .struct_size = sizeof(struct eg_unit_stage), .unit = &split_ref };
@@ -594,7 +608,7 @@ static const struct eg_unit_meta unit_dsco = {
     .launch = &launch_any };
 
 static const struct eg_unit_meta* const units[] = { &unit_dpall, &unit_dpallf, &unit_dpallb, &unit_dsetcells, &unit_dteam, &unit_dsum,
-                                                    &unit_dtread, &unit_dts, &unit_donca, &unit_doncb, &unit_donce, &unit_dbadteamcell, &unit_dord, &unit_dsco, &unit_axpy, &unit_axpy64, &unit_boxdev, &unit_banded, &unit_nofn,
+                                                    &unit_dtread, &unit_dts, &unit_donca, &unit_doncb, &unit_donce, &unit_dbadteamcell, &unit_dord, &unit_dsco, &unit_axpy, &unit_axpy64, &unit_axpyhosted, &unit_axpytwocuda, &unit_boxdev, &unit_banded, &unit_nofn,
                                                     &unit_noimg, &unit_dcells, &unit_dkeyed, &unit_dkeyednf, &unit_dkeyedh, &unit_dsplit, &unit_fat129, &unit_ptx129, &unit_sass70, &unit_dprefix, &unit_dprefixsum, &unit_dcount, &unit_dcount1, &unit_dcount1a, &unit_dauto, &unit_dautorange, &unit_dautoactive, &unit_dosc, &unit_dosc2, &unit_dlookup,
                                                     &unit_sg_cls, &unit_sg_k0, &unit_sg_k1, &unit_sgf, &unit_dg_k0, &unit_dg_k1, &unit_dg_sweep, &unit_dgf,
                                                     &unit_sga_cls, &unit_sga_k0, &unit_sga_k1, &unit_sga_rare, &unit_sga_even, &unit_sga_scalar, &unit_sga_heavy, &unit_dscat, &unit_dscatp, &unit_dscat_badshape, &unit_dbrkat };

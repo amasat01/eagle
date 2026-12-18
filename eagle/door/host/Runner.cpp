@@ -171,8 +171,8 @@ void run_auto(eg_runner_s& runner, int threads, std::int64_t& iterations, std::i
     const std::int64_t cap_iterations
         = (cap + eagle::policy::kBandKMin - 1) / eagle::policy::kBandKMin + 1;
     std::int64_t k = eagle::policy::kBandK0, fin_at = first.finished, done = 0;
-    std::int64_t& word = *static_cast<std::int64_t*>(steps_cell(first));
-    word               = std::min(eagle::policy::kBandK0, cap);
+    std::int64_t word = std::min(eagle::policy::kBandK0, cap);    // each plan's steps word is set to it before its launch
+    set_steps(first, word);
     bool go = static_cast<std::int64_t>(first.finished) != n && cap > 0;
     ActiveState& a = runner.act;
     std::vector<Owned> owned;
@@ -187,7 +187,7 @@ void run_auto(eg_runner_s& runner, int threads, std::int64_t& iterations, std::i
     while (iterations < cap_iterations && go) {
         for (std::size_t i = 0; i < runner.plans.size(); ++i) {
             eg_plan_s& p = *runner.plans[i];
-            *static_cast<std::int64_t*>(steps_cell(p)) = word;
+            set_steps(p, word);
             if (!runner.active) {
                 host::run_plan(p, threads);
             } else if (a.count > 0) {
@@ -462,7 +462,7 @@ void run_loop(Context& ctx, eg_runner_s* runner, eg_run_report* report)
     const Mask mask{ static_cast<const char*>(t.data) + t.byte_offset, static_cast<std::size_t>(t.dtype.bits / 8) };
     std::int64_t set = 0;
     for (std::int64_t i = 0; i < n; ++i) set += mask.set(i);
-    first.finished = static_cast<std::uint32_t>(set);
+    first.finished = set;
     const int threads = host::team_threads(ctx);
     std::int64_t launches = 0, compactions = 0, reorders = 0;
     const std::int64_t k = launch_steps(f, runner->plans.size());
@@ -470,7 +470,7 @@ void run_loop(Context& ctx, eg_runner_s* runner, eg_run_report* report)
     AutoOut aut;
     eg_run_report r{};
     const bool automatic = k == EG_STEPS_AUTO;
-    if (f.steps == EG_STEPS_AUTO && !automatic) *static_cast<std::int64_t*>(steps_cell(first)) = 1;    // a several-plan step: one step per launch
+    if (f.steps == EG_STEPS_AUTO && !automatic) set_steps(first, 1);    // a several-plan step: one step per launch
     if (automatic) {
         run_auto(*runner, threads, launches, compactions, reorders, aut, r);
     } else if (runner->active) {

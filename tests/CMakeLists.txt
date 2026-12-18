@@ -500,6 +500,8 @@ foreach(_ec_so host_plugin_execv2 host_plugin_badlayout host_plugin_nolayout)
   set_target_properties(${_ec_so} PROPERTIES
     POSITION_INDEPENDENT_CODE ON PREFIX "")
   target_include_directories(${_ec_so} PRIVATE ../)
+  # The plugin headers read the address type from the integers header aether installs.
+  target_include_directories(${_ec_so} SYSTEM PRIVATE $<TARGET_PROPERTY:aether::aether,INTERFACE_INCLUDE_DIRECTORIES>)
   add_dependencies(eagle_tests ${_ec_so})
 endforeach()
 target_compile_definitions(eagle_tests PRIVATE
@@ -535,6 +537,8 @@ if(EAGLE_CPP_MODE)
   set_target_properties(host_plugin_addvec PROPERTIES
     POSITION_INDEPENDENT_CODE ON PREFIX "")
   target_include_directories(host_plugin_addvec PRIVATE ../)
+  # The plugin headers read the address type from the integers header aether installs.
+  target_include_directories(host_plugin_addvec SYSTEM PRIVATE $<TARGET_PROPERTY:aether::aether,INTERFACE_INCLUDE_DIRECTORIES>)
   find_package(OpenMP)
   if(OpenMP_CXX_FOUND)
     target_link_libraries(host_plugin_addvec PRIVATE OpenMP::OpenMP_CXX)
@@ -551,6 +555,8 @@ if(EAGLE_CPP_MODE)
   set_target_properties(host_plugin_mattrace PROPERTIES
     POSITION_INDEPENDENT_CODE ON PREFIX "")
   target_include_directories(host_plugin_mattrace PRIVATE ../)
+  # The plugin headers read the address type from the integers header aether installs.
+  target_include_directories(host_plugin_mattrace SYSTEM PRIVATE $<TARGET_PROPERTY:aether::aether,INTERFACE_INCLUDE_DIRECTORIES>)
   if(OpenMP_CXX_FOUND)
     target_link_libraries(host_plugin_mattrace PRIVATE OpenMP::OpenMP_CXX)
   endif()
@@ -566,6 +572,8 @@ if(EAGLE_CPP_MODE)
   set_target_properties(host_plugin_lookup PROPERTIES
     POSITION_INDEPENDENT_CODE ON PREFIX "")
   target_include_directories(host_plugin_lookup PRIVATE ../)
+  # The plugin headers read the address type from the integers header aether installs.
+  target_include_directories(host_plugin_lookup SYSTEM PRIVATE $<TARGET_PROPERTY:aether::aether,INTERFACE_INCLUDE_DIRECTORIES>)
   if(OpenMP_CXX_FOUND)
     target_link_libraries(host_plugin_lookup PRIVATE OpenMP::OpenMP_CXX)
   endif()
@@ -583,6 +591,8 @@ if(EAGLE_CPP_MODE)
   set_target_properties(host_plugin_intuniform PROPERTIES
     POSITION_INDEPENDENT_CODE ON PREFIX "")
   target_include_directories(host_plugin_intuniform PRIVATE ../)
+  # The plugin headers read the address type from the integers header aether installs.
+  target_include_directories(host_plugin_intuniform SYSTEM PRIVATE $<TARGET_PROPERTY:aether::aether,INTERFACE_INCLUDE_DIRECTORIES>)
   if(OpenMP_CXX_FOUND)
     target_link_libraries(host_plugin_intuniform PRIVATE OpenMP::OpenMP_CXX)
   endif()
@@ -597,6 +607,8 @@ if(EAGLE_CPP_MODE)
   set_target_properties(host_plugin_f32 PROPERTIES
     POSITION_INDEPENDENT_CODE ON PREFIX "")
   target_include_directories(host_plugin_f32 PRIVATE ../)
+  # The plugin headers read the address type from the integers header aether installs.
+  target_include_directories(host_plugin_f32 SYSTEM PRIVATE $<TARGET_PROPERTY:aether::aether,INTERFACE_INCLUDE_DIRECTORIES>)
   if(OpenMP_CXX_FOUND)
     target_link_libraries(host_plugin_f32 PRIVATE OpenMP::OpenMP_CXX)
   endif()

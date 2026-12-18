@@ -2,9 +2,10 @@
 #
 # Builds libeagle_door.so (eagle's C door, host group) and its C test.
 #
-#   make AETHER_INCLUDE=<aether include dir> FACTS=<facts header> test
+#   make AETHER_INCLUDE=<aether include dir> INTEGERS_DIR=<integer header dir> FACTS=<facts header> test
 #
 # AETHER_INCLUDE: the include directory of an installed aether.
+# INTEGERS_DIR:   the directory holding the IR contract's raptor_integers.h (the address type, RAPTOR_ADDRESS_BITS); required.
 # FACTS:          the facts header of the build (aether's linalg needs it first); required.
 # DOOR_ROWS:      the door's row header (EG_WEIGHT_ROWS, EG_GEMM_ROUTE_ROWS), force-included into Context.cpp only; default: the
 #                 door's own test rows, test/rows/host_device/ for a CUDA door, test/rows/host/ for a host-only door.
@@ -50,6 +51,7 @@ CXX ?= g++
 CC ?= gcc
 OUT ?= $(CURDIR)/build
 AETHER_INCLUDE ?=
+INTEGERS_DIR ?=
 FACTS ?=
 DOOR_ROWS ?= test/rows/$(if $(CUDA),host_device,host)/eagle_door_rows.h
 
@@ -91,7 +93,7 @@ WARN := -Wall -Wextra -pedantic -Werror
 group_files = $(shell sed -n 's/^$(1) //p' sources.txt)
 group_flags = $(shell sed -n 's/^flags $(1) //p' sources.txt)
 GROUPS := core host $(if $(CUDA),device,absent)
-INCLUDES := -include $(FACTS) -I$(ROOT) -I$(AETHER_INCLUDE)
+INCLUDES := -include $(FACTS) -I$(ROOT) -I$(AETHER_INCLUDE) -I$(INTEGERS_DIR)
 CXXFLAGS_DOOR := $(call group_flags,core) $(INCLUDES)
 CFLAGS_C := -std=c11 -O2 -ffp-contract=off $(WARN) -I$(ROOT)
 # The compiler writes the headers a target reads into a .d file beside the output (named after the -o file), keyed to
@@ -131,6 +133,7 @@ all: test
 
 check-inputs:
 	@test -n "$(AETHER_INCLUDE)" || { echo "set AETHER_INCLUDE"; exit 1; }
+	@test -f "$(INTEGERS_DIR)/raptor_integers.h" || { echo "set INTEGERS_DIR to the directory holding the IR contract's raptor_integers.h"; exit 1; }
 	@test -f "$(FACTS)" || { echo "set FACTS to the facts header of the build"; exit 1; }
 	@test -f "$(DOOR_ROWS)" || { echo "set DOOR_ROWS to a row header (default test/rows/: host_device for a CUDA door, host for a host-only door)"; exit 1; }
 
@@ -150,7 +153,7 @@ $(OUT)/test/gemm_route_seam.o: GROUP_FLAGS := $(CXXFLAGS_DOOR)
 $(OUT)/device/Loop.o: device/Loop.cu | check-inputs check-cuda
 	@mkdir -p $(dir $@)
 	$(NVCC) -std=c++20 -O2 $(CUDA_GENCODE) -Wno-deprecated-gpu-targets -Werror all-warnings -ccbin $(CXX) \
-	  -Xcompiler -fPIC,-fvisibility=hidden,-Wall,-Wextra -DAETHER_HAS_CUDA -diag-suppress=20050 -include $(CUDA_FACTS) -I$(ROOT) -I$(AETHER_INCLUDE) -MMD -MP -c $< -o $@
+	  -Xcompiler -fPIC,-fvisibility=hidden,-Wall,-Wextra -DAETHER_HAS_CUDA -diag-suppress=20050 -include $(CUDA_FACTS) -I$(ROOT) -I$(AETHER_INCLUDE) -I$(INTEGERS_DIR) -MMD -MP -c $< -o $@
 
 # Darwin: the exported-symbols list is door.map's global pattern with the C symbol underscore.
 $(OUT)/door.exp: door.map
@@ -215,6 +218,25 @@ FIXTURE_OTHER_MAJOR := $(OUT)/libfixture_other_major.so $(OUT)/libfixture_lib_re
 $(FIXTURE) $(FIXTURE_BAD) $(FIXTURE_ALT) $(FIXTURE_OTHER_MAJOR): test/fixture_unit.c
 	@mkdir -p $(OUT)
 	$(CC) $(DEPFLAGS) $(CFLAGS_C) -DFIXTURE_BLOCK=$(call block_of,$@) -fPIC -shared -fvisibility=hidden -o $@ $<
+
+# The wide library: the fixture unit library built at an address width of 8 bytes, for the rows of units of both widths in one
+# process; the test finds it beside the fixture.
+FIXTURE_WIDE := $(OUT)/libfixture_wide.so
+$(FIXTURE_WIDE): test/fixture_unit.c
+	@mkdir -p $(OUT)
+	$(CC) $(DEPFLAGS) $(CFLAGS_C) -DEG_TEST_ADDRESS_BYTES=8 -fPIC -shared -fvisibility=hidden -o $@ $<
+
+# The index32 libraries: the fixture unit library and the reverse fixture built with control planes (the steps word and plane, the class
+# plane, the tape switch) of int32, the width a unit states for an index; the door test finds the first beside the fixture, the reverse
+# test runs its rows over the second as over the int64 one.
+FIXTURE_INDEX32 := $(OUT)/libfixture_index32.so
+$(FIXTURE_INDEX32): test/fixture_unit.c
+	@mkdir -p $(OUT)
+	$(CC) $(DEPFLAGS) $(CFLAGS_C) -DEG_TEST_INDEX_BYTES=4 -fPIC -shared -fvisibility=hidden -o $@ $<
+REV_FIXTURE_INDEX32 := $(OUT)/libfixture_reverse_index32.so
+$(REV_FIXTURE_INDEX32): test/fixture_reverse.c
+	@mkdir -p $(OUT)
+	$(CC) $(DEPFLAGS) $(CFLAGS_C) -DEG_TEST_INDEX_BYTES=4 -fPIC -shared -fvisibility=hidden -o $@ $<
 
 $(TEST): test/door_test.c $(LIB)
 	$(CC) $(DEPFLAGS) $(CFLAGS_C) -DEG_TEST_DIR='"$(CURDIR)/test"' -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) -lm -pthread
@@ -290,7 +312,7 @@ CAPTURE_NODE_TEST := $(OUT)/capture_node_type_test
 $(CAPTURE_NODE_TEST): test/capture_node_type_test.cu | check-inputs check-cuda
 	@mkdir -p $(OUT)
 	$(NVCC) -std=c++20 -O2 $(CUDA_GENCODE) -Wno-deprecated-gpu-targets -Werror all-warnings -ccbin $(CXX) -Xcompiler -Wall,-Wextra \
-	  -DAETHER_HAS_CUDA -diag-suppress=20050 -include $(CUDA_FACTS) -I$(ROOT) -I$(AETHER_INCLUDE) -MMD -MP -o $@ $< -cudart static -ldl -lrt
+	  -DAETHER_HAS_CUDA -diag-suppress=20050 -include $(CUDA_FACTS) -I$(ROOT) -I$(AETHER_INCLUDE) -I$(INTEGERS_DIR) -MMD -MP -o $@ $< -cudart static -ldl -lrt
 
 $(NO_CUBLAS): test/no_cublas.c
 	@mkdir -p $(OUT)
@@ -313,9 +335,10 @@ $(EMPTY_ROUTES_TEST): test/empty_routes_test.c $(EMPTY_ROUTES_CTX) $(filter-out 
 	$(CC) $(DEPFLAGS) $(CFLAGS_C) -c $< -o $@.o
 	$(CXX) -o $@ $@.o $(EMPTY_ROUTES_CTX) $(filter-out $(OUT)/Context.o,$(OBJ)) $(CUDART) -ldl -lm -pthread
 
-test: symbols confined $(FIXTURE) $(FIXTURE_BAD) $(FIXTURE_ALT) $(FIXTURE_OTHER_MAJOR) $(TEST) $(REV_FIXTURE) $(REV_TEST) $(GRAPH_FIXTURE) $(GRAPH_TEST) $(GEMM_FIXTURE) $(GEMM_TEST) $(WEIGHT_ROWS_TEST) $(EMPTY_ROUTES_TEST)
+test: symbols confined $(FIXTURE) $(FIXTURE_BAD) $(FIXTURE_ALT) $(FIXTURE_OTHER_MAJOR) $(FIXTURE_WIDE) $(FIXTURE_INDEX32) $(TEST) $(REV_FIXTURE) $(REV_FIXTURE_INDEX32) $(REV_TEST) $(GRAPH_FIXTURE) $(GRAPH_TEST) $(GEMM_FIXTURE) $(GEMM_TEST) $(WEIGHT_ROWS_TEST) $(EMPTY_ROUTES_TEST)
 	$(TEST) $(FIXTURE) $(FIXTURE_BAD)
 	$(REV_TEST) $(REV_FIXTURE)
+	$(REV_TEST) $(REV_FIXTURE_INDEX32)
 	$(GRAPH_TEST) $(GRAPH_FIXTURE) $(REV_FIXTURE)
 	$(GEMM_TEST) $(GEMM_FIXTURE)
 	$(WEIGHT_ROWS_TEST)
@@ -353,6 +376,15 @@ rows: $(ROW_BINS) $(FIXTURE) $(GRAPH_FIXTURE)
 	$(foreach t,$(ROW_TESTS),$(OUT)/$(t)_test $(if $(filter graph_%,$(t)),$(GRAPH_FIXTURE),$(FIXTURE)) &&) true
 test: rows
 
+# Units loaded and freed from several threads with no library held open (the thread sanitizer cannot take this on macOS, so it is not built with it).
+CHURN_STRESS_TEST := $(OUT)/unit_churn_stress_test
+$(CHURN_STRESS_TEST): test/unit_churn_stress_test.c test/row_util.h $(LIB)
+	$(CC) $(DEPFLAGS) $(CFLAGS_C) -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) -lm -pthread
+.PHONY: churn-stress
+churn-stress: $(CHURN_STRESS_TEST) $(FIXTURE) $(FIXTURE_BAD)
+	$(CHURN_STRESS_TEST) $(FIXTURE) $(OUT)/libfixture_wrong_size.so
+test: churn-stress
+
 # The device seam: the object of the library's device-side group (Absent.o, or Device.o with CUDA) defines every function of device/Seam.h.
 .PHONY: seam
 seam: $(OUT)/device/$(if $(CUDA),Device,Absent).o
@@ -388,10 +420,10 @@ $(OUT)/libpair_$(2).so: $$(KERNEL_$(3)) $$(KERNEL_$(3)_tape) $$(KERNEL_$(3)_step
 	@test -f "$$(KERNEL_$(3))" -a -f "$$(KERNEL_$(3)_tape)" -a -f "$$(KERNEL_$(3)_step_vjp)" -a -f "$$(META_$(1))" -a \
 	  -d "$$(PAIR_WING_DIR)" || { echo "set KERNEL_$(3), KERNEL_$(3)_tape, KERNEL_$(3)_step_vjp, META_$(1) and PAIR_WING_DIR"; exit 1; }
 	@mkdir -p $$(OUT)
-	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) -I$$(AETHER_INCLUDE) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) -c $$(KERNEL_$(3)) -o $$(OUT)/$(2)_primal.o
-	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) $$(call REV_RENAME,tape) -I$$(AETHER_INCLUDE) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) \
+	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) -I$$(AETHER_INCLUDE) -I$$(INTEGERS_DIR) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) -c $$(KERNEL_$(3)) -o $$(OUT)/$(2)_primal.o
+	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) $$(call REV_RENAME,tape) -I$$(AETHER_INCLUDE) -I$$(INTEGERS_DIR) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) \
 	  -c $$(KERNEL_$(3)_tape) -o $$(OUT)/$(2)_tape.o
-	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) $$(call REV_RENAME,vjp) -I$$(AETHER_INCLUDE) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) \
+	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) $$(call REV_RENAME,vjp) -I$$(AETHER_INCLUDE) -I$$(INTEGERS_DIR) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) \
 	  -c $$(KERNEL_$(3)_step_vjp) -o $$(OUT)/$(2)_vjp.o
 	$$(CC) $$(DEPFLAGS) -std=c11 -Wall -Wextra -pedantic -Werror -fPIC -fvisibility=hidden -I$$(ROOT) -c $$(META_$(1)) -o $$(OUT)/$(2)_meta.o
 	$$(CXX) -shared -o $$@ $$(OUT)/$(2)_primal.o $$(OUT)/$(2)_tape.o $$(OUT)/$(2)_vjp.o $$(OUT)/$(2)_meta.o
@@ -465,12 +497,12 @@ $(OUT)/libpair_$(1).so: $$(KERNEL_$(1)) $$(KERNEL_$(1)_tape) $$(KERNEL_$(1)_step
 	@test -f "$$(KERNEL_$(1))" -a -f "$$(KERNEL_$(1)_tape)" -a -f "$$(KERNEL_$(1)_step_vjp)" -a -f "$$(KERNEL_$(1)_fused_vjp)" -a -f "$$(META_$(1))" -a \
 	  -d "$$(PAIR_WING_DIR)" || { echo "set KERNEL_$(1), _tape, _step_vjp, _fused_vjp, META_$(1) and PAIR_WING_DIR"; exit 1; }
 	@mkdir -p $(OUT)
-	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) -I$$(AETHER_INCLUDE) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) -c $$(KERNEL_$(1)) -o $(OUT)/$(1)_primal.o
-	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) $$(call REV_RENAME,tape) -I$$(AETHER_INCLUDE) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) \
+	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) -I$$(AETHER_INCLUDE) -I$$(INTEGERS_DIR) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) -c $$(KERNEL_$(1)) -o $(OUT)/$(1)_primal.o
+	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) $$(call REV_RENAME,tape) -I$$(AETHER_INCLUDE) -I$$(INTEGERS_DIR) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) \
 	  -c $$(KERNEL_$(1)_tape) -o $(OUT)/$(1)_tape.o
-	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) $$(call REV_RENAME,vjp) -I$$(AETHER_INCLUDE) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) \
+	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) $$(call REV_RENAME,vjp) -I$$(AETHER_INCLUDE) -I$$(INTEGERS_DIR) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) \
 	  -c $$(KERNEL_$(1)_step_vjp) -o $(OUT)/$(1)_vjp.o
-	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) $$(call REV_RENAME,fvjp) -I$$(AETHER_INCLUDE) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) \
+	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) $$(call REV_RENAME,fvjp) -I$$(AETHER_INCLUDE) -I$$(INTEGERS_DIR) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) \
 	  -c $$(KERNEL_$(1)_fused_vjp) -o $(OUT)/$(1)_fvjp.o
 	$$(CC) $$(DEPFLAGS) -std=c11 -Wall -Wextra -pedantic -Werror -fPIC -fvisibility=hidden -I$$(ROOT) -c $$(META_$(1)) -o $(OUT)/$(1)_meta.o
 	$$(CXX) -shared -o $$@ $(OUT)/$(1)_primal.o $(OUT)/$(1)_tape.o $(OUT)/$(1)_vjp.o $(OUT)/$(1)_fvjp.o $(OUT)/$(1)_meta.o
@@ -507,7 +539,7 @@ $(PARAM_DEVICE_TEST): test/param_reverse_test.c $(LIB) | check-cuda
 $(OUT)/libpair_param.so: $(foreach u,$(PARAM_UNITS),$(KERNEL_param_$(u))) $(META_param) | check-inputs
 	@test -d "$(PAIR_WING_DIR)" $(foreach u,$(PARAM_UNITS),-a -f "$(KERNEL_param_$(u))") || { echo "set KERNEL_param_<unit> for $(PARAM_UNITS) and PAIR_WING_DIR"; exit 1; }
 	@mkdir -p $(OUT)/param
-	$(foreach u,$(PARAM_UNITS),$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) $(if $(filter $(u),rr_pend_c),,$(call REV_RENAME,$(u))) -I$(AETHER_INCLUDE) -I$(AETHER_INCLUDE)/eagle \
+	$(foreach u,$(PARAM_UNITS),$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) $(if $(filter $(u),rr_pend_c),,$(call REV_RENAME,$(u))) -I$(AETHER_INCLUDE) -I$(INTEGERS_DIR) -I$(AETHER_INCLUDE)/eagle \
 	  -I$(PAIR_WING_DIR) -c $(KERNEL_param_$(u)) -o $(OUT)/param/$(u).o &&) true
 	$(CC) $(DEPFLAGS) -std=c11 -Wall -Wextra -pedantic -Werror -fPIC -fvisibility=hidden -I$(ROOT) -c $(META_param) -o $(OUT)/param/meta.o
 	$(CXX) -shared -o $@ $(foreach u,$(PARAM_UNITS),$(OUT)/param/$(u).o) $(OUT)/param/meta.o
@@ -565,16 +597,16 @@ $(OUT)/libpair_refine.so: $(KERNEL_ev) $(KERNEL_ev_tape) $(KERNEL_ev_newton) $(K
 	@test -f "$(KERNEL_ev)" -a -f "$(KERNEL_ev_tape)" -a -f "$(KERNEL_ev_newton)" -a -f "$(KERNEL_ev_guard)" -a -f "$(KERNEL_ev_step_vjp)" -a -f "$(KERNEL_ev_refine_vjp)" -a -f "$(META_ev)" -a \
 	  -d "$(PAIR_WING_DIR)" || { echo "set KERNEL_ev, KERNEL_ev_tape, KERNEL_ev_newton, KERNEL_ev_guard, KERNEL_ev_step_vjp, KERNEL_ev_refine_vjp, META_ev and PAIR_WING_DIR"; exit 1; }
 	@mkdir -p $(OUT)
-	$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) -I$(AETHER_INCLUDE) -I$(AETHER_INCLUDE)/eagle -I$(PAIR_WING_DIR) -c $(KERNEL_ev) -o $(OUT)/refine_primal.o
-	$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) $(call REV_RENAME,tape) -I$(AETHER_INCLUDE) -I$(AETHER_INCLUDE)/eagle -I$(PAIR_WING_DIR) \
+	$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) -I$(AETHER_INCLUDE) -I$(INTEGERS_DIR) -I$(AETHER_INCLUDE)/eagle -I$(PAIR_WING_DIR) -c $(KERNEL_ev) -o $(OUT)/refine_primal.o
+	$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) $(call REV_RENAME,tape) -I$(AETHER_INCLUDE) -I$(INTEGERS_DIR) -I$(AETHER_INCLUDE)/eagle -I$(PAIR_WING_DIR) \
 	  -c $(KERNEL_ev_tape) -o $(OUT)/refine_tape.o
-	$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) $(call REV_RENAME,newton) -I$(AETHER_INCLUDE) -I$(AETHER_INCLUDE)/eagle -I$(PAIR_WING_DIR) \
+	$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) $(call REV_RENAME,newton) -I$(AETHER_INCLUDE) -I$(INTEGERS_DIR) -I$(AETHER_INCLUDE)/eagle -I$(PAIR_WING_DIR) \
 	  -c $(KERNEL_ev_newton) -o $(OUT)/refine_newton.o
-	$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) $(call REV_RENAME,guard) -I$(AETHER_INCLUDE) -I$(AETHER_INCLUDE)/eagle -I$(PAIR_WING_DIR) \
+	$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) $(call REV_RENAME,guard) -I$(AETHER_INCLUDE) -I$(INTEGERS_DIR) -I$(AETHER_INCLUDE)/eagle -I$(PAIR_WING_DIR) \
 	  -c $(KERNEL_ev_guard) -o $(OUT)/refine_guard.o
-	$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) $(call REV_RENAME,stepvjp) -I$(AETHER_INCLUDE) -I$(AETHER_INCLUDE)/eagle -I$(PAIR_WING_DIR) \
+	$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) $(call REV_RENAME,stepvjp) -I$(AETHER_INCLUDE) -I$(INTEGERS_DIR) -I$(AETHER_INCLUDE)/eagle -I$(PAIR_WING_DIR) \
 	  -c $(KERNEL_ev_step_vjp) -o $(OUT)/refine_step_vjp.o
-	$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) $(call REV_RENAME,refvjp) -I$(AETHER_INCLUDE) -I$(AETHER_INCLUDE)/eagle -I$(PAIR_WING_DIR) \
+	$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) $(call REV_RENAME,refvjp) -I$(AETHER_INCLUDE) -I$(INTEGERS_DIR) -I$(AETHER_INCLUDE)/eagle -I$(PAIR_WING_DIR) \
 	  -c $(KERNEL_ev_refine_vjp) -o $(OUT)/refine_refvjp.o
 	$(CC) $(DEPFLAGS) -std=c11 -Wall -Wextra -pedantic -Werror -fPIC -fvisibility=hidden -I$(ROOT) -c $(META_ev) -o $(OUT)/refine_meta.o
 	$(CXX) -shared -o $@ $(OUT)/refine_primal.o $(OUT)/refine_tape.o $(OUT)/refine_newton.o $(OUT)/refine_guard.o $(OUT)/refine_step_vjp.o $(OUT)/refine_refvjp.o $(OUT)/refine_meta.o
@@ -619,7 +651,7 @@ $(OUT)/libpair_$(1).so: $$(KERNEL_$(1)) $$(META_$(1)) | check-inputs
 	@test -f "$$(KERNEL_$(1))" -a -f "$$(META_$(1))" -a -d "$$(PAIR_WING_DIR)" || \
 	  { echo "set KERNEL_$(1), META_$(1) and PAIR_WING_DIR"; exit 1; }
 	@mkdir -p $(OUT)
-	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) -I$$(AETHER_INCLUDE) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) \
+	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) -I$$(AETHER_INCLUDE) -I$$(INTEGERS_DIR) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) \
 	  -c $$(KERNEL_$(1)) -o $(OUT)/pair_$(1)_kernel.o
 	$$(CC) $$(DEPFLAGS) -std=c11 -Wall -Wextra -pedantic -Werror -fPIC -fvisibility=hidden -I$$(ROOT) \
 	  -c $$(META_$(1)) -o $(OUT)/pair_$(1)_meta.o
@@ -649,10 +681,10 @@ $(SPLIT_TEST): test/split_pair_test.c $(LIB)
 define SPLIT_RULES
 $(OUT)/libpair_split_$(1).so: $$(KERNELS_$(1)) $$(META_$(1)) | check-inputs
 	@mkdir -p $(OUT)/split_$(1)
-	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) -I$$(AETHER_INCLUDE) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) -c $$(firstword $$(KERNELS_$(1))) -o $(OUT)/split_$(1)/first.o
+	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) -I$$(AETHER_INCLUDE) -I$$(INTEGERS_DIR) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) -c $$(firstword $$(KERNELS_$(1))) -o $(OUT)/split_$(1)/first.o
 	@for k in $$(wordlist 2,99,$$(KERNELS_$(1))); do n=$$$$(basename $$$$k .cpp | tr . _); \
 	  $$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) -Deagle_abi_tag=s_$$$${n}_abi_tag -Deagle_layout_sizes=s_$$$${n}_layout_sizes \
-	    -I$$(AETHER_INCLUDE) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) -c $$$$k -o $(OUT)/split_$(1)/$$$${n}.o || exit 1; done
+	    -I$$(AETHER_INCLUDE) -I$$(INTEGERS_DIR) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) -c $$$$k -o $(OUT)/split_$(1)/$$$${n}.o || exit 1; done
 	$$(CC) $$(DEPFLAGS) -std=c11 -Wall -Wextra -pedantic -Werror -fPIC -fvisibility=hidden -I$$(ROOT) -c $$(META_$(1)) -o $(OUT)/split_$(1)/meta.o
 	$$(CXX) -shared -o $$@ $(OUT)/split_$(1)/*.o
 
@@ -681,7 +713,7 @@ REFUSE_TEXT_segmix = is SEGMENTED with neither a static selector
 define REFUSE_RULES
 $(OUT)/libpair_refuse_$(1).so: $$(KERNEL_g) $$(META_g_$(1)) | check-inputs
 	@mkdir -p $(OUT)
-	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) -I$$(AETHER_INCLUDE) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) -c $$(KERNEL_g) -o $(OUT)/refuse_$(1)_kernel.o
+	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) -I$$(AETHER_INCLUDE) -I$$(INTEGERS_DIR) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) -c $$(KERNEL_g) -o $(OUT)/refuse_$(1)_kernel.o
 	$$(CC) $$(DEPFLAGS) -std=c11 -Wall -Wextra -pedantic -Werror -fPIC -fvisibility=hidden -I$$(ROOT) -c $$(META_g_$(1)) -o $(OUT)/refuse_$(1)_meta.o
 	$$(CXX) -shared -o $$@ $(OUT)/refuse_$(1)_kernel.o $(OUT)/refuse_$(1)_meta.o
 pair-refuse-$(1): symbols $(OUT)/libpair_refuse_$(1).so $$(PAIR_TEST)
@@ -767,7 +799,7 @@ $(OUT)/libpair_dev_$(1).so: $$(KERNEL_CUDA_$(1)) $$(META_CUDA_$(1)) | check-inpu
 	  { echo "set KERNEL_CUDA_$(1), META_CUDA_$(1) and PAIR_CUDA_WING_DIR"; exit 1; }
 	@mkdir -p $(OUT)
 	$$(PAIR_NVCC) $$(DEPFLAGS) $$(if $$(shell grep -l EG_FACT_IMAGE_FORMAT_PTX $$(META_CUDA_$(1))),-ptx,-cubin) $$(PAIR_DEVICE_FLAGS) \
-	  -ccbin $$(PAIR_CCBIN) -I $$(AETHER_INCLUDE) -I $$(AETHER_INCLUDE)/eagle \
+	  -ccbin $$(PAIR_CCBIN) -I $$(AETHER_INCLUDE) -I $$(INTEGERS_DIR) -I $$(AETHER_INCLUDE)/eagle \
 	  -I$$(PAIR_CUDA_WING_DIR) $$(KERNEL_CUDA_$(1)) -o $(OUT)/pair_dev_$(1).image
 	$$(call embed,$(OUT)/pair_dev_$(1).image,$(1)__image,$(OUT)/pair_dev_$(1)_image.o)
 	$$(CC) $$(DEPFLAGS) -std=c11 -Wall -Wextra -pedantic -Werror -fPIC -fvisibility=hidden -I$$(ROOT) \
@@ -782,7 +814,7 @@ $(foreach u,$(PAIR_DEVICE_UNITS),$(eval $(call PAIR_DEVICE_RULES,$(u))))
 define REFUSE_DEVICE_RULES
 $(OUT)/libpair_dev_refuse_$(1).so: $$(KERNEL_CUDA_g) $$(META_CUDA_g_$(1)) | check-inputs check-cuda
 	@mkdir -p $(OUT)
-	$$(PAIR_NVCC) $$(DEPFLAGS) -ptx $$(PAIR_DEVICE_FLAGS) -ccbin $$(PAIR_CCBIN) -I $$(AETHER_INCLUDE) -I $$(AETHER_INCLUDE)/eagle \
+	$$(PAIR_NVCC) $$(DEPFLAGS) -ptx $$(PAIR_DEVICE_FLAGS) -ccbin $$(PAIR_CCBIN) -I $$(AETHER_INCLUDE) -I $$(INTEGERS_DIR) -I $$(AETHER_INCLUDE)/eagle \
 	  -I$$(PAIR_CUDA_WING_DIR) $$(KERNEL_CUDA_g) -o $(OUT)/refuse_dev_$(1).image
 	$$(call embed,$(OUT)/refuse_dev_$(1).image,g__image,$(OUT)/refuse_dev_$(1)_image.o)
 	$$(CC) $$(DEPFLAGS) -std=c11 -Wall -Wextra -pedantic -Werror -fPIC -fvisibility=hidden -I$$(ROOT) -c $$(META_CUDA_g_$(1)) -o $(OUT)/refuse_dev_$(1)_meta.o
@@ -805,7 +837,7 @@ $(SPLIT_DEVICE_TEST): test/split_pair_test.c $(LIB) | check-cuda
 define SPLIT_DEVICE_RULES
 $(OUT)/libpair_dev_split_$(1).so: $$(foreach p,$$(KERNELS_CUDA_$(1)),$$(word 2,$$(subst =, ,$$(p)))) $$(META_CUDA_$(1)) | check-inputs check-cuda
 	@mkdir -p $(OUT)/sd_$(1)
-	$$(foreach p,$$(KERNELS_CUDA_$(1)),$$(PAIR_NVCC) $$(DEPFLAGS) -cubin $$(PAIR_DEVICE_FLAGS) -ccbin $$(PAIR_CCBIN) -I $$(AETHER_INCLUDE) -I $$(AETHER_INCLUDE)/eagle -I$$(PAIR_CUDA_WING_DIR) $$(word 2,$$(subst =, ,$$(p))) -o $(OUT)/sd_$(1)/$$(word 1,$$(subst =, ,$$(p))).image && $$(call embed,$(OUT)/sd_$(1)/$$(word 1,$$(subst =, ,$$(p))).image,$$(word 1,$$(subst =, ,$$(p)))__image,$(OUT)/sd_$(1)/$$(word 1,$$(subst =, ,$$(p)))_image.o) ; )
+	$$(foreach p,$$(KERNELS_CUDA_$(1)),$$(PAIR_NVCC) $$(DEPFLAGS) -cubin $$(PAIR_DEVICE_FLAGS) -ccbin $$(PAIR_CCBIN) -I $$(AETHER_INCLUDE) -I $$(INTEGERS_DIR) -I $$(AETHER_INCLUDE)/eagle -I$$(PAIR_CUDA_WING_DIR) $$(word 2,$$(subst =, ,$$(p))) -o $(OUT)/sd_$(1)/$$(word 1,$$(subst =, ,$$(p))).image && $$(call embed,$(OUT)/sd_$(1)/$$(word 1,$$(subst =, ,$$(p))).image,$$(word 1,$$(subst =, ,$$(p)))__image,$(OUT)/sd_$(1)/$$(word 1,$$(subst =, ,$$(p)))_image.o) ; )
 	$$(CC) $$(DEPFLAGS) -std=c11 -Wall -Wextra -pedantic -Werror -fPIC -fvisibility=hidden -I$$(ROOT) -c $$(META_CUDA_$(1)) -o $(OUT)/sd_$(1)/meta.o
 	$$(CC) -shared -o $$@ $(OUT)/sd_$(1)/*.o
 
@@ -923,12 +955,12 @@ $(OUT)/libpair_refine_pend.so: $(KERNEL_pend) $(KERNEL_pend_tape) $(KERNEL_pend_
 	@test -f "$(KERNEL_pend)" -a -f "$(KERNEL_pend_tape)" -a -f "$(KERNEL_pend_step_vjp)" -a -f "$(KERNEL_pend_newton)" -a -f "$(KERNEL_pend_guard)" -a -f "$(KERNEL_pend_refine_vjp)" -a -f "$(META_pend)" -a \
 	  -d "$(PAIR_WING_DIR)" || { echo "set KERNEL_pend, _tape, _step_vjp, _newton, _guard, _refine_vjp, META_pend and PAIR_WING_DIR"; exit 1; }
 	@mkdir -p $(OUT)
-	$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) -I$(AETHER_INCLUDE) -I$(AETHER_INCLUDE)/eagle -I$(PAIR_WING_DIR) -c $(KERNEL_pend) -o $(OUT)/pend_primal.o
-	$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) $(call REV_RENAME,tape) -I$(AETHER_INCLUDE) -I$(AETHER_INCLUDE)/eagle -I$(PAIR_WING_DIR) -c $(KERNEL_pend_tape) -o $(OUT)/pend_tape.o
-	$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) $(call REV_RENAME,stepvjp) -I$(AETHER_INCLUDE) -I$(AETHER_INCLUDE)/eagle -I$(PAIR_WING_DIR) -c $(KERNEL_pend_step_vjp) -o $(OUT)/pend_stepvjp.o
-	$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) $(call REV_RENAME,newton) -I$(AETHER_INCLUDE) -I$(AETHER_INCLUDE)/eagle -I$(PAIR_WING_DIR) -c $(KERNEL_pend_newton) -o $(OUT)/pend_newton.o
-	$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) $(call REV_RENAME,guard) -I$(AETHER_INCLUDE) -I$(AETHER_INCLUDE)/eagle -I$(PAIR_WING_DIR) -c $(KERNEL_pend_guard) -o $(OUT)/pend_guard.o
-	$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) $(call REV_RENAME,refvjp) -I$(AETHER_INCLUDE) -I$(AETHER_INCLUDE)/eagle -I$(PAIR_WING_DIR) -c $(KERNEL_pend_refine_vjp) -o $(OUT)/pend_refvjp.o
+	$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) -I$(AETHER_INCLUDE) -I$(INTEGERS_DIR) -I$(AETHER_INCLUDE)/eagle -I$(PAIR_WING_DIR) -c $(KERNEL_pend) -o $(OUT)/pend_primal.o
+	$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) $(call REV_RENAME,tape) -I$(AETHER_INCLUDE) -I$(INTEGERS_DIR) -I$(AETHER_INCLUDE)/eagle -I$(PAIR_WING_DIR) -c $(KERNEL_pend_tape) -o $(OUT)/pend_tape.o
+	$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) $(call REV_RENAME,stepvjp) -I$(AETHER_INCLUDE) -I$(INTEGERS_DIR) -I$(AETHER_INCLUDE)/eagle -I$(PAIR_WING_DIR) -c $(KERNEL_pend_step_vjp) -o $(OUT)/pend_stepvjp.o
+	$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) $(call REV_RENAME,newton) -I$(AETHER_INCLUDE) -I$(INTEGERS_DIR) -I$(AETHER_INCLUDE)/eagle -I$(PAIR_WING_DIR) -c $(KERNEL_pend_newton) -o $(OUT)/pend_newton.o
+	$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) $(call REV_RENAME,guard) -I$(AETHER_INCLUDE) -I$(INTEGERS_DIR) -I$(AETHER_INCLUDE)/eagle -I$(PAIR_WING_DIR) -c $(KERNEL_pend_guard) -o $(OUT)/pend_guard.o
+	$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) $(call REV_RENAME,refvjp) -I$(AETHER_INCLUDE) -I$(INTEGERS_DIR) -I$(AETHER_INCLUDE)/eagle -I$(PAIR_WING_DIR) -c $(KERNEL_pend_refine_vjp) -o $(OUT)/pend_refvjp.o
 	$(CC) $(DEPFLAGS) -std=c11 -Wall -Wextra -pedantic -Werror -fPIC -fvisibility=hidden -I$(ROOT) -c $(META_pend) -o $(OUT)/pend_meta.o
 	$(CXX) -shared -o $@ $(OUT)/pend_primal.o $(OUT)/pend_tape.o $(OUT)/pend_stepvjp.o $(OUT)/pend_newton.o $(OUT)/pend_guard.o $(OUT)/pend_refvjp.o $(OUT)/pend_meta.o
 
@@ -953,12 +985,12 @@ $(OUT)/libpair_refine_grid.so: $(KERNEL_rgrid) $(KERNEL_rgrid_tape) $(KERNEL_rgr
 	@test -f "$(KERNEL_rgrid)" -a -f "$(KERNEL_rgrid_tape)" -a -f "$(KERNEL_rgrid_step_vjp)" -a -f "$(KERNEL_rgrid_newton)" -a -f "$(KERNEL_rgrid_guard)" -a -f "$(KERNEL_rgrid_refine_vjp)" -a -f "$(META_rgrid)" -a \
 	  -d "$(PAIR_WING_DIR)" || { echo "set KERNEL_rgrid, _tape, _step_vjp, _newton, _guard, _refine_vjp, META_rgrid and PAIR_WING_DIR"; exit 1; }
 	@mkdir -p $(OUT)
-	$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) -I$(AETHER_INCLUDE) -I$(AETHER_INCLUDE)/eagle -I$(PAIR_WING_DIR) -c $(KERNEL_rgrid) -o $(OUT)/rgrid_primal.o
-	$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) $(call REV_RENAME,tape) -I$(AETHER_INCLUDE) -I$(AETHER_INCLUDE)/eagle -I$(PAIR_WING_DIR) -c $(KERNEL_rgrid_tape) -o $(OUT)/rgrid_tape.o
-	$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) $(call REV_RENAME,stepvjp) -I$(AETHER_INCLUDE) -I$(AETHER_INCLUDE)/eagle -I$(PAIR_WING_DIR) -c $(KERNEL_rgrid_step_vjp) -o $(OUT)/rgrid_stepvjp.o
-	$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) $(call REV_RENAME,newton) -I$(AETHER_INCLUDE) -I$(AETHER_INCLUDE)/eagle -I$(PAIR_WING_DIR) -c $(KERNEL_rgrid_newton) -o $(OUT)/rgrid_newton.o
-	$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) $(call REV_RENAME,guard) -I$(AETHER_INCLUDE) -I$(AETHER_INCLUDE)/eagle -I$(PAIR_WING_DIR) -c $(KERNEL_rgrid_guard) -o $(OUT)/rgrid_guard.o
-	$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) $(call REV_RENAME,refvjp) -I$(AETHER_INCLUDE) -I$(AETHER_INCLUDE)/eagle -I$(PAIR_WING_DIR) -c $(KERNEL_rgrid_refine_vjp) -o $(OUT)/rgrid_refvjp.o
+	$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) -I$(AETHER_INCLUDE) -I$(INTEGERS_DIR) -I$(AETHER_INCLUDE)/eagle -I$(PAIR_WING_DIR) -c $(KERNEL_rgrid) -o $(OUT)/rgrid_primal.o
+	$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) $(call REV_RENAME,tape) -I$(AETHER_INCLUDE) -I$(INTEGERS_DIR) -I$(AETHER_INCLUDE)/eagle -I$(PAIR_WING_DIR) -c $(KERNEL_rgrid_tape) -o $(OUT)/rgrid_tape.o
+	$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) $(call REV_RENAME,stepvjp) -I$(AETHER_INCLUDE) -I$(INTEGERS_DIR) -I$(AETHER_INCLUDE)/eagle -I$(PAIR_WING_DIR) -c $(KERNEL_rgrid_step_vjp) -o $(OUT)/rgrid_stepvjp.o
+	$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) $(call REV_RENAME,newton) -I$(AETHER_INCLUDE) -I$(INTEGERS_DIR) -I$(AETHER_INCLUDE)/eagle -I$(PAIR_WING_DIR) -c $(KERNEL_rgrid_newton) -o $(OUT)/rgrid_newton.o
+	$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) $(call REV_RENAME,guard) -I$(AETHER_INCLUDE) -I$(INTEGERS_DIR) -I$(AETHER_INCLUDE)/eagle -I$(PAIR_WING_DIR) -c $(KERNEL_rgrid_guard) -o $(OUT)/rgrid_guard.o
+	$(CXX) $(DEPFLAGS) $(PAIR_HOST_FLAGS) $(call REV_RENAME,refvjp) -I$(AETHER_INCLUDE) -I$(INTEGERS_DIR) -I$(AETHER_INCLUDE)/eagle -I$(PAIR_WING_DIR) -c $(KERNEL_rgrid_refine_vjp) -o $(OUT)/rgrid_refvjp.o
 	$(CC) $(DEPFLAGS) -std=c11 -Wall -Wextra -pedantic -Werror -fPIC -fvisibility=hidden -I$(ROOT) -c $(META_rgrid) -o $(OUT)/rgrid_meta.o
 	$(CXX) -shared -o $@ $(OUT)/rgrid_primal.o $(OUT)/rgrid_tape.o $(OUT)/rgrid_stepvjp.o $(OUT)/rgrid_newton.o $(OUT)/rgrid_guard.o $(OUT)/rgrid_refvjp.o $(OUT)/rgrid_meta.o
 
@@ -974,12 +1006,12 @@ META_rgrid_bad_refine ?= test/derived/ev_grid_rr_bad_refine_meta.c
 define GRID_BAD_RULES
 $(OUT)/libpair_refine_grid_bad_$(1).so: $$(KERNEL_rgrid) $$(KERNEL_rgrid_tape) $$(KERNEL_rgrid_step_vjp) $$(KERNEL_rgrid_newton) $$(KERNEL_rgrid_guard) $$(KERNEL_rgrid_refine_vjp) $$(META_rgrid_bad_$(1)) | check-inputs
 	@mkdir -p $(OUT)
-	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) -I$$(AETHER_INCLUDE) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) -c $$(KERNEL_rgrid) -o $(OUT)/rgb_$(1)_primal.o
-	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) $$(call REV_RENAME,tape) -I$$(AETHER_INCLUDE) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) -c $$(KERNEL_rgrid_tape) -o $(OUT)/rgb_$(1)_tape.o
-	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) $$(call REV_RENAME,stepvjp) -I$$(AETHER_INCLUDE) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) -c $$(KERNEL_rgrid_step_vjp) -o $(OUT)/rgb_$(1)_stepvjp.o
-	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) $$(call REV_RENAME,newton) -I$$(AETHER_INCLUDE) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) -c $$(KERNEL_rgrid_newton) -o $(OUT)/rgb_$(1)_newton.o
-	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) $$(call REV_RENAME,guard) -I$$(AETHER_INCLUDE) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) -c $$(KERNEL_rgrid_guard) -o $(OUT)/rgb_$(1)_guard.o
-	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) $$(call REV_RENAME,refvjp) -I$$(AETHER_INCLUDE) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) -c $$(KERNEL_rgrid_refine_vjp) -o $(OUT)/rgb_$(1)_refvjp.o
+	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) -I$$(AETHER_INCLUDE) -I$$(INTEGERS_DIR) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) -c $$(KERNEL_rgrid) -o $(OUT)/rgb_$(1)_primal.o
+	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) $$(call REV_RENAME,tape) -I$$(AETHER_INCLUDE) -I$$(INTEGERS_DIR) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) -c $$(KERNEL_rgrid_tape) -o $(OUT)/rgb_$(1)_tape.o
+	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) $$(call REV_RENAME,stepvjp) -I$$(AETHER_INCLUDE) -I$$(INTEGERS_DIR) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) -c $$(KERNEL_rgrid_step_vjp) -o $(OUT)/rgb_$(1)_stepvjp.o
+	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) $$(call REV_RENAME,newton) -I$$(AETHER_INCLUDE) -I$$(INTEGERS_DIR) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) -c $$(KERNEL_rgrid_newton) -o $(OUT)/rgb_$(1)_newton.o
+	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) $$(call REV_RENAME,guard) -I$$(AETHER_INCLUDE) -I$$(INTEGERS_DIR) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) -c $$(KERNEL_rgrid_guard) -o $(OUT)/rgb_$(1)_guard.o
+	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) $$(call REV_RENAME,refvjp) -I$$(AETHER_INCLUDE) -I$$(INTEGERS_DIR) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) -c $$(KERNEL_rgrid_refine_vjp) -o $(OUT)/rgb_$(1)_refvjp.o
 	$$(CC) $$(DEPFLAGS) -std=c11 -Wall -Wextra -pedantic -Werror -fPIC -fvisibility=hidden -I$$(ROOT) -c $$(META_rgrid_bad_$(1)) -o $(OUT)/rgb_$(1)_meta.o
 	$$(CXX) -shared -o $$@ $(OUT)/rgb_$(1)_primal.o $(OUT)/rgb_$(1)_tape.o $(OUT)/rgb_$(1)_stepvjp.o $(OUT)/rgb_$(1)_newton.o $(OUT)/rgb_$(1)_guard.o $(OUT)/rgb_$(1)_refvjp.o $(OUT)/rgb_$(1)_meta.o
 endef
@@ -1000,10 +1032,10 @@ $(STATUS_TEST): test/refine_status_test.c $(LIB)
 define STATUS_RULES
 $(OUT)/libpair_status_$(1).so: $$(KERNEL_s$(1)) $$(KERNEL_s$(1)_tape) $$(KERNEL_s$(1)_newton) $$(KERNEL_s$(1)_guard) test/derived/ev_$(1)_meta.c | check-inputs
 	@mkdir -p $$(OUT)
-	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) -I$$(AETHER_INCLUDE) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) -c $$(KERNEL_s$(1)) -o $$(OUT)/st_$(1)_primal.o
-	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) $$(call REV_RENAME,tape) -I$$(AETHER_INCLUDE) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) -c $$(KERNEL_s$(1)_tape) -o $$(OUT)/st_$(1)_tape.o
-	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) $$(call REV_RENAME,newton) -I$$(AETHER_INCLUDE) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) -c $$(KERNEL_s$(1)_newton) -o $$(OUT)/st_$(1)_newton.o
-	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) $$(call REV_RENAME,guard) -I$$(AETHER_INCLUDE) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) -c $$(KERNEL_s$(1)_guard) -o $$(OUT)/st_$(1)_guard.o
+	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) -I$$(AETHER_INCLUDE) -I$$(INTEGERS_DIR) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) -c $$(KERNEL_s$(1)) -o $$(OUT)/st_$(1)_primal.o
+	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) $$(call REV_RENAME,tape) -I$$(AETHER_INCLUDE) -I$$(INTEGERS_DIR) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) -c $$(KERNEL_s$(1)_tape) -o $$(OUT)/st_$(1)_tape.o
+	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) $$(call REV_RENAME,newton) -I$$(AETHER_INCLUDE) -I$$(INTEGERS_DIR) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) -c $$(KERNEL_s$(1)_newton) -o $$(OUT)/st_$(1)_newton.o
+	$$(CXX) $$(DEPFLAGS) $$(PAIR_HOST_FLAGS) $$(call REV_RENAME,guard) -I$$(AETHER_INCLUDE) -I$$(INTEGERS_DIR) -I$$(AETHER_INCLUDE)/eagle -I$$(PAIR_WING_DIR) -c $$(KERNEL_s$(1)_guard) -o $$(OUT)/st_$(1)_guard.o
 	$$(CC) $$(DEPFLAGS) -std=c11 -Wall -Wextra -pedantic -Werror -fPIC -fvisibility=hidden -I$$(ROOT) -c test/derived/ev_$(1)_meta.c -o $$(OUT)/st_$(1)_meta.o
 	$$(CXX) -shared -o $$@ $$(OUT)/st_$(1)_primal.o $$(OUT)/st_$(1)_tape.o $$(OUT)/st_$(1)_newton.o $$(OUT)/st_$(1)_guard.o $$(OUT)/st_$(1)_meta.o
 pair-status-$(1): symbols $(OUT)/libpair_status_$(1).so $(STATUS_TEST)

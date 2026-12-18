@@ -38,6 +38,8 @@
 #include <cstdint>
 #include <type_traits>
 
+#include "raptor_integers.h"
+
 namespace eagle {
 namespace plugin {
 
@@ -47,19 +49,10 @@ namespace plugin {
 // parameter block — and a GRefMirror/ScalarHandle/IntHandle size triple would NOT
 // catch it. It therefore enters the layout self-check as its own field.
 //
-// Mirrored, never included: this header is deliberately aether-free (see the file
-// header), so the width is taken from aether's OWN switch macro when the TU has
-// already seen it (or a -D on the command line) and otherwise defaults to aether's
-// documented default (`aether/typedefs.h`: `#ifndef AETHER_INDEX_T -> uint32_t`).
-// Because both spellings read the same macro, a `-DAETHER_INDEX_T=...` build keeps
-// the two in step; a mismatch is exactly what the self-check exists to catch.
-#ifndef EAGLE_ABI_INDEX_T
-#  ifdef AETHER_INDEX_T
-#    define EAGLE_ABI_INDEX_T AETHER_INDEX_T
-#  else
-#    define EAGLE_ABI_INDEX_T std::uint32_t
-#  endif
-#endif
+// The width is the IR contract's address type (`raptor_integers.h`, the one
+// switch `RAPTOR_ADDRESS_BITS`), the type aether's index takes too: no aether
+// header is read for it.
+#define EAGLE_ABI_INDEX_T raptor_address_t
 
 // The DLPack device-type codes a mirror's `Device` tag carries. Spelled as
 // plain integers so this header keeps its "no dependencies" property (the
@@ -198,7 +191,7 @@ inline IntHandle make_int_handle(void* ptr, std::uint64_t n, std::int32_t dev) {
 // A tag says "this artifact was built against the same CONTRACT". It cannot say
 // "…and against the same LAYOUT": every POD above is a mirror of an aether type
 // whose size is a build-time fact, and `aether::idx_t`'s width is a compile-time
-// SWITCH (`AETHER_INDEX_T`). A plugin built against a differently-configured
+// SWITCH (`RAPTOR_ADDRESS_BITS`). A plugin built against a differently-configured
 // aether carries a perfectly correct `aether-abi/2` tag and then decodes the
 // parameter block at the wrong offsets — silently, arithmetically wrong.
 //
