@@ -14,6 +14,7 @@
 
 #include <cuda_runtime_api.h>
 
+#include <math.h>
 #include <stdlib.h>
 
 #define N 48
@@ -45,7 +46,14 @@ static void one_cap(eg_ctx* ctx, eg_unit* unit, const char* dir, int64_t cap) {
     pd.n_samples = N;
     eg_plan* plan = NULL;
     const int32_t slots[5] = { S_T, S_V, S_X, S_TFINAL, S_TERM }, uslot[1] = { S_DT };
-    const void* values[1] = { &dt };
+    double dt_real = 0.0; /* the cell of dt as the real the door converts back
+                             to the same cell */
+    if (eg_banded_unpack(ctx, &dt, &dt_real, 1) != EG_OK) {
+        check(0, "banded cell of dt unpacks to a real");
+        return;
+    }
+    const eg_value_kind kinds[1] = { EG_VALUE_REAL };
+    const eg_value values[1]     = { { .r = dt_real } };
     struct eg_bind_desc b;
     memset(&b, 0, sizeof(b));
     b.struct_size = sizeof(b);
@@ -54,12 +62,32 @@ static void one_cap(eg_ctx* ctx, eg_unit* unit, const char* dir, int64_t cap) {
     b.planes = p;
     b.n_uniforms = 1;
     b.uniform_slots = uslot;
+    b.uniform_kinds   = kinds;
     b.uniform_values = values;
     eg_runner* runner = NULL;
     struct eg_run_report r;
     memset(&r, 0, sizeof(r));
     r.struct_size = sizeof(r);
     ok = ok && eg_plan_new(ctx, &pd, &plan) == EG_OK && eg_bind(ctx, plan, &b) == EG_OK;
+    { /* a banded uniform takes a real inside the band and a whole number exact
+         in float64; anything else is refused by name and changes nothing */
+        const eg_value_kind bad_kinds[5] = { EG_VALUE_REAL, EG_VALUE_REAL,
+            EG_VALUE_REAL, EG_VALUE_INT, EG_VALUE_BOOL };
+        const eg_value bad_values[5]     = { { .r = 1e300 }, { .r = NAN },
+            { .r = INFINITY }, { .i = (1LL << 53) + 1 }, { .i = 1 } };
+        int refused                      = ok;
+        for (int i = 0; i < 5; ++i) {
+            struct eg_bind_desc bad = b;
+            bad.n_planes            = 0;
+            bad.uniform_kinds       = &bad_kinds[i];
+            bad.uniform_values      = &bad_values[i];
+            refused = refused && eg_bind(ctx, plan, &bad) == EG_BAD_REQUEST
+                && reason_has(ctx, "unit '");
+        }
+        check(refused,
+            "a banded uniform outside the band, not finite, not exact in "
+            "float64 or a bool is refused by name");
+    }
     const struct eg_runner_desc rd = runner_desc(&plan, cap);
     ok = ok && eg_runner_new(ctx, &rd, &runner) == EG_OK && eg_run(ctx, runner, &r) == EG_OK;
     snprintf(what, sizeof(what), "banded cap %lld: DEVICE plan over band cells, eg_runner_new and eg_run OK", (long long)cap);

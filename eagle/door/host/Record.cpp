@@ -57,7 +57,8 @@ void retain(const Node& n) {
         if (p != nullptr) ++p->refs;
 }
 
-void release(eg_ctx& ctx, const std::vector<Node>& nodes) {
+void release(Context& ctx, const std::vector<Node>& nodes)
+{
     for (const Node& n : nodes) {
         if (n.plan != nullptr) plan_release(ctx, n.plan);
         if (n.runner != nullptr) runner_release(ctx, n.runner);
@@ -97,12 +98,12 @@ struct Tape {
     std::vector<int> iters;                     ///< the iteration of each enclosing WHILE, outermost first
 };
 
-void replay(eg_ctx& ctx, const std::vector<Node>& nodes, Tape* tape = nullptr);
-void run_node(eg_ctx& ctx, const Node& n, Tape* tape);
+void replay(Context& ctx, const std::vector<Node>& nodes, Tape* tape = nullptr);
+void run_node(Context& ctx, const Node& n, Tape* tape);
 
 /** @brief One host step of a device graph: the recorded node, what it is called in a failure, and its context. */
 struct HostStep {
-    eg_ctx* ctx = nullptr;
+    Context* ctx = nullptr;
     std::vector<Node> node;                     ///< the one node it runs
     std::string name;
 };
@@ -260,13 +261,15 @@ void run_host_step(void* user, StepFailure& failure) noexcept {
 }
 
 /** @brief The graph is freed: drop the references the step holds. */
-void release_host_step(eg_ctx& ctx, void* user) {
+void release_host_step(Context& ctx, void* user)
+{
     const std::unique_ptr<HostStep> step(static_cast<HostStep*>(user));
     release(ctx, step->node);
 }
 
 /** @brief Keep @p node as a host node of the device recording in scope, holding a reference to what it names. */
-void record_host_step(eg_ctx& ctx, Node&& node) {
+void record_host_step(Context& ctx, Node&& node)
+{
     auto step = std::make_unique<HostStep>();
     step->ctx = &ctx;
     step->name = describe(node);
@@ -283,7 +286,8 @@ void record_host_step(eg_ctx& ctx, Node&& node) {
 
 /** @brief Record @p node when @p ctx is recording; false when it is not (the caller runs it). A device recording keeps
  *  it as a host node of the capture. */
-bool record(eg_ctx& ctx, Node&& node) {
+bool record(Context& ctx, Node&& node)
+{
     if (ctx.dev_rec != nullptr && node.kind == Node::Host) {
         device_record_host_node(ctx, std::move(node));
         return true;
@@ -323,7 +327,8 @@ void set_element(const eg_plane_s& p, std::int64_t index, std::uint32_t value) {
 }
 
 /** @brief Run @p nodes in order; each conditional reads its cell now. */
-void replay(eg_ctx& ctx, const std::vector<Node>& nodes, Tape* tape) {
+void replay(Context& ctx, const std::vector<Node>& nodes, Tape* tape)
+{
     for (const Node& n : nodes) run_node(ctx, n, tape);
 }
 
@@ -361,7 +366,8 @@ void keep_leaf_copies(Tape& tape, const Node& n) {
 }
 
 /** @brief Run one recorded node. */
-void run_node(eg_ctx& ctx, const Node& n, Tape* tape) {
+void run_node(Context& ctx, const Node& n, Tape* tape)
+{
     if (!n.enabled) return;
     if (tape != nullptr && n.kind != Node::Cond) keep_leaf_copies(*tape, n);
     switch (n.kind) {
@@ -434,7 +440,8 @@ void run_node(eg_ctx& ctx, const Node& n, Tape* tape) {
     }
 }
 
-eg_recording_s& recording(eg_ctx& ctx) {
+eg_recording_s& recording(Context& ctx)
+{
     if (ctx.rec == nullptr) refuse(EG_BAD_REQUEST, "not recording: call eg_record_begin first");
     return *ctx.rec;
 }
@@ -442,7 +449,8 @@ eg_recording_s& recording(eg_ctx& ctx) {
 }  // namespace
 
 /** @brief eg_launch while recording: keep the launch (the caller has checked the plan is bound). */
-bool record_launch(eg_ctx& ctx, eg_plan_s* plan) {
+bool record_launch(Context& ctx, eg_plan_s* plan)
+{
     Node n;
     n.kind = Node::Launch;
     n.plan = plan;
@@ -450,7 +458,8 @@ bool record_launch(eg_ctx& ctx, eg_plan_s* plan) {
 }
 
 /** @brief eg_run while recording: keep the run. */
-bool record_run(eg_ctx& ctx, eg_runner_s* runner) {
+bool record_run(Context& ctx, eg_runner_s* runner)
+{
     Node n;
     n.kind = Node::Run;
     n.runner = runner;
@@ -458,7 +467,8 @@ bool record_run(eg_ctx& ctx, eg_runner_s* runner) {
 }
 
 /** @brief eg_reduce: check, then keep it while recording, else run it. */
-void reduce(eg_ctx& ctx, const eg_reduce_desc* desc) {
+void reduce(Context& ctx, const eg_reduce_desc* desc)
+{
     const eg_reduce_desc d = read_input(desc, "eg_reduce_desc");
     Node n;
     n.kind = Node::Reduce;
@@ -467,7 +477,8 @@ void reduce(eg_ctx& ctx, const eg_reduce_desc* desc) {
 }
 
 /** @brief eg_scan: check, then keep it while recording, else run it. */
-void scan(eg_ctx& ctx, const eg_scan_desc* desc) {
+void scan(Context& ctx, const eg_scan_desc* desc)
+{
     const eg_scan_desc d = read_input(desc, "eg_scan_desc");
     Node n;
     n.kind = Node::Scan;
@@ -476,7 +487,8 @@ void scan(eg_ctx& ctx, const eg_scan_desc* desc) {
 }
 
 /** @brief eg_compact: check, then keep it while recording, else run it. */
-void compact(eg_ctx& ctx, const eg_compact_desc* desc) {
+void compact(Context& ctx, const eg_compact_desc* desc)
+{
     const eg_compact_desc d = read_input(desc, "eg_compact_desc");
     Node n;
     n.kind = Node::Compact;
@@ -485,7 +497,7 @@ void compact(eg_ctx& ctx, const eg_compact_desc* desc) {
 }
 
 /** @brief eg_order_by_key: check, then keep it while recording, else run it. */
-void order_by_key(eg_ctx& ctx, const eg_order_desc* desc)
+void order_by_key(Context& ctx, const eg_order_desc* desc)
 {
     const eg_order_desc d = read_input(desc, "eg_order_desc");
     Node n;
@@ -496,7 +508,7 @@ void order_by_key(eg_ctx& ctx, const eg_order_desc* desc)
 }
 
 /** @brief eg_reorder: check, then keep it while recording, else run it. */
-void reorder(eg_ctx& ctx, const eg_reorder_desc* desc)
+void reorder(Context& ctx, const eg_reorder_desc* desc)
 {
     const eg_reorder_desc d = read_input(desc, "eg_reorder_desc");
     Node n;
@@ -507,7 +519,8 @@ void reorder(eg_ctx& ctx, const eg_reorder_desc* desc)
 }
 
 /** @brief eg_copy: check, then keep it while recording, else run it. */
-void copy(eg_ctx& ctx, eg_plane_s* src, eg_plane_s* dst) {
+void copy(Context& ctx, eg_plane_s* src, eg_plane_s* dst)
+{
     host::copy_check(ctx, src, dst);
     Node n;
     n.kind = Node::Copy;
@@ -517,7 +530,8 @@ void copy(eg_ctx& ctx, eg_plane_s* src, eg_plane_s* dst) {
 }
 
 /** @brief eg_fft_run while recording: keep the checked run. */
-bool record_fft(eg_ctx& ctx, eg_fft_s* plan, eg_plane_s* in, eg_plane_s* out) {
+bool record_fft(Context& ctx, eg_fft_s* plan, eg_plane_s* in, eg_plane_s* out)
+{
     Node n;
     n.kind = Node::Fft;
     n.fft = plan;
@@ -527,7 +541,9 @@ bool record_fft(eg_ctx& ctx, eg_fft_s* plan, eg_plane_s* in, eg_plane_s* out) {
 }
 
 /** @brief eg_gemm_run while recording: keep the checked run. */
-bool record_gemm(eg_ctx& ctx, eg_gemm_s* gemm, eg_plane_s* a, eg_plane_s* b, eg_plane_s* c) {
+bool record_gemm(
+    Context& ctx, eg_gemm_s* gemm, eg_plane_s* a, eg_plane_s* b, eg_plane_s* c)
+{
     Node n;
     n.kind = Node::Gemm;
     n.gemm = gemm;
@@ -538,22 +554,30 @@ bool record_gemm(eg_ctx& ctx, eg_gemm_s* gemm, eg_plane_s* a, eg_plane_s* b, eg_
 }
 
 /** @brief eg_host_call: check, then keep it while recording, else run it. */
-void host_call(eg_ctx& ctx, eg_host_node_s* node, std::int32_t n_planes, eg_plane_s* const* planes, const std::uint32_t* access) {
+void host_call(Context& ctx, eg_host_node_s* node, std::int32_t n_planes,
+    eg_plane_s* const* planes, const std::uint32_t* access)
+{
     Node n = host_node_check(ctx, node, n_planes, planes, access);
     if (!record(ctx, std::move(n))) host_node_run(ctx, n);
 }
 
 void node_hold(const Node& n) { retain(n); }
 
-void node_drop(eg_ctx& ctx, const Node& n) { release(ctx, std::vector<Node>{ n }); }
+void node_drop(Context& ctx, const Node& n)
+{
+    release(ctx, std::vector<Node>{ n });
+}
 
-void record_begin(eg_ctx& ctx) {
+void record_begin(Context& ctx)
+{
     if (ctx.rec != nullptr) refuse(EG_BAD_REQUEST, "eg_record_begin: already recording");
     ctx.rec = new eg_recording_s;
 }
 
 /** @brief Refuse a uint32 plane ``what`` that is not one-dimensional, whose element @p index is out of range, or (@p one_cell) that is longer than one element. */
-static void check_control_plane(eg_ctx& ctx, eg_plane_s* plane, std::int64_t index, bool one_cell, const std::string& what) {
+static void check_control_plane(Context& ctx, eg_plane_s* plane,
+    std::int64_t index, bool one_cell, const std::string& what)
+{
     check_handle(ctx.planes, plane, what.c_str());
     const DLTensor& t = plane->tensor->dl_tensor;
     if (t.dtype.code != kDLUInt || t.dtype.bits != 32 || t.dtype.lanes != 1 || t.ndim != 1)
@@ -563,7 +587,8 @@ static void check_control_plane(eg_ctx& ctx, eg_plane_s* plane, std::int64_t ind
         refuse(EG_BAD_REQUEST, what + "_index " + std::to_string(index) + " is outside the plane's " + std::to_string(t.shape[0]) + " element(s)");
 }
 
-void check_loop_control(eg_ctx& ctx, const eg_cond_desc& d) {
+void check_loop_control(Context& ctx, const eg_cond_desc& d)
+{
     if (d.kind != EG_COND_WHILE) {
         if (d.counter != nullptr) refuse(EG_BAD_REQUEST, "eg_cond_desc.counter is for WHILE only: pass NULL");
         if (d.limit != nullptr) refuse(EG_BAD_REQUEST, "eg_cond_desc.limit is for WHILE only: pass NULL");
@@ -579,7 +604,8 @@ void check_loop_control(eg_ctx& ctx, const eg_cond_desc& d) {
     if (d.brk != nullptr) check_control_plane(ctx, d.brk, d.brk_index, false, "eg_cond_desc.brk");
 }
 
-void record_cond_begin(eg_ctx& ctx, const eg_cond_desc* desc) {
+void record_cond_begin(Context& ctx, const eg_cond_desc* desc)
+{
     eg_recording_s& rec = recording(ctx);
     const eg_cond_desc d = read_input(desc, "eg_cond_desc");
     if ((d.flags & ~EG_COND_NEGATE) != 0)
@@ -645,42 +671,54 @@ void record_cond_begin(eg_ctx& ctx, const eg_cond_desc* desc) {
     rec.conds.push_back(test);
 }
 
-void record_cond_arm(eg_ctx& ctx) {
+void record_cond_arm(Context& ctx)
+{
     eg_recording_s& rec = recording(ctx);
     rec.shape.cond_arm();
     rec.conds.back()->arms.emplace_back();
 }
 
-void record_cond_end(eg_ctx& ctx) {
+void record_cond_end(Context& ctx)
+{
     eg_recording_s& rec = recording(ctx);
     rec.shape.cond_end();
     rec.conds.pop_back();
 }
 
-void record_fork_begin(eg_ctx& ctx) { recording(ctx).shape.fork_begin(); }
+void record_fork_begin(Context& ctx)
+{
+    recording(ctx).shape.fork_begin();
+}
 
-void record_fork_branch(eg_ctx& ctx) { recording(ctx).shape.fork_branch(); }
+void record_fork_branch(Context& ctx)
+{
+    recording(ctx).shape.fork_branch();
+}
 
-void record_fork_end(eg_ctx& ctx) {
+void record_fork_end(Context& ctx)
+{
     eg_recording_s& rec = recording(ctx);
     const std::string race = rec.shape.fork_end();
     if (!race.empty()) refuse(EG_BAD_REQUEST, race);    // the fork stays open, as before the call
 }
 
-void record_abort(eg_ctx& ctx) {
+void record_abort(Context& ctx)
+{
     release(ctx, recording(ctx).top);
     delete ctx.rec;
     ctx.rec = nullptr;
 }
 
-void record_wait(eg_ctx& ctx, std::int32_t n_planes, eg_plane_s* const* planes) {
+void record_wait(Context& ctx, std::int32_t n_planes, eg_plane_s* const* planes)
+{
     eg_recording_s& rec = recording(ctx);
     if (n_planes < 1 || planes == nullptr) refuse(EG_BAD_REQUEST, "eg_record_wait: n_planes " + std::to_string(n_planes) + " without planes");
     for (std::int32_t k = 0; k < n_planes; ++k) check_handle(ctx.planes, planes[k], ("eg_record_wait: planes[" + std::to_string(k) + "]").c_str());
     rec.shape.wait(std::vector<eg_plane_s*>(planes, planes + n_planes));
 }
 
-void record_end(eg_ctx& ctx, const eg_record_end_desc* desc, eg_graph** out) {
+void record_end(Context& ctx, const eg_record_end_desc* desc, eg_graph** out)
+{
     if (out == nullptr) refuse(EG_BAD_REQUEST, "eg_record_end: out is NULL");
     *out = nullptr;
     eg_recording_s& rec = recording(ctx);
@@ -724,8 +762,10 @@ void record_end(eg_ctx& ctx, const eg_record_end_desc* desc, eg_graph** out) {
     *out = graph.release();
 }
 
-void graph_launch(eg_ctx& ctx, eg_graph_s* graph) {
+void graph_launch(Context& ctx, eg_graph_s* graph)
+{
     check_handle(ctx.graphs, graph, "graph");
+    const Replay replaying;
     if (graph->diff == nullptr) {
         replay(ctx, graph->nodes);
         return;
@@ -753,7 +793,9 @@ Node* find_node(std::vector<Node>& nodes, int ordinal) {
 
 }  // namespace
 
-void graph_node_switch(eg_ctx& ctx, eg_graph_s* graph, std::int32_t node, NodeSwitch op, std::int32_t* value) {
+void graph_node_switch(Context& ctx, eg_graph_s* graph, std::int32_t node,
+    NodeSwitch op, std::int32_t* value)
+{
     check_handle(ctx.graphs, graph, "graph");
     if (value == nullptr) refuse(EG_BAD_REQUEST, "eg_graph_node: the value pointer is NULL");
     if (node < 0 || node >= graph->shape.size())
@@ -829,7 +871,8 @@ std::string table_refusal(const eg_plan_s& plan) {
 
 }  // namespace
 
-void graph_host_table(eg_ctx& ctx, eg_graph_s* graph, const void** out) {
+void graph_host_table(Context& ctx, eg_graph_s* graph, const void** out)
+{
     check_handle(ctx.graphs, graph, "graph");
     if (out == nullptr) refuse(EG_BAD_REQUEST, "eg_graph_host_table: the table pointer is NULL");
     if (graph->diff != nullptr)
@@ -854,12 +897,15 @@ void graph_host_table(eg_ctx& ctx, eg_graph_s* graph, const void** out) {
     *out = &table->head;
 }
 
-const GraphShape& graph_shape(eg_ctx& ctx, const eg_graph_s* graph) {
+const GraphShape& graph_shape(Context& ctx, const eg_graph_s* graph)
+{
     check_handle(ctx.graphs, const_cast<eg_graph_s*>(graph), "graph");
     return graph->shape;
 }
 
-void graph_describe(eg_ctx& ctx, const eg_graph_s* graph, eg_graph_description* out) {
+void graph_describe(
+    Context& ctx, const eg_graph_s* graph, eg_graph_description* out)
+{
     if (out == nullptr) refuse(EG_BAD_REQUEST, "eg_graph_describe: out is NULL");
     check_struct_size<eg_graph_description>(
         out->struct_size, "eg_graph_description");
@@ -882,8 +928,9 @@ void graph_describe(eg_ctx& ctx, const eg_graph_s* graph, eg_graph_description* 
     write_output(out, d, "eg_graph_description");
 }
 
-void graph_free(eg_ctx& ctx, eg_graph_s* graph) {
-    check_handle(ctx.graphs, graph, "graph");
+void graph_free(Context& ctx, eg_graph_s* graph)
+{
+    check_member(ctx.graphs, graph, "graph");
     if (!graph->caller_ref) refuse(EG_BAD_REQUEST, "graph: already freed by the caller");
     graph->caller_ref = false;
     graph_release(ctx, graph);
@@ -891,7 +938,8 @@ void graph_free(eg_ctx& ctx, eg_graph_s* graph) {
 
 void graph_retain(eg_graph_s* graph) { ++graph->refs; }
 
-void graph_release(eg_ctx& ctx, eg_graph_s* graph) {
+void graph_release(Context& ctx, eg_graph_s* graph)
+{
     if (--graph->refs > 0) return;
     ctx.graphs.erase(graph);
     release(ctx, graph->nodes);
@@ -901,7 +949,8 @@ void graph_release(eg_ctx& ctx, eg_graph_s* graph) {
 
 /** @brief Delete the open recording and every graph without releasing their references
  *  (the context frees every plan, runner and plane itself right after). */
-void record_drop_all(eg_ctx& ctx) {
+void record_drop_all(Context& ctx)
+{
     delete ctx.rec;
     ctx.rec = nullptr;
     for (eg_graph_s* g : ctx.graphs) delete g;

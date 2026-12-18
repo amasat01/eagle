@@ -317,15 +317,18 @@ extern "C" __global__ void dbrkat(ScalarHandle counter, ScalarHandle stop, long 
     if (*static_cast<const unsigned*>(counter.data) == 3u) *static_cast<unsigned*>(stop.data) = 1u;
 }
 
-// dlookup: the first *cnt lanes (a uint32 cell the caller owns) write y at the sample map[lane]: y[s] = 2 x[s] + 1.
-extern "C" __global__ void dlookup(ScalarHandle y, ScalarHandle x, ScalarHandle map, ScalarHandle cnt, long long base,
+// dlookup: the first *cnt lanes (a uint32 cell the caller owns) write y at the sample map[lane]: y[s] = 2 x[s] + 1. It is a CHECKED unit: a map
+// entry that names no sample of y skips the lane and claims the fault cell (scat_claim, below) for the map's slot, 2, with the entry as the word.
+__device__ inline void scat_claim(ScalarHandle fault, long long slot, long long index);
+extern "C" __global__ void dlookup(ScalarHandle y, ScalarHandle x, ScalarHandle map, ScalarHandle cnt, ScalarHandle fault, long long base,
                                    long long count, long long nSamples) {
     const long long flat = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (flat >= count) return;
     const long long i = base + flat;
     (void)nSamples;
     if (i >= static_cast<long long>(*static_cast<const unsigned*>(cnt.data))) return;
-    const int s = static_cast<const int*>(map.data)[i];
+    const long long s = static_cast<const int*>(map.data)[i];
+    if (s < 0 || s >= static_cast<long long>(y.samples)) { scat_claim(fault, 2, s); return; }
     static_cast<double*>(y.data)[s] = 2.0 * static_cast<const double*>(x.data)[s] + 1.0;
 }
 

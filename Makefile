@@ -9,9 +9,9 @@
 #   make gate-all   both
 #
 # Stages, for the inner loop and for CI jobs that run one leg: gate-lint gate-cpp gate-door-cmake gate-tools gate-docs gate-cpp-cuda
-# (gate-door-cmake builds the CMake door in CPU mode; its facts and rows headers are raptor's, so it needs RAPTOR_SRC and AETHER_SRC)
+# (gate-door-cmake builds the CMake door in CPU mode with the door's own test rows; it needs AETHER_SRC and the facts of CPU_FACTS)
 #
-# SIBLINGS are explicit inputs: RAPTOR_SRC, AETHER_SRC (the repository root), SITE_SRC (the landing
+# SIBLINGS are explicit inputs: AETHER_SRC (the repository root), SITE_SRC (the landing
 # site, which holds raptor_docs). Unset means the declared dependency from PyPI; AETHER_SRC has no PyPI form for the C++ legs and is
 # required there. Nothing else outside this repository is read.
 # TOOLCHAINS come from the environment and the gate fails loudly when one is missing: CXX (g++), CUDACXX (nvcc),
@@ -28,11 +28,13 @@ PYTHON      ?= python3
 GATE_DIR    ?= build/gate
 GATE_JOBS   ?= 2
 GATE_REUSE  ?=
-RAPTOR_SRC  ?=
 AETHER_SRC  ?=
 SITE_SRC    ?=
-# raptor's committed wing cards: aether's configure takes the facts header from them (cpu/ in CPU mode, cuda/ in CUDA mode), the CMake door its rows header
-CARDS       := $(RAPTOR_SRC)/rs/wings/cards
+# The facts of the build: aether's configure reads the facts header from a directory (CPU_FACTS_DIR in CPU mode, CUDA_FACTS_DIR in
+# CUDA mode); the CMake door includes the header CPU_FACTS itself.
+CPU_FACTS_DIR  ?=
+CUDA_FACTS_DIR ?=
+CPU_FACTS      ?=
 GPU_RUN     ?=
 # The CPU legs compile device code for one architecture and never execute it (CI: sm_70).
 CPU_CUDA_ARCH ?= 70
@@ -45,7 +47,7 @@ CONSTRAINTS := $(CURDIR)/ci/constraints.txt
 # a tool the environment must provide: fail with its name, never guess a path
 need = @command -v $(1) >/dev/null 2>&1 || { echo "gate: $(2) is not available ($(1)); set it in the environment" >&2; exit 2; }
 need_aether = @[ -n "$(AETHER_SRC)" ] && [ -d "$(AETHER_SRC)/aether" ] || { echo "gate: AETHER_SRC (the aether repository root) is required for the C++ legs" >&2; exit 2; }
-need_raptor = @[ -n "$(RAPTOR_SRC)" ] && [ -f "$(CARDS)/cpu/raptor_facts.h" ] || { echo "gate: RAPTOR_SRC (the raptor repository root, with rs/wings/cards) is required: aether's configure and the CMake door take raptor_facts.h from it" >&2; exit 2; }
+need_facts = @[ -d "$(CPU_FACTS_DIR)" ] && [ -f "$(CPU_FACTS)" ] || { echo "gate: CPU_FACTS_DIR (the directory of the facts header aether's configure reads) and CPU_FACTS (that header) are required" >&2; exit 2; }
 need_cxx = @[ "$(origin CXX)" != default ] || { echo "gate: CXX is not set in the environment (a g++ for the C++ legs)" >&2; exit 2; }
 NVCC = $(or $(CUDACXX),$(if $(CUDA_PATH),$(CUDA_PATH)/bin/nvcc))
 need_nvcc = @[ -n "$(NVCC)" ] && [ -x "$(NVCC)" ] || { echo "gate: no nvcc: set CUDACXX (or CUDA_PATH with bin/nvcc)" >&2; exit 2; }
@@ -94,16 +96,16 @@ DOOR_SYM_PREFIX :=
 endif
 
 # -- the CMake door, CPU mode: it configures, builds and links, and exports exactly the eg_status functions eg_door.h declares (door.map
-# only says eg_*). The facts and rows headers are raptor's (the host door's rows). The Makefile build pins nvcc -arch sm_61; CMake follows CMAKE_CUDA_ARCHITECTURES.
+# only says eg_*). The facts header is the caller's, the rows the door's own. The Makefile build pins nvcc -arch sm_61; CMake follows CMAKE_CUDA_ARCHITECTURES.
 gate-door-cmake:
 	$(call need_aether)
 	$(call need_cxx)
-	$(call need_raptor)
+	$(call need_facts)
 	mkdir -p "$(GD)"
-	cmake -DAETHER_FACTS_DIR="$(CARDS)/cpu" -DAETHER_CPP_MODE=ON -DCMAKE_INSTALL_PREFIX="$(GD)/prefix_cpp" -B "$(GD)/aether_cpp" -S "$(AETHER_SRC)"
+	cmake -DAETHER_FACTS_DIR="$(CPU_FACTS_DIR)" -DAETHER_CPP_MODE=ON -DCMAKE_INSTALL_PREFIX="$(GD)/prefix_cpp" -B "$(GD)/aether_cpp" -S "$(AETHER_SRC)"
 	cmake --install "$(GD)/aether_cpp"
 	cmake -S . -B "$(GD)/door" -DEAGLE_BUILD_DOOR=ON -DEAGLE_CPP_MODE=ON -DEAGLE_BUILD_TESTS=OFF -DCMAKE_PREFIX_PATH="$(GD)/prefix_cpp" \
-	      -DEAGLE_DOOR_WING_FACTS="$(CARDS)/cpu/raptor_facts.h" -DEAGLE_DOOR_ROWS="$(CARDS)/door/host/eagle_door_rows.h"
+	      -DEAGLE_DOOR_FACTS="$(CPU_FACTS)"
 	cmake --build "$(GD)/door" --target eagle_door -j$(GATE_JOBS)
 	cmake --install "$(GD)/door" --prefix "$(GD)/prefix_door"
 	for h in eg_door.h eg_unit_meta.h; do \
@@ -127,18 +129,18 @@ gate-lint:
 # -- the C++ gate, host mode: the manifest-backed integrity gate and the header self-containment check -----------
 gate-cpp:
 	$(call need_aether)
-	$(call need_raptor)
+	$(call need_facts)
 	$(call need_cxx)
 	@[ -n "$(CLANGXX)" ] && command -v "$(CLANGXX)" >/dev/null || { echo "gate: CLANGXX (the clang++ the header check runs) is not set in the environment" >&2; exit 2; }
 	mkdir -p "$(GD)"
-	cmake -DAETHER_FACTS_DIR="$(CARDS)/cpu" -DAETHER_CPP_MODE=ON -DCMAKE_INSTALL_PREFIX="$(GD)/prefix_cpp" -B "$(GD)/aether_cpp" -S "$(AETHER_SRC)"
+	cmake -DAETHER_FACTS_DIR="$(CPU_FACTS_DIR)" -DAETHER_CPP_MODE=ON -DCMAKE_INSTALL_PREFIX="$(GD)/prefix_cpp" -B "$(GD)/aether_cpp" -S "$(AETHER_SRC)"
 	cmake --install "$(GD)/aether_cpp"
 	cmake -B "$(GD)/cpp" -DCMAKE_PREFIX_PATH="$(GD)/prefix_cpp" -DFETCHCONTENT_QUIET=ON -DEAGLE_BUILD_TESTS=ON \
 	      -DEAGLE_TEST_REPORT=ON -DEAGLE_DEBUG_MODE=ON -DEAGLE_WARN_AS_ERR=ON -DEAGLE_CPP_MODE=ON .
 	cmake --build "$(GD)/cpp" -j$(GATE_JOBS)
 	tests/check_gate.sh cpp "$(GD)/cpp/tests/eagle_tests"
 	tests/check_headers.sh "$(CXX)" "$(GD)/prefix_cpp/include"
-	AETHER_SRC="$(AETHER_SRC)" AETHER_FACTS_DIR="$(CARDS)/cpu" tests/packaging/check_consumer_flags.sh
+	AETHER_SRC="$(AETHER_SRC)" AETHER_FACTS_DIR="$(CPU_FACTS_DIR)" tests/packaging/check_consumer_flags.sh
 	tests/check_headers.sh "$(CLANGXX)" "$(GD)/prefix_cpp/include"
 
 # -- the tool-script tests: the card, docs and profiling scripts under benchmarks/ and tools/, on raptor's conformance surface -----------------
@@ -173,29 +175,29 @@ gate-docs: gate-doxygen
 # -- the GPU legs -------------------------------------------------------------------------------------------------
 gate-cpp-cuda:
 	$(call need_aether)
-	$(call need_raptor)
+	$(call need_facts)
 	$(call need_nvcc)
 	$(call need_cxx)
 	mkdir -p "$(GD)"
-	cmake -DAETHER_FACTS_DIR="$(CARDS)/cuda" -DAETHER_CPP_MODE=OFF -DCMAKE_CUDA_COMPILER="$(NVCC)" -DCMAKE_CUDA_HOST_COMPILER="$(CXX)" -DCMAKE_INSTALL_PREFIX="$(GD)/prefix_cuda" -B "$(GD)/aether_cuda" -S "$(AETHER_SRC)"
+	cmake -DAETHER_FACTS_DIR="$(CUDA_FACTS_DIR)" -DAETHER_CPP_MODE=OFF -DCMAKE_CUDA_COMPILER="$(NVCC)" -DCMAKE_CUDA_HOST_COMPILER="$(CXX)" -DCMAKE_INSTALL_PREFIX="$(GD)/prefix_cuda" -B "$(GD)/aether_cuda" -S "$(AETHER_SRC)"
 	cmake --install "$(GD)/aether_cuda"
 	cmake -B "$(GD)/cuda" -DCMAKE_PREFIX_PATH="$(GD)/prefix_cuda" -DCMAKE_CUDA_COMPILER="$(NVCC)" -DCMAKE_CUDA_HOST_COMPILER="$(CXX)" -DFETCHCONTENT_QUIET=ON \
 	      -DEAGLE_BUILD_TESTS=ON -DEAGLE_TEST_REPORT=ON -DEAGLE_DEBUG_MODE=ON -DEAGLE_WARN_AS_ERR=ON -DEAGLE_CUDA_ARCHS=native .
 	cmake --build "$(GD)/cuda" -j$(GATE_JOBS)
 	$(GPU_RUN) tests/check_gate.sh cuda "$(GD)/cuda/tests/eagle_tests"
-	AETHER_SRC="$(AETHER_SRC)" AETHER_FACTS_DIR="$(CARDS)/cuda" NVCC="$(NVCC)" CUDAHOSTCXX="$(CXX)" tests/packaging/check_consumer_flags_cuda.sh
+	AETHER_SRC="$(AETHER_SRC)" AETHER_FACTS_DIR="$(CUDA_FACTS_DIR)" NVCC="$(NVCC)" CUDAHOSTCXX="$(CXX)" tests/packaging/check_consumer_flags_cuda.sh
 
 # ======================================================================================================================
 # The CI-only jobs. CI calls these; they are not part of `gate`. The commands are the ones the workflow carried.
-# Inputs: AETHER_SRC (the root), RAPTOR_SRC, BASE_SHA/HEAD_SHA; scratch lives under $(GD).
+# Inputs: AETHER_SRC (the root), the facts, BASE_SHA/HEAD_SHA; scratch lives under $(GD).
 # ======================================================================================================================
 
 # sanitize-cpp: the CPP_MODE suite under ASan+UBSan through the manifest gate, with three non-vacuity checks
 sanitize-cpp:
 	$(call need_aether)
-	$(call need_raptor)
+	$(call need_facts)
 	mkdir -p "$(GD)"
-	cmake -DAETHER_FACTS_DIR="$(CARDS)/cpu" -DAETHER_CPP_MODE=ON -DCMAKE_INSTALL_PREFIX="$(GD)/prefix_san" -B "$(GD)/aether_san" -S "$(AETHER_SRC)"
+	cmake -DAETHER_FACTS_DIR="$(CPU_FACTS_DIR)" -DAETHER_CPP_MODE=ON -DCMAKE_INSTALL_PREFIX="$(GD)/prefix_san" -B "$(GD)/aether_san" -S "$(AETHER_SRC)"
 	cmake --install "$(GD)/aether_san"
 	cmake -B "$(GD)/san" -DCMAKE_PREFIX_PATH="$(GD)/prefix_san" -DFETCHCONTENT_QUIET=ON -DEAGLE_BUILD_TESTS=ON \
 	      -DEAGLE_DEBUG_MODE=ON -DEAGLE_CPP_MODE=ON -DEAGLE_SANITIZERS=address,undefined .
@@ -222,9 +224,9 @@ TSAN_ROWS ?= HostPoolTest.*:HostScheduleTest.*:ConcurrencyHost.*
 TSAN_CXX  ?= $(or $(CLANGXX),$(CXX))
 tsan-cpp:
 	$(call need_aether)
-	$(call need_raptor)
+	$(call need_facts)
 	mkdir -p "$(GD)"
-	cmake -DAETHER_FACTS_DIR="$(CARDS)/cpu" -DAETHER_CPP_MODE=ON -DCMAKE_INSTALL_PREFIX="$(GD)/prefix_cpp" -B "$(GD)/aether_cpp" -S "$(AETHER_SRC)"
+	cmake -DAETHER_FACTS_DIR="$(CPU_FACTS_DIR)" -DAETHER_CPP_MODE=ON -DCMAKE_INSTALL_PREFIX="$(GD)/prefix_cpp" -B "$(GD)/aether_cpp" -S "$(AETHER_SRC)"
 	cmake --install "$(GD)/aether_cpp"
 	cmake -B "$(GD)/tsan_cpp" -DCMAKE_CXX_COMPILER="$(TSAN_CXX)" -DCMAKE_PREFIX_PATH="$(GD)/prefix_cpp" -DFETCHCONTENT_QUIET=ON \
 	      -DEAGLE_BUILD_TESTS=ON -DEAGLE_CPP_MODE=ON -DEAGLE_SANITIZERS=thread .

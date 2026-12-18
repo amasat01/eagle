@@ -11,6 +11,7 @@
  */
 #include "eagle/door/eg_door.h"
 #include "eagle/door/eg_unit_meta.h"
+#include "target_rows.h"
 
 #define SLOT(var, role_, dtype_, rank_, shape_, name_)                                                      \
     static const struct eg_unit_slot var = { .struct_size = sizeof(struct eg_unit_slot), .role = role_,    \
@@ -42,9 +43,9 @@ LAUNCH(launch_wide, 4096);
 #define UNIT(var, name_, byte, function_, launch_)                                                        \
     static const struct eg_unit_meta var = {                                                                \
         .struct_size = sizeof(struct eg_unit_meta), .name = name_, .digest = DIGEST(byte),                 \
-        .pattern = EG_PATTERN_PURE, .scalar_type = EG_SCALAR_FLOAT64, .device_image = "launch__image",     \
-        .device_function = function_, .device_image_format = EG_IMAGE_FATBIN, .body = &body, .launch = &launch_, \
-        .device_image_size = "launch__image_size" }
+        .pattern = EG_PATTERN_PURE, .scalar_type = EG_SCALAR_FLOAT64,                                   \
+        CUDA_TARGET(.entry = function_, IMAGE_FACTS("launch__image", "launch__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)), \
+        .body = &body, .launch = &launch_ }
 UNIT(unit_hog, "hog", 0xA7, "hog", launch_any);
 UNIT(unit_ok, "axpy_ok", 0xA5, "axpy", launch_any);
 UNIT(unit_wide, "axpy_wide", 0xA6, "axpy", launch_wide);

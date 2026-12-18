@@ -237,7 +237,8 @@ void by_op(const ReduceOp& r, int threads) {
 }  // namespace
 
 /** @brief Check a reduce request; refuses as eg_reduce states. */
-ReduceOp reduce_check(const eg_ctx& ctx, const eg_reduce_desc& desc) {
+ReduceOp reduce_check(const Context& ctx, const eg_reduce_desc& desc)
+{
     if (desc.flags & ~EG_REDUCE_PAIR)
         refuse(EG_BAD_REQUEST, "eg_reduce_desc.flags: unknown bits " + std::to_string(desc.flags & ~EG_REDUCE_PAIR));
     if (desc.policy != EG_REDUCE_COMPENSATED && desc.policy != EG_REDUCE_FIXED)
@@ -313,7 +314,9 @@ ReduceOp reduce_check(const eg_ctx& ctx, const eg_reduce_desc& desc) {
     return r;
 }
 
-ReduceOp cell_reduce_check(const eg_ctx& ctx, eg_reduce_desc desc, bool position, std::int64_t samples) {
+ReduceOp cell_reduce_check(const Context& ctx, eg_reduce_desc desc,
+    bool position, std::int64_t samples)
+{
     eg_plane* lanes = desc.op == EG_REDUCE_SUM ? nullptr : desc.comp;
     if (lanes != nullptr) desc.comp = nullptr;
     ReduceOp r = reduce_check(ctx, desc);
@@ -601,7 +604,8 @@ void scan_sum_pullback(const ScanOp& s, const T* dy, T* bar, int threads)
 }  // namespace
 
 /** @brief Check a scan request; refuses as eg_scan states. */
-ScanOp scan_check(const eg_ctx& ctx, const eg_scan_desc& desc) {
+ScanOp scan_check(const Context& ctx, const eg_scan_desc& desc)
+{
     if (desc.flags & ~EG_SCAN_EXCLUSIVE)
         refuse(EG_BAD_REQUEST, "eg_scan_desc.flags: unknown bits " + std::to_string(desc.flags & ~EG_SCAN_EXCLUSIVE));
     if (desc.op < EG_SCAN_SUM || desc.op > EG_SCAN_MAX) refuse(EG_BAD_REQUEST, "unknown scan op " + std::to_string(desc.op));
@@ -756,7 +760,8 @@ void compact_lanes(const std::uint8_t* mask, bool drop, std::int32_t* kept, std:
 }
 
 /** @brief Check a compaction request; refuses as eg_compact states. */
-CompactOp compact_check(const eg_ctx& ctx, const eg_compact_desc& desc) {
+CompactOp compact_check(const Context& ctx, const eg_compact_desc& desc)
+{
     if (desc.flags != 0) refuse(EG_BAD_REQUEST, "eg_compact_desc.flags: unknown bits " + std::to_string(desc.flags));
     check_handle(ctx.planes, desc.keep, "eg_compact_desc.keep");
     check_handle(ctx.planes, desc.kept, "eg_compact_desc.kept");
@@ -865,7 +870,7 @@ std::string dropped_adds(const eg_plan_s& plan, const StageFacts& st,
 }
 
 /** @brief Check a sort request; refuses as eg_order_by_key states. */
-OrderOp order_check(const eg_ctx& ctx, const eg_order_desc& desc)
+OrderOp order_check(const Context& ctx, const eg_order_desc& desc)
 {
     if (desc.flags != 0)
         refuse(EG_BAD_REQUEST,
@@ -969,7 +974,8 @@ void order_exec(const OrderOp& o, int threads)
 }
 
 /** @brief Check a copy request; refuses as eg_copy states. */
-void copy_check(const eg_ctx& ctx, eg_plane_s* src, eg_plane_s* dst) {
+void copy_check(const Context& ctx, eg_plane_s* src, eg_plane_s* dst)
+{
     check_handle(ctx.planes, src, "src");
     check_handle(ctx.planes, dst, "dst");
     const DLTensor& s = src->tensor->dl_tensor;
@@ -989,7 +995,7 @@ void copy_exec(const eg_plane_s& src, const eg_plane_s& dst) {
 }
 
 /** @brief Check a reorder request; refuses as eg_reorder states. */
-ReorderOp reorder_check(const eg_ctx& ctx, const eg_reorder_desc& desc)
+ReorderOp reorder_check(const Context& ctx, const eg_reorder_desc& desc)
 {
     if (desc.flags != 0)
         refuse(EG_BAD_REQUEST,

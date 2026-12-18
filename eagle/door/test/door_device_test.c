@@ -431,7 +431,8 @@ static void free_while_recording(eg_ctx* ctx, const char* dev_lib, eg_plan* keep
 static eg_status bind(eg_ctx* ctx, eg_plan* p, eg_plane* y, eg_plane* x, eg_plane* v, double a) {
     eg_plane* planes[3] = { y, x, v };
     const int32_t slots[3] = { 0, 1, 2 }, uslot[1] = { 3 };
-    const void* values[1] = { &a };
+    const eg_value_kind kinds[1] = { EG_VALUE_REAL };
+    const eg_value values[1]     = { { .r = a } };
     struct eg_bind_desc b;
     memset(&b, 0, sizeof(b));
     b.struct_size = sizeof(b);
@@ -440,6 +441,7 @@ static eg_status bind(eg_ctx* ctx, eg_plan* p, eg_plane* y, eg_plane* x, eg_plan
     b.planes = planes;
     b.n_uniforms = 1;
     b.uniform_slots = uslot;
+    b.uniform_kinds  = kinds;
     b.uniform_values = values;
     return eg_bind(ctx, p, &b);
 }
@@ -2634,6 +2636,68 @@ static void checked_run_device(eg_ctx* ctx, const char* dev_lib) {
     eg_unit_free(ctx, count);
 }
 
+/* A map fault claimed by a launch of a graph survives the runner step that comes after it in the same replay: the graph launches the checked unit
+ * over an index outside its accumulator, copies a good index array over the index plane, then runs a runner over the same plan, which finds nothing
+ * wrong. The replay is a FAULT naming the first launch's violation (the runner's own reset of the plan's fault cell must not erase it). */
+static void checked_replay_device(eg_ctx* ctx, const char* dev_lib) {
+    eg_unit *checked = NULL, *count = NULL;
+    check(load(ctx, dev_lib, "dscat", 0xF1, &checked) == EG_OK && load(ctx, dev_lib, "dcount1", 0xD9, &count) == EG_OK, "eg_unit_load dscat and dcount1 for a replay with a launch then a run of a checked plan");
+    if (checked == NULL || count == NULL) return;
+    static struct dcount c;
+    static struct dscat_rig r;
+    int ok = dcount_new(ctx, count, 0, 0.0, &c) == EG_OK && dscat_make(ctx, &r, checked, DN);
+    int32_t good[DS_MAX];
+    int32_t* d_good = NULL;
+    struct tensor tg;
+    eg_plane* pgood = NULL;
+    if (ok) {
+        for (int i = 0; i < DN; ++i) good[i] = r.idx[i];
+        r.idx[9] = -1;
+        ok = dscat_up(&r) && cuda_ok(cudaMalloc((void**)&d_good, sizeof(good)), "cudaMalloc good") &&
+             cuda_ok(cudaMemcpy(d_good, good, sizeof(int32_t) * DN, cudaMemcpyHostToDevice), "cudaMemcpy good");
+        pgood = ok ? wrap_typed(ctx, &tg, d_good, kDLInt, 32, DN, 1) : NULL;
+        ok = ok && pgood != NULL;
+    }
+    if (!ok) {
+        reason_has(ctx, "\x01");
+        check(0, "device replay with a launch then a run of a checked plan: made");
+        return;
+    }
+    eg_runner_free(ctx, c.runner);
+    eg_plan* steps[2] = { c.plan, r.plan };
+    struct eg_runner_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.n_plans = 2;
+    d.plans = steps;
+    d.max_steps = 1000;
+    c.runner = NULL;
+    dcount_inputs(&c);
+    eg_graph* g = NULL;
+    int stage = 0;
+    ok = eg_runner_new(ctx, &d, &c.runner) == EG_OK && eg_stream_use(ctx, EG_STREAM_DRIVER_DEFAULT) == EG_OK && (stage = 1, eg_record_begin(ctx) == EG_OK) && (stage = 2, eg_launch(ctx, r.plan, NULL) == EG_OK) &&
+         (stage = 3, eg_copy(ctx, pgood, r.p[0]) == EG_OK) && (stage = 4, eg_run(ctx, c.runner, NULL) == EG_OK) && (stage = 5, eg_record_end(ctx, NULL, &g) == EG_OK);
+    if (!ok) {
+        printf("      DBG stage %d\n", stage);
+        reason_has(ctx, "\x01");
+        if (stage >= 1) eg_record_end(ctx, NULL, &g);
+    }
+    const eg_status first = ok ? eg_graph_launch(ctx, g) : EG_FAULT;
+    check(ok && first == EG_FAULT && reason_has(ctx, "unit 'dscat': slot 3 ('acc'): index -1 outside its 8 elements"),
+          "a device graph that launches a checked plan over a bad index and then runs a runner over the plan: the replay is a FAULT by name, the earlier claim is not erased");
+    check(ok && eg_graph_launch(ctx, g) == EG_OK && eg_sync(ctx) == EG_OK, "the next replay, over the good index the graph copied in, is OK");
+    if (g) eg_graph_free(ctx, g);
+    eg_stream_use(ctx, 0);
+    eg_runner_free(ctx, c.runner);
+    c.runner = NULL;
+    eg_plane_free(ctx, pgood);
+    cudaFree(d_good);
+    dscat_free(ctx, &r);
+    dcount_free(ctx, &c);
+    eg_unit_free(ctx, checked);
+    eg_unit_free(ctx, count);
+}
+
 /* A wrong-shape fault_slot is refused when a device unit loads. */
 static void checked_refusal_device(eg_ctx* ctx, const char* dev_lib) {
     eg_unit* bad = NULL;
@@ -3856,7 +3920,7 @@ static void lookup_device(eg_ctx* ctx, const char* dev_lib) {
     double x[SM], y0[SM], want[SM], got[SM];
     int32_t map[ENTRIES];
     eg_unit* unit = NULL;
-    check(load(ctx, dev_lib, "dlookup", 0xDD, &unit) == EG_OK, "eg_unit_load dlookup (a lookup set on the device)");
+    check(load(ctx, dev_lib, "dlookup", 0xDD, &unit) == EG_OK, "eg_unit_load dlookup (a checked lookup set on the device)");
     if (unit == NULL) return;
     for (int i = 0; i < SM; ++i) x[i] = (double)i * 0.5 - 3.0, y0[i] = -1.0;
     for (int i = 0; i < ENTRIES; ++i) map[i] = (i * 5 + 3) % SM;
@@ -3907,6 +3971,20 @@ static void lookup_device(eg_ctx* ctx, const char* dev_lib) {
     cudaMemcpy(dc, &count, sizeof(count), cudaMemcpyHostToDevice);
     ok = ok && refused(eg_launch(ctx, p, NULL), EG_BAD_REQUEST, ctx, "above the map's 16 entries");
     check(ok, "a DEVICE lookup set: eg_set_count refused BAD_REQUEST (the count is the caller's plane), a count above the map's entries refused at launch by reason");
+    /* a map entry that names no sample of the plan: the lane is skipped, the fault cell claims the map's slot with the entry, the launch is a FAULT by name */
+    count = ENTRIES;
+    cudaMemcpy(dc, &count, sizeof(count), cudaMemcpyHostToDevice);
+    for (int i = 0; i < SM; ++i) y0[i] = -1.0;
+    cudaMemcpy(dy, y0, sizeof(y0), cudaMemcpyHostToDevice);
+    const int32_t stray = SM + 6;
+    cudaMemcpy(dm + 3, &stray, sizeof(stray), cudaMemcpyHostToDevice);
+    ok = eg_launch(ctx, p, NULL) == EG_FAULT && reason_has(ctx, "unit 'dlookup': slot 2 ('index_map'): index map entry 70 names no sample of the plan's 64");
+    cudaMemcpy(got, dy, sizeof(got), cudaMemcpyDeviceToHost);
+    for (int i = 0; i < SM; ++i) want[i] = y0[i];
+    for (int i = 0; i < ENTRIES; ++i)
+        if (i != 3) want[map[i]] = 2.0 * x[map[i]] + 1.0;
+    ok = ok && memcmp(got, want, sizeof(got)) == 0;
+    check(ok, "a DEVICE lookup set with a map entry past the samples: FAULT naming the unit, the map slot and the entry; the lane is skipped, every other mapped sample is written");
     if (g) eg_graph_free(ctx, g);
     if (p) eg_plan_free(ctx, p);
     eg_plane_free(ctx, py);
@@ -5677,6 +5755,24 @@ static void device_diff_leaves(eg_ctx* ctx) {
          eg_sync(ctx) == EG_OK && cudaMemcpy(got, dplane, sizeof(got), cudaMemcpyDeviceToHost) == cudaSuccess;
     for (int j = 0; ok && j < LANES; ++j) ok = got[j] == host_plane[host_order[j]];
     check(ok, "eg_reorder in a graph ended with EG_RECORD_DIFF replays as a reorder: every lane holds what the order gathers");
+    { /* a recording that holds a reorder has no device reverse: its own words
+         come before any plane of the call is looked at (pin is no plane of the
+         graph) */
+        eg_plane* const outputs[1] = { pin };
+        eg_plane* const seeds[1]   = { pin };
+        struct eg_graph_reverse_desc rv;
+        memset(&rv, 0, sizeof(rv));
+        rv.struct_size = sizeof(rv);
+        rv.n_seeds     = 1;
+        rv.outputs     = outputs;
+        rv.seeds       = seeds;
+        check(ok && g != NULL
+                && refused(eg_graph_reverse(ctx, g, &rv), EG_NOT_WRITTEN, ctx,
+                    "the transpose of eg_reorder is not written for a device "
+                    "recording"),
+            "a reorder-only recording's reverse is refused by its own words "
+            "before any plane check");
+    }
     if (g) eg_graph_free(ctx, g);
     eg_plane_free(ctx, pplane);
     cudaFree(dplane);
@@ -6379,6 +6475,7 @@ int main(int argc, char** argv) {
     device_block_and_capacity(ctx, dev_lib);
     checked_units_device(ctx, dev_lib);
     checked_run_device(ctx, dev_lib);
+    checked_replay_device(ctx, dev_lib);
     checked_refusal_device(ctx, dev_lib);
     cell_rows_device(ctx, dev_lib);
     recorded_companion_device(ctx, dev_lib);
@@ -6413,7 +6510,8 @@ int main(int argc, char** argv) {
     eg_plane* hplanes[2] = { phy, phx };
     const int32_t hslots[2] = { 0, 1 }, huslots[2] = { 2, 3 };
     const double b = 0.5;
-    const void* hvalues[2] = { &a, &b };
+    const eg_value_kind hkinds[2] = { EG_VALUE_REAL, EG_VALUE_REAL };
+    const eg_value hvalues[2]     = { { .r = a }, { .r = b } };
     struct eg_bind_desc hb;
     memset(&hb, 0, sizeof(hb));
     hb.struct_size = sizeof(hb);
@@ -6422,6 +6520,7 @@ int main(int argc, char** argv) {
     hb.planes = hplanes;
     hb.n_uniforms = 2;
     hb.uniform_slots = huslots;
+    hb.uniform_kinds  = hkinds;
     hb.uniform_values = hvalues;
     s = plan(ctx, axpb, EG_STRUCTURE_HOST_TEAM, 0, NULL, NULL, &hp);
     if (s == EG_OK) s = eg_bind(ctx, hp, &hb);

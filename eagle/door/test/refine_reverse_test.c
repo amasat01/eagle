@@ -301,10 +301,14 @@ int main(int argc, char** argv) {
             eg_plane* planes[4] = { host_plane(ctx, &tt, PN, t, kDLFloat, 64), host_plane(ctx, &tv, PN, v, kDLFloat, 64),
                                     host_plane(ctx, &tx, PN, x, kDLFloat, 64), host_plane(ctx, &tdn, PN, done, kDLBool, 8) };
             const int32_t slots[4] = { 0, 1, 2, 4 }, us[3] = { 5, 6, 7 };
-            const void* const uv[3] = { &uvals[0], &uvals[1], &uvals[2] };
+            const eg_value_kind uk[3]
+                = { EG_VALUE_REAL, EG_VALUE_REAL, EG_VALUE_REAL };
+            const eg_value uv[3]
+                = { { .r = uvals[0] }, { .r = uvals[1] }, { .r = uvals[2] } };
             struct eg_bind_desc bd = binds(4, slots, planes);
             bd.n_uniforms = 3;
             bd.uniform_slots = us;
+            bd.uniform_kinds       = uk;
             bd.uniform_values = uv;
             eg_plan* plan = NULL;
             struct eg_plan_desc pd;

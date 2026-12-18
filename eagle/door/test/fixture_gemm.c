@@ -17,6 +17,7 @@
  */
 #include "eagle/door/eg_door.h"
 #include "eagle/door/eg_unit_meta.h"
+#include "target_rows.h"
 
 #include <stdint.h>
 
@@ -68,10 +69,9 @@ REFERENCE(double, reference_f64)
 REFERENCE(float, reference_f32)
 
 #ifdef EG_GEMM_IMAGE
-#define IMAGE(function) .device_image = "gemm__image", .device_image_size = "gemm__image_size", .device_function = function, \
-    .device_image_format = EG_IMAGE_FATBIN
+#define UNIT_TARGETS(symbol_, function_) HOST_AND_IMAGE_TARGETS(symbol_, function_, "gemm__image", "gemm__image_size")
 #else
-#define IMAGE(function) .device_image_format = EG_IMAGE_NONE
+#define UNIT_TARGETS(symbol_, function_) HOST_TARGET(.entry = symbol_)
 #endif
 
 #define ENTRY(tag, reference, slack)                                                                           \
@@ -142,14 +142,14 @@ static const struct eg_unit_finish finish_one = {
         .b_cols = bc, .c_rows = cr, .c_cols = cc }
 
 /* One unit with one call: the record, its meta (body_, launch_, finish_ by pointer) and, with REF, its loop. */
-#define UNIT(tag, byte, scalar, entry, body_, launch_, finish_, ncalls, fanin, flags, as, bs, cs, ar, ac, br, bc, cr, cc) \
+#define UNIT(tag, byte, scalar, symbol_, body_, launch_, finish_, ncalls, fanin, flags, as, bs, cs, ar, ac, br, bc, cr, cc) \
     CALL(call_##tag, flags, as, bs, cs, ar, ac, br, bc, cr, cc);                                               \
     static const struct eg_unit_gemm_call* const calls_##tag[] = { &call_##tag };                              \
     static const struct eg_unit_gemm gemm_##tag = { .struct_size = sizeof(struct eg_unit_gemm), .n_calls = ncalls, \
         .lane_fanin = fanin, .calls = calls_##tag };                                                           \
     static const struct eg_unit_meta unit_##tag = { .struct_size = sizeof(struct eg_unit_meta), .name = #tag, \
-        .digest = DIGEST(byte), .pattern = EG_PATTERN_PURE, .scalar_type = scalar, .host_entry = entry,       \
-        IMAGE(#tag "_dev"), .body = &body_, .launch = &launch_, .finish = finish_, .gemm = &gemm_##tag }
+        .digest = DIGEST(byte), .pattern = EG_PATTERN_PURE, .scalar_type = scalar,                      \
+        UNIT_TARGETS(symbol_, #tag "_dev"), .body = &body_, .launch = &launch_, .finish = finish_, .gemm = &gemm_##tag }
 
 #define TA EG_GEMM_TRANS_A
 #define TB EG_GEMM_TRANS_B
@@ -180,8 +180,8 @@ FORWARD(f32, 0x40, EG_SCALAR_FLOAT32, reference_f32)
     static const struct eg_unit_gemm gemm_##W##_vjp = { .struct_size = sizeof(struct eg_unit_gemm), .n_calls = 2, \
         .calls = calls_##W##_vjp };                                                                            \
     static const struct eg_unit_meta unit_##W##_vjp = { .struct_size = sizeof(struct eg_unit_meta), .name = #W "_vjp", \
-        .digest = DIGEST(byte), .pattern = EG_PATTERN_PURE, .scalar_type = scalar, .host_entry = #W "_vjp_host", \
-        IMAGE(#W "_vjp_dev"), .body = &body_vjp, .launch = &launch_plain, .gemm = &gemm_##W##_vjp }; \
+        .digest = DIGEST(byte), .pattern = EG_PATTERN_PURE, .scalar_type = scalar,                      \
+        UNIT_TARGETS(#W "_vjp_host", #W "_vjp_dev"), .body = &body_vjp, .launch = &launch_plain, .gemm = &gemm_##W##_vjp }; \
     ENTRY(W##_vjp, reference, 0)
 ADJOINT(f64, 0x50, EG_SCALAR_FLOAT64, reference_f64)
 ADJOINT(f32, 0x51, EG_SCALAR_FLOAT32, reference_f32)
@@ -214,7 +214,7 @@ ENTRY(gemm_finish, reference_f64, 0)
 static const struct eg_unit_meta* const units[] = { LISTED(POINTER) };
 
 static const struct eg_library_meta library = {
-    .struct_size = sizeof(struct eg_library_meta), .schema_major = EG_META_SCHEMA_MAJOR, .schema_minor = 0,
+    .struct_size = sizeof(struct eg_library_meta), .schema_major = EG_META_SCHEMA_MAJOR, 
     .n_units = sizeof(units) / sizeof(units[0]), .units = units };
 
 const struct eg_library_meta* eg_unit_library_meta(void) { return &library; }

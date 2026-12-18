@@ -31,15 +31,6 @@ bool known_dtype(const DLDataType& t) {
     }
 }
 
-/** @brief The cell of @p x; a value outside the band is refused with aether's reason, naming @p what. */
-std::uint64_t banded_cell(double x, const std::string& what) {
-    try {
-        return aether::banded::BandedReal::fromDouble(x).toBits();
-    } catch (const aether::Error& e) {
-        refuse(EG_BAD_REQUEST, what + ": " + e.what());
-    }
-}
-
 /** @brief The element count of a plane of @p ndim extents @p shape of @p dtype,
  * refused as @p who when the count or its byte size does not fit a signed
  * 64-bit integer: every later size product of the plane (elements, bytes) is
@@ -64,13 +55,26 @@ std::int64_t checked_elements(const std::int64_t* shape, int ndim,
 
 }  // namespace
 
+/** @brief The cell of @p x; a value outside the band is refused with aether's
+ * reason, naming @p what. */
+std::uint64_t banded_cell(double x, const std::string& what)
+{
+    try {
+        return aether::banded::BandedReal::fromDouble(x).toBits();
+    } catch (const aether::Error& e) {
+        refuse(EG_BAD_REQUEST, what + ": " + e.what());
+    }
+}
+
 namespace {
-bool exported_by(const eg_ctx& ctx, const DLManagedTensorVersioned* tensor);
-void wrap_own_export(eg_ctx& ctx, DLManagedTensorVersioned* tensor, eg_plane** out);
+bool exported_by(const Context& ctx, const DLManagedTensorVersioned* tensor);
+void wrap_own_export(
+    Context& ctx, DLManagedTensorVersioned* tensor, eg_plane** out);
 }  // namespace
 
 /** @brief eg_plane_wrap: check the tensor, then take ownership of it. */
-void plane_wrap(eg_ctx& ctx, DLManagedTensorVersioned* tensor, eg_plane** out) {
+void plane_wrap(Context& ctx, DLManagedTensorVersioned* tensor, eg_plane** out)
+{
     if (out == nullptr) refuse(EG_BAD_REQUEST, "eg_plane_wrap: out is NULL");
     *out = nullptr;
     if (tensor == nullptr) refuse(EG_BAD_REQUEST, "eg_plane_wrap: tensor is NULL");
@@ -131,7 +135,8 @@ struct Made {
     DLManagedTensorVersioned managed{};
     std::vector<std::int64_t> shape;
     std::unique_ptr<unsigned char[]> bytes;   ///< host planes
-    eg_ctx* device = nullptr;                 ///< device and pinned planes: the context that allocated ``managed.dl_tensor.data``
+    Context* device = nullptr; ///< device and pinned planes: the context that
+                               ///< allocated ``managed.dl_tensor.data``
     bool pinned = false;
     ~Made() {
         if (device == nullptr) return;
@@ -144,7 +149,9 @@ struct Made {
 /** @brief A plane of @p shape that eagle owns, zeroed when @p zero: in host memory, in page-locked host memory (@p pinned,
  *  which a plane reports as kDLCPU and an export as kDLCUDAHost) or (@p device) in the context's device memory
  *  (one reference, the caller's to release). */
-eg_plane_s* make_plane(eg_ctx& ctx, const DLDataType& dtype, std::vector<std::int64_t> shape, bool device, bool pinned, bool zero) {
+eg_plane_s* make_plane(Context& ctx, const DLDataType& dtype,
+    std::vector<std::int64_t> shape, bool device, bool pinned, bool zero)
+{
     auto made = std::make_unique<Made>();
     std::int64_t n = 1;
     for (std::int64_t e : shape) n *= e;
@@ -182,7 +189,8 @@ eg_plane_s* make_plane(eg_ctx& ctx, const DLDataType& dtype, std::vector<std::in
 }
 
 /** @brief eg_plane_new: check the request, then make the plane through make_plane (the allocator eagle's own planes use). */
-void plane_new(eg_ctx& ctx, const eg_plane_desc* desc, eg_plane** out) {
+void plane_new(Context& ctx, const eg_plane_desc* desc, eg_plane** out)
+{
     if (out == nullptr) refuse(EG_BAD_REQUEST, "eg_plane_new: out is NULL");
     *out = nullptr;
     const eg_plane_desc d = read_input(desc, "eg_plane_desc");
@@ -218,7 +226,7 @@ namespace {
 /** @brief An exported plane: the DLPack tensor handed to the consumer and the reference it keeps on the plane. */
 struct Export {
     DLManagedTensorVersioned managed{};
-    eg_ctx* ctx = nullptr;
+    Context* ctx      = nullptr;
     eg_plane_s* plane = nullptr;
 };
 
@@ -227,7 +235,7 @@ struct Export {
  *  the unlock, so a context freed right after is not touched. */
 void export_release(DLManagedTensorVersioned* tensor) {
     auto* e = static_cast<Export*>(tensor->manager_ctx);
-    eg_ctx& ctx = *e->ctx;
+    Context& ctx = *e->ctx;
     Hold hold(ctx);
     --ctx.exports;
     try {
@@ -243,17 +251,20 @@ void export_release(DLManagedTensorVersioned* tensor) {
     } catch (...) {
     }
     std::exchange(ctx.owed, Owed{}).run();    // no call holds a closed context's lock: nothing is owed under it
-    delete &ctx;
+    ctx_delete(ctx);
 }
 
 /** @brief Whether @p tensor is an export (eg_plane_dlpack) of @p ctx. */
-bool exported_by(const eg_ctx& ctx, const DLManagedTensorVersioned* tensor) {
+bool exported_by(const Context& ctx, const DLManagedTensorVersioned* tensor)
+{
     return tensor->deleter == export_release && static_cast<const Export*>(tensor->manager_ctx)->ctx == &ctx;
 }
 
 /** @brief A new handle on the plane @p tensor exports: the export's reference passes to the handle and the export is released
  *  here, inside the call that holds @p ctx. Held as a foreign tensor, its release would wait on that very context. */
-void wrap_own_export(eg_ctx& ctx, DLManagedTensorVersioned* tensor, eg_plane** out) {
+void wrap_own_export(
+    Context& ctx, DLManagedTensorVersioned* tensor, eg_plane** out)
+{
     auto* e = static_cast<Export*>(tensor->manager_ctx);
     auto plane = std::make_unique<eg_plane_s>();
     plane->ctx = &ctx;
@@ -268,11 +279,12 @@ void wrap_own_export(eg_ctx& ctx, DLManagedTensorVersioned* tensor, eg_plane** o
 }  // namespace
 
 /** @brief eg_plane_dlpack: a DLPack tensor over the plane's memory that keeps the plane alive until the consumer releases it. */
-void plane_dlpack(eg_ctx& ctx, eg_plane_s* plane, DLManagedTensorVersioned** out) {
+void plane_dlpack(
+    Context& ctx, eg_plane_s* plane, DLManagedTensorVersioned** out)
+{
     if (out == nullptr) refuse(EG_BAD_REQUEST, "eg_plane_dlpack: out is NULL");
     *out = nullptr;
     check_handle(ctx.planes, plane, "plane");
-    if (!plane->caller_ref) refuse(EG_BAD_REQUEST, "plane: already freed by the caller");
     auto e = std::make_unique<Export>();
     e->ctx = &ctx;
     e->plane = plane;
@@ -293,7 +305,7 @@ void plane_dlpack(eg_ctx& ctx, eg_plane_s* plane, DLManagedTensorVersioned** out
  * device plane on a host-only context, is refused, and so are device planes of
  * two members unless @p across_members (a transfer is the one node that takes
  * two) (handles not of @p ctx are left to @p op's own checks). */
-bool device_planes(const eg_ctx& ctx, const char* op,
+bool device_planes(const Context& ctx, const char* op,
     std::initializer_list<const eg_plane_s*> planes, bool across_members)
 {
     int device = 0, host = 0;
@@ -323,15 +335,19 @@ bool device_planes(const eg_ctx& ctx, const char* op,
     return device > 0;
 }
 
-bool planes_cross_sides(const eg_ctx& ctx, const eg_plane_s* src, const eg_plane_s* dst) {
+bool planes_cross_sides(
+    const Context& ctx, const eg_plane_s* src, const eg_plane_s* dst)
+{
     const auto on_host = [&](const eg_plane_s* p) { return p->tensor->dl_tensor.device.device_type == kDLCPU; };
     if (ctx.planes.count(const_cast<eg_plane_s*>(src)) == 0 || ctx.planes.count(const_cast<eg_plane_s*>(dst)) == 0) return false;
     return on_host(src) != on_host(dst);
 }
 
-/** @brief Drop one reference to @p plane; the last one owes the tensor's deleter, which runs when the call has released the
- *  context's lock (``eg_ctx_s::lock``). */
-void plane_release(eg_ctx& ctx, eg_plane_s* plane) {
+/** @brief Drop one reference to @p plane; the last one owes the tensor's
+ * deleter, which runs when the call has released the context's lock
+ * (``Context::lock``). */
+void plane_release(Context& ctx, eg_plane_s* plane)
+{
     if (--plane->refs > 0) return;
     ctx.planes.erase(plane);
     eg_plane_s* source = plane->source;
@@ -346,21 +362,26 @@ void plane_release(eg_ctx& ctx, eg_plane_s* plane) {
 }
 
 /** @brief eg_banded_pack: stops at the first value outside the band; @p out is then undefined. */
-void banded_pack(eg_ctx&, const double* in, std::uint64_t* out, std::uint64_t n) {
+void banded_pack(
+    Context&, const double* in, std::uint64_t* out, std::uint64_t n)
+{
     if (n > 0 && (in == nullptr || out == nullptr))
         refuse(EG_BAD_REQUEST, std::string("eg_banded_pack: ") + (in == nullptr ? "in" : "out") + " is NULL with n > 0");
     for (std::uint64_t i = 0; i < n; ++i) out[i] = banded_cell(in[i], "eg_banded_pack: element " + std::to_string(i));
 }
 
 /** @brief eg_banded_unpack: every cell decodes, so only NULL is refused. */
-void banded_unpack(eg_ctx&, const std::uint64_t* in, double* out, std::uint64_t n) {
+void banded_unpack(
+    Context&, const std::uint64_t* in, double* out, std::uint64_t n)
+{
     if (n > 0 && (in == nullptr || out == nullptr))
         refuse(EG_BAD_REQUEST, std::string("eg_banded_unpack: ") + (in == nullptr ? "in" : "out") + " is NULL with n > 0");
     for (std::uint64_t i = 0; i < n; ++i) out[i] = aether::banded::BandedReal::fromBits(in[i]).toDouble();
 }
 
 /** @brief eg_banded_pack_scalar: one value; @p out is untouched on a refusal. */
-void banded_pack_scalar(eg_ctx&, double x, std::uint64_t* out) {
+void banded_pack_scalar(Context&, double x, std::uint64_t* out)
+{
     if (out == nullptr) refuse(EG_BAD_REQUEST, "eg_banded_pack_scalar: out is NULL");
     *out = banded_cell(x, "eg_banded_pack_scalar");
 }

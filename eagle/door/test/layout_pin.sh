@@ -1,9 +1,10 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
 #
-# The layout pin of the run door's header, taken from the compiler's own parse
-# of the header's OWN declarations (names eg_*, EG_*), never a hand copy and
-# never a compiler's text dump. The header is parsed as C++23, so what sits
+# The layout pin of the run door's two headers (eg_door.h and eg_unit_meta.h),
+# each taken from the compiler's own parse of the header's OWN declarations
+# (names eg_*, EG_*, written in that file and not in one it includes), never a
+# hand copy and never a compiler's text dump. The header is parsed as C++23, so what sits
 # under its C++ guard is seen too. The normalised form, one line each, sorted
 # by byte value whatever the locale:
 #
@@ -18,7 +19,9 @@
 # whose values are read back from the assembly. The digest is the SHA-256 of
 # that text, so any target with the same data model (LP64) gives one digest.
 #
-#   sh test/layout_pin.sh --check   the header compiles alone as C11, C++17 and
+#   sh test/layout_pin.sh --check   the header compiles alone (a header marked
+#                                   isolated: in a folder of its own, so it
+#                                   includes nothing of eagle) as C11, C++17 and
 #                                   C++23 with no implicit padding; the digest
 #                                   is the one its pin file holds for its
 #                                   major; the checked-in layout asserts equal
@@ -31,7 +34,8 @@
 #                                   and see the digest go red for it
 #
 # CLANG names the compiler (default: clang); PIN_TARGET adds target flags to
-# every compile (e.g. "--target=x86_64-unknown-linux-gnu -ffreestanding").
+# every compile (e.g. "--target=x86_64-unknown-linux-gnu -ffreestanding"). Each header
+# must also carry no history word (a replaced or "today" note) and name no front end.
 # Needs python3 to read the JSON AST. Run from eagle/eagle/door.
 set -u
 # Every sort below is by byte value: a machine's collation order would otherwise
@@ -53,13 +57,17 @@ else digest_of() { shasum -a 256 | cut -d' ' -f1; }
 fi
 
 # The pinned headers: <header> <major macro> <pin file> <layout asserts>.
+# The unit meta has its own major and pin: a change of it never touches the pin of the door.
 pins() {
-  echo "eg_door.h EG_DOOR_VERSION_MAJOR door_layout.pin door_layout.h"
+  echo "eg_door.h EG_DOOR_VERSION_MAJOR door_layout.pin door_layout.h shared"
+  echo "eg_unit_meta.h EG_META_SCHEMA_MAJOR meta_layout.pin meta_layout.h isolated"
 }
 
-# Every EG_ macro and its value tokens.
+# Every EG_ macro written in header $1 itself, and its value tokens.
 macros() {
-  "$clang_cmd" $target -x c -std=c11 -dM -E "$1" 2>/dev/null | grep '^#define EG_' | tr -s ' \t' ' ' | sort
+  "$clang_cmd" $target -x c -std=c11 -dD -E "$1" 2>/dev/null |
+    awk -v h="$(basename "$1")" '/^# [0-9]+ "/ { n = split($3, p, "/"); cur = p[n]; sub(/"$/, "", cur); next }
+                                 /^#define EG_/ && cur == h { print }' | tr -s ' \t' ' ' | sort
 }
 
 # The declarations of header $1, then its numbers: writes $work/decls.txt (one
@@ -72,9 +80,21 @@ declarations() {
 import json, sys
 ast = json.load(open(sys.argv[1]))
 lines, numbers = [], []
+header = sys.argv[4]
+current = [""]
+def track(part):
+    # The AST names a file only where it changes: follow it in emission order.
+    if isinstance(part, dict):
+        if "file" in part:
+            current[0] = part["file"].split("/")[-1]
+        for key, value in part.items():
+            if key != "includedFrom":
+                track(value)
 def own(name):
-    return name.startswith("eg_")
+    return name.startswith("eg_") and current[0] == header
 def walk(node):
+    track(node.get("loc"))
+    track(node.get("range"))
     kind, name = node.get("kind"), node.get("name", "")
     if kind in ("RecordDecl", "CXXRecordDecl") and own(name) and node.get("completeDefinition"):
         tag = node.get("tagUsed", "struct") + " " + name
@@ -150,15 +170,28 @@ asserts() {
 # (a) the header compiles alone, with no implicit padding, in every language.
 compiles_alone() {
   ok=0
+  src=$1
+  if [ "$2" = isolated ]; then
+    rm -rf "$work/isolated"; mkdir -p "$work/isolated"
+    cp "$1" "$work/isolated/"
+    src="$work/isolated/$(basename "$1")"
+  fi
   for std in c11 c++17 c++23; do
     case $std in c11) lang=c ;; *) lang=c++ ;; esac
     if ! "$clang_cmd" $target -x $lang -std=$std -fsyntax-only -Wall -Wextra -Wpadded -Werror -pedantic \
-         -Xclang -fdump-record-layouts-complete "$1" > /dev/null 2> "$work/alone.txt"; then
+         -Xclang -fdump-record-layouts-complete "$src" > /dev/null 2> "$work/alone.txt"; then
       echo "RED: $(basename "$1") does not compile alone as $std with -Wpadded -Werror: $(grep -m1 -E 'error' "$work/alone.txt")"
       ok=1
     fi
   done
   return $ok
+}
+
+# (c) the header's text carries no history word and names no front end.
+HISTORY_WORDS='replaces|today|hawk|front end'    # any case
+words_in() {
+  hits=$(grep -niE "$HISTORY_WORDS" "$1" | head -1)
+  if [ -n "$hits" ]; then echo "RED: $(basename "$1") carries a history word or names a front end: $hits"; return 1; fi
 }
 
 # (b) the digest of header $1 is the pinned line of its major.
@@ -176,8 +209,9 @@ pinned() {
 check() {
   failed=0
   pins > "$work/pins"
-  while read -r header macro pin asserted; do
-    compiles_alone "$door/$header" || failed=1
+  while read -r header macro pin asserted mode; do
+    compiles_alone "$door/$header" "$mode" || failed=1
+    words_in "$door/$header" || failed=1
     pinned "$door/$header" "$macro" "$pin" || failed=1
     asserts "$door/$header" "$header" > "$work/fresh.h"
     if ! cmp -s "$work/fresh.h" "$here/$asserted"; then
@@ -185,13 +219,13 @@ check() {
       failed=1
     fi
   done < "$work/pins"
-  [ $failed -eq 0 ] && echo "layout pin: GREEN ($(pins | wc -l | tr -d ' ') header)"
+  [ $failed -eq 0 ] && echo "layout pin: GREEN ($(pins | wc -l | tr -d ' ') headers)"
   return $failed
 }
 
 write() {
   pins > "$work/pins"
-  while read -r header macro pin asserted; do
+  while read -r header macro pin asserted mode; do
     asserts "$door/$header" "$header" > "$here/$asserted"
     major=$(major_of "$door/$header" "$macro")
     sum=$(parse "$door/$header" | digest_of)
@@ -205,38 +239,64 @@ write() {
   done < "$work/pins"
 }
 
-# A mutation: its name, the text a changed line of the parse must hold (the
-# mutation's own reason), and the perl program that plants it in eg_door.h.
+# A mutation: the header it is planted in, its name, the text a changed line of
+# the parse must hold (the mutation's own reason), and the perl program that
+# plants it.
 mutations() {
   cat <<'EOF'
-two members swapped|flags|if (/^struct eg_ctx_settings \{/ .. /^\};/) { s/^    uint32_t flags;/    uint32_t PLANT;/; s/^    uint32_t abi_major;/    uint32_t flags;/; s/^    uint32_t PLANT;/    uint32_t abi_major;/ }
-a member retyped|abi_major type uint64_t|if (/^struct eg_ctx_settings \{/ .. /^\};/) { s/^    uint32_t abi_major;/    uint64_t abi_major;/ }
-a member appended|planted|if (/^struct eg_ctx_settings \{/ .. /^\};/) { s/^\};/    int32_t planted;\n};/ }
-a member dropped|eg_ctx_settings.flags|if (/^struct eg_ctx_settings \{/ .. /^\};/) { s/^    uint32_t flags;.*$// }
-a constant changed|EG_BAD_REQUEST|s/^#define EG_BAD_REQUEST 2$/#define EG_BAD_REQUEST 9/
-a function added|eg_planted|s/^eg_status eg_error\(/eg_status eg_planted(eg_ctx* ctx);\neg_status eg_error(/
-a struct under the C++ guard|eg_cpp_planted|s/^extern "C" \{$/struct eg_cpp_planted { int planted; };\nextern "C" {/
-a function under the C++ guard|eg_cpp_function|s/^extern "C" \{$/extern "C" {\nint eg_cpp_function(void);/
+eg_door.h|two members swapped|flags|if (/^struct eg_ctx_settings \{/ .. /^\};/) { s/^    uint32_t flags;/    uint32_t PLANT;/; s/^    uint32_t abi_major;/    uint32_t flags;/; s/^    uint32_t PLANT;/    uint32_t abi_major;/ }
+eg_door.h|a member retyped|abi_major type uint64_t|if (/^struct eg_ctx_settings \{/ .. /^\};/) { s/^    uint32_t abi_major;/    uint64_t abi_major;/ }
+eg_door.h|a member appended|planted|if (/^struct eg_ctx_settings \{/ .. /^\};/) { s/^\};/    int32_t planted;\n};/ }
+eg_door.h|a member dropped|eg_ctx_settings.flags|if (/^struct eg_ctx_settings \{/ .. /^\};/) { s/^    uint32_t flags;.*$// }
+eg_door.h|a constant changed|EG_BAD_REQUEST|s/^#define EG_BAD_REQUEST 2$/#define EG_BAD_REQUEST 9/
+eg_door.h|a function added|eg_planted|s/^eg_status eg_error\(/eg_status eg_planted(eg_ctx* ctx);\neg_status eg_error(/
+eg_door.h|a struct under the C++ guard|eg_cpp_planted|s/^extern "C" \{$/struct eg_cpp_planted { int planted; };\nextern "C" {/
+eg_door.h|a function under the C++ guard|eg_cpp_function|s/^extern "C" \{$/extern "C" {\nint eg_cpp_function(void);/
+eg_unit_meta.h|two members swapped in a fact|eg_unit_fact.kind type int32_t offset 0|if (/^struct eg_unit_fact \{/ .. /^\};/) { s/^    uint32_t struct_size;/    int32_t PLANT;/; s/^    int32_t kind;/    uint32_t struct_size;/; s/^    int32_t PLANT;/    int32_t kind;/ }
+eg_unit_meta.h|a fact's number retyped|eg_unit_fact.number type int32_t|if (/^struct eg_unit_fact \{/ .. /^\};/) { s/^    int64_t number;/    int32_t number;/ }
+eg_unit_meta.h|a member appended to a fact|eg_unit_fact.planted|if (/^struct eg_unit_fact \{/ .. /^\};/) { s/^\};/    int32_t planted;\n};/ }
+eg_unit_meta.h|a member dropped from a fact|eg_unit_fact.number|if (/^struct eg_unit_fact \{/ .. /^\};/) { s/^    int64_t number;.*$// }
+eg_unit_meta.h|an image format changed|EG_FACT_IMAGE_FORMAT_CUBIN|s/^#define EG_FACT_IMAGE_FORMAT_CUBIN 2$/#define EG_FACT_IMAGE_FORMAT_CUBIN 9/
+eg_unit_meta.h|a target key changed|EG_TARGET_KEY_CUDA|s/^#define EG_TARGET_KEY_CUDA "cuda"$/#define EG_TARGET_KEY_CUDA "gpu"/
+eg_unit_meta.h|a fact name changed|EG_FACT_PTX_ISA|s/^#define EG_FACT_PTX_ISA "ptx_isa"$/#define EG_FACT_PTX_ISA "isa"/
+eg_unit_meta.h|an include of the run door|does not compile alone|s/^#include <stdint.h>$/#include <stdint.h>\n#include "eg_door.h"/
+eg_door.h|a history word|carries a history word|s/^#ifndef EG_DOOR_H$/\/* Calls today: a note *\/\n#ifndef EG_DOOR_H/
+eg_door.h|a capitalised history word|carries a history word|s/^#ifndef EG_DOOR_H$/\/* Replaces the old call *\/\n#ifndef EG_DOOR_H/
+eg_unit_meta.h|a capitalised front end|carries a history word|s/^#ifndef EG_UNIT_META_H$/\/* Hawk reads this *\/\n#ifndef EG_UNIT_META_H/
+eg_unit_meta.h|a front end named|carries a history word|s/^#ifndef EG_UNIT_META_H$/\/* written by the front end *\/\n#ifndef EG_UNIT_META_H/
 EOF
 }
 
 plant() {
   failed=0
-  parse "$door/eg_door.h" > "$work/base.parse"
-  base_sum=$(digest_of < "$work/base.parse")
+  pins > "$work/pins"
   mutations > "$work/mutations"
   mkdir -p "$work/plant"
-  while IFS='|' read -r what reason program; do
-    perl -pe "$program" "$door/eg_door.h" > "$work/plant/eg_door.h"
-    if cmp -s "$work/plant/eg_door.h" "$door/eg_door.h"; then
-      echo "RED: plant '$what': the mutation did not apply to eg_door.h"; failed=1; continue
+  while IFS='|' read -r header what reason program; do
+    cp "$door"/eg_door.h "$door"/eg_unit_meta.h "$work/plant/"    # a planted header sits beside the unplanted ones it includes
+    perl -pe "$program" "$door/$header" > "$work/plant/$header"
+    if cmp -s "$work/plant/$header" "$door/$header"; then
+      echo "RED: plant '$what': the mutation did not apply to $header"; failed=1; continue
     fi
-    parse "$work/plant/eg_door.h" > "$work/plant.parse"
-    if [ "$(digest_of < "$work/plant.parse")" = "$base_sum" ]; then
+    mode=$(awk -v h="$header" '$1 == h { print $5 }' "$work/pins")
+    case $reason in
+      "does not compile alone") own=$(compiles_alone "$work/plant/$header" "$mode" 2>&1 | grep -m1 -F "$reason") ;;
+      "carries a history word") own=$(words_in "$work/plant/$header" 2>&1 | grep -m1 -F "$reason") ;;
+      *) own=- ;;
+    esac
+    if [ "$own" != "-" ]; then    # judged by the include-alone or the words check, not by the digest
+      if [ -n "$own" ]; then echo "planted $what ($header): $(echo "$own" | cut -c1-120)"
+      else echo "RED: plant '$what': $header passes the check it should fail"; failed=1
+      fi
+      continue
+    fi
+    parse "$door/$header" > "$work/base.parse" || { echo "RED: plant '$what': $(cat "$work/base.parse")"; failed=1; continue; }
+    parse "$work/plant/$header" > "$work/plant.parse" || { echo "RED: plant '$what': $(cat "$work/plant.parse")"; failed=1; continue; }
+    if [ "$(digest_of < "$work/plant.parse")" = "$(digest_of < "$work/base.parse")" ]; then
       echo "RED: plant '$what': the digest did not change"; failed=1; continue
     fi
     own=$(diff "$work/base.parse" "$work/plant.parse" | grep '^[<>]' | grep -m1 -F "$reason")
-    if [ -n "$own" ]; then echo "planted $what: red at: $own"
+    if [ -n "$own" ]; then echo "planted $what ($header): red at: $own"
     else echo "RED: plant '$what': no changed line holds '$reason'"; failed=1
     fi
   done < "$work/mutations"

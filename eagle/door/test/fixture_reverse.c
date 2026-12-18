@@ -12,6 +12,7 @@
  */
 #include "eagle/door/eg_door.h"
 #include "eagle/door/eg_unit_meta.h"
+#include "target_rows.h"
 
 #include <stdint.h>
 
@@ -280,8 +281,7 @@ LAUNCH(launch_active_twin, 10, 11);
 #define FINISH(var, mask_, counter_)                                                                            \
     static const struct eg_unit_finish var = { .struct_size = sizeof(struct eg_unit_finish), .flags = 0,        \
                                                .mask_slot = mask_, .counter_slot = counter_, .steps_slot = -1,  \
-                                               .steps = 1, .steps_max = 0, .step_ops = -1, .fp64_ops_ir = -1,   \
-                                               .host_steps_reverse = NULL, .device_steps_reverse = NULL }
+                                               .steps = 1, .steps_max = 0, .step_ops = -1, .fp64_ops_ir = -1,   }
 FINISH(lin_finish, 2, 3);
 FINISH(twin_finish, 6, 5);
 
@@ -389,15 +389,14 @@ static const double res_lo[] = { 0.0 }, res_hi[] = { 1.0 };
 STEPS_TABLE(table_in, EG_REGIME_LANES, 2, in_lo, in_hi);
 STEPS_TABLE(table_out, EG_REGIME_LANES, 2, out_lo, out_hi);
 STEPS_TABLE(table_res, EG_REGIME_PER_RESIDENT, 1, res_lo, res_hi);
-#define FINISH3(var, table_)                                                                                    \
+#define FINISH3(var)                                                                                    \
     static const struct eg_unit_finish var = { .struct_size = sizeof(struct eg_unit_finish), .flags = 0,        \
                                                .mask_slot = 2, .counter_slot = 3, .steps_slot = -1,             \
-                                               .steps = 3, .steps_max = 0, .step_ops = -1, .fp64_ops_ir = -1,   \
-                                               .host_steps_reverse = table_, .device_steps_reverse = NULL }
-FINISH3(finish3_in, &table_in);
-FINISH3(finish3_out, &table_out);
-FINISH3(finish3_res, &table_res);
-FINISH3(finish3_none, NULL);
+                                               .steps = 3, .steps_max = 0, .step_ops = -1, .fp64_ops_ir = -1,   }
+FINISH3(finish3_in);
+FINISH3(finish3_out);
+FINISH3(finish3_res);
+FINISH3(finish3_none);
 
 #define DIGEST(c) { c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c, c }
 /* The K = 3 primals (library indices 17, 20, 23, 26), each with the twin and the step vjp that state it as their primal. */
@@ -420,25 +419,29 @@ static const struct eg_unit_derived d_fused_vjp = { .struct_size = sizeof(struct
                                                     .steps_slot = -1, .tape_on_slot = -1, .time0_slot = -1,
                                                     .fused_steps_slot = -1, .n_links = 0, .taped = NULL, .links = NULL };
 
-#define UNIT_IMAGE(var, name_, byte, entry, body_, launch_, finish_, derived_, image_)                              \
-    static const struct eg_unit_meta var = { .struct_size = sizeof(struct eg_unit_meta), .name = name_,             \
-                                             .digest = DIGEST(byte), .pattern = EG_PATTERN_PURE,                    \
-                                             .scalar_type = EG_SCALAR_FLOAT64, .host_entry = entry, image_,         \
-                                             .body = &body_, .launch = &launch_, .finish = finish_, .derived = derived_ }
-#define UNIT(var, name_, byte, entry, body_, launch_, finish_, derived_) \
-    UNIT_IMAGE(var, name_, byte, entry, body_, launch_, finish_, derived_, .device_image_format = EG_IMAGE_NONE)
 /* With CUDA the step, its window-1 twin and its vjp carry the device functions of test/fixture_reverse.cu. */
 #ifdef EG_REV_IMAGE
-#define IMAGE(function) .device_image = "rev__image", .device_image_size = "rev__image_size", .device_function = function, \
-    .device_image_format = EG_IMAGE_FATBIN
+#define UNIT_TARGETS(symbol_, function_) HOST_AND_IMAGE_TARGETS(symbol_, function_, "rev__image", "rev__image_size")
 #else
-#define IMAGE(function) .device_image_format = EG_IMAGE_NONE
+#define UNIT_TARGETS(symbol_, function_) HOST_TARGET(.entry = symbol_)
 #endif
-UNIT_IMAGE(u_lin, "lin", 0xE0, "lin_host", lin_body, launch, &lin_finish, NULL, IMAGE("lin"));
-UNIT_IMAGE(u_tw1, "lin", 0xE1, "lin_tape1_host", tw1_body, launch, &twin_finish, &d_twin, IMAGE("lin_tape1"));
+#define UNIT_OF(var, name_, byte, targets_, body_, launch_, finish_, derived_)                                       \
+    static const struct eg_unit_meta var = { .struct_size = sizeof(struct eg_unit_meta), .name = name_,             \
+                                             .digest = DIGEST(byte), .pattern = EG_PATTERN_PURE,                    \
+                                             .scalar_type = EG_SCALAR_FLOAT64, targets_,                            \
+                                             .body = &body_, .launch = &launch_, .finish = finish_, .derived = derived_ }
+#define UNIT_IMAGE(var, name_, byte, symbol_, body_, launch_, finish_, derived_, function_) \
+    UNIT_OF(var, name_, byte, UNIT_TARGETS(symbol_, function_), body_, launch_, finish_, derived_)
+#define UNIT(var, name_, byte, symbol_, body_, launch_, finish_, derived_) \
+    UNIT_OF(var, name_, byte, HOST_TARGET(.entry = symbol_), body_, launch_, finish_, derived_)
+/* a unit whose host record states the measured rows of steps_reverse AUTO */
+#define UNIT_STEPS(var, name_, byte, symbol_, body_, launch_, finish_, derived_, table_) \
+    UNIT_OF(var, name_, byte, HOST_TARGET(.entry = symbol_, .steps_reverse = table_), body_, launch_, finish_, derived_)
+UNIT_IMAGE(u_lin, "lin", 0xE0, "lin_host", lin_body, launch, &lin_finish, NULL, "lin");
+UNIT_IMAGE(u_tw1, "lin", 0xE1, "lin_tape1_host", tw1_body, launch, &twin_finish, &d_twin, "lin_tape1");
 UNIT(u_tw3, "lin", 0xE3, "lin_tape3_host", tw3_body, launch, &twin_finish, &d_twin);
 UNIT(u_tw16, "lin", 0xE6, "lin_tape16_host", tw16_body, launch, &twin_finish, &d_twin);
-UNIT_IMAGE(u_vjp, "lin_vjp", 0xE4, "lin_vjp_host", vjp_body, launch, NULL, &d_vjp, IMAGE("lin_vjp"));
+UNIT_IMAGE(u_vjp, "lin_vjp", 0xE4, "lin_vjp_host", vjp_body, launch, NULL, &d_vjp, "lin_vjp");
 UNIT(u_lina, "lina", 0xE5, "lin_host", lina_body, launch_active, &lin_finish, NULL);
 UNIT(u_tw_of, "lin", 0xF0, "lin_tape3_host", tw3_body, launch, &twin_finish, &d_twin_of);
 UNIT(u_tw_rows, "lin", 0xF1, "lin_tape3_host", tw3_body, launch, &twin_finish, &d_twin_rows);
@@ -456,16 +459,16 @@ UNIT(u_vjp_a, "lina_vjp", 0xB4, "lin_vjp_host", vjp_body, launch, NULL, &d_vjp_a
 UNIT(u_vjp_unreduced, "lin_vjp", 0xF8, "lin_vjp_host", vjp_body, launch, NULL, &d_vjp_unreduced);
 UNIT(u_vjp_badform, "lin_vjp", 0xF9, "lin_vjp_host", vjp_body, launch, NULL, &d_vjp_badform);
 UNIT(u_newton_two_steps, "lin_newton", 0xFA, "lin_vjp_host", vjp_body, launch, NULL, &d_newton_two_steps);
-UNIT(u_lin3_in, "lin3_in", 0xA0, "lin3_host", lin_body, launch, &finish3_in, NULL);
+UNIT_STEPS(u_lin3_in, "lin3_in", 0xA0, "lin3_host", lin_body, launch, &finish3_in, NULL, &table_in);
 UNIT(u_tw_in, "lin3_in", 0xA1, "lin_tape3_host", tw3_body, launch, &twin_finish, &d_twin_17);
 UNIT(u_vjp_in, "lin3_in_vjp", 0xA2, "lin_vjp_host", vjp_body, launch, NULL, &d_vjp_17);
-UNIT(u_lin3_out, "lin3_out", 0xA3, "lin3_host", lin_body, launch, &finish3_out, NULL);
+UNIT_STEPS(u_lin3_out, "lin3_out", 0xA3, "lin3_host", lin_body, launch, &finish3_out, NULL, &table_out);
 UNIT(u_tw_out, "lin3_out", 0xA4, "lin_tape3_host", tw3_body, launch, &twin_finish, &d_twin_20);
 UNIT(u_vjp_out, "lin3_out_vjp", 0xA5, "lin_vjp_host", vjp_body, launch, NULL, &d_vjp_20);
-UNIT(u_lin3_res, "lin3_res", 0xA6, "lin3_host", lin_body, launch, &finish3_res, NULL);
+UNIT_STEPS(u_lin3_res, "lin3_res", 0xA6, "lin3_host", lin_body, launch, &finish3_res, NULL, &table_res);
 UNIT(u_tw_res, "lin3_res", 0xA7, "lin_tape3_host", tw3_body, launch, &twin_finish, &d_twin_23);
 UNIT(u_vjp_res, "lin3_res_vjp", 0xA8, "lin_vjp_host", vjp_body, launch, NULL, &d_vjp_23);
-UNIT(u_lin3_none, "lin3_none", 0xA9, "lin3_host", lin_body, launch, &finish3_none, NULL);
+UNIT_STEPS(u_lin3_none, "lin3_none", 0xA9, "lin3_host", lin_body, launch, &finish3_none, NULL, NULL);
 UNIT(u_tw_none, "lin3_none", 0xAA, "lin_tape3_host", tw3_body, launch, &twin_finish, &d_twin_26);
 UNIT(u_vjp_none, "lin3_none_vjp", 0xAB, "lin_vjp_host", vjp_body, launch, NULL, &d_vjp_26);
 UNIT(u_fused_vjp, "lin3_fused_vjp", 0xAC, "lin_vjp_host", vjp_body, launch, NULL, &d_fused_vjp);
@@ -476,5 +479,5 @@ static const struct eg_unit_meta* const units[] = { &u_lin, &u_tw1, &u_tw3, &u_t
                                                     &u_lin3_in, &u_tw_in, &u_vjp_in, &u_lin3_out, &u_tw_out, &u_vjp_out, &u_lin3_res,
                                                     &u_tw_res, &u_vjp_res, &u_lin3_none, &u_tw_none, &u_vjp_none, &u_fused_vjp, &u_linc, &u_tw_c, &u_vjp_c, &u_tw_a, &u_vjp_a };
 static const struct eg_library_meta library = { .struct_size = sizeof(struct eg_library_meta), .schema_major = EG_META_SCHEMA_MAJOR,
-                                                .schema_minor = 0, .n_units = 35, .units = units };
+                                                .n_units = 35, .units = units };
 const struct eg_library_meta* eg_unit_library_meta(void) { return &library; }

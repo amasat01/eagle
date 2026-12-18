@@ -19,7 +19,8 @@ namespace host {
 
 /** @brief The threads a launch of @p ctx uses: the context's cap (eg_host_threads), else
  *  the default budget (``OMP_NUM_THREADS`` read once, else the cores, capped by the cgroup). */
-inline int team_threads(const eg_ctx& ctx) {
+inline int team_threads(const Context& ctx)
+{
     if (ctx.host_threads > 0) return ctx.host_threads;
     const int env = exec::detail::omp_num_threads_env();
     return env > 0 ? env : exec::detail::host_default_threads();

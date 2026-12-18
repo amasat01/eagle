@@ -47,7 +47,7 @@
 /* The interface, checked when this file compiles: one counter per door, no
  * minor counter, and every struct that crosses the door starts with its
  * uint32_t size word. */
-_Static_assert(EG_DOOR_VERSION_MAJOR == 2u, "the run door is major 2");
+_Static_assert(EG_DOOR_VERSION_MAJOR == 3u, "the run door is major 3");
 #define STARTS_WITH_SIZE(T)                                                    \
     _Static_assert(offsetof(struct T, struct_size) == 0                        \
             && _Generic(((struct T*)0)->struct_size, uint32_t: 1, default: 0), \
@@ -95,6 +95,18 @@ static const char* library_path = NULL;
 static void check(int ok, const char* what) {
     printf("%s  %s\n", ok ? "PASS" : "FAIL", what);
     if (!ok) ++failures;
+}
+
+/* Every thread a row starts goes through here and prints a THREAD line naming
+ * the row: test/tsan.sh runs this file under the thread sanitizer and counts
+ * the rows those lines name against the rows that call start_thread. */
+#define start_thread(thread, run, arg)                                         \
+    start_thread_of(__func__, thread, run, arg)
+static int start_thread_of(
+    const char* row, pthread_t* thread, void* (*run)(void*), void* arg)
+{
+    printf("THREAD  %s\n", row);
+    return pthread_create(thread, NULL, run, arg);
 }
 
 /* ---- DLPack tensors over test-owned buffers ------------------------------ */
@@ -184,7 +196,8 @@ static eg_status bind(eg_ctx* ctx, eg_plan* p, eg_plane* y, eg_plane* x, const d
     const int32_t plane_slots[2] = { 0, 1 };
     eg_plane* const planes[2] = { y, x };
     const int32_t uniform_slots[2] = { 2, 3 };
-    const void* const values[2]    = { a, b };
+    const eg_value_kind kinds[2]   = { EG_VALUE_REAL, EG_VALUE_REAL };
+    const eg_value values[2]       = { { .r = *a }, { .r = *b } };
     struct eg_bind_desc d;
     memset(&d, 0, sizeof(d));
     d.struct_size = sizeof(d);
@@ -193,6 +206,7 @@ static eg_status bind(eg_ctx* ctx, eg_plan* p, eg_plane* y, eg_plane* x, const d
     d.plane_slots = plane_slots;
     d.planes = planes;
     d.uniform_slots = uniform_slots;
+    d.uniform_kinds  = kinds;
     d.uniform_values = values;
     return eg_bind(ctx, p, &d);
 }
@@ -2719,7 +2733,7 @@ static void check_host_table(eg_ctx* ctx, eg_unit* axpb) {
     memset(&runner, 0, sizeof(runner));
     atomic_store(&runner.table, fresh);
     pthread_t thread;
-    ok = pthread_create(&thread, NULL, run_table_until_stopped, &runner) == 0;
+    ok = start_thread(&thread, run_table_until_stopped, &runner) == 0;
     for (int i = 0; ok && i < 200; ++i) {
         ok = bind(ctx, team, py, py, &a, &b) == EG_OK
             && eg_graph_host_table(ctx, g, &fresh) == EG_OK;
@@ -4160,7 +4174,8 @@ static void check_free_with_exports(void) {
     int go                   = 0;
     struct export_release ra = { ea, &go }, rb = { eb, &go };
     pthread_t ths[2];
-    ok = ok && pthread_create(&ths[0], NULL, release_export, &ra) == 0 && pthread_create(&ths[1], NULL, release_export, &rb) == 0;
+    ok = ok && start_thread(&ths[0], release_export, &ra) == 0
+        && start_thread(&ths[1], release_export, &rb) == 0;
     __atomic_store_n(&go, 1, __ATOMIC_RELEASE);
     if (ok) {
         pthread_join(ths[0], NULL);
@@ -4224,7 +4239,8 @@ static void check_callers_code_runs_outside_the_lock(void) {
     struct host_log log = { 0 };
     struct lock_order order = { make_ctx(), 0, 0 };
     pthread_t thread;
-    int ok = order.ctx != NULL && pthread_create(&thread, NULL, call_door_holding_callers_lock, &order) == 0;
+    int ok = order.ctx != NULL
+        && start_thread(&thread, call_door_holding_callers_lock, &order) == 0;
     const int started = ok;
     alarm(60);
     for (int i = 0; ok && i < ROUNDS; ++i) {
@@ -4869,7 +4885,8 @@ static void check_slot_kinds(eg_ctx* ctx) {
     eg_plane* planes[6] = { pv, pw, pmm, pi, pt, po };
     const int32_t plane_slots[6] = { 0, 1, 2, 3, 4, 6 };
     const int32_t uslot = 7;
-    const void* uvals[1]         = { &s };
+    const eg_value_kind ukinds[1] = { EG_VALUE_REAL };
+    const eg_value uvals[1]       = { { .r = s } };
     (void)slots;
     struct eg_bind_desc bd;
     memset(&bd, 0, sizeof(bd));
@@ -4879,6 +4896,7 @@ static void check_slot_kinds(eg_ctx* ctx) {
     bd.planes = planes;
     bd.n_uniforms = 1;
     bd.uniform_slots = &uslot;
+    bd.uniform_kinds  = ukinds;
     bd.uniform_values = uvals;
     const eg_structure structures[2] = { EG_STRUCTURE_HOST_SERIAL, EG_STRUCTURE_HOST_TEAM };
     for (int si = 0; si < 2; ++si) {
@@ -5073,6 +5091,63 @@ static void check_index_sets(eg_ctx* ctx) {
             }
             eg_plan_free(ctx, p);
         }
+    check(all,
+        "an index set runs exactly the lanes map[0..count) (count 0, 1, 137, "
+        "400; read at each launch) and leaves "
+        "every other lane alone, equal to the plain loop on SERIAL and TEAM, 1 "
+        "and 3 threads");
+    {
+        eg_plan* p             = NULL;
+        const int32_t slots[4] = { 0, 1, 2, 3 };
+        eg_plane* planes[4]    = { py, px, pm, pc };
+        struct eg_bind_desc bd;
+        memset(&bd, 0, sizeof(bd));
+        bd.struct_size = sizeof(bd);
+        bd.n_planes    = 4;
+        bd.plane_slots = slots;
+        bd.planes      = planes;
+        count          = CAP;
+        const int bound
+            = plan(ctx, ul, EG_STRUCTURE_HOST_TEAM, M, 0, NULL, NULL, &p)
+                == EG_OK
+            && eg_bind(ctx, p, &bd) == EG_OK;
+        count = CAP + 1; /* the count is the caller's plane: raised after the
+                            bind, it is read again at the launch */
+        check(bound && eg_launch(ctx, p, NULL) == EG_BAD_REQUEST
+                && reason_has(
+                    ctx, "the index count 401 is above the map's 400 entries"),
+            "an index count raised past its map after the bind is refused "
+            "BAD_REQUEST by name at the launch");
+        count              = 3;
+        const int32_t kept = map[1];
+        map[1] = 5000; /* an entry past the plan's samples, written after the
+                          bind */
+        check(eg_launch(ctx, p, NULL) == EG_FAULT
+                && reason_has(ctx,
+                    "unit 'lanes': slot 2 ('index_map'): index map entry 5000 "
+                    "names no sample of the plan's 1000"),
+            "an index map entry past the plan's samples is a FAULT naming the "
+            "unit, the map slot and the entry");
+        map[1]                = kept;
+        eg_unit* stray        = NULL;
+        eg_plan* ps           = NULL;
+        count                 = 3;
+        const int stray_bound = load(ctx, "lanes_stray", 0x95, &stray) == EG_OK
+            && plan(ctx, stray, EG_STRUCTURE_HOST_TEAM, M, 0, NULL, NULL, &ps)
+                == EG_OK
+            && eg_bind(ctx, ps, &bd) == EG_OK;
+        map[1] = 5000;
+        check(stray_bound && eg_launch(ctx, ps, NULL) == EG_FAULT
+                && reason_has(ctx,
+                    "unit 'lanes_stray': the fault cell names slot 7, which "
+                    "the unit does not have"),
+            "a fault cell that names a slot the unit does not have is a FAULT "
+            "naming the unit and the slot");
+        eg_plan_free(ctx, ps);
+        eg_unit_free(ctx, stray);
+        map[1] = kept;
+        eg_plan_free(ctx, p);
+    }
     check(all, "an index set runs exactly the lanes map[0..count) (count 0, 1, 137, 400; read at each launch) and leaves "
                "every other lane alone, equal to the plain loop on SERIAL and TEAM, 1 and 3 threads");
     /* one partition is a range of POSITIONS of the set, cut at the live count: it runs map[base .. min(base + count, live)) and equals the whole run restricted to them */
@@ -5738,7 +5813,7 @@ static void check_box(eg_ctx* ctx) {
                "SERIAL and TEAM)");
     check_box_partitions(ctx, unit);
     eg_unit* bad = NULL;
-    check(load(ctx, "boxbad", 0x65, &bad) == EG_BAD_REQUEST && reason_has(ctx, "host_box needs"),
+    check(load(ctx, "boxbad", 0x65, &bad) == EG_BAD_REQUEST && reason_has(ctx, "target 'host' box needs"),
           "box: a thread box of fewer than 2 lanes refused BAD_REQUEST by name");
     eg_unit_free(ctx, unit);
 }
@@ -5804,8 +5879,8 @@ static void check_made(eg_ctx* ctx) {
     struct tensor tx, tt, tm, ta, tk;
     eg_unit *cells = NULL, *keyed = NULL, *bad = NULL;
     check(load(ctx, "cells", 0x67, &cells) == EG_OK && load(ctx, "keyed", 0x68, &keyed) == EG_OK, "eg_unit_load cells and keyed");
-    check(load(ctx, "keyedbad", 0x69, &bad) == EG_NOT_WRITTEN && reason_has(ctx, "no host fold entry"),
-          "companion: a unit whose companion has no host fold entry refused NOT_WRITTEN by name");
+    check(load(ctx, "keyedbad", 0x69, &bad) == EG_NOT_WRITTEN && reason_has(ctx, "has no fold entry in the records this runtime reads"),
+          "companion: a unit whose companion has no fold entry in the records the runtime reads refused NOT_WRITTEN by name");
     check(load(ctx, "cellsum", 0x6a, &cellsum) == EG_NOT_WRITTEN && reason_has(ctx, "compensation slot is not stated"),
           "cells: a SUM cell, whose compensation slot the meta does not state, refused NOT_WRITTEN by name");
     if (cells == NULL || keyed == NULL) return;
@@ -6133,6 +6208,84 @@ static void check_set_count(eg_ctx* ctx, eg_unit* axpb) {
     eg_unit_free(ctx, ul);
 }
 
+/* The target records of a unit: a host runtime reads the record of its own key and no other, and refuses what that record says wrongly by name. */
+static void check_target_records(eg_ctx* ctx) {
+    eg_unit *other = NULL, *plain = NULL, *ignoring = NULL;
+    double y_plain[4] = { 0 }, y_ignoring[4] = { 0 };
+    check(load(ctx, "axpb_two_hosts", 0xFA, &other) == EG_BAD_REQUEST && other == NULL
+            && reason_has(ctx, "unit 'axpb_two_hosts' has two target records of key 'host'"),
+        "a unit with two records of one key is refused BAD_REQUEST naming the unit and the key");
+    check(load(ctx, "axpb_address_bytes", 0xFB, &other) == EG_BAD_REQUEST && other == NULL
+            && reason_has(ctx, "address_bytes 8 but the library's eagle_layout_sizes states an index of 4 bytes"),
+        "an address width the library's own layout block does not state is refused BAD_REQUEST naming both");
+    check(load(ctx, "cell_reserved", 0x71, &other) == EG_BAD_REQUEST && other == NULL && reason_has(ctx, "reserved0: not 0"),
+        "a cell whose reserved member is not 0 is refused BAD_REQUEST naming the member");
+    check(load(ctx, "dispatch_reserved", 0x72, &other) == EG_BAD_REQUEST && other == NULL && reason_has(ctx, "reserved1: not 0"),
+        "a dispatch whose reserved member is not 0 is refused BAD_REQUEST naming the member");
+    check(load(ctx, "realisation_count", 0x73, &other) == EG_BAD_REQUEST && other == NULL
+            && reason_has(ctx, "and the record of target 'host' states"),
+        "a record whose realisation count is not the scratch count is refused BAD_REQUEST naming both counts");
+    check(load(ctx, "steps_without_finish", 0x74, &other) == EG_BAD_REQUEST && other == NULL
+            && reason_has(ctx, "states steps_reverse rows and the unit has no finish"),
+        "steps_reverse rows on a unit with no finish are refused BAD_REQUEST");
+    check(load(ctx, "targets_missing", 0x75, &other) == EG_BAD_REQUEST && other == NULL
+            && reason_has(ctx, "n_targets 1 without targets"),
+        "n_targets above 0 with no targets is refused BAD_REQUEST, not read");
+    check(load(ctx, "cuda_only_width", 0x77, &other) == EG_BAD_REQUEST && other == NULL
+            && reason_has(ctx, "address_bytes 8 but the library's eagle_layout_sizes states an index of 4 bytes"),
+        "an address width the library does not state is refused for a record with no entry too");
+    {
+        /* what the host door does today with a unit that has a cuda record alone: it loads, and no plan runs on it */
+        eg_plan* plan_out = NULL;
+        check(load(ctx, "cuda_only", 0x76, &other) == EG_OK && other != NULL, "a unit with a cuda record alone loads on a host runtime (as it is today)");
+        check(other != NULL && plan(ctx, other, EG_STRUCTURE_HOST_SERIAL, 4, 0, NULL, NULL, &plan_out) != EG_OK && plan_out == NULL,
+            "a host plan of a unit with a cuda record alone is refused (as it is today)");
+        eg_unit_free(ctx, other);
+        other = NULL;
+    }
+    {
+        char lib_reserved[4096];
+        const char* slash = strrchr(library_path, '/');
+        const size_t head = slash ? (size_t)(slash - library_path) + 1 : 0;
+        snprintf(lib_reserved, sizeof(lib_reserved), "%.*slibfixture_lib_reserved.so", (int)head, library_path);
+        check(load_from(ctx, lib_reserved, "axpb", 0xA1, &other) == EG_BAD_REQUEST && other == NULL && reason_has(ctx, "reserved0: not 0"),
+            "a library meta whose reserved member is not 0 is refused BAD_REQUEST naming the member");
+    }
+    check(load(ctx, "axpb_address_width", 0xFF, &other) == EG_BAD_REQUEST && other == NULL
+            && reason_has(ctx, "address_bytes 2 is neither 4 nor 8"),
+        "an address width of neither 4 nor 8 is refused BAD_REQUEST naming it");
+    check(load(ctx, "axpb_host_folds", 0xFC, &other) == EG_BAD_REQUEST && other == NULL
+            && reason_has(ctx, "target 'host' states 1 folds, the body has 0 companions"),
+        "a record whose fold count disagrees with the body is refused BAD_REQUEST naming both counts");
+    check(load(ctx, "axpb_host_fact", 0xFD, &other) == EG_NOT_WRITTEN && other == NULL
+            && reason_has(ctx, "target 'host' states the fact 'compiler', which this runtime does not know"),
+        "a fact the host runtime's key does not know is refused NOT_WRITTEN naming it");
+    check(load(ctx, "axpb_host_size", 0xFE, &other) == EG_BAD_REQUEST && other == NULL
+            && reason_has(ctx, "target 'host': size "),
+        "a target record of another size is refused BAD_REQUEST naming the record");
+    check(load(ctx, "axpb", 0xA1, &plain) == EG_OK && load(ctx, "axpb_cuda_ignored", 0xF9, &ignoring) == EG_OK
+            && launch_axpb4(ctx, plain, y_plain) == EG_OK && launch_axpb4(ctx, ignoring, y_ignoring) == EG_OK
+            && memcmp(y_plain, y_ignoring, sizeof(y_plain)) == 0 && y_plain[0] == 3.0,
+        "a cpu runtime ignores a cuda record (a fact it does not know, an entry the library lacks) and runs the unit as one without it");
+    eg_unit_free(ctx, plain);
+    eg_unit_free(ctx, ignoring);
+    {
+        eg_unit* group = NULL;
+        check(load(ctx, "grp_device_alien", 0xcf, &group) == EG_OK && group != NULL,
+            "a realisation of the cuda record that the header does not name is not read by a host runtime");
+        eg_unit_free(ctx, group);
+    }
+    {
+        char other_major[4096];
+        const char* slash = strrchr(library_path, '/');
+        const size_t head = slash ? (size_t)(slash - library_path) + 1 : 0;
+        snprintf(other_major, sizeof(other_major), "%.*slibfixture_other_major.so", (int)head, library_path);
+        check(load_from(ctx, other_major, "axpb", 0xA1, &other) == EG_BAD_REQUEST && other == NULL
+                && reason_has(ctx, "unit meta of schema major 3: this eagle reads major 2"),
+            "a unit meta of another major is refused BAD_REQUEST naming both majors");
+    }
+}
+
 /* EG_UNIT_CALLER_CARDS: a unit lowered under caller-stated cards loads as any other; an unknown unit flag is refused by name. */
 static void check_unit_flags(eg_ctx* ctx) {
     eg_unit* cards = NULL;
@@ -6154,7 +6307,14 @@ static void check_unit_flags(eg_ctx* ctx) {
                     "unit 'axpb_derived_reserved' derived.reserved0: not 0"),
             "a unit meta record with a non-zero reserved member is refused at "
             "load naming the member");
+        check(load(ctx, "axpb_stage_reserved", 0xF8, &other) == EG_BAD_REQUEST
+                && other == NULL
+                && reason_has(ctx,
+                    "unit 'axpb_stage_reserved' stage 0.reserved0: not 0"),
+            "a stage record with a non-zero reserved member is refused "
+            "BAD_REQUEST at load naming the stage and the member");
     }
+    check_target_records(ctx);
     eg_unit_free(ctx, cards);
 }
 
@@ -6187,6 +6347,608 @@ static void check_banded(eg_ctx* ctx) {
               eg_banded_unpack(ctx, want, NULL, 1) == EG_BAD_REQUEST && reason_has(ctx, "out is NULL") &&
               eg_banded_pack_scalar(ctx, 1.0, NULL) == EG_BAD_REQUEST && reason_has(ctx, "out is NULL"),
           "eg_banded_*: NULL with n > 0 is BAD_REQUEST by reason");
+}
+
+/* ---- typed uniforms: the conversion table, and the sentences around it ----
+ */
+
+/* A plan over the unit that holds each uniform as the wire bytes the door
+ * stored (fixture "unif" and its two siblings): the held cells are read by
+ * launching. */
+struct held_rig {
+    eg_unit* unit;
+    eg_plan* plan;
+    eg_plane* held;
+    struct tensor th;
+    int64_t cells[5];
+};
+
+static int held_open(struct held_rig* r, eg_ctx* ctx, const char* name,
+    uint8_t digest, int32_t n_slots)
+{
+    memset(r, 0, sizeof(*r));
+    const int32_t slot = 0;
+    r->held            = NULL;
+    if (load(ctx, name, digest, &r->unit) != EG_OK)
+        return 0;
+    r->held = wrap(ctx, &r->th, r->cells, n_slots == 6 ? 5 : 1, kDLInt, 64);
+    if (r->held == NULL
+        || plan(ctx, r->unit, EG_STRUCTURE_HOST_SERIAL, 1, 0, NULL, NULL,
+               &r->plan)
+            != EG_OK)
+        return 0;
+    struct eg_bind_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.n_planes    = 1;
+    d.plane_slots = &slot;
+    d.planes      = &r->held;
+    if (eg_bind(ctx, r->plan, &d) != EG_OK)
+        return 0;
+    for (int32_t u = 1; u < n_slots;
+        ++u) { /* every uniform holds 0, so the plan launches */
+        const eg_value_kind kind = EG_VALUE_INT;
+        const eg_value zero      = { .i = 0 };
+        struct eg_bind_desc z;
+        memset(&z, 0, sizeof(z));
+        z.struct_size    = sizeof(z);
+        z.n_uniforms     = 1;
+        z.uniform_slots  = &u;
+        z.uniform_kinds  = &kind;
+        z.uniform_values = &zero;
+        if (eg_bind(ctx, r->plan, &z) != EG_OK)
+            return 0;
+    }
+    return 1;
+}
+
+static void held_close(struct held_rig* r, eg_ctx* ctx)
+{
+    if (r->plan != NULL)
+        eg_plan_free(ctx, r->plan);
+    if (r->held != NULL)
+        eg_plane_free(ctx, r->held);
+    if (r->unit != NULL)
+        eg_unit_free(ctx, r->unit);
+}
+
+static eg_status held_put(struct held_rig* r, eg_ctx* ctx, int32_t slot,
+    eg_value_kind kind, eg_value v)
+{
+    struct eg_bind_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size    = sizeof(d);
+    d.n_uniforms     = 1;
+    d.uniform_slots  = &slot;
+    d.uniform_kinds  = &kind;
+    d.uniform_values = &v;
+    return eg_bind(ctx, r->plan, &d);
+}
+
+/* The cell the unit holds for uniform slot @p slot after a launch (cell slot -
+ * 1). */
+static uint64_t held_cell(struct held_rig* r, eg_ctx* ctx, int slot)
+{
+    r->cells[slot - 1] = -1;
+    return eg_launch(ctx, r->plan, NULL) == EG_OK ? (uint64_t)r->cells[slot - 1]
+                                                  : UINT64_MAX;
+}
+
+static eg_value value_i(int64_t i)
+{
+    eg_value v;
+    memset(&v, 0, sizeof(v));
+    v.i = i;
+    return v;
+}
+static eg_value value_r(double r)
+{
+    eg_value v;
+    memset(&v, 0, sizeof(v));
+    v.r = r;
+    return v;
+}
+static uint64_t bits64(double r)
+{
+    uint64_t u;
+    memcpy(&u, &r, sizeof(u));
+    return u;
+}
+static uint64_t bits32(float f)
+{
+    uint32_t u;
+    memcpy(&u, &f, sizeof(u));
+    return u;
+}
+
+/* One cell of the table: a conversion that converts (the wire bytes it stored
+ * are @p cell) or refuses (the reason holds @p reason, and the held value
+ * stays). */
+struct convert_row {
+    int32_t slot;
+    eg_value_kind kind;
+    eg_value value;
+    int converts;
+    uint64_t cell;
+    const char* reason;
+};
+
+static int run_convert_rows(eg_ctx* ctx, struct held_rig* r, const char* what,
+    const struct convert_row* rows, int n)
+{
+    int ok = 1;
+    for (int i = 0; i < n; ++i) {
+        const struct convert_row* c = &rows[i];
+        const eg_status s = held_put(r, ctx, c->slot, c->kind, c->value);
+        int row           = c->converts
+            ? s == EG_OK && held_cell(r, ctx, c->slot) == c->cell
+            : s == EG_BAD_REQUEST && reason_has(ctx, c->reason);
+        if (!row)
+            printf("      %s row %d (slot %d, kind %d) did not give its stated "
+                   "result\n",
+                what, i, c->slot, c->kind);
+        ok = ok && row;
+    }
+    return ok;
+}
+
+static void check_uniform_conversion(eg_ctx* ctx)
+{
+    const double nan = NAN, inf = INFINITY;
+    struct held_rig r;
+    int ok = held_open(&r, ctx, "unif", 0xFA, 6);
+    check(ok,
+        "the unit that holds a uniform of every wire type loads and its held "
+        "plane binds");
+    /* slots: 1 int32, 2 uint32, 3 int64, 4 float64, 5 bool */
+    const struct convert_row to_int[] = {
+        { 1, EG_VALUE_INT, { .i = 2147483647 }, 1, 0x7fffffffu, NULL },
+        { 1, EG_VALUE_INT, { .i = -2147483647 - 1 }, 1, 0x80000000u, NULL },
+        { 1, EG_VALUE_INT, { .i = 2147483648LL }, 0, 0,
+            "2147483648 does not fit int32" },
+        { 1, EG_VALUE_INT, { .i = -2147483649LL }, 0, 0,
+            "-2147483649 does not fit int32" },
+        { 1, EG_VALUE_REAL, { .r = 3.0 }, 1, 3, NULL },
+        { 1, EG_VALUE_REAL, { .r = -0.0 }, 1, 0, NULL },
+        { 1, EG_VALUE_REAL, { .r = 3.5 }, 0, 0, "3.5 is not a whole number" },
+        { 1, EG_VALUE_REAL, { .r = 3e9 }, 0, 0, "does not fit int32" },
+        { 1, EG_VALUE_REAL, { .r = nan }, 0, 0, "is not finite" },
+        { 1, EG_VALUE_REAL, { .r = -inf }, 0, 0, "is not finite" },
+        { 1, EG_VALUE_BOOL, { .i = 1 }, 1, 1, NULL },
+        { 1, EG_VALUE_BOOL, { .i = 0 }, 1, 0, NULL },
+        { 1, EG_VALUE_BOOL, { .i = 2 }, 0, 0, "2 is not 0 or 1" },
+        { 2, EG_VALUE_INT, { .i = 4294967295LL }, 1, 0xffffffffu, NULL },
+        { 2, EG_VALUE_INT, { .i = 4294967296LL }, 0, 0, "does not fit uint32" },
+        { 2, EG_VALUE_INT, { .i = -1 }, 0, 0, "-1 does not fit uint32" },
+        { 2, EG_VALUE_REAL, { .r = 4294967295.0 }, 1, 0xffffffffu, NULL },
+        { 2, EG_VALUE_REAL, { .r = 4294967296.0 }, 0, 0,
+            "does not fit uint32" },
+        { 3, EG_VALUE_INT, { .i = INT64_MIN }, 1, (uint64_t)INT64_MIN, NULL },
+        { 3, EG_VALUE_INT, { .i = INT64_MAX }, 1, (uint64_t)INT64_MAX, NULL },
+        { 3, EG_VALUE_REAL, { .r = -9223372036854775808.0 }, 1,
+            (uint64_t)INT64_MIN, NULL },
+        { 3, EG_VALUE_REAL, { .r = 9223372036854775808.0 }, 0, 0,
+            "does not fit int64" },
+        { 3, EG_VALUE_REAL, { .r = 1e19 }, 0, 0, "does not fit int64" },
+        { 3, EG_VALUE_REAL, { .r = 0.25 }, 0, 0, "0.25 is not a whole number" },
+        { 3, EG_VALUE_BOOL, { .i = 1 }, 1, 1, NULL },
+    };
+    check(run_convert_rows(ctx, &r, "integer slots", to_int,
+              (int)(sizeof(to_int) / sizeof(to_int[0]))),
+        "each cell of the conversion table for the integer wire types (int32, "
+        "uint32, int64) converts or is refused with its reason");
+    const struct convert_row to_float64[] = {
+        { 4, EG_VALUE_INT, { .i = 1LL << 53 }, 1, bits64(9007199254740992.0),
+            NULL },
+        { 4, EG_VALUE_INT, { .i = (1LL << 53) + 1 }, 0, 0,
+            "is not exact in float64" },
+        { 4, EG_VALUE_INT, { .i = INT64_MAX }, 0, 0,
+            "is not exact in float64" },
+        { 4, EG_VALUE_INT, { .i = INT64_MIN }, 1,
+            bits64(-9223372036854775808.0), NULL },
+        { 4, EG_VALUE_INT, { .i = -7 }, 1, bits64(-7.0), NULL },
+        { 4, EG_VALUE_REAL, { .r = 0.1 }, 1, bits64(0.1), NULL },
+        { 4, EG_VALUE_REAL, { .r = nan }, 0, 0, "is not finite" },
+        { 4, EG_VALUE_REAL, { .r = inf }, 0, 0, "is not finite" },
+        { 4, EG_VALUE_BOOL, { .i = 1 }, 0, 0, "is a bool" },
+    };
+    check(run_convert_rows(ctx, &r, "float64 slot", to_float64,
+              (int)(sizeof(to_float64) / sizeof(to_float64[0]))),
+        "each cell of the conversion table for a float64 slot converts or is "
+        "refused with its reason");
+    const struct convert_row to_bool[] = {
+        { 5, EG_VALUE_INT, { .i = 0 }, 1, 0, NULL },
+        { 5, EG_VALUE_INT, { .i = 1 }, 1, 1, NULL },
+        { 5, EG_VALUE_INT, { .i = 2 }, 0, 0, "2 is not 0 or 1" },
+        { 5, EG_VALUE_INT, { .i = -1 }, 0, 0, "-1 is not 0 or 1" },
+        { 5, EG_VALUE_REAL, { .r = 1.0 }, 0, 0, "is not a bool" },
+        { 5, EG_VALUE_BOOL, { .i = 1 }, 1, 1, NULL },
+        { 5, EG_VALUE_BOOL, { .i = 7 }, 0, 0, "7 is not 0 or 1" },
+    };
+    check(run_convert_rows(ctx, &r, "bool slot", to_bool,
+              (int)(sizeof(to_bool) / sizeof(to_bool[0]))),
+        "each cell of the conversion table for a bool slot converts or is "
+        "refused with its reason");
+
+    /* the sentences around the table */
+    int around = held_put(&r, ctx, 4, EG_VALUE_REAL, value_r(1.25)) == EG_OK;
+    around = around && held_put(&r, ctx, 4, 7, value_r(1.0)) == EG_BAD_REQUEST
+        && reason_has(ctx, "value kind 7")
+        && reason_has(ctx, "unit 'unif': slot 4 ('r')");
+    around = around && held_put(&r, ctx, 4, -1, value_r(1.0)) == EG_BAD_REQUEST
+        && reason_has(ctx, "value kind -1");
+    around = around && held_cell(&r, ctx, 4) == bits64(1.25);
+    check(around,
+        "a kind other than the three is refused naming it, the unit and the "
+        "slot, and the held value stays");
+
+    struct eg_bind_desc d;
+    const int32_t two_slots[2] = { 1, 2 }, same_slot[2] = { 1, 1 };
+    const eg_value_kind two_kinds[2] = { EG_VALUE_INT, EG_VALUE_INT };
+    const eg_value two_values[2]     = { { .i = 5 }, { .i = 6 } };
+    memset(&d, 0, sizeof(d));
+    d.struct_size    = sizeof(d);
+    d.n_uniforms     = 2;
+    d.uniform_slots  = two_slots;
+    d.uniform_kinds  = NULL;
+    d.uniform_values = two_values;
+    int arrays       = eg_bind(ctx, r.plan, &d) == EG_BAD_REQUEST
+        && reason_has(ctx, "uniform_kinds");
+    d.uniform_kinds = two_kinds;
+    d.uniform_slots = NULL;
+    arrays          = arrays && eg_bind(ctx, r.plan, &d) == EG_BAD_REQUEST
+        && reason_has(ctx, "uniform_slots");
+    d.uniform_slots  = two_slots;
+    d.uniform_values = NULL;
+    arrays           = arrays && eg_bind(ctx, r.plan, &d) == EG_BAD_REQUEST
+        && reason_has(ctx, "uniform_values");
+    d.n_uniforms    = 0;
+    d.uniform_slots = NULL;
+    d.uniform_kinds = NULL;
+    arrays          = arrays
+        && eg_bind(ctx, r.plan, &d)
+            == EG_OK; /* NULL arrays with no uniforms are accepted */
+    check(arrays,
+        "a uniform array that is NULL with n_uniforms > 0 is refused naming "
+        "the member; NULL with 0 is accepted");
+
+    d.n_uniforms     = 2;
+    d.uniform_slots  = same_slot;
+    d.uniform_kinds  = two_kinds;
+    d.uniform_values = two_values;
+    int named        = eg_bind(ctx, r.plan, &d) == EG_BAD_REQUEST
+        && reason_has(ctx, "slot 1 bound twice");
+    const int32_t plane_as_uniform[1] = { 0 }, out_of_range[1] = { 99 },
+                  negative[1] = { -1 };
+    d.n_uniforms              = 1;
+    d.uniform_slots           = plane_as_uniform;
+    named = named && eg_bind(ctx, r.plan, &d) == EG_BAD_REQUEST
+        && reason_has(ctx, "takes a plane, not a uniform");
+    d.uniform_slots = out_of_range;
+    named           = named && eg_bind(ctx, r.plan, &d) == EG_BAD_REQUEST
+        && reason_has(ctx, "unknown slot 99");
+    d.uniform_slots = negative;
+    named           = named && eg_bind(ctx, r.plan, &d) == EG_BAD_REQUEST
+        && reason_has(ctx, "unknown slot -1");
+    const int32_t uniform_as_plane[1] = { 1 };
+    eg_plane* const one_plane[1]      = { r.held };
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.n_planes    = 1;
+    d.plane_slots = uniform_as_plane;
+    d.planes      = one_plane;
+    named         = named && eg_bind(ctx, r.plan, &d) == EG_BAD_REQUEST
+        && reason_has(ctx, "takes a uniform, not a plane");
+    check(named,
+        "a slot named twice, a plane named as a uniform, a uniform named as a "
+        "plane and a slot out of range are each refused naming it");
+
+    /* a desc that fails changes nothing: the first value is valid, the second
+     * does not fit */
+    int whole = held_put(&r, ctx, 1, EG_VALUE_INT, value_i(11)) == EG_OK;
+    const int32_t pair_slots[2]       = { 1, 2 };
+    const eg_value_kind pair_kinds[2] = { EG_VALUE_INT, EG_VALUE_INT };
+    const eg_value pair_values[2]     = { { .i = 99 }, { .i = -5 } };
+    memset(&d, 0, sizeof(d));
+    d.struct_size    = sizeof(d);
+    d.n_uniforms     = 2;
+    d.uniform_slots  = pair_slots;
+    d.uniform_kinds  = pair_kinds;
+    d.uniform_values = pair_values;
+    whole            = whole && eg_bind(ctx, r.plan, &d) == EG_BAD_REQUEST
+        && reason_has(ctx, "slot 2 ('u32'): -5 does not fit uint32");
+    whole = whole && held_cell(&r, ctx, 1) == 11;
+    check(whole,
+        "a desc whose second value is refused leaves the first slot's value as "
+        "it was");
+
+    /* the float32 and the banded unit */
+    struct held_rig f32;
+    int ok32 = held_open(&f32, ctx, "unif32", 0xFB, 2);
+    const struct convert_row to_float32[] = {
+        { 1, EG_VALUE_INT, { .i = 1 << 24 }, 1, bits32(16777216.0f), NULL },
+        { 1, EG_VALUE_INT, { .i = (1 << 24) + 1 }, 0, 0,
+            "16777217 is not exact in float32" },
+        { 1, EG_VALUE_INT, { .i = 1 << 30 }, 1, bits32(1073741824.0f), NULL },
+        { 1, EG_VALUE_REAL, { .r = 0.1 }, 1, bits32(0.1f), NULL },
+        { 1, EG_VALUE_REAL, { .r = 3.4028234663852886e38 }, 1,
+            bits32(3.4028234663852886e38f), NULL },
+        { 1, EG_VALUE_REAL, { .r = 3.4028235e38 }, 0, 0,
+            "does not fit float32" },
+        { 1, EG_VALUE_REAL, { .r = -3.4028235e38 }, 0, 0,
+            "does not fit float32" },
+        { 1, EG_VALUE_REAL, { .r = 1e39 }, 0, 0, "does not fit float32" },
+        { 1, EG_VALUE_REAL, { .r = -1e39 }, 0, 0, "does not fit float32" },
+        { 1, EG_VALUE_REAL, { .r = nan }, 0, 0, "is not finite" },
+        { 1, EG_VALUE_BOOL, { .i = 0 }, 0, 0, "is a bool" },
+    };
+    check(ok32
+            && run_convert_rows(ctx, &f32, "float32 slot", to_float32,
+                (int)(sizeof(to_float32) / sizeof(to_float32[0]))),
+        "each cell of the conversion table for a float32 slot converts or is "
+        "refused with its reason");
+    held_close(&f32, ctx);
+    held_close(&r, ctx);
+}
+
+/* ---- unbind ----------------------------------------------------------------
+ */
+
+static void check_unbind(eg_ctx* ctx, eg_unit* axpb)
+{
+    enum { N = 8 };
+    static double x[N], y[N];
+    struct tensor tx, ty;
+    eg_plane *px   = wrap(ctx, &tx, x, N, kDLFloat, 64),
+             *py   = wrap(ctx, &ty, y, N, kDLFloat, 64);
+    eg_plan* p     = NULL;
+    const double a = 2.0, b = -1.5;
+    int ok = px != NULL && py != NULL
+        && plan(ctx, axpb, EG_STRUCTURE_HOST_SERIAL, N, 0, NULL, NULL, &p)
+            == EG_OK
+        && bind(ctx, p, py, px, &a, &b) == EG_OK;
+    check(ok && eg_launch(ctx, p, NULL) == EG_OK,
+        "a plan with every slot bound launches");
+    const int32_t y_slot[1] = { 0 }, a_slot[1] = { 2 }, both[2] = { 0, 99 },
+                  twice[2] = { 1, 1 }, none[1] = { -1 }, past[1] = { 4 };
+    int dropped = eg_plan_unbind(ctx, p, 1, y_slot) == EG_OK && ty.deleted == 0;
+    eg_plane_free(ctx, py); /* the caller's reference; the plan's was dropped by
+                               the unbind, so the plane is released now */
+    dropped = dropped && ty.deleted != 0;
+    check(dropped,
+        "unbind drops the plan's reference to the plane of the slot: the "
+        "plane's deleter runs once the caller's reference is gone");
+    check(ok && eg_launch(ctx, p, NULL) == EG_BAD_REQUEST
+            && reason_has(ctx, "slot 0 ('y') is unbound"),
+        "an unbound slot is refused at launch naming it");
+    check(eg_plan_unbind(ctx, p, 1, y_slot) == EG_BAD_REQUEST
+            && reason_has(ctx, "slot 0 ('y') is unbound"),
+        "unbind of a slot that is unbound already (unbind twice) is refused by "
+        "name");
+    int hostile = eg_plan_unbind(ctx, p, 1, a_slot) == EG_BAD_REQUEST
+        && reason_has(ctx,
+            "slot 2 ('a') is a uniform: a uniform is rebound, never unbound");
+    hostile = hostile && eg_plan_unbind(ctx, p, 1, none) == EG_BAD_REQUEST
+        && reason_has(ctx, "unknown slot -1");
+    hostile = hostile && eg_plan_unbind(ctx, p, 1, past) == EG_BAD_REQUEST
+        && reason_has(ctx, "unknown slot 4");
+    hostile = hostile && eg_plan_unbind(ctx, p, 2, twice) == EG_BAD_REQUEST
+        && reason_has(ctx, "unbound twice in one call");
+    hostile = hostile && eg_plan_unbind(ctx, p, 1, NULL) == EG_BAD_REQUEST
+        && reason_has(ctx, "n_slots without its array");
+    hostile = hostile && eg_plan_unbind(ctx, p, -1, none) == EG_BAD_REQUEST
+        && reason_has(ctx, "n_slots without its array");
+    hostile = hostile && eg_plan_unbind(ctx, p, 0, NULL) == EG_OK;
+    hostile = hostile && eg_plan_unbind(NULL, p, 1, y_slot) != EG_OK;
+    hostile = hostile && eg_plan_unbind(ctx, NULL, 1, y_slot) == EG_BAD_REQUEST;
+    check(hostile,
+        "unbind refuses a uniform slot, a slot out of range or named twice, a "
+        "missing array and a negative count by name; a count of 0 and a NULL "
+        "context or plan are handled");
+
+    /* rebind: the plan, the other planes and every uniform's value stayed valid
+     */
+    struct tensor ty2;
+    double y2[N];
+    memset(y2, 0, sizeof(y2));
+    eg_plane* py2 = wrap(ctx, &ty2, y2, N, kDLFloat, 64);
+    int rebound   = py2 != NULL && bind(ctx, p, py2, px, &a, &b) == EG_OK
+        && eg_launch(ctx, p, NULL) == EG_OK;
+    for (int i = 0; i < N; ++i)
+        rebound = rebound && y2[i] == a * x[i] + b;
+    check(rebound,
+        "after an unbind the slot binds again and the plan launches with the "
+        "other planes and values it kept");
+
+    /* a failing call changes nothing */
+    int atomic = eg_plan_unbind(ctx, p, 2, both) == EG_BAD_REQUEST
+        && reason_has(ctx, "unknown slot 99")
+        && eg_launch(ctx, p, NULL) == EG_OK;
+    check(atomic,
+        "an unbind that names one valid slot and one refused slot drops "
+        "nothing");
+
+    /* held: a graph or a runner holds the plan */
+    eg_graph* g = NULL;
+    int held = eg_record_begin(ctx) == EG_OK && eg_launch(ctx, p, NULL) == EG_OK
+        && eg_record_end(ctx, NULL, &g) == EG_OK;
+    held = held && eg_plan_unbind(ctx, p, 1, y_slot) == EG_BAD_REQUEST
+        && reason_has(
+            ctx, "held by a graph or runner; unbind it after they are freed");
+    held = held && eg_graph_free(ctx, g) == EG_OK
+        && eg_plan_unbind(ctx, p, 1, y_slot) == EG_OK;
+    check(held,
+        "unbind of a held plan is refused by name while a graph holds it, and "
+        "works after the graph is freed");
+    int recording = eg_plan_free(ctx, p) == EG_OK;
+    eg_plane_free(ctx, py2);
+    eg_plane_free(ctx, px);
+    check(recording, "a plan with an unbound slot frees");
+}
+
+/* Recording refuses an unbind, a launch allocates nothing. */
+/* ---- a lookup set is read only by a unit whose map read is range-checked
+ * ----- */
+
+static void check_lookup_set_checked(eg_ctx* ctx)
+{
+    eg_unit *checked = NULL, *unchecked = NULL;
+    const eg_status s_checked = load(ctx, "lanes", 0x91, &checked);
+    const eg_status s_unchecked
+        = load(ctx, "lanes_unchecked", 0x94, &unchecked);
+    check(s_checked == EG_OK && checked != NULL,
+        "a unit with an index map built checked loads");
+    check(s_unchecked == EG_BAD_REQUEST && unchecked == NULL
+            && reason_has(ctx, "unit 'lanes_unchecked' reads a lookup set")
+            && reason_has(ctx, "EG_UNIT_CHECKED"),
+        "a unit with an index map and no range-checked map read is refused at "
+        "load by name");
+    if (checked != NULL)
+        eg_unit_free(ctx, checked);
+}
+
+static void check_unbind_recording(eg_ctx* ctx, eg_unit* axpb)
+{
+    enum { N = 8 };
+    static double x[N], y[N];
+    struct tensor tx, ty;
+    eg_plane *px   = wrap(ctx, &tx, x, N, kDLFloat, 64),
+             *py   = wrap(ctx, &ty, y, N, kDLFloat, 64);
+    eg_plan* p     = NULL;
+    const double a = 2.0, b = -1.5;
+    const int32_t y_slot[1] = { 0 };
+    int ok                  = px != NULL && py != NULL
+        && plan(ctx, axpb, EG_STRUCTURE_HOST_SERIAL, N, 0, NULL, NULL, &p)
+            == EG_OK
+        && bind(ctx, p, py, px, &a, &b) == EG_OK;
+    ok = ok && eg_record_begin(ctx) == EG_OK
+        && eg_plan_unbind(ctx, p, 1, y_slot) == EG_BAD_REQUEST
+        && reason_has(ctx, "while recording");
+    eg_graph* g = NULL;
+    ok          = ok && eg_record_end(ctx, NULL, &g) == EG_OK
+        && eg_graph_free(ctx, g) == EG_OK;
+    check(ok, "unbind while recording is refused by name");
+    if (p != NULL)
+        eg_plan_free(ctx, p);
+    if (py != NULL)
+        eg_plane_free(ctx, py);
+    if (px != NULL)
+        eg_plane_free(ctx, px);
+}
+
+/* ---- a launch allocates nothing -------------------------------------------
+ */
+
+/* The calls to the allocator while armed, process-wide: on macOS through the
+ * system's own log hook, elsewhere through the test's definition of the
+ * allocator functions, which the door library (loaded later) resolves to first.
+ * The thread sanitizer owns the allocator: a definition of malloc in the test
+ * would replace its own, so under it the count is not taken and its row says
+ * NOT RUN. */
+#if defined(__SANITIZE_THREAD__)
+#define ALLOCATIONS_COUNTED 0
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define ALLOCATIONS_COUNTED 0
+#endif
+#endif
+#ifndef ALLOCATIONS_COUNTED
+#define ALLOCATIONS_COUNTED 1
+#endif
+#if ALLOCATIONS_COUNTED
+static atomic_long alloc_events;
+#ifdef __APPLE__
+extern void (*malloc_logger)(
+    uint32_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t, uint32_t);
+static void count_allocator_event(uint32_t type, uintptr_t a, uintptr_t b,
+    uintptr_t c, uintptr_t d, uint32_t e)
+{
+    (void)type, (void)a, (void)b, (void)c, (void)d, (void)e;
+    atomic_fetch_add(&alloc_events, 1);
+}
+static void allocations_start(void)
+{
+    atomic_store(&alloc_events, 0);
+    malloc_logger = count_allocator_event;
+}
+static long allocations_stop(void)
+{
+    malloc_logger = NULL;
+    return atomic_load(&alloc_events);
+}
+#else
+extern void* __libc_malloc(size_t);
+extern void* __libc_calloc(size_t, size_t);
+extern void* __libc_realloc(void*, size_t);
+static atomic_int allocations_armed;
+void* malloc(size_t n)
+{
+    if (atomic_load(&allocations_armed))
+        atomic_fetch_add(&alloc_events, 1);
+    return __libc_malloc(n);
+}
+void* calloc(size_t n, size_t m)
+{
+    if (atomic_load(&allocations_armed))
+        atomic_fetch_add(&alloc_events, 1);
+    return __libc_calloc(n, m);
+}
+void* realloc(void* p, size_t n)
+{
+    if (atomic_load(&allocations_armed))
+        atomic_fetch_add(&alloc_events, 1);
+    return __libc_realloc(p, n);
+}
+static void allocations_start(void)
+{
+    atomic_store(&alloc_events, 0);
+    atomic_store(&allocations_armed, 1);
+}
+static long allocations_stop(void)
+{
+    atomic_store(&allocations_armed, 0);
+    return atomic_load(&alloc_events);
+}
+#endif
+#endif
+
+static void check_launch_allocates_nothing(eg_ctx* ctx, eg_unit* axpb)
+{
+#if !ALLOCATIONS_COUNTED
+    (void)ctx, (void)axpb;
+    printf("NOT RUN  a launch allocates nothing: the thread sanitizer owns the "
+           "allocator\n");
+#else
+    enum { N = 1024 };
+    static double x[N], y[N];
+    struct tensor tx, ty;
+    eg_plane *px   = wrap(ctx, &tx, x, N, kDLFloat, 64),
+             *py   = wrap(ctx, &ty, y, N, kDLFloat, 64);
+    const double a = 2.0, b = -1.5;
+    const eg_structure structures[2]
+        = { EG_STRUCTURE_HOST_TEAM, EG_STRUCTURE_HOST_SERIAL };
+    long events[2] = { -1, -1 };
+    for (int k = 0; k < 2 && px != NULL && py != NULL; ++k) {
+        eg_plan* p     = NULL;
+        uint64_t tiles = 0;
+        if (plan(ctx, axpb, structures[k], N, 0, NULL, NULL, &p) != EG_OK
+            || bind(ctx, p, py, px, &a, &b) != EG_OK)
+            break;
+        eg_launch(ctx, p, &tiles); /* the first launch may start the team */
+        allocations_start();
+        for (int i = 0; i < 100; ++i)
+            eg_launch(ctx, p, &tiles);
+        events[k] = allocations_stop();
+        eg_plan_free(ctx, p);
+    }
+    check(events[0] == 0 && events[1] == 0,
+        "a launch allocates nothing: 100 launches of a bound plan, team and "
+        "serial, make no call to the allocator");
+    if (py != NULL)
+        eg_plane_free(ctx, py);
+    if (px != NULL)
+        eg_plane_free(ctx, px);
+#endif
 }
 
 /* eg_plane_new / eg_plane_dlpack: the made plane's export fields, its release, a launch on made planes against caller planes, every refusal by reason. */
@@ -10178,7 +10940,7 @@ static void check_second_thread(eg_ctx* ctx) {
     double one          = 1.0;
     struct queued first = { ctx, p, -1, 0 }, second = { ctx, NULL, -1, 0 };
     pthread_t th, th2;
-    pthread_create(&th, NULL, queued_launch, &first);
+    start_thread(&th, queued_launch, &first);
     struct timespec t0, t;
     clock_gettime(CLOCK_MONOTONIC, &t0);
     int entered = 0;
@@ -10192,7 +10954,7 @@ static void check_second_thread(eg_ctx* ctx) {
         clock_gettime(CLOCK_MONOTONIC, &t);
         if (t.tv_sec - t0.tv_sec > 10) break;
     }
-    pthread_create(&th2, NULL, queued_info, &second);
+    start_thread(&th2, queued_info, &second);
     const struct timespec pause = { 0, 200 * 1000 * 1000 };
     nanosleep(&pause, NULL);
     const int waited = __atomic_load_n(&second.done, __ATOMIC_SEQ_CST) == 0;
@@ -10251,7 +11013,7 @@ static void check_launch_amid_rebind(eg_ctx* ctx) {
     check(ready, "rebind race fixture: axpb loaded, planned and bound");
     if (!ready) return;
     pthread_t th;
-    pthread_create(&th, NULL, rebind_between, &r);
+    start_thread(&th, rebind_between, &r);
     int torn = 0, launches = 0;
     for (int i = 0; i < ARGS_LAUNCHES; ++i) {
         uint64_t tiles = 0;
@@ -10327,8 +11089,7 @@ static void check_unit_churn_amid_launch(eg_ctx* ctx, const char* refused_path)
     int started = 0;
     for (int i = 0; i < CHURN_THREADS; ++i) {
         churn[i] = (struct churn){ ctx, refused_path, 0 };
-        started += pthread_create(&th[i], NULL, load_and_free_units, &churn[i])
-            == 0;
+        started += start_thread(&th[i], load_and_free_units, &churn[i]) == 0;
     }
     int wrong = 0, launches = 0;
     for (int i = 0; i < CHURN_LAUNCHES; ++i) {
@@ -10541,7 +11302,8 @@ static void check_queued_calls(eg_ctx* ctx, eg_ctx* other) {
     struct ticking many[TICK_THREADS], lone[2];
     pthread_t th[TICK_THREADS], th_lone[2];
     for (int i = 0; i < TICK_THREADS; ++i) many[i] = (struct ticking){ ctx, p, 0 };
-    for (int i = 0; i < TICK_THREADS; ++i) pthread_create(&th[i], NULL, tick_launches, &many[i]);
+    for (int i = 0; i < TICK_THREADS; ++i)
+        start_thread(&th[i], tick_launches, &many[i]);
     for (int i = 0; i < TICK_THREADS; ++i) pthread_join(th[i], NULL);
     int failed = 0;
     for (int i = 0; i < TICK_THREADS; ++i) failed += many[i].failed;
@@ -10550,14 +11312,15 @@ static void check_queued_calls(eg_ctx* ctx, eg_ctx* other) {
     cell = 0;
     lone[0] = (struct ticking){ ctx, p, 0 };
     lone[1] = (struct ticking){ other, p_other, 0 };
-    for (int i = 0; i < 2; ++i) pthread_create(&th_lone[i], NULL, tick_launches, &lone[i]);
+    for (int i = 0; i < 2; ++i)
+        start_thread(&th_lone[i], tick_launches, &lone[i]);
     for (int i = 0; i < 2; ++i) pthread_join(th_lone[i], NULL);
     check(lone[0].failed == 0 && lone[1].failed == 0 && cell == TICK_LAUNCHES && cell_other == TICK_LAUNCHES,
           "two contexts launched at once from two threads both count exactly");
     struct reasoner r = { ctx, 0, "" };
     pthread_t ta, tb;
-    pthread_create(&ta, NULL, reason_a, &r);
-    pthread_create(&tb, NULL, reason_b, &r);
+    start_thread(&ta, reason_a, &r);
+    start_thread(&tb, reason_b, &r);
     wait_step(&r, 2);
     __atomic_store_n(&r.step, 3, __ATOMIC_SEQ_CST);
     pthread_join(ta, NULL);
@@ -10955,7 +11718,8 @@ static eg_status group_run(eg_ctx* ctx, eg_unit* unit, eg_structure structure, i
     if (s == EG_OK) {
         const int32_t plane_slots[3] = { 0, 1, 2 }, uniform_slots[1] = { 3 };
         eg_plane* const planes[3] = { px, pk, py };
-        const void* const values[1] = { &u };
+        const eg_value_kind kinds[1] = { EG_VALUE_REAL };
+        const eg_value values[1]     = { { .r = u } };
         struct eg_bind_desc d;
         memset(&d, 0, sizeof(d));
         d.struct_size = sizeof(d);
@@ -10964,6 +11728,7 @@ static eg_status group_run(eg_ctx* ctx, eg_unit* unit, eg_structure structure, i
         d.plane_slots = plane_slots;
         d.planes = planes;
         d.uniform_slots = uniform_slots;
+        d.uniform_kinds  = kinds;
         d.uniform_values = values;
         s = eg_bind(ctx, p, &d);
     }
@@ -11096,7 +11861,8 @@ static eg_status distinct_bind(eg_ctx* ctx, eg_unit* unit, double* x, int64_t nx
     if (s == EG_OK) {
         const int32_t plane_slots[3] = { 0, 1, 2 }, uniform_slots[1] = { 3 };
         eg_plane* const planes[3] = { px, pk, py };
-        const void* const values[1] = { &u };
+        const eg_value_kind kinds[1] = { EG_VALUE_REAL };
+        const eg_value values[1]     = { { .r = u } };
         struct eg_bind_desc d;
         memset(&d, 0, sizeof(d));
         d.struct_size = sizeof(d);
@@ -11105,6 +11871,7 @@ static eg_status distinct_bind(eg_ctx* ctx, eg_unit* unit, double* x, int64_t nx
         d.plane_slots = plane_slots;
         d.planes = planes;
         d.uniform_slots = uniform_slots;
+        d.uniform_kinds  = kinds;
         d.uniform_values = values;
         s = eg_bind(ctx, p, &d);
     }
@@ -11166,8 +11933,7 @@ static void check_group_refusals(eg_ctx* ctx) {
         { "grp_planed_x", 0x5d, EG_BAD_REQUEST, "is a PLANE whose slot 'x' is not a LOOKUP of the plane's element type", "a planed scratch whose slot is no lookup" },
         { "grp_planed_int", 0x5e, EG_BAD_REQUEST, "is a PLANE whose slot 'scr' is not a LOOKUP of the plane's element type", "a planed scratch whose slot has another element type" },
         { "grp_plane_no_slot", 0xcd, EG_BAD_REQUEST, "is a PLANE whose slot -1 names no slot", "a scratch a target holds in a plane without a made slot" },
-        { "grp_host_alien", 0xce, EG_BAD_REQUEST, "host_realisation 2 is neither LOCAL nor PLANE", "a host realisation the header does not name" },
-        { "grp_device_alien", 0xcf, EG_BAD_REQUEST, "device_realisation 2 is neither LOCAL nor PLANE", "a device realisation the header does not name" },
+        { "grp_host_alien", 0xce, EG_BAD_REQUEST, "realisation 2 of target 'host' is neither LOCAL nor PLANE", "a host realisation the header does not name" },
         { "grp_work_rank1", 0x6b, EG_BAD_REQUEST, "is a WORK array of rank 1 (one scalar per lane: rank 0)", "a work array that is not a scalar per lane" },
         { "grp_work_kind", 0x6c, EG_BAD_REQUEST, "kind 9 is neither AUTHORED nor WORK", "a scratch entry of a kind the header does not name" },
         { "grp_boxed", 0x56, EG_NOT_WRITTEN, "a group on a unit with a thread box is not written", "a group on a unit with a thread box" },
@@ -11223,7 +11989,8 @@ static void check_group_scratch_plane(eg_ctx* ctx) {
     if (s == EG_OK) {
         const int32_t plane_slots[4] = { 0, 1, 2, 4 }, uniform_slots[1] = { 3 };
         eg_plane* const planes[4] = { px, pk, py, ps };
-        const void* const values[1] = { &u };
+        const eg_value_kind kinds[1] = { EG_VALUE_REAL };
+        const eg_value values[1]     = { { .r = u } };
         struct eg_bind_desc d;
         memset(&d, 0, sizeof(d));
         d.struct_size = sizeof(d);
@@ -11232,6 +11999,7 @@ static void check_group_scratch_plane(eg_ctx* ctx) {
         d.plane_slots = plane_slots;
         d.planes = planes;
         d.uniform_slots = uniform_slots;
+        d.uniform_kinds  = kinds;
         d.uniform_values = values;
         s = eg_bind(ctx, p, &d);
     }
@@ -11495,7 +12263,7 @@ int main(int argc, char** argv) {
             && strcmp(info.platform, EG_PLATFORM_HOST) == 0
             && info.device_type == kDLCPU && info.reserved0 == 0
             && info.reserved1 == 0,
-        "eg_ctx_info: major 2, host only, threads >= 1, platform cpu, device "
+        "eg_ctx_info: major 3, host only, threads >= 1, platform cpu, device "
         "type kDLCPU, reserved members 0");
     check(eg_host_threads(ctx, 4) == EG_OK && eg_ctx_info(ctx, &info) == EG_OK && info.host_threads == 4,
           "eg_host_threads(4) is in effect for this context");
@@ -11559,6 +12327,11 @@ int main(int argc, char** argv) {
     check_stage_partial(ctx);
     check_made(ctx);
     check_alloc(ctx, unit);
+    check_uniform_conversion(ctx);
+    check_unbind(ctx, unit);
+    check_unbind_recording(ctx, unit);
+    check_launch_allocates_nothing(ctx, unit);
+    check_lookup_set_checked(ctx);
     check_clear(ctx, unit);
     check_set_count(ctx, unit);
     check_unit_flags(ctx);

@@ -4,8 +4,7 @@
 // module and function, and one kernel launch per partition of a DEVICE plan,
 // queued on the context's stream. Every driver call goes through eagle's
 // driver entry (exec/DeviceKernel.h), with the context's primary context
-// current for the call only. The host-only build refuses EG_CTX_DEVICE and
-// structure DEVICE.
+// current for the call only. A library without this group carries device/Absent.cpp instead.
 #include "eagle/door/Context.h"
 #include "eagle/door/device/Seam.h"
 #include "eagle/door/eg_unit_meta.h"
@@ -15,7 +14,6 @@
 
 #include <atomic>
 
-#ifndef EAGLE_CPU_ONLY
 #include "eagle/door/device/Fft.h"
 #include "eagle/door/device/Gemm.h"
 #include "eagle/door/device/Loop.h"
@@ -33,157 +31,9 @@
 #include <cstring>
 
 #include <dlfcn.h>
-#endif
 
 namespace eagle {
 namespace door {
-
-namespace {
-
-/** @brief The streams the calling thread has in scope: one entry per context that thread gave a stream other than its default. */
-std::unordered_map<std::uint64_t, std::uint64_t>& thread_streams() {
-    thread_local std::unordered_map<std::uint64_t, std::uint64_t> streams;
-    return streams;
-}
-
-std::atomic<std::uint64_t> streams_in_use_serial{ 0 };
-
-}  // namespace
-
-ThreadStream::ThreadStream() : serial_(++streams_in_use_serial) {}
-
-ThreadStream::operator std::uint64_t() const {
-    const auto& mine = thread_streams();
-    const auto at = mine.find(serial_);
-    return at != mine.end() ? at->second : default_;
-}
-
-ThreadStream& ThreadStream::operator=(std::uint64_t stream) {
-    if (stream == default_)
-        thread_streams().erase(serial_);
-    else
-        thread_streams()[serial_] = stream;
-    return *this;
-}
-
-void ThreadStream::set_default(std::uint64_t stream) {
-    default_ = stream;
-    thread_streams().erase(serial_);
-}
-
-#ifdef EAGLE_CPU_ONLY
-
-void device_open(eg_ctx&, std::int32_t device) {
-    refuse(EG_NOT_WRITTEN, "eg_ctx_settings EG_CTX_DEVICE (device " + std::to_string(device) +
-           "): the device group is not built");
-}
-void device_close(eg_ctx&) noexcept {}
-void device_library_facts(const char*& name, std::int32_t& device_type) noexcept {
-    name = "cpu";
-    device_type = kDLCPU;
-}
-std::int32_t device_count(eg_ctx&) { return 0; }
-void device_props(std::int32_t, struct eg_device_props&) { refuse(EG_NOT_WRITTEN, "eg_device_props: the device group is not built"); }
-void device_unit_load(eg_unit_s&, const eg_unit_meta&, void*) {}
-void device_unit_free(eg_unit_s&) noexcept {}
-void device_plan_check(const eg_ctx&, const eg_unit_s&) {
-    refuse(EG_NOT_WRITTEN, "structure DEVICE: the device group is not built");
-}
-void device_gemm_ready(eg_ctx&) {}
-void device_gemm_run(eg_ctx&, const eg_gemm_s&, eg_plane_s*, eg_plane_s*, eg_plane_s*) {}
-void device_launch(eg_plan_s&) {}
-void device_launch_call(eg_plan_s&) {}
-void device_classify(eg_plan_s&) {}
-void device_loop_drop(eg_runner_s&) {}
-void device_sync(eg_ctx&) {}
-void device_plan_cells(eg_plan_s&) {}
-void device_plan_free(eg_plan_s&) noexcept {}
-void* device_alloc(eg_ctx&, std::size_t, bool) { return nullptr; }
-void device_free(eg_ctx&, void*) noexcept {}
-void* pinned_alloc(eg_ctx&, std::size_t, bool) { return nullptr; }
-void pinned_free(eg_ctx&, void*) noexcept {}
-void device_cell_work(eg_plan_s&) {}
-void device_read(eg_ctx&, const void*, void*, std::size_t) {}
-void device_write(eg_ctx&, void*, const void*, std::size_t) {}
-void device_copy_bytes(eg_ctx&, void*, const void*, std::size_t) {}
-void device_zero(eg_ctx&, void*, std::size_t) {}
-void device_runner_initial(eg_ctx&, eg_runner_s&) {}
-void device_columns(eg_ctx&, int, void*, std::int64_t, const void*, std::int64_t, const std::int64_t*, std::int64_t, std::int64_t,
-                    unsigned, std::int64_t) {}
-void device_launch_prefix(eg_plan_s&, std::int64_t, std::int64_t) {}
-void device_mask_count(eg_ctx&, const void*, std::int64_t, unsigned, std::uint64_t) {}
-void device_pair_sum(eg_ctx&, bool, const void*, std::int64_t, void*, void*) {}
-bool device_active_compact(eg_ctx&, eg_runner_s&, const void*, const std::vector<Owned>&, bool) { return false; }
-void device_active_restore(eg_ctx&, eg_runner_s&, const void*, const std::vector<Owned>&) {}
-std::int64_t device_free_bytes(eg_ctx&) { return 0; }
-void device_event_op(eg_ctx&, unsigned, unsigned, const void*) {}
-void device_reduce(eg_ctx&, const eg_reduce_desc&) {}
-void device_scan(eg_ctx&, const eg_scan_desc&) { device_group_check("eg_scan"); }
-void device_compact(eg_ctx&, const eg_compact_desc&) { device_group_check("eg_compact"); }
-void device_order_by_key(eg_ctx&, const eg_order_desc&)
-{
-    device_group_check("eg_order_by_key");
-}
-void device_reorder(eg_ctx&, const eg_reorder_desc&)
-{
-    device_group_check("eg_reorder");
-}
-void device_reduce_leaf(eg_ctx&, const host::ReduceOp&) {}
-void device_copy(eg_ctx&, eg_plane_s*, eg_plane_s*) {}
-void device_fft_new(eg_ctx&, eg_fft_s&) {}
-void device_fft_run(eg_ctx&, eg_fft_s&, eg_plane_s*, eg_plane_s*) {}
-void device_fft_free(eg_ctx&, eg_fft_s&) noexcept {}
-void device_runner_new(eg_ctx&, const eg_runner_desc*, eg_runner**) {
-    refuse(EG_NOT_WRITTEN, "structure DEVICE: the device group is not built");
-}
-void device_run(eg_ctx&, eg_runner_s*, eg_run_report*) {}
-DeviceRun::~DeviceRun() = default;
-void device_record_begin(eg_ctx&) {}
-void device_record_launch(eg_ctx&, eg_plan_s&) {}
-void device_record_run(eg_ctx&, eg_runner_s*) {}
-void device_record_host_node(eg_ctx&, Node&&) {}
-void device_record_host_step(eg_ctx&, void (*)(void*, StepFailure&) noexcept, void*, void (*)(eg_ctx&, void*)) {}
-void device_refuse_host_in_body(eg_ctx&, const std::string&) {}
-void device_note_host_launch(eg_ctx&, eg_plan_s&) {}
-void device_record_end(eg_ctx&, const eg_record_end_desc*, eg_graph**) {}
-void device_record_abort(eg_ctx&) {}
-void device_record_cond_begin(eg_ctx&, const eg_cond_desc*) {}
-void device_record_cond_arm(eg_ctx&) {}
-void device_record_cond_end(eg_ctx&) {}
-void device_record_fork_begin(eg_ctx&) {}
-void device_record_fork_branch(eg_ctx&) {}
-void device_record_fork_end(eg_ctx&) {}
-void device_record_wait(eg_ctx&, std::int32_t, eg_plane_s* const*) {}
-bool device_cond_arms_supported() { return false; }
-void device_diff_read_saved(eg_ctx&, GraphDiff&) {}
-GraphShape& device_shape(eg_ctx&) { refuse(EG_NOT_WRITTEN, "the device group is not built"); }
-void device_graph_describe(eg_ctx&, const eg_graph*, eg_graph_description*) {}
-void device_graph_node_switch(eg_ctx&, eg_graph*, std::int32_t, NodeSwitch, std::int32_t*) {}
-void device_capacity(const eg_plan_s&, std::int64_t*, std::int64_t*) { refuse(EG_NOT_WRITTEN, "the device group is not built"); }
-const GraphShape& device_graph_shape(const eg_graph*) { refuse(EG_NOT_WRITTEN, "the device group is not built"); }
-std::uint64_t device_graph_cuda_graph(const eg_graph*) { refuse(EG_NOT_WRITTEN, "the device group is not built"); }
-GraphDiff* device_graph_diff(eg_ctx&, eg_graph*) { return nullptr; }
-bool device_graph(const eg_ctx&, const eg_graph*) { return false; }
-void device_graph_launch(eg_ctx&, eg_graph*) {}
-void device_graph_free(eg_ctx&, eg_graph*) {}
-void device_graph_retain(eg_graph*) {}
-void device_graph_release(eg_ctx&, eg_graph*) {}
-void device_graphs_drop(eg_ctx&) noexcept {}
-void device_stream_use(eg_ctx&, std::uint64_t) { device_group_check("eg_stream_use"); }
-void device_stream_new(eg_ctx&, const std::string&, std::uint64_t*) { device_group_check("eg_stream_new"); }
-void device_stream_free(eg_ctx&, std::uint64_t) { device_group_check("eg_stream_free"); }
-void device_stream_sync(eg_ctx&, std::uint64_t) { device_group_check("eg_stream_sync"); }
-void device_event_new(eg_ctx&, eg_event**) { device_group_check("eg_event_new"); }
-void device_event_free(eg_ctx&, eg_event*) { device_group_check("eg_event_free"); }
-void device_event_record(eg_ctx&, eg_event*) { device_group_check("eg_event_record"); }
-void device_event_wait(eg_ctx&, eg_event*) { device_group_check("eg_event_wait"); }
-void device_event_elapsed(eg_ctx&, const eg_event*, const eg_event*, double*) { device_group_check("eg_event_elapsed"); }
-void device_group_check(const char* call) {
-    refuse(EG_NOT_WRITTEN, std::string(call) + ": the device group is not built");
-}
-void device_quiet(const eg_ctx&, const char*, eg_status, const char*) {}
-
-#else
 
 namespace {
 
@@ -340,12 +190,16 @@ void queue_restore(const eg_runner_s& runner, std::uint64_t s, const void* mask,
 }
 
 /** @brief A zeroed device array of @p count uint32 cells (its address) from device_alloc. */
-std::uint64_t cells_new(eg_ctx& ctx, unsigned count) {
+std::uint64_t cells_new(Context& ctx, unsigned count)
+{
     return reinterpret_cast<std::uint64_t>(device_alloc(ctx, count * sizeof(unsigned), true));
 }
 
 /** @brief Free cells made by cells_new, on the stream they were made on (0-safe). */
-void cells_free(eg_ctx& ctx, std::uint64_t cells) noexcept { device_free(ctx, reinterpret_cast<void*>(cells)); }
+void cells_free(Context& ctx, std::uint64_t cells) noexcept
+{
+    device_free(ctx, reinterpret_cast<void*>(cells));
+}
 
 /** @brief The runner's reorder scratch, grown to stage @p planes (a recorded run moves eagle's own planes too). */
 void* reorder_scratch(DeviceRun& r, std::int64_t n, const std::vector<DevicePlane>& planes) {
@@ -366,7 +220,7 @@ void* reorder_scratch(DeviceRun& r, std::int64_t n, const std::vector<DevicePlan
 struct HostHook {
     void (*run)(void*, StepFailure&) noexcept;
     void* user;
-    void (*release)(eg_ctx&, void*);
+    void (*release)(Context&, void*);
     std::shared_ptr<StepFailure> failure;
 };
 
@@ -487,7 +341,8 @@ struct DeviceGraph {
 namespace {
 
 /** @brief Run @p free now, or once the capture in progress on @p ctx ends; a forked child makes no device call. */
-void now_or_after_capture(eg_ctx& ctx, std::function<void()> free) noexcept {
+void now_or_after_capture(Context& ctx, std::function<void()> free) noexcept
+{
     if (forked(ctx)) return;
     try {
         if (ctx.dev_rec != nullptr) ctx.dev_rec->later.push_back(std::move(free));
@@ -523,7 +378,8 @@ bool cell_rebound(const eg_plan_s& plan, const std::vector<unsigned char>& bound
 }
 
 /** @brief Run the frees a capture held back, under the context's device. */
-void run_later(eg_ctx& ctx, DeviceRecording& rec) noexcept {
+void run_later(Context& ctx, DeviceRecording& rec) noexcept
+{
     for (std::function<void()>& f : rec.later) {
         try {
             f();
@@ -542,7 +398,9 @@ void CUDA_CB host_hook_run(void* data) {
 }
 
 /** @brief Drop what the host nodes @p hooks hold; the stream they ran on is idle or never ran them. */
-void release_hooks(eg_ctx& ctx, std::vector<std::unique_ptr<HostHook>>& hooks) noexcept {
+void release_hooks(
+    Context& ctx, std::vector<std::unique_ptr<HostHook>>& hooks) noexcept
+{
     for (std::unique_ptr<HostHook>& h : hooks) {
         try {
             h->release(ctx, h->user);
@@ -553,7 +411,8 @@ void release_hooks(eg_ctx& ctx, std::vector<std::unique_ptr<HostHook>>& hooks) n
 }
 
 /** @brief Wait until the context's stream is idle, so no host node runs after its references are dropped. */
-void drain_stream(eg_ctx& ctx) {
+void drain_stream(Context& ctx)
+{
     EG_DRIVER(cuStreamSynchronize);
     Current current(ctx.dev);
     check(cuStreamSynchronize_(reinterpret_cast<CUstream>(static_cast<std::uint64_t>(ctx.dev.stream))), "cuStreamSynchronize");
@@ -592,7 +451,8 @@ void device_library_facts(const char*& name, std::int32_t& device_type) noexcept
 }
 
 /** @brief eg_device_count: the devices the driver sees, 0 when there is no usable driver. */
-std::int32_t device_count(eg_ctx&) {
+std::int32_t device_count(Context&)
+{
     std::string why;
     return std::max<std::int32_t>(0, driver_device_count(why));
 }
@@ -648,7 +508,8 @@ void device_props(std::int32_t device, struct eg_device_props& out) {
 }
 
 /** @brief EG_CTX_DEVICE: retain the device's primary context, make the context's stream, read the launch facts. */
-void device_open(eg_ctx& ctx, std::int32_t device) {
+void device_open(Context& ctx, std::int32_t device)
+{
     std::string why;
     const std::int32_t count = driver_device_count(why);
     if (count < 0)
@@ -687,7 +548,8 @@ void device_open(eg_ctx& ctx, std::int32_t device) {
 }
 
 /** @brief Destroy the context's streams (queued work still finishes) and release the primary context. */
-void device_close(eg_ctx& ctx) noexcept {
+void device_close(Context& ctx) noexcept
+{
     DeviceState& d = ctx.dev;
     if (d.context == 0) return;
     try {
@@ -711,24 +573,25 @@ void device_close(eg_ctx& ctx) noexcept {
 }
 
 /**
- * @brief Load the unit's device image into the context's device and resolve its function. The image's
- * bytes are the symbol ``device_image`` of the library, its length the ``uint64_t`` the symbol
- * ``device_image_size`` holds (else ``device_image_bytes``); PTX, cubin and fatbin load alike. As the
- * old path's ``module_load``, a NUL is appended (PTX text must end in one; a cubin or fatbin ignores it).
+ * @brief Load the unit's device image into the context's device and resolve its function from the unit's "cuda" record
+ * (its facts were checked at load). The image's bytes are the symbol the ``image`` fact names, its length the
+ * ``uint64_t`` the symbol of ``image_size`` holds; PTX, cubin and fatbin load alike. A NUL is appended (PTX text must
+ * end in one; a cubin or fatbin ignores it).
  */
-void device_unit_load(eg_unit_s& unit, const eg_unit_meta& m, void* library) {
+void device_unit_load(eg_unit_s& unit, const eg_unit_target& record, void* library) {
+    const auto text = [&](const char* name) { const eg_unit_fact* f = find_fact(record, name); return f != nullptr ? f->text : nullptr; };
+    const char* image_symbol = text(EG_FACT_IMAGE);
+    const char* size_symbol = text(EG_FACT_IMAGE_SIZE);
+    const char* compiler = text(EG_FACT_COMPILER);
+    const eg_unit_fact* isa = find_fact(record, EG_FACT_PTX_ISA);
+    const std::int64_t ptx_isa = isa != nullptr ? isa->number : 0;
     // a refusal of the image names the file it came from and the device that refused it, so the caller knows which build to redo
     const std::string who = "unit '" + unit.name + "' (image in " + unit.path + ", CUDA device " + std::to_string(unit.ctx->dev.ordinal) + ")";
-    if (m.device_function == nullptr)
-        refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + who + " names a device image and no device_function");
-    const void* image = ::dlsym(library, m.device_image);
-    if (image == nullptr) refuse(EG_FAULT, who + ": the library lacks its device image '" + m.device_image + "'");
-    std::uint64_t bytes = m.device_image_bytes;
-    if (m.device_image_size != nullptr) {
-        const auto* size = static_cast<const std::uint64_t*>(::dlsym(library, m.device_image_size));
-        if (size == nullptr) refuse(EG_FAULT, who + ": the library lacks its image size '" + m.device_image_size + "'");
-        bytes = *size;
-    }
+    const void* image = ::dlsym(library, image_symbol);
+    if (image == nullptr) refuse(EG_FAULT, who + ": the library lacks its device image '" + image_symbol + "'");
+    const auto* size = static_cast<const std::uint64_t*>(::dlsym(library, size_symbol));
+    if (size == nullptr) refuse(EG_FAULT, who + ": the library lacks its image size '" + size_symbol + "'");
+    const std::uint64_t bytes = *size;
     if (bytes == 0) refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + who + " has a device image of 0 bytes");
     const std::string copy(static_cast<const char*>(image), static_cast<std::size_t>(bytes));
     EG_DRIVER(cuModuleLoadData);
@@ -742,8 +605,8 @@ void device_unit_load(eg_unit_s& unit, const eg_unit_meta& m, void* library) {
         int version = 0;
         cuDriverGetVersion_(&version);
         refuse(EG_BAD_REQUEST, who + ": image needs a newer driver (PTX " +
-               (m.device_ptx_isa > 0 ? std::to_string(m.device_ptx_isa / 10) + "." + std::to_string(m.device_ptx_isa % 10) : std::string("unstated")) +
-               ", compiler " + (m.device_compiler != nullptr ? m.device_compiler : "unstated") + ", driver " +
+               (ptx_isa > 0 ? std::to_string(ptx_isa / 10) + "." + std::to_string(ptx_isa % 10) : std::string("unstated")) +
+               ", compiler " + (compiler != nullptr ? compiler : "unstated") + ", driver " +
                std::to_string(version / 1000) + "." + std::to_string(version % 1000 / 10) + ")");
     }
     if (loaded == CUDA_ERROR_NO_BINARY_FOR_GPU)
@@ -751,9 +614,9 @@ void device_unit_load(eg_unit_s& unit, const eg_unit_meta& m, void* library) {
     check(loaded, who + ": loading the device image (cuModuleLoadData); build the unit again for this device");
     unit.module = reinterpret_cast<std::uint64_t>(module);
     CUfunction fn = nullptr;
-    const CUresult r = cuModuleGetFunction_(&fn, module, m.device_function);
+    const CUresult r = cuModuleGetFunction_(&fn, module, record.entry);
     if (r == CUDA_ERROR_NOT_FOUND)
-        refuse(EG_FAULT, who + ": the device image lacks the function '" + m.device_function + "'");
+        refuse(EG_FAULT, who + ": the device image lacks the function '" + record.entry + "'");
     check(r, who + ": cuModuleGetFunction");
     unit.function = reinterpret_cast<std::uint64_t>(fn);
     check(cuFuncGetAttribute_(&unit.regs, CU_FUNC_ATTRIBUTE_NUM_REGS, fn), who + ": cuFuncGetAttribute");
@@ -762,14 +625,16 @@ void device_unit_load(eg_unit_s& unit, const eg_unit_meta& m, void* library) {
     check(cuFuncGetAttribute_(&unit.shared_bytes, CU_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES, fn), who + ": cuFuncGetAttribute");
     check(cuFuncGetAttribute_(&unit.const_bytes, CU_FUNC_ATTRIBUTE_CONST_SIZE_BYTES, fn), who + ": cuFuncGetAttribute");
     if (unit.finish.present && unit.finish.steps == EG_STEPS_AUTO) {    // the fast entries of an automatic unit
-        const std::string base = m.device_function;
-        for (const char* suffix : { "_persist", "_range" }) {
+        for (const char* fact : { EG_FACT_PERSIST_FUNCTION, EG_FACT_RANGE_FUNCTION }) {
+            const char* name = text(fact);
+            if (name == nullptr) continue;
+            const bool persist = std::strcmp(fact, EG_FACT_PERSIST_FUNCTION) == 0;
             CUfunction e = nullptr;
-            const CUresult er = cuModuleGetFunction_(&e, module, (base + suffix).c_str());
-            if (er == CUDA_ERROR_NOT_FOUND) continue;
-            check(er, who + ": cuModuleGetFunction (" + base + suffix + ")");
-            (suffix[1] == 'p' ? unit.persist_fn : unit.range_fn) = reinterpret_cast<std::uint64_t>(e);
-            if (suffix[1] == 'p') {
+            const CUresult er = cuModuleGetFunction_(&e, module, name);
+            if (er == CUDA_ERROR_NOT_FOUND) refuse(EG_FAULT, who + ": the device image lacks the function '" + name + "' (" + fact + ")");
+            check(er, who + ": cuModuleGetFunction (" + name + ")");
+            (persist ? unit.persist_fn : unit.range_fn) = reinterpret_cast<std::uint64_t>(e);
+            if (persist) {
                 check(cuFuncGetAttribute_(&unit.persist_regs, CU_FUNC_ATTRIBUTE_NUM_REGS, e), who + ": cuFuncGetAttribute");
                 check(cuFuncGetAttribute_(&unit.persist_max_threads, CU_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK, e),
                       who + ": cuFuncGetAttribute");
@@ -791,7 +656,7 @@ void device_unit_load(eg_unit_s& unit, const eg_unit_meta& m, void* library) {
 void device_unit_free(eg_unit_s& unit) noexcept {
     if (unit.module == 0) return;
     const std::uint64_t module = unit.module;
-    eg_ctx* ctx = unit.ctx;
+    Context* ctx               = unit.ctx;
     unit.module = unit.function = 0;
     now_or_after_capture(*ctx, [ctx, module] {
         EG_DRIVER(cuModuleUnload);
@@ -885,7 +750,8 @@ void launch_on(const eg_plan_s& plan, std::uint64_t stream, bool products = true
 
 /** @brief Refuse a DEVICE plan of @p unit on @p ctx: a host-only context, a device feature this
  *  build does not run (each by name), a unit with no device function. */
-void device_plan_check(const eg_ctx& ctx, const eg_unit_s& unit) {
+void device_plan_check(const Context& ctx, const eg_unit_s& unit)
+{
     if (ctx.dev.ordinal < 0)
         refuse(EG_BAD_REQUEST, "structure DEVICE on a host-only context (made without EG_CTX_DEVICE)");
     const std::string who = "unit '" + unit.name + "' on DEVICE: ";
@@ -907,7 +773,8 @@ namespace {
  *  default stream, on which CUDA never lets a capture begin. Its captures are made on the context's own non-blocking
  *  capture stream (with a cuBLAS handle once the context has any); the graph is still launched on the default stream, so
  *  it runs behind the work queued there. */
-std::uint64_t capture_stream(eg_ctx& ctx) {
+std::uint64_t capture_stream(Context& ctx)
+{
     const std::uint64_t scope = ctx.dev.stream;
     if (scope != EG_STREAM_DRIVER_DEFAULT) return scope;
     Current current(ctx.dev);
@@ -924,7 +791,8 @@ std::uint64_t capture_stream(eg_ctx& ctx) {
 }  // namespace
 
 /** @brief Make the cuBLAS handle of the stream in scope (see Seam.h). */
-void device_gemm_ready(eg_ctx& ctx) {
+void device_gemm_ready(Context& ctx)
+{
     Current current(ctx.dev);
     gemm_handle_make(ctx, ctx.dev.stream);
 }
@@ -954,7 +822,10 @@ int slot_access(std::int32_t role) {
 }
 
 /** @brief Record the call of kind @p kind that touches @p uses in the shape of the recording on @p ctx (none: nothing). */
-int note_node(eg_ctx& ctx, eg_gnode_kind kind, const std::string& label, std::vector<PlaneUse> uses, const std::string& unit = "", NodeFacts facts = {}) {
+int note_node(Context& ctx, eg_gnode_kind kind, const std::string& label,
+    std::vector<PlaneUse> uses, const std::string& unit = "",
+    NodeFacts facts = { })
+{
     if (ctx.dev_rec == nullptr) return -1;
     uses.erase(std::remove_if(uses.begin(), uses.end(), [](const PlaneUse& u) { return u.plane == nullptr || u.access < 0; }), uses.end());
     return ctx.dev_rec->shape.add(kind, label, unit, std::move(uses), facts);
@@ -962,12 +833,15 @@ int note_node(eg_ctx& ctx, eg_gnode_kind kind, const std::string& label, std::ve
 
 /** @brief Keep the checked copy, reduce, transform or product @p leaf (a product's copy in @p product) in the recording on @p ctx, if any: its shape
  *  node, a log entry to capture it again, and the copies the tape keeps in front of it. Called before the call queues its work. */
-void note_leaf(eg_ctx& ctx, const char* label, std::vector<PlaneUse> uses, Node leaf, const eg_gemm_s* product = nullptr);
+void note_leaf(Context& ctx, const char* label, std::vector<PlaneUse> uses,
+    Node leaf, const eg_gemm_s* product = nullptr);
 
 }  // namespace
 
 /** @brief eg_gemm_run of a device product: queued on the context's stream, in a capture or not. */
-void device_gemm_run(eg_ctx& ctx, const eg_gemm_s& gemm, eg_plane_s* a, eg_plane_s* b, eg_plane_s* c) {
+void device_gemm_run(Context& ctx, const eg_gemm_s& gemm, eg_plane_s* a,
+    eg_plane_s* b, eg_plane_s* c)
+{
     const auto at = [](const eg_plane_s* p) { return static_cast<char*>(p->tensor->dl_tensor.data) + p->tensor->dl_tensor.byte_offset; };
     const auto stride = [](const eg_plane_s* p) { return static_cast<int>(p->tensor->dl_tensor.shape[1]); };
     Node leaf;
@@ -984,7 +858,8 @@ namespace {
 
 /** @brief Keep, in the recording on @p ctx, the check of the drop flags of the ordered scatter @p st of @p plan that each replay copies
  *  from @p flags: a dropped add fails the replay by name. */
-void record_scatter_check(eg_ctx& ctx, const eg_plan_s& plan, const StageFacts& st, const DLTensor& flags);
+void record_scatter_check(Context& ctx, const eg_plan_s& plan,
+    const StageFacts& st, const DLTensor& flags);
 
 }  // namespace
 
@@ -1130,7 +1005,7 @@ void classify_on_device(const eg_plan_s& plan) {
  *  (``reorderClassesDevice``, as the old device runner's class sort), each branch over its run (the old runner's block choice), the written
  *  copies restored and copied back to the caller's planes. The classes and the run offsets are read back to the host (a stream sync). */
 void launch_segmented(const eg_plan_s& plan) {
-    eg_ctx& ctx = *plan.ctx;
+    Context& ctx               = *plan.ctx;
     const DeviceState& d = ctx.dev;
     const SegFacts& g = plan.unit->seg;
     SegState& S = plan.seg;
@@ -1378,7 +1253,7 @@ void device_plan_cells(eg_plan_s& plan) {
 /** @brief Free what device_plan_cells made. */
 void device_plan_free(eg_plan_s& plan) noexcept {
     if (plan.device_counter == 0) return;
-    eg_ctx* ctx = plan.ctx;
+    Context* ctx                = plan.ctx;
     const std::uint64_t counter = plan.device_counter, steps = plan.device_steps;
     plan.device_counter = plan.device_steps = 0;
     cells_free(*ctx, counter);
@@ -1387,7 +1262,8 @@ void device_plan_free(eg_plan_s& plan) noexcept {
 
 /** @brief A device allocation of @p bytes on the context's device, zeroed when @p zero, stream-ordered on the context's
  *  stream; the block remembers that stream so its free is ordered after the work queued there. */
-void* device_alloc(eg_ctx& ctx, std::size_t bytes, bool zero) {
+void* device_alloc(Context& ctx, std::size_t bytes, bool zero)
+{
     Current current(ctx.dev);
     // a block allocated into a caller's capture would exist only while its graph runs
     refuse_recorded_stream(ctx.dev.stream, "the call allocates device memory while a CUDA stream capture is recording the stream "
@@ -1399,9 +1275,10 @@ void* device_alloc(eg_ctx& ctx, std::size_t bytes, bool zero) {
 
 /** @brief Free a device_alloc allocation on the stream it was allocated on, ordered after the work queued on that stream and
  *  on the stream now in scope (a forked child makes no device call; a free while recording waits for eg_record_end). */
-void device_free(eg_ctx& ctx, void* data) noexcept {
+void device_free(Context& ctx, void* data) noexcept
+{
     if (data == nullptr || forked(ctx)) return;
-    eg_ctx* c = &ctx;
+    Context* c = &ctx;
     now_or_after_capture(ctx, [c, data] {
         Current current(c->dev);
         const auto at = c->dev.alloc_stream.find(data);
@@ -1411,7 +1288,8 @@ void device_free(eg_ctx& ctx, void* data) noexcept {
 }
 
 /** @brief A page-locked host allocation of @p bytes, zeroed when @p zero. */
-void* pinned_alloc(eg_ctx& ctx, std::size_t bytes, bool zero) {
+void* pinned_alloc(Context& ctx, std::size_t bytes, bool zero)
+{
     Current current(ctx.dev);
     void* data = host_pinned_new(bytes);
     if (zero) std::memset(data, 0, bytes);
@@ -1419,9 +1297,10 @@ void* pinned_alloc(eg_ctx& ctx, std::size_t bytes, bool zero) {
 }
 
 /** @brief Free a pinned_alloc allocation (a forked child makes no driver call). */
-void pinned_free(eg_ctx& ctx, void* data) noexcept {
+void pinned_free(Context& ctx, void* data) noexcept
+{
     if (data == nullptr || forked(ctx)) return;
-    eg_ctx* c = &ctx;
+    Context* c = &ctx;
     now_or_after_capture(ctx, [c, data] {
         Current current(c->dev);
         host_pinned_free(data);
@@ -1429,31 +1308,40 @@ void pinned_free(eg_ctx& ctx, void* data) noexcept {
 }
 
 /** @brief Read @p bytes (a multiple of 4) of device memory at @p device into @p host, ordered after the context's queued work. */
-void device_read(eg_ctx& ctx, const void* device, void* host, std::size_t bytes) {
+void device_read(
+    Context& ctx, const void* device, void* host, std::size_t bytes)
+{
     Current current(ctx.dev);
     cells_read(ctx.dev.stream, reinterpret_cast<std::uint64_t>(device), static_cast<unsigned*>(host), static_cast<unsigned>(bytes / sizeof(unsigned)));
 }
 
-void device_write(eg_ctx& ctx, void* device, const void* host, std::size_t bytes) {
+void device_write(
+    Context& ctx, void* device, const void* host, std::size_t bytes)
+{
     if (bytes == 0) return;
     Current current(ctx.dev);
     write_bytes(ctx.dev.stream, device, host, bytes);
 }
 
-void device_copy_bytes(eg_ctx& ctx, void* dst, const void* src, std::size_t bytes) {
+void device_copy_bytes(
+    Context& ctx, void* dst, const void* src, std::size_t bytes)
+{
     if (bytes == 0 || dst == src) return;
     Current current(ctx.dev);
     copy_step(ctx.dev.stream, dst, src, bytes);
 }
 
-void device_zero(eg_ctx& ctx, void* data, std::size_t bytes) {
+void device_zero(Context& ctx, void* data, std::size_t bytes)
+{
     if (bytes == 0) return;
     Current current(ctx.dev);
     zero_bytes(ctx.dev.stream, data, bytes);
 }
 
-void device_columns(eg_ctx& ctx, int op, void* dst, std::int64_t dst_ld, const void* src, std::int64_t src_ld,
-                    const std::int64_t* index, std::int64_t count, std::int64_t rows, unsigned bytes, std::int64_t value) {
+void device_columns(Context& ctx, int op, void* dst, std::int64_t dst_ld,
+    const void* src, std::int64_t src_ld, const std::int64_t* index,
+    std::int64_t count, std::int64_t rows, unsigned bytes, std::int64_t value)
+{
     Current current(ctx.dev);
     diff_columns(ctx.dev.stream, op, dst, dst_ld, src, src_ld, index, count, rows, bytes, value);
 }
@@ -1476,29 +1364,37 @@ void device_launch_prefix(eg_plan_s& plan, std::int64_t count, std::int64_t of) 
     }
 }
 
-void device_mask_count(eg_ctx& ctx, const void* mask, std::int64_t n, unsigned width, std::uint64_t counter) {
+void device_mask_count(Context& ctx, const void* mask, std::int64_t n,
+    unsigned width, std::uint64_t counter)
+{
     Current current(ctx.dev);
     mask_count(ctx.dev.stream, mask, n, width, reinterpret_cast<unsigned*>(counter));
 }
 
-void device_pair_sum(eg_ctx& ctx, bool f64, const void* in, std::int64_t n, void* hi, void* comp) {
+void device_pair_sum(Context& ctx, bool f64, const void* in, std::int64_t n,
+    void* hi, void* comp)
+{
     Current current(ctx.dev);
     reduce_step(ctx.dev.stream, f64 ? 1 : 0, 0, in, n, 1, hi, comp, true);
 }
 
-void device_event_op(eg_ctx& ctx, unsigned bytes, unsigned op, const void* planes) {
+void device_event_op(
+    Context& ctx, unsigned bytes, unsigned op, const void* planes)
+{
     Current current(ctx.dev);
     event_op(ctx.dev.stream, bytes, op, planes);
 }
 
-std::int64_t device_free_bytes(eg_ctx& ctx) {
+std::int64_t device_free_bytes(Context& ctx)
+{
     Current current(ctx.dev);
     return free_bytes();
 }
 
 /** @brief eg_reduce over device planes: checked as the host's, then the canonical ordered tree on the context's
  *  stream (the order the host runs); returns with the result in place (in a capture, once the graph has replayed). */
-void device_reduce(eg_ctx& ctx, const eg_reduce_desc& d) {
+void device_reduce(Context& ctx, const eg_reduce_desc& d)
+{
     if (d.index != nullptr) refuse(EG_NOT_WRITTEN, "eg_reduce: index (the position of a minimum or maximum) is not written for a device context");
     if (d.op == EG_REDUCE_ANY) refuse(EG_NOT_WRITTEN, "eg_reduce: op ANY is not written for a device context");
     check_handle(ctx.planes, d.in, "eg_reduce_desc.in");
@@ -1512,7 +1408,9 @@ void device_reduce(eg_ctx& ctx, const eg_reduce_desc& d) {
 /** @brief The working memory of the eager scans, compactions and sorts on @p stream: kept by the context, grown (never shrunk) when a larger
  *  one needs it, after the work queued on the stream has run. Its first @p state_bytes bytes are zero and the work leaves them zero;
  *  the @p temp_bytes after them (when asked) are any state. */
-void* scan_state_for(eg_ctx& ctx, std::uint64_t stream, std::size_t state_bytes, std::size_t temp_bytes = 0) {
+void* scan_state_for(Context& ctx, std::uint64_t stream,
+    std::size_t state_bytes, std::size_t temp_bytes = 0)
+{
     DeviceState::ScanState& have = ctx.dev.scan_state[stream];
     const std::size_t bytes = (state_bytes + 15) / 16 * 16 + temp_bytes;
     if (have.bytes < bytes) {
@@ -1540,7 +1438,8 @@ namespace {
 /** @brief The checked scan @p s on the stream in scope of the calling thread, kept in the recording if there is one: the scan is one pass with
  *  decoupled look-back (device/ScanKernels.cuh). In a recording its working memory is a pair of graph-owned stream-ordered allocation nodes,
  *  so a replay owns its own; eagerly it is the context's. */
-void scan_leaf(eg_ctx& ctx, const host::ScanOp& s) {
+void scan_leaf(Context& ctx, const host::ScanOp& s)
+{
     const DLDataType& type = s.in->tensor->dl_tensor.dtype;
     const auto at = [](const eg_plane_s* p) -> void* {
         return static_cast<char*>(p->tensor->dl_tensor.data) + p->tensor->dl_tensor.byte_offset;
@@ -1568,7 +1467,8 @@ void scan_leaf(eg_ctx& ctx, const host::ScanOp& s) {
 }  // namespace
 
 /** @brief eg_scan over device planes: the checks and the node are the host's; the scan runs as ``scan_leaf``. */
-void device_scan(eg_ctx& ctx, const eg_scan_desc& d) {
+void device_scan(Context& ctx, const eg_scan_desc& d)
+{
     const host::ScanOp s = host::scan_check(ctx, d);
     if (s.index != nullptr)
         refuse(EG_NOT_WRITTEN,
@@ -1581,7 +1481,8 @@ namespace {
 
 /** @brief The checked compaction @p c on the stream in scope of the calling thread, kept in the recording if there is one: one pass over the mask
  *  (device/ScanKernels.cuh) with the working memory of a scan. */
-void compact_leaf(eg_ctx& ctx, const host::CompactOp& c) {
+void compact_leaf(Context& ctx, const host::CompactOp& c)
+{
     const auto at = [](const eg_plane_s* p) -> void* {
         return static_cast<char*>(p->tensor->dl_tensor.data) + p->tensor->dl_tensor.byte_offset;
     };
@@ -1608,7 +1509,10 @@ void compact_leaf(eg_ctx& ctx, const host::CompactOp& c) {
 }  // namespace
 
 /** @brief eg_compact over device planes: the checks and the node are the host's; the compaction runs as ``compact_leaf``. */
-void device_compact(eg_ctx& ctx, const eg_compact_desc& d) { compact_leaf(ctx, host::compact_check(ctx, d)); }
+void device_compact(Context& ctx, const eg_compact_desc& d)
+{
+    compact_leaf(ctx, host::compact_check(ctx, d));
+}
 
 /** @brief What a recorded sort's or reorder's host step reads after the replay's copy: the 32-bit count of out-of-range entries, in
  *  page-locked memory, and how to word the refusal. */
@@ -1628,16 +1532,18 @@ std::string order_refusal(std::uint32_t outside, std::int64_t bound) {
 
 /** @brief Keep @p found in the recording on @p ctx as a host step run after each replay: it fails the replay when the count is not 0, and frees
  *  the count when the recording goes. Frees @p found itself if the step cannot be recorded. */
-void record_outside_step(eg_ctx& ctx, OutsideKeys* found) {
+void record_outside_step(Context& ctx, OutsideKeys* found)
+{
     try {
         device_record_host_step(
             ctx,
             [](void* user, StepFailure& failure) noexcept {
                 const auto* keys = static_cast<const OutsideKeys*>(user);
-                if (*keys->count != 0) failure.set(keys->refusal(*keys->count, keys->bound));
+                if (*keys->count != 0)
+                    failure.set(keys->refusal(*keys->count, keys->bound));
             },
             found,
-            [](eg_ctx&, void* user) {
+            [](Context&, void* user) {
                 auto* keys = static_cast<OutsideKeys*>(user);
                 host_pinned_free(keys->count);
                 delete keys;
@@ -1657,7 +1563,8 @@ void* first_element(const eg_plane_s* p) { return static_cast<char*>(p->tensor->
 /** @brief The checked sort @p o on the stream in scope of the calling thread, kept in the recording if there is one: stable radix passes over
  *  the bits the bound needs (eagle/cuda/KeyedSort.cuh). Keys outside [0, bound) fail the call when it runs eagerly (it waits for the count)
  *  and the next ``eg_graph_launch`` or ``eg_sync`` after a replay (a host step reads the count the replay copied to page-locked memory). */
-void queue_sort(eg_ctx& ctx, const host::OrderOp& o) {
+void queue_sort(Context& ctx, const host::OrderOp& o)
+{
     const std::uint64_t stream = ctx.dev.stream;
     Current current(ctx.dev);
     if (o.n == 0) {
@@ -1694,7 +1601,8 @@ void queue_sort(eg_ctx& ctx, const host::OrderOp& o) {
 }
 
 /** @brief ``queue_sort`` as a node of its own: noted in the recording as the sort the caller asked for. */
-void order_leaf(eg_ctx& ctx, const host::OrderOp& o) {
+void order_leaf(Context& ctx, const host::OrderOp& o)
+{
     Node leaf;
     leaf.kind = Node::Order;
     leaf.order = o;
@@ -1729,7 +1637,9 @@ void free_scatter_flags(ScatterFlags* held) {
     delete held;
 }
 
-void record_scatter_check(eg_ctx& ctx, const eg_plan_s& plan, const StageFacts& st, const DLTensor& flags) {
+void record_scatter_check(Context& ctx, const eg_plan_s& plan,
+    const StageFacts& st, const DLTensor& flags)
+{
     auto* held = new ScatterFlags{ nullptr, elements(flags), &plan, &st };
     try {
         const std::size_t bytes = static_cast<std::size_t>(held->count) * sizeof(std::int32_t);
@@ -1740,9 +1650,13 @@ void record_scatter_check(eg_ctx& ctx, const eg_plan_s& plan, const StageFacts& 
             [](void* user, StepFailure& failure) noexcept {
                 const auto* f = static_cast<const ScatterFlags*>(user);
                 const std::string why = host::dropped_adds(*f->plan, *f->stage, f->flags, f->count);
-                if (!why.empty()) failure.set(why);
+                if (!why.empty())
+                    failure.set(why);
             },
-            held, [](eg_ctx&, void* user) { free_scatter_flags(static_cast<ScatterFlags*>(user)); });
+            held,
+            [](Context&, void* user) {
+                free_scatter_flags(static_cast<ScatterFlags*>(user));
+            });
     } catch (...) {
         free_scatter_flags(held);
         throw;
@@ -1751,7 +1665,9 @@ void record_scatter_check(eg_ctx& ctx, const eg_plan_s& plan, const StageFacts& 
 
 /** @brief Keep, in the recording on @p ctx, the check of the run lengths of @p unit that each replay copies from @p starts: a run
  *  longer than the group states fails the replay by name (its block ran no body). */
-void record_run_check(eg_ctx& ctx, const eg_unit_s& unit, const void* starts, std::size_t bytes) {
+void record_run_check(
+    Context& ctx, const eg_unit_s& unit, const void* starts, std::size_t bytes)
+{
     auto* runs = new KeyRuns{ nullptr, &unit };
     try {
         runs->starts = static_cast<std::int32_t*>(host_pinned_new(bytes));
@@ -1761,9 +1677,13 @@ void record_run_check(eg_ctx& ctx, const eg_unit_s& unit, const void* starts, st
             [](void* user, StepFailure& failure) noexcept {
                 const auto* held = static_cast<const KeyRuns*>(user);
                 const std::string why = host::long_key_run(*held->unit, held->starts);
-                if (!why.empty()) failure.set(why);
+                if (!why.empty())
+                    failure.set(why);
             },
-            runs, [](eg_ctx&, void* user) { free_key_runs(static_cast<KeyRuns*>(user)); });
+            runs,
+            [](Context&, void* user) {
+                free_key_runs(static_cast<KeyRuns*>(user));
+            });
     } catch (...) {
         free_key_runs(runs);
         throw;
@@ -1773,7 +1693,7 @@ void record_run_check(eg_ctx& ctx, const eg_unit_s& unit, const void* starts, st
 }  // namespace
 
 void queue_key_runs(const eg_plan_s& plan) {
-    eg_ctx& ctx = *plan.ctx;
+    Context& ctx       = *plan.ctx;
     const eg_unit_s& u = *plan.unit;
     queue_sort(ctx, host::order_check(ctx, host::key_order_desc(plan)));
     if (u.group_record.max_size < 1 || plan.n_samples == 0) return;
@@ -1790,7 +1710,10 @@ void queue_key_runs(const eg_plan_s& plan) {
 }
 
 /** @brief eg_order_by_key over device planes: the checks and the node are the host's; the sort runs as ``order_leaf``. */
-void device_order_by_key(eg_ctx& ctx, const eg_order_desc& d) { order_leaf(ctx, host::order_check(ctx, d)); }
+void device_order_by_key(Context& ctx, const eg_order_desc& d)
+{
+    order_leaf(ctx, host::order_check(ctx, d));
+}
 
 namespace {
 
@@ -1798,7 +1721,8 @@ namespace {
  *  vector plane) is staged and gathered back through ``order``. Entries of ``order`` outside [0, n) are counted before anything moves and fail
  *  the call when it runs eagerly (it waits for the count) and the next ``eg_graph_launch`` or ``eg_sync`` after a replay; the planes are then
  *  untouched. */
-void reorder_leaf(eg_ctx& ctx, const host::ReorderOp& r) {
+void reorder_leaf(Context& ctx, const host::ReorderOp& r)
+{
     const auto at = [](const eg_plane_s* p) -> void* {
         return static_cast<char*>(p->tensor->dl_tensor.data) + p->tensor->dl_tensor.byte_offset;
     };
@@ -1851,10 +1775,14 @@ void reorder_leaf(eg_ctx& ctx, const host::ReorderOp& r) {
 }  // namespace
 
 /** @brief eg_reorder over device planes: the checks and the node are the host's; the reorder runs as ``reorder_leaf``. */
-void device_reorder(eg_ctx& ctx, const eg_reorder_desc& d) { reorder_leaf(ctx, host::reorder_check(ctx, d)); }
+void device_reorder(Context& ctx, const eg_reorder_desc& d)
+{
+    reorder_leaf(ctx, host::reorder_check(ctx, d));
+}
 
 /** @brief The checked reduce @p r on the context's stream, kept in the recording if there is one. */
-void device_reduce_leaf(eg_ctx& ctx, const host::ReduceOp& r) {
+void device_reduce_leaf(Context& ctx, const host::ReduceOp& r)
+{
     const auto at = [](const eg_plane_s* p) -> void* {
         return p == nullptr ? nullptr : static_cast<char*>(p->tensor->dl_tensor.data) + p->tensor->dl_tensor.byte_offset;
     };
@@ -1879,7 +1807,8 @@ static bool host_pinned(const eg_plane_s& p) {
 /** @brief eg_copy with at least one device plane: checked as the host's, then a copy on the context's stream. Two device
  *  planes copy device to device (planes of one range of memory copy nothing; partly overlapping ones are refused). One
  *  host plane, pageable or pinned, copies across and waits, so the host bytes are safe to reuse on return. */
-void device_copy(eg_ctx& ctx, eg_plane_s* src, eg_plane_s* dst) {
+void device_copy(Context& ctx, eg_plane_s* src, eg_plane_s* dst)
+{
     host::copy_check(ctx, src, dst);
     const DLTensor& s = src->tensor->dl_tensor;
     const DLTensor& t = dst->tensor->dl_tensor;
@@ -1920,7 +1849,8 @@ void device_copy(eg_ctx& ctx, eg_plane_s* src, eg_plane_s* dst) {
 }
 
 /** @brief eg_fft_new on a device context: the cuFFT plans, and a C2R's copy of its input. */
-void device_fft_new(eg_ctx& ctx, eg_fft_s& plan) {
+void device_fft_new(Context& ctx, eg_fft_s& plan)
+{
     Current current(ctx.dev);
     plan.dev = fft_build(plan);
     const std::size_t bytes = fft_work_bytes(plan);
@@ -1935,7 +1865,9 @@ void device_fft_new(eg_ctx& ctx, eg_fft_s& plan) {
 }
 
 /** @brief eg_fft_run of a device plan: queued on the context's stream; a capture in progress keeps the plan until its graph is freed. */
-void device_fft_run(eg_ctx& ctx, eg_fft_s& plan, eg_plane_s* in, eg_plane_s* out) {
+void device_fft_run(
+    Context& ctx, eg_fft_s& plan, eg_plane_s* in, eg_plane_s* out)
+{
     const auto at = [](const eg_plane_s* p) -> void* { return static_cast<char*>(p->tensor->dl_tensor.data) + p->tensor->dl_tensor.byte_offset; };
     Node leaf;
     leaf.kind = Node::Fft;
@@ -1951,8 +1883,9 @@ void device_fft_run(eg_ctx& ctx, eg_fft_s& plan, eg_plane_s* in, eg_plane_s* out
 }
 
 /** @brief Free a device plan's cuFFT plans (after the capture in progress, if any) and its input copy. */
-void device_fft_free(eg_ctx& ctx, eg_fft_s& plan) noexcept {
-    eg_ctx* c = &ctx;
+void device_fft_free(Context& ctx, eg_fft_s& plan) noexcept
+{
+    Context* c     = &ctx;
     DeviceFft* dev = plan.dev;
     now_or_after_capture(ctx, [c, dev] {
         Current current(c->dev);
@@ -1973,7 +1906,7 @@ void device_cell_work(eg_plan_s& plan) {
 /** @brief The loop and its cells go with the runner; a forked child makes no device call. */
 DeviceRun::~DeviceRun() {
     if (ctx == nullptr || forked(*ctx)) return;
-    eg_ctx* c = ctx;
+    Context* c    = ctx;
     DeviceLoop* l = loop;
     const std::vector<std::uint64_t> all{ cells, map, scratch, perm, inv, rcells, rscratch, fast };
     now_or_after_capture(*c, [c, l, all] {
@@ -2034,7 +1967,9 @@ void write_budget(const DeviceState& dev, const eg_plan_s& plan, std::int64_t ma
  *  first-run size rule, ``_fast_mode_for`` with ``_entry_regime``), the steps word set to the budget once and the
  *  persist launch sized at the first step fill; what needs the policy band loop, a priced entry pick or an
  *  entry this build does not launch is refused by name. */
-void fast_runner_setup(eg_ctx& ctx, const eg_runner_desc& d, eg_runner_s& runner) {
+void fast_runner_setup(
+    Context& ctx, const eg_runner_desc& d, eg_runner_s& runner)
+{
     const eg_plan_s& plan = *d.plans[0];
     const eg_unit_s& u = *plan.unit;
     const DeviceState& dev = ctx.dev;
@@ -2093,7 +2028,8 @@ void fast_runner_setup(eg_ctx& ctx, const eg_runner_desc& d, eg_runner_s& runner
 
 /** @brief One no-graph run (``Runner._run_fast``): re-sync or zero the counter as the entry counts, one launch of
  *  the fused entry (word = the budget) or the persist entry, one readback; the report as the old fast path. */
-void fast_run(eg_ctx& ctx, eg_runner_s* runner, eg_run_report* report) {
+void fast_run(Context& ctx, eg_runner_s* runner, eg_run_report* report)
+{
     EG_DRIVER(cuLaunchKernel);
     eg_plan_s& first = *runner->plans[0];
     const FinishFacts& f = first.unit->finish;
@@ -2156,7 +2092,8 @@ void fast_run(eg_ctx& ctx, eg_runner_s* runner, eg_run_report* report) {
  *  entry is launched over every sample with a steps word the band policy sets, the finished count is read back after each launch, and
  *  the next word is bandK of the rate at which samples finished, kept to [kBandKMin, steps_max] and cut to the steps left. A step's
  *  bytes per sample are not in the unit's meta, so the step is priced on its arithmetic alone (bandRate's compute-bound case). */
-void paced_run(eg_ctx& ctx, eg_runner_s* runner, eg_run_report* report) {
+void paced_run(Context& ctx, eg_runner_s* runner, eg_run_report* report)
+{
     eg_plan_s& first = *runner->plans[0];
     const eg_unit_s& u = *first.unit;
     const FinishFacts& f = u.finish;
@@ -2209,7 +2146,9 @@ void paced_run(eg_ctx& ctx, eg_runner_s* runner, eg_run_report* report) {
 /** @brief eg_runner_new over DEVICE plans: the band loop (``_until_done.Runner``) of a fixed-step finishing unit,
  *  with an active set when its units read one (launches over the map's live prefix, compaction every ``every``
  *  steps when a sample finished); what else a device runner would run is refused by name. */
-void device_runner_new(eg_ctx& ctx, const eg_runner_desc* desc, eg_runner** out) {
+void device_runner_new(
+    Context& ctx, const eg_runner_desc* desc, eg_runner** out)
+{
     if (out == nullptr) refuse(EG_BAD_REQUEST, "eg_runner_new: out is NULL");
     *out = nullptr;
     eg_runner_desc d = read_input(desc, "eg_runner_desc");
@@ -2341,7 +2280,8 @@ void device_runner_new(eg_ctx& ctx, const eg_runner_desc* desc, eg_runner** out)
     *out = runner;
 }
 
-void device_runner_initial(eg_ctx& ctx, eg_runner_s& runner) {
+void device_runner_initial(Context& ctx, eg_runner_s& runner)
+{
     DeviceRun& r = runner.dev;
     if (r.cells == 0) {    // a fast (steps AUTO) runner writes its cells at each run, but its budget word was cleared by the reset
         if (r.mode != EG_MODE_BAND && !r.stepped) {
@@ -2366,7 +2306,9 @@ void device_runner_initial(eg_ctx& ctx, eg_runner_s& runner) {
     cells_write(stream, r.rcells, rcells, 5);
 }
 
-bool device_active_compact(eg_ctx& ctx, eg_runner_s& runner, const void* mask, const std::vector<Owned>& owned, bool reorder) {
+bool device_active_compact(Context& ctx, eg_runner_s& runner, const void* mask,
+    const std::vector<Owned>& owned, bool reorder)
+{
     Current current(ctx.dev);
     const std::uint64_t s = ctx.dev.stream;
     queue_compact(runner, s, mask);
@@ -2382,7 +2324,9 @@ bool device_active_compact(eg_ctx& ctx, eg_runner_s& runner, const void* mask, c
     return true;
 }
 
-void device_active_restore(eg_ctx& ctx, eg_runner_s& runner, const void* mask, const std::vector<Owned>& owned) {
+void device_active_restore(Context& ctx, eg_runner_s& runner, const void* mask,
+    const std::vector<Owned>& owned)
+{
     Current current(ctx.dev);
     const std::vector<DevicePlane> planes = planes_of(owned);
     queue_restore(runner, ctx.dev.stream, mask, planes, reorder_scratch(runner.dev, runner.act.n, planes));
@@ -2394,7 +2338,8 @@ namespace {
 
 /** @brief eg_run of a runner over a SEGMENTED group (``DispatchRunner._run``): re-sync the counter to the mask, then launch the
  *  group once per step (it syncs itself) and read the counter, until every sample finished or the steps are spent. */
-void stepped_run(eg_ctx& ctx, eg_runner_s* runner, eg_run_report* report) {
+void stepped_run(Context& ctx, eg_runner_s* runner, eg_run_report* report)
+{
     eg_plan_s& first = *runner->plans[0];
     const FinishFacts& f = first.unit->finish;
     const std::int64_t n = first.n_samples;
@@ -2430,7 +2375,8 @@ void reapply_bindings(DeviceGraph& graph);
 /** @brief eg_run of a DEVICE runner (``_until_done.Runner._run``, band): re-sync the counter to the mask, capture
  *  the WHILE loop at the first run (again when a plan's bindings changed), launch it, read the iterations
  *  and the counter back, fill @p report as the old device path does. */
-void device_run(eg_ctx& ctx, eg_runner_s* runner, eg_run_report* report) {
+void device_run(Context& ctx, eg_runner_s* runner, eg_run_report* report)
+{
     check_handle(ctx.runners, runner, "runner");
     if (ctx.rec != nullptr)
         refuse(EG_NOT_WRITTEN, "recording a DEVICE run in a host recording is not written: record it on a device context");
@@ -2545,14 +2491,17 @@ void device_run(eg_ctx& ctx, eg_runner_s* runner, eg_run_report* report) {
 }
 
 /** @brief Refuse @p call with @p status while @p ctx records by capture: @p why. */
-void device_quiet(const eg_ctx& ctx, const char* call, eg_status status, const char* why) {
+void device_quiet(
+    const Context& ctx, const char* call, eg_status status, const char* why)
+{
     if (ctx.dev_rec != nullptr)
         refuse(status, std::string(call) + " while recording on a device context: " + why);
 }
 
 /** @brief eg_record_begin on a device context: capture the stream in scope, or its stand-in (capture_stream), over
  *  cuda/StreamCapturer.h; launches are recorded, not run, until eg_record_end. */
-void device_record_begin(eg_ctx& ctx) {
+void device_record_begin(Context& ctx)
+{
     if (ctx.dev_rec != nullptr) refuse(EG_BAD_REQUEST, "eg_record_begin: already recording");
     auto rec = std::make_unique<DeviceRecording>();
     rec->scope = ctx.dev.stream;
@@ -2592,10 +2541,14 @@ void run_host_copy(void* user, StepFailure&) noexcept {
     std::memcpy(c->dst, c->src, c->bytes);
 }
 
-void release_host_copy(eg_ctx&, void* user) { delete static_cast<HostCopy*>(user); }
+void release_host_copy(Context&, void* user)
+{
+    delete static_cast<HostCopy*>(user);
+}
 
 /** @brief The second capture of a EG_RECORD_DIFF recording: capture the copies the tape keeps in front of launch @p launch. */
-void diff_copies(eg_ctx& ctx, const DeviceRecording& rec, std::size_t launch) {
+void diff_copies(Context& ctx, const DeviceRecording& rec, std::size_t launch)
+{
     if (launch >= rec.dp->before.size()) return;
     for (const LeafCopy& c : rec.dp->before[launch]) {
         if (c.host) {
@@ -2611,7 +2564,9 @@ void diff_copies(eg_ctx& ctx, const DeviceRecording& rec, std::size_t launch) {
     }
 }
 
-void note_leaf(eg_ctx& ctx, const char* label, std::vector<PlaneUse> uses, Node leaf, const eg_gemm_s* product) {
+void note_leaf(Context& ctx, const char* label, std::vector<PlaneUse> uses,
+    Node leaf, const eg_gemm_s* product)
+{
     if (ctx.dev_rec == nullptr) return;
     DeviceRecording& rec = *ctx.dev_rec;
     note_node(ctx, gnode_kind_of(leaf.kind), label, std::move(uses));
@@ -2625,7 +2580,9 @@ void note_leaf(eg_ctx& ctx, const char* label, std::vector<PlaneUse> uses, Node 
 }
 
 /** @brief The second capture saves the test of the conditional node @p node into its slot, entry ``*iteration`` of the innermost WHILE (entry 0 outside one). */
-void diff_save(eg_ctx& ctx, const DeviceRecording& rec, int node, const unsigned* cell, const unsigned* baseline) {
+void diff_save(Context& ctx, const DeviceRecording& rec, int node,
+    const unsigned* cell, const unsigned* baseline)
+{
     for (const DiffSlot& slot : rec.dp->slots) {
         if (slot.cond != node) continue;
         const Frame* loop = innermost_loop(rec);
@@ -2634,7 +2591,8 @@ void diff_save(eg_ctx& ctx, const DeviceRecording& rec, int node, const unsigned
 }
 
 /** @brief The second capture keeps the planes a windowed WHILE's body writes at the start of every window, as its forward does on the host. */
-void diff_checkpoints(eg_ctx& ctx, const DeviceRecording& rec, int node) {
+void diff_checkpoints(Context& ctx, const DeviceRecording& rec, int node)
+{
     const auto it = rec.dp->checkpoints.find(node);
     if (it == rec.dp->checkpoints.end()) return;
     const Frame* loop = innermost_loop(rec);
@@ -2677,7 +2635,8 @@ void identity_rows(const eg_plan_s& plan, std::uint64_t stream) {
 
 }  // namespace
 
-void device_refuse_host_in_body(eg_ctx& ctx, const std::string& what) {
+void device_refuse_host_in_body(Context& ctx, const std::string& what)
+{
     const auto& frames = ctx.dev_rec->frames;
     if (std::any_of(frames.begin(), frames.end(), [](const Frame& f) { return f.weave != nullptr || f.iteration != nullptr; }))
         refuse(EG_NOT_WRITTEN, "recording " + what + " inside a conditional arm or a WHILE body of a device recording: a host step cannot be a node of the "
@@ -2686,7 +2645,8 @@ void device_refuse_host_in_body(eg_ctx& ctx, const std::string& what) {
 
 /** @brief eg_launch of a HOST plan in a device recording: it runs as a host node of the capture (host/Record.cpp), and is logged here as the next launch, so that the
  *  tape of a EG_RECORD_DIFF recording and the caller's vjps count it in call order. */
-void device_note_host_launch(eg_ctx& ctx, eg_plan_s& plan) {
+void device_note_host_launch(Context& ctx, eg_plan_s& plan)
+{
     DeviceRecording& rec = *ctx.dev_rec;
     Current current(ctx.dev);
     if (rec.dp != nullptr) diff_copies(ctx, rec, rec.launch_order.size());
@@ -2697,7 +2657,8 @@ void device_note_host_launch(eg_ctx& ctx, eg_plan_s& plan) {
 /** @brief eg_launch of a DEVICE plan while recording: its launches captured on the recording's stream. An index set's grid is
  *  its partition (the capacity) and its kernel reads the count plane at each replay, so a replay runs at the count last
  *  written; the plain launch's host read of the count (check_index_live) cannot be made inside a capture. */
-void device_record_launch(eg_ctx& ctx, eg_plan_s& plan) {
+void device_record_launch(Context& ctx, eg_plan_s& plan)
+{
     const eg_unit_s& u = *plan.unit;
     const std::string who = "recording a DEVICE launch of unit '" + u.name + "': ";
     if (u.seg.present) refuse(EG_NOT_WRITTEN, who + "a SEGMENTED group reads its classes back to the host at each launch and is not recorded");
@@ -2736,7 +2697,8 @@ void device_record_launch(eg_ctx& ctx, eg_plan_s& plan) {
 
 /** @brief eg_run of a DEVICE runner while recording: the capture in progress ends here and the run becomes a step of its own, which eg_graph_launch
  *  runs eagerly from the start of the runner (reset, then the run) between this capture and the next one. */
-void device_record_run(eg_ctx& ctx, eg_runner_s* runner) {
+void device_record_run(Context& ctx, eg_runner_s* runner)
+{
     DeviceRecording& rec = *ctx.dev_rec;
     if (!rec.frames.empty())
         refuse(EG_NOT_WRITTEN, "recording the run of a DEVICE runner inside a conditional arm, a fork branch or a WHILE: a run is a step of the graph between two "
@@ -2767,7 +2729,8 @@ void device_record_run(eg_ctx& ctx, eg_runner_s* runner) {
 
 /** @brief eg_host_call of a device recording: the capture ends here and the call becomes a step of the graph, which eg_graph_launch runs on its own thread
  *  (after synchronizing the stream) between this capture and the next, as it does a run. */
-void device_record_host_node(eg_ctx& ctx, Node&& node) {
+void device_record_host_node(Context& ctx, Node&& node)
+{
     DeviceRecording& rec = *ctx.dev_rec;
     if (!rec.frames.empty())
         refuse(EG_NOT_WRITTEN, "recording " + host_node_label(node) + " inside a conditional arm, a fork branch or a WHILE of a device recording: a host node is a step of the graph between two "
@@ -2791,14 +2754,17 @@ void device_record_host_node(eg_ctx& ctx, Node&& node) {
 
 namespace {
 
-DeviceRecording& recording_of(eg_ctx& ctx) {
+DeviceRecording& recording_of(Context& ctx)
+{
     if (ctx.dev_rec == nullptr) refuse(EG_BAD_REQUEST, "not recording: call eg_record_begin first");
     return *ctx.dev_rec;
 }
 
 /** @brief The 32-bit device word at element @p index of the one-dimensional int32 or uint32 device plane @p plane, a conditional's
  *  test operand (@p what names it in a refusal). */
-unsigned* test_word(eg_ctx& ctx, eg_plane_s* plane, std::int64_t index, const std::string& what) {
+unsigned* test_word(Context& ctx, eg_plane_s* plane, std::int64_t index,
+    const std::string& what)
+{
     check_handle(ctx.planes, plane, what.c_str());
     const DLTensor& t = plane->tensor->dl_tensor;
     if (t.device.device_type != kDLCUDA) refuse(EG_BAD_REQUEST, what + ": a device plane is expected in a device recording");
@@ -2810,7 +2776,9 @@ unsigned* test_word(eg_ctx& ctx, eg_plane_s* plane, std::int64_t index, const st
 }
 
 /** @brief Free the captures among @p pieces and, when @p release, drop the runner references they hold and forget the steps. */
-void drop_pieces(eg_ctx& ctx, std::vector<Piece>& pieces, bool release) noexcept {
+void drop_pieces(
+    Context& ctx, std::vector<Piece>& pieces, bool release) noexcept
+{
     for (Piece& p : pieces) {
         loop_free(p.loop);
         p.loop = nullptr;
@@ -2821,7 +2789,8 @@ void drop_pieces(eg_ctx& ctx, std::vector<Piece>& pieces, bool release) noexcept
 }
 
 /** @brief Drop the recording in progress without a graph: the open weaves and forks, the capture, and what the recorded calls hold. */
-void abort_recording(eg_ctx& ctx) noexcept {
+void abort_recording(Context& ctx) noexcept
+{
     const std::unique_ptr<DeviceRecording> rec(ctx.dev_rec);
     ctx.dev_rec = nullptr;
     try {
@@ -2846,7 +2815,8 @@ void abort_recording(eg_ctx& ctx) noexcept {
 }  // namespace
 
 /** @brief eg_record_cond_begin on a device context: a conditional node woven into the capture (device/Loop.cu); its first arm is being captured. */
-void device_record_cond_begin(eg_ctx& ctx, const eg_cond_desc* desc) {
+void device_record_cond_begin(Context& ctx, const eg_cond_desc* desc)
+{
     DeviceRecording& rec = recording_of(ctx);
     const eg_cond_desc d = read_input(desc, "eg_cond_desc");
     if ((d.flags & ~EG_COND_NEGATE) != 0) refuse(EG_BAD_REQUEST, "eg_cond_desc.flags: unknown bits " + std::to_string(d.flags & ~EG_COND_NEGATE));
@@ -2924,13 +2894,15 @@ void device_record_cond_begin(eg_ctx& ctx, const eg_cond_desc* desc) {
 }
 
 /** @brief eg_record_abort on a device context: the open capture is ended and destroyed with everything the recording holds. */
-void device_record_abort(eg_ctx& ctx) {
+void device_record_abort(Context& ctx)
+{
     recording_of(ctx);
     abort_recording(ctx);
 }
 
 /** @brief eg_record_cond_arm on a device context: the capture moves to the next arm's stream. */
-void device_record_cond_arm(eg_ctx& ctx) {
+void device_record_cond_arm(Context& ctx)
+{
     DeviceRecording& rec = recording_of(ctx);
     rec.shape.cond_arm();
     rec.log.push_back(Op{ Op::CondArm, nullptr, {}, {} });
@@ -2940,7 +2912,8 @@ void device_record_cond_arm(eg_ctx& ctx) {
 }
 
 /** @brief eg_record_cond_end on a device context: every arm is closed (each must hold a node) and the capture goes on after the conditional. */
-void device_record_cond_end(eg_ctx& ctx) {
+void device_record_cond_end(Context& ctx)
+{
     DeviceRecording& rec = recording_of(ctx);
     rec.shape.cond_end(true);
     rec.log.push_back(Op{ Op::CondEnd, nullptr, {}, {} });
@@ -2957,7 +2930,8 @@ void device_record_cond_end(eg_ctx& ctx) {
 }
 
 /** @brief eg_record_fork_begin on a device context: branch 0 is a stream that starts after everything recorded so far. */
-void device_record_fork_begin(eg_ctx& ctx) {
+void device_record_fork_begin(Context& ctx)
+{
     DeviceRecording& rec = recording_of(ctx);
     if (!pool_has(rec.pool, 1, 2))
         refuse(EG_NOT_WRITTEN, "eg_record_fork_begin: a device recording holds at most " + std::to_string(kRecordStreams) + " open arms and branches at once");
@@ -2973,7 +2947,8 @@ void device_record_fork_begin(eg_ctx& ctx) {
 }
 
 /** @brief eg_record_fork_branch on a device context: close the current branch (it must hold a node) and open the next. */
-void device_record_fork_branch(eg_ctx& ctx) {
+void device_record_fork_branch(Context& ctx)
+{
     DeviceRecording& rec = recording_of(ctx);
     if (!pool_has(rec.pool, 1, 1))
         refuse(EG_NOT_WRITTEN, "eg_record_fork_branch: a device recording holds at most " + std::to_string(kRecordStreams) + " open arms and branches at once");
@@ -2986,7 +2961,8 @@ void device_record_fork_branch(eg_ctx& ctx) {
 }
 
 /** @brief eg_record_fork_end on a device context: a race between the branches ends the recording (as the host's does), else they join. */
-void device_record_fork_end(eg_ctx& ctx) {
+void device_record_fork_end(Context& ctx)
+{
     DeviceRecording& rec = recording_of(ctx);
     const std::string race = rec.shape.fork_end();
     if (!race.empty()) refuse(EG_BAD_REQUEST, race);    // the fork stays open, as before the call
@@ -3000,7 +2976,9 @@ void device_record_fork_end(eg_ctx& ctx) {
 
 /** @brief eg_record_wait on a device context: the current branch's stream waits for the earlier branches of its fork (the shape refuses a
  *  plane no earlier branch writes), which orders it after the writers and a little more. */
-void device_record_wait(eg_ctx& ctx, std::int32_t n_planes, eg_plane_s* const* planes) {
+void device_record_wait(
+    Context& ctx, std::int32_t n_planes, eg_plane_s* const* planes)
+{
     DeviceRecording& rec = recording_of(ctx);
     if (n_planes < 1 || planes == nullptr) refuse(EG_BAD_REQUEST, "eg_record_wait: n_planes " + std::to_string(n_planes) + " without planes");
     for (std::int32_t k = 0; k < n_planes; ++k) check_handle(ctx.planes, planes[k], ("eg_record_wait: planes[" + std::to_string(k) + "]").c_str());
@@ -3019,11 +2997,16 @@ void device_record_wait(eg_ctx& ctx, std::int32_t n_planes, eg_plane_s* const* p
 bool device_cond_arms_supported() { return cond_arms_supported(); }
 
 /** @brief The shape of the device recording in progress (device/Seam.h): the host calls a device recording keeps as nodes add themselves to it. */
-GraphShape& device_shape(eg_ctx& ctx) { return recording_of(ctx).shape; }
+GraphShape& device_shape(Context& ctx)
+{
+    return recording_of(ctx).shape;
+}
 
 /** @brief eg_graph_describe of a device graph (the description built at record time), or with a NULL @p handle of the recording in progress,
  *  as far as it has gone and without a schedule. */
-void device_graph_describe(eg_ctx& ctx, const eg_graph* handle, eg_graph_description* out) {
+void device_graph_describe(
+    Context& ctx, const eg_graph* handle, eg_graph_description* out)
+{
     if (out == nullptr) refuse(EG_BAD_REQUEST, "eg_graph_describe: out is NULL");
     check_struct_size<eg_graph_description>(
         out->struct_size, "eg_graph_description");
@@ -3039,7 +3022,10 @@ void device_graph_describe(eg_ctx& ctx, const eg_graph* handle, eg_graph_descrip
 }
 
 /** @brief A host node on the capture in scope (device/Seam.h). Nothing in it makes a CUDA call. */
-void device_record_host_step(eg_ctx& ctx, void (*run)(void*, StepFailure&) noexcept, void* user, void (*release)(eg_ctx&, void*)) {
+void device_record_host_step(Context& ctx,
+    void (*run)(void*, StepFailure&) noexcept, void* user,
+    void (*release)(Context&, void*))
+{
     DeviceRecording& rec = *ctx.dev_rec;
     EG_DRIVER(cuLaunchHostFunc);
     if (!rec.failure) rec.failure = std::make_shared<StepFailure>();
@@ -3055,7 +3041,8 @@ void device_record_host_step(eg_ctx& ctx, void (*run)(void*, StepFailure&) noexc
 namespace {
 
 /** @brief Free what @p rec holds: its plan and transform references, its steps, hooks and loop states. Run after the capture ended or was dropped. */
-void release_recording(eg_ctx& ctx, DeviceRecording& rec) {
+void release_recording(Context& ctx, DeviceRecording& rec)
+{
     drop_pieces(ctx, rec.pieces, true);
     release_hooks(ctx, rec.hooks);
     for (eg_plan_s* p : rec.plans) plan_release(ctx, p);
@@ -3091,7 +3078,9 @@ void check_diff_pass(const GraphDiff& diff)
 
 /** @brief What the second capture of a EG_RECORD_DIFF recording adds, built from the tape @p diff (device memory made here, in @p owned, outside any
  *  capture): a save slot for every conditional with tests, and the copies the tape keeps in front of each launch (one table per plane of a WHILE body). */
-void plan_diff_pass(eg_ctx& ctx, const GraphDiff& diff, std::size_t n_launches, DiffPass& pass, std::vector<void*>& owned) {
+void plan_diff_pass(Context& ctx, const GraphDiff& diff, std::size_t n_launches,
+    DiffPass& pass, std::vector<void*>& owned)
+{
     const ReversePlan& plan = diff.plan;
     const auto grab = [&](std::size_t bytes) {
         void* data = device_alloc(ctx, std::max<std::size_t>(bytes, 8), true);
@@ -3150,7 +3139,8 @@ void plan_diff_pass(eg_ctx& ctx, const GraphDiff& diff, std::size_t n_launches, 
 }
 
 /** @brief Capture the copy, scan, compaction, sort, reorder, reduce, transform, run, host call or product kept in @p op again, each as itself. */
-void replay_leaf(eg_ctx& ctx, const Op& op) {
+void replay_leaf(Context& ctx, const Op& op)
+{
     const Node& n = op.leaf;
     switch (n.kind) {
         case Node::Copy: device_copy(ctx, n.src, n.dst); break;
@@ -3169,7 +3159,9 @@ void replay_leaf(eg_ctx& ctx, const Op& op) {
 }
 
 /** @brief Capture @p rec's calls again with @p pass's copies and saves in them: the capture of a EG_RECORD_DIFF recording. @p ctx.dev_rec is the new recording. */
-void capture_again(eg_ctx& ctx, const DeviceRecording& first, DeviceRecording& second) {
+void capture_again(
+    Context& ctx, const DeviceRecording& first, DeviceRecording& second)
+{
     for (const Op& op : first.log) {
         switch (op.kind) {
             case Op::Launch: device_record_launch(ctx, *op.plan); break;
@@ -3194,7 +3186,9 @@ void capture_again(eg_ctx& ctx, const DeviceRecording& first, DeviceRecording& s
  * everything it refuses is refused, while the capture is open; then its memory
  * is made and the recording is captured again with the tape's copies and the
  * tests' saves in it. */
-void device_record_end(eg_ctx& ctx, const eg_record_end_desc* desc, eg_graph** out) {
+void device_record_end(
+    Context& ctx, const eg_record_end_desc* desc, eg_graph** out)
+{
     if (out == nullptr) refuse(EG_BAD_REQUEST, "eg_record_end: out is NULL");
     *out = nullptr;
     if (ctx.dev_rec->shape.open()) refuse(EG_BAD_REQUEST, "eg_record_end: a conditional or fork is still open");
@@ -3335,7 +3329,8 @@ void device_record_end(eg_ctx& ctx, const eg_record_end_desc* desc, eg_graph** o
 
 /** @brief The tests the last replay of a device graph saved, into ``diff.saved``: every slot read in one sync, each test by its key (the conditional's
  *  node ordinal, then the iteration of the WHILE around it or at it). */
-void device_diff_read_saved(eg_ctx& ctx, GraphDiff& diff) {
+void device_diff_read_saved(Context& ctx, GraphDiff& diff)
+{
     const DeviceGraph* graph = nullptr;
     for (const DeviceGraph* g : ctx.dev_graphs)
         if (g->diff.get() == &diff) graph = g;
@@ -3362,7 +3357,8 @@ void device_diff_read_saved(eg_ctx& ctx, GraphDiff& diff) {
 }
 
 /** @brief Whether @p graph is a device graph of @p ctx. */
-bool device_graph(const eg_ctx& ctx, const eg_graph* graph) {
+bool device_graph(const Context& ctx, const eg_graph* graph)
+{
     return ctx.dev_graphs.count(reinterpret_cast<DeviceGraph*>(const_cast<eg_graph*>(graph))) != 0;
 }
 
@@ -3442,7 +3438,9 @@ std::uint64_t device_graph_cuda_graph(const eg_graph* handle) {
     return loop_graph(graph->pieces[0].loop);
 }
 
-void device_graph_node_switch(eg_ctx& ctx, eg_graph* handle, std::int32_t node, NodeSwitch op, std::int32_t* value) {
+void device_graph_node_switch(Context& ctx, eg_graph* handle, std::int32_t node,
+    NodeSwitch op, std::int32_t* value)
+{
     auto* graph = reinterpret_cast<DeviceGraph*>(handle);
     if (value == nullptr) refuse(EG_BAD_REQUEST, "eg_graph_node: the value pointer is NULL");
     if (node < 0 || node >= graph->shape.size())
@@ -3492,21 +3490,25 @@ void device_graph_node_switch(eg_ctx& ctx, eg_graph* handle, std::int32_t node, 
 
 /** @brief eg_graph_launch of a device graph: replay it once on the stream in scope (``GraphPipeline.launch``), on the bindings the
  *  plans hold now (a rebound plan's arguments are re-applied first). */
-void device_graph_launch(eg_ctx& ctx, eg_graph* handle) {
+void device_graph_launch(Context& ctx, eg_graph* handle)
+{
     auto* graph = reinterpret_cast<DeviceGraph*>(handle);
     device_quiet(ctx, "eg_graph_launch", EG_NOT_WRITTEN, "a graph inside a device graph is not written in this build of the door");
     if (graph->failure) raise_step_failure(*graph->failure);    // a host node of an earlier replay failed
     Current current(ctx.dev);
     reapply_bindings(*graph);
     if (graph->diff != nullptr) diff_check_launch(*graph->diff);
-    for (const eg_plan_s* p : graph->plans) fault_reset(ctx, *p);    // a checked unit's cell starts clear at each replay
+    // A checked unit's cell starts clear once at each replay, for the plans launched in the captures and the plans of the runners alike: a piece that
+    // cleared it again would erase a claim an earlier piece of the same replay made on the same plan.
+    for (const eg_plan_s* p : graph->plans) fault_reset(ctx, *p);
+    for (const Piece& piece : graph->pieces)
+        if (piece.runner != nullptr) fault_reset(ctx, *piece.runner);
     for (const DiffSlot& slot : graph->slots)    // the tests this replay will save start as not evaluated
         zero_bytes(ctx.dev.stream, slot.buffer, static_cast<std::size_t>(slot.capacity) * 3 * sizeof(unsigned));
     for (const Piece& piece : graph->pieces) {    // the captures and the runs between them, in the order recorded
         if (piece.loop != nullptr) loop_launch(piece.loop, ctx.dev.stream);
         else if (piece.host) host_node_run(ctx, *piece.host);
         else {
-            fault_reset(ctx, *piece.runner);
             run_from_start(ctx, piece.runner);
             fault_check(ctx, *piece.runner);
         }
@@ -3515,10 +3517,14 @@ void device_graph_launch(eg_ctx& ctx, eg_graph* handle) {
     if (graph->diff != nullptr) diff_launched(*graph->diff);
 }
 
-GraphDiff* device_graph_diff(eg_ctx&, eg_graph* graph) { return reinterpret_cast<DeviceGraph*>(graph)->diff.get(); }
+GraphDiff* device_graph_diff(Context&, eg_graph* graph)
+{
+    return reinterpret_cast<DeviceGraph*>(graph)->diff.get();
+}
 
 /** @brief eg_graph_free of a device graph: drop its plan references and its instantiated capture. */
-void device_graph_free(eg_ctx& ctx, eg_graph* handle) {
+void device_graph_free(Context& ctx, eg_graph* handle)
+{
     auto* graph = reinterpret_cast<DeviceGraph*>(handle);
     if (!graph->caller_ref) refuse(EG_BAD_REQUEST, "graph: already freed by the caller");
     graph->caller_ref = false;
@@ -3527,7 +3533,8 @@ void device_graph_free(eg_ctx& ctx, eg_graph* handle) {
 
 void device_graph_retain(eg_graph* handle) { ++reinterpret_cast<DeviceGraph*>(handle)->refs; }
 
-void device_graph_release(eg_ctx& ctx, eg_graph* handle) {
+void device_graph_release(Context& ctx, eg_graph* handle)
+{
     auto* graph = reinterpret_cast<DeviceGraph*>(handle);
     if (--graph->refs > 0) return;
     ctx.dev_graphs.erase(graph);
@@ -3542,7 +3549,7 @@ void device_graph_release(eg_ctx& ctx, eg_graph* handle) {
     for (eg_plan_s* p : graph->plans) plan_release(ctx, p);
     for (eg_fft_s* f : graph->ffts) fft_release(ctx, f);
     if (graph->diff != nullptr) diff_free(ctx, *graph->diff);
-    eg_ctx* c = &ctx;
+    Context* c                = &ctx;
     std::vector<Piece> pieces = std::move(graph->pieces);
     for (Piece& p : pieces) {
         if (p.runner != nullptr) runner_release(ctx, p.runner);
@@ -3558,7 +3565,8 @@ void device_graph_release(eg_ctx& ctx, eg_graph* handle) {
 
 /** @brief At context free: end a capture in progress (dropping it) and free every device graph, without releasing
  *  their references (the context frees every plan itself right after); a forked child makes no device call. */
-void device_graphs_drop(eg_ctx& ctx) noexcept {
+void device_graphs_drop(Context& ctx) noexcept
+{
     const bool child = forked(ctx);
     if (ctx.dev_rec != nullptr) {
         const std::unique_ptr<DeviceRecording> rec(ctx.dev_rec);
@@ -3604,14 +3612,17 @@ void device_graphs_drop(eg_ctx& ctx) noexcept {
 constexpr std::uint64_t kMadeStreamTag = std::uint64_t{ 1 } << 63;
 
 /** @brief Refuse BAD_REQUEST naming @p call while a recording is open: the capture is on the stream in scope. */
-void refuse_stream_call_in_recording(const eg_ctx& ctx, const char* call) {
+void refuse_stream_call_in_recording(const Context& ctx, const char* call)
+{
     if (ctx.dev_rec != nullptr)
         refuse(EG_BAD_REQUEST, std::string(call) + " while recording: the capture is on the stream in scope; call it before "
                "eg_record_begin or after eg_record_end");
 }
 
 /** @brief The CUstream of the handle @p stream of eg_stream_new, refusing one the context did not make or already freed. */
-std::uint64_t made_stream(const eg_ctx& ctx, std::uint64_t stream, const char* call) {
+std::uint64_t made_stream(
+    const Context& ctx, std::uint64_t stream, const char* call)
+{
     const auto at = ctx.dev.made_streams.find(stream);
     if (at == ctx.dev.made_streams.end())
         refuse(EG_BAD_REQUEST, std::string(call) + ": stream handle " + std::to_string(stream) +
@@ -3620,7 +3631,9 @@ std::uint64_t made_stream(const eg_ctx& ctx, std::uint64_t stream, const char* c
 }
 
 /** @brief Refuse BAD_REQUEST unless the raw stream @p stream belongs to the context's device. */
-void check_raw_stream(const eg_ctx& ctx, std::uint64_t stream, const char* call) {
+void check_raw_stream(
+    const Context& ctx, std::uint64_t stream, const char* call)
+{
     EG_DRIVER(cuStreamGetCtx);
     Current current(ctx.dev);
     CUcontext owner = nullptr;
@@ -3632,7 +3645,8 @@ void check_raw_stream(const eg_ctx& ctx, std::uint64_t stream, const char* call)
 
 /** @brief eg_stream_use: make @p stream (0: eagle's own; a handle of eg_stream_new; or a raw stream of the context's device)
  *  the stream in scope of the calling thread; the launches, runs and replays that thread makes after it are ordered on it. */
-void device_stream_use(eg_ctx& ctx, std::uint64_t stream) {
+void device_stream_use(Context& ctx, std::uint64_t stream)
+{
     if (ctx.dev.ordinal < 0)
         refuse(EG_BAD_REQUEST, "eg_stream_use on a host-only context (made without EG_CTX_DEVICE): it has no stream");
     refuse_stream_call_in_recording(ctx, "eg_stream_use");
@@ -3652,7 +3666,8 @@ void device_stream_use(eg_ctx& ctx, std::uint64_t stream) {
 }
 
 /** @brief The ordinal the text @p device of eg_stream_new names: "" the context's own device, else "cuda:N" or "N". */
-std::int32_t stream_device(const eg_ctx& ctx, const std::string& device) {
+std::int32_t stream_device(const Context& ctx, const std::string& device)
+{
     if (device.empty()) return ctx.dev.ordinal;
     const std::string digits = device.rfind("cuda:", 0) == 0 ? device.substr(5) : device;
     const bool numeric = !digits.empty() && digits.size() < 9 && digits.find_first_not_of("0123456789") == std::string::npos;
@@ -3663,7 +3678,9 @@ std::int32_t stream_device(const eg_ctx& ctx, const std::string& device) {
 }
 
 /** @brief eg_stream_new: a queue the library owns on the context's device; its handle carries kMadeStreamTag. */
-void device_stream_new(eg_ctx& ctx, const std::string& device, std::uint64_t* stream) {
+void device_stream_new(
+    Context& ctx, const std::string& device, std::uint64_t* stream)
+{
     refuse_stream_call_in_recording(ctx, "eg_stream_new");
     const std::int32_t ordinal = stream_device(ctx, device);
     if (ordinal != ctx.dev.ordinal)
@@ -3680,7 +3697,8 @@ void device_stream_new(eg_ctx& ctx, const std::string& device, std::uint64_t* st
 
 /** @brief eg_stream_free: wait for the work queued on the handle @p stream, hand the planes made on it to the context's own
  *  stream (their release must not name a dead stream) and destroy it; the calling thread's scope falls back to the own stream. */
-void device_stream_free(eg_ctx& ctx, std::uint64_t stream) {
+void device_stream_free(Context& ctx, std::uint64_t stream)
+{
     refuse_stream_call_in_recording(ctx, "eg_stream_free");
     const std::uint64_t queue = made_stream(ctx, stream, "eg_stream_free");
     EG_DRIVER(cuStreamSynchronize);
@@ -3701,7 +3719,8 @@ void device_stream_free(eg_ctx& ctx, std::uint64_t stream) {
 
 /** @brief eg_stream_sync: wait for the work queued on @p stream only (0: eagle's own, a handle of eg_stream_new, or a raw
  *  stream adopted by eg_stream_use); a host node of a device graph that failed meanwhile is reported as eg_sync does. */
-void device_stream_sync(eg_ctx& ctx, std::uint64_t stream) {
+void device_stream_sync(Context& ctx, std::uint64_t stream)
+{
     refuse_stream_call_in_recording(ctx, "eg_stream_sync");
     std::uint64_t queue = ctx.dev.own_stream;
     if ((stream & kMadeStreamTag) != 0) {
@@ -3720,21 +3739,24 @@ void device_stream_sync(eg_ctx& ctx, std::uint64_t stream) {
 }
 
 /** @brief Refuse BAD_REQUEST naming @p call while a device recording is open: an event is a mark of the eager level. */
-void refuse_event_in_recording(const eg_ctx& ctx, const char* call) {
+void refuse_event_in_recording(const Context& ctx, const char* call)
+{
     if (ctx.dev_rec != nullptr)
         refuse(EG_BAD_REQUEST, std::string(call) + ": an event is a mark of the eager level, not a node of a recording; "
                "order inside one is eg_record_wait");
 }
 
 /** @brief The CUevent of the door's event handle @p event, refusing one this context's device did not make. */
-CUevent driver_event(const eg_ctx& ctx, const void* event, const char* call) {
+CUevent driver_event(const Context& ctx, const void* event, const char* call)
+{
     const auto at = ctx.dev.events.find(event);
     if (at == ctx.dev.events.end()) refuse(EG_BAD_REQUEST, std::string(call) + ": the event was not made on this context, or it was already freed");
     return reinterpret_cast<CUevent>(at->second);
 }
 
 /** @brief eg_event_new: the door's handle (its registry and its refusals) plus a driver event of the context's device. */
-void device_event_new(eg_ctx& ctx, eg_event** out) {
+void device_event_new(Context& ctx, eg_event** out)
+{
     event_new(ctx, out);
     try {
         EG_DRIVER(cuEventCreate);
@@ -3750,7 +3772,8 @@ void device_event_new(eg_ctx& ctx, eg_event** out) {
 }
 
 /** @brief eg_event_free: the driver event first (the driver releases it when the mark it holds is reached), then the handle. */
-void device_event_free(eg_ctx& ctx, eg_event* event) {
+void device_event_free(Context& ctx, eg_event* event)
+{
     const auto at = ctx.dev.events.find(event);
     if (at != ctx.dev.events.end()) {
         EG_DRIVER(cuEventDestroy);
@@ -3762,7 +3785,8 @@ void device_event_free(eg_ctx& ctx, eg_event* event) {
 }
 
 /** @brief eg_event_record: mark the stream in scope of the calling thread. */
-void device_event_record(eg_ctx& ctx, eg_event* event) {
+void device_event_record(Context& ctx, eg_event* event)
+{
     refuse_event_in_recording(ctx, "eg_event_record");
     event_record(ctx, event);    // the refusals of a foreign handle or a recording, and the "recorded" fact
     EG_DRIVER(cuEventRecord);
@@ -3772,7 +3796,8 @@ void device_event_record(eg_ctx& ctx, eg_event* event) {
 }
 
 /** @brief eg_event_wait: the stream in scope of the calling thread waits for the mark; the host thread does not. */
-void device_event_wait(eg_ctx& ctx, eg_event* event) {
+void device_event_wait(Context& ctx, eg_event* event)
+{
     refuse_event_in_recording(ctx, "eg_event_wait");
     event_wait(ctx, event);    // the refusals of a foreign handle, a recording and an event never recorded
     EG_DRIVER(cuStreamWaitEvent);
@@ -3782,7 +3807,9 @@ void device_event_wait(eg_ctx& ctx, eg_event* event) {
 }
 
 /** @brief eg_event_elapsed: wait for both marks, then the driver's milliseconds from @p start to @p stop. */
-void device_event_elapsed(eg_ctx& ctx, const eg_event* start, const eg_event* stop, double* ms) {
+void device_event_elapsed(
+    Context& ctx, const eg_event* start, const eg_event* stop, double* ms)
+{
     refuse_event_in_recording(ctx, "eg_event_elapsed");
     event_elapsed(ctx, start, stop, ms);    // the refusals; the host's figure is replaced below
     EG_DRIVER(cuEventSynchronize);
@@ -3799,7 +3826,8 @@ void device_event_elapsed(eg_ctx& ctx, const eg_event* start, const eg_event* st
 
 /** @brief eg_sync: wait until every stream of the context is idle: eagle's own, every queue of eg_stream_new and the caller's
  *  raw stream when it is in scope (a host-only context has nothing queued). */
-void device_sync(eg_ctx& ctx) {
+void device_sync(Context& ctx)
+{
     if (ctx.dev.ordinal < 0) return;
     EG_DRIVER(cuStreamSynchronize);
     Current current(ctx.dev);
@@ -3814,8 +3842,6 @@ void device_sync(eg_ctx& ctx) {
 }
 
 #undef EG_DRIVER
-
-#endif  // EAGLE_CPU_ONLY
 
 }  // namespace door
 }  // namespace eagle

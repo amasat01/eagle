@@ -2,12 +2,12 @@
 #
 # Builds libeagle_door.so (eagle's C door, host group) and its C test.
 #
-#   make AETHER_INCLUDE=<aether include dir> WING_FACTS=<raptor wing raptor_facts.h> test
+#   make AETHER_INCLUDE=<aether include dir> FACTS=<facts header> test
 #
 # AETHER_INCLUDE: the include directory of an installed aether.
-# WING_FACTS:     the cpu wing's generated raptor_facts.h (aether's linalg needs it first).
-# DOOR_ROWS:      the door's generated row header (EG_WEIGHT_ROWS, EG_GEMM_ROUTE_ROWS), force-included into Context.cpp only; required:
-#                 the host_device one for a CUDA door, the host one for a host-only door (raptor's rs/wings/cards/door/).
+# FACTS:          the facts header of the build (aether's linalg needs it first); required.
+# DOOR_ROWS:      the door's row header (EG_WEIGHT_ROWS, EG_GEMM_ROUTE_ROWS), force-included into Context.cpp only; default: the
+#                 door's own test rows, test/rows/host_device/ for a CUDA door, test/rows/host/ for a host-only door.
 # OUT:            the build directory (default: build/ here, git-ignored).
 #
 # The device group (CUDA=<toolkit root>) needs only the driver at run time: the CUDA runtime is linked statically and
@@ -22,7 +22,7 @@
 #
 #   KERNEL_<unit>=<kernel .cpp>  META_<unit>=<meta .c>  ORACLE_<unit>=<dir with the old path's inputs and outputs>
 #
-# plus PAIR_WING_DIR=<raptor wing dir>, e.g.
+# plus PAIR_WING_DIR=<facts dir>, e.g.
 #
 #   make ... PAIR_WING_DIR=<dir> KERNEL_mv=<.cpp> META_mv=<.c> ORACLE_mv=<dir> pair-mv
 #
@@ -43,15 +43,15 @@
 #   pair-device-<unit>  the unit's cuda kernel text (KERNEL_CUDA_<unit>, compiled by the old path's
 #                       device recipe, PAIR_DEVICE_FLAGS) and its meta (META_CUDA_<unit>) in one library, plus
 #                       pair_device_test; run $(OUT)/pair_device_test $(OUT)/libpair_dev_<unit>.so <oracle dir>
-#                       <unit> <digest>. Needs PAIR_CUDA_WING_DIR=<raptor cuda wing dir>. Units: mv ksum_c fixed_count (osc, osc_x4: the
+#                       <unit> <digest>. Needs PAIR_CUDA_WING_DIR=<cuda facts dir>. Units: mv ksum_c fixed_count (osc, osc_x4: the
 #                       runner pair; _osc, _osc_x4: the active-set runner pair).
 
 CXX ?= g++
 CC ?= gcc
 OUT ?= $(CURDIR)/build
 AETHER_INCLUDE ?=
-WING_FACTS ?=
-DOOR_ROWS ?=
+FACTS ?=
+DOOR_ROWS ?= test/rows/$(if $(CUDA),host_device,host)/eagle_door_rows.h
 
 PAIR_WING_DIR ?=
 PAIR_UNITS := ss_bcast mat_apply _wide_math _flat rotate mv ksum_c fixed_count g disp_r0_k2_pred disp_r0_k2_switch disp_r0_k5_pred disp_r0_k5_switch disp_r0_k16_pred disp_r0_k16_switch
@@ -75,10 +75,10 @@ CUDA_ARCHS ?= 61 70 80 90
 CUDA_GENCODE = $(foreach a,$(CUDA_ARCHS),-gencode arch=compute_$(a),code=sm_$(a)) \
   -gencode arch=compute_$(lastword $(CUDA_ARCHS)),code=compute_$(lastword $(CUDA_ARCHS))
 PAIR_CUDA_WING_DIR ?=
-CUDA_WING_FACTS ?= $(PAIR_CUDA_WING_DIR)/raptor_facts.h
+CUDA_FACTS ?=
 PAIR_DEVICE_UNITS := mv osc osc_x4 ksum_c fixed_count _osc _osc_x4 _gosc _plain kg_fwd kq oscillator bosc g disp_r0_k2_pred disp_r0_k2_switch disp_r0_k5_pred disp_r0_k5_switch disp_r0_k16_pred disp_r0_k16_switch
 # The old path's device recipe for a cuda unit (hawk's nvcc build) in the image format its meta records
-# (EG_IMAGE_PTX: -ptx, else -cubin). PAIR_NVCC/PAIR_CCBIN: the compiler the old run used (its cache's
+# (the fact image_format EG_FACT_IMAGE_FORMAT_PTX: -ptx, else -cubin). PAIR_NVCC/PAIR_CCBIN: the compiler the old run used (its cache's
 # validity record); PTX of a toolkit newer than the driver does not load.
 PAIR_DEVICE_FLAGS ?= -std=c++20 -arch=sm_61 -O3 -Xptxas -O3 -Wno-deprecated-gpu-targets
 PAIR_NVCC ?= $(NVCC)
@@ -86,23 +86,26 @@ PAIR_CCBIN ?= $(CXX)
 
 ROOT := $(abspath $(CURDIR)/../..)
 WARN := -Wall -Wextra -pedantic -Werror
-CXXFLAGS_DOOR := -std=c++23 -O2 -fPIC -fvisibility=hidden -fvisibility-inlines-hidden \
-  -ffp-contract=off $(WARN) -DAETHER_CPP_MODE=1 -DEAGLE_CPU_ONLY=1 \
-  -include $(WING_FACTS) -I$(ROOT) -I$(AETHER_INCLUDE)
+# The sources and their compile flags are in sources.txt, by group, which cmake/EagleDoor.cmake reads too. A library is built from
+# the groups core and host and either device (with CUDA) or absent.
+group_files = $(shell sed -n 's/^$(1) //p' sources.txt)
+group_flags = $(shell sed -n 's/^flags $(1) //p' sources.txt)
+GROUPS := core host $(if $(CUDA),device,absent)
+INCLUDES := -include $(FACTS) -I$(ROOT) -I$(AETHER_INCLUDE)
+CXXFLAGS_DOOR := $(call group_flags,core) $(INCLUDES)
 CFLAGS_C := -std=c11 -O2 -ffp-contract=off $(WARN) -I$(ROOT)
 # The compiler writes the headers a target reads into a .d file beside the output (named after the -o file), keyed to
 # the target the rule builds, so an edit to any header rebuilds it; the one include of the .d files is below.
 DEPFLAGS = -MMD -MP -MT $@
 
 comma := ,
-CXXFLAGS_DEVICE := $(filter-out -DEAGLE_CPU_ONLY=1,$(CXXFLAGS_DOOR)) -isystem $(CUDA)/include
 # The CUDA runtime is linked statically (with what it needs), so the device group asks the process for the driver only.
 CUDART := $(if $(CUDA),-L$(CUDA)/lib64 -lcudart_static -ldl -lrt -pthread)
 
-# The sources are listed once, in sources.txt, which cmake/EagleDoor.cmake reads too.
-SRC := $(shell sed -n '/^[^\# ][^ ]*$$/p' sources.txt)
-CUDA_SRC := $(shell sed -n 's/^cuda //p' sources.txt)
-OBJ := $(SRC:%.cpp=$(OUT)/%.o) $(if $(CUDA),$(patsubst %.cu,$(OUT)/%.o,$(CUDA_SRC:%.cpp=$(OUT)/%.o)))
+SRC := $(foreach g,$(GROUPS),$(call group_files,$(g)))
+OBJ := $(patsubst %.cu,$(OUT)/%.o,$(SRC:%.cpp=$(OUT)/%.o))
+# Each group compiles with its own flags line; the device group also sees the CUDA headers.
+$(foreach g,$(GROUPS),$(foreach f,$(filter %.cpp,$(call group_files,$(g))),$(eval $(OUT)/$(f:%.cpp=%.o): GROUP_FLAGS := $(call group_flags,$(g)) $(if $(filter device,$(g)),-isystem $(CUDA)/include) $(INCLUDES))))
 # The shared-library link differs by system; door.map stays the one list of exported names (Darwin's list is made from it).
 ifeq ($(shell uname -s),Darwin)
 SOEXT := dylib
@@ -128,29 +131,26 @@ all: test
 
 check-inputs:
 	@test -n "$(AETHER_INCLUDE)" || { echo "set AETHER_INCLUDE"; exit 1; }
-	@test -f "$(WING_FACTS)" || { echo "set WING_FACTS to the wing's raptor_facts.h"; exit 1; }
-	@test -f "$(DOOR_ROWS)" || { echo "set DOOR_ROWS to the generated eagle_door_rows.h of the door build (host_device for a CUDA door, host for a host-only door)"; exit 1; }
+	@test -f "$(FACTS)" || { echo "set FACTS to the facts header of the build"; exit 1; }
+	@test -f "$(DOOR_ROWS)" || { echo "set DOOR_ROWS to a row header (default test/rows/: host_device for a CUDA door, host for a host-only door)"; exit 1; }
 
 # Each object lists the headers it includes in a dependency file the compiler writes beside it (-MMD -MP), so an edit
 # to any included header rebuilds exactly the objects that read it.
 $(OUT)/%.o: %.cpp | check-inputs
 	@mkdir -p $(dir $@)
-	$(CXX) $(CXXFLAGS_DOOR) -MMD -MP -c $< -o $@
+	$(CXX) $(GROUP_FLAGS) -MMD -MP -c $< -o $@
 
 # Context.cpp alone reads the row tables: from the forced header, which its dependency file also lists.
-$(OUT)/Context.o: CXXFLAGS_DOOR += -include $(DOOR_ROWS)
+$(OUT)/Context.o: GROUP_FLAGS += -include $(DOOR_ROWS)
 $(OUT)/Context.o: $(DOOR_ROWS)
-
-# The device group: built with the CUDA headers when CUDA is set, else its host-only refusals.
-$(OUT)/device/Device.o: device/Device.cpp | check-inputs
-	@mkdir -p $(dir $@)
-	$(CXX) $(if $(CUDA),$(CXXFLAGS_DEVICE),$(CXXFLAGS_DOOR)) -MMD -MP -c $< -o $@
+# The gemm route seam is a test's object and no source of a group: it is compiled as the core group is.
+$(OUT)/test/gemm_route_seam.o: GROUP_FLAGS := $(CXXFLAGS_DOOR)
 
 # A device runner's captured loop over eagle's capture seam (CUDA builds only).
 $(OUT)/device/Loop.o: device/Loop.cu | check-inputs check-cuda
 	@mkdir -p $(dir $@)
 	$(NVCC) -std=c++20 -O2 $(CUDA_GENCODE) -Wno-deprecated-gpu-targets -Werror all-warnings -ccbin $(CXX) \
-	  -Xcompiler -fPIC,-fvisibility=hidden,-Wall,-Wextra -DAETHER_HAS_CUDA -diag-suppress=20050 -include $(CUDA_WING_FACTS) -I$(ROOT) -I$(AETHER_INCLUDE) -MMD -MP -c $< -o $@
+	  -Xcompiler -fPIC,-fvisibility=hidden,-Wall,-Wextra -DAETHER_HAS_CUDA -diag-suppress=20050 -include $(CUDA_FACTS) -I$(ROOT) -I$(AETHER_INCLUDE) -MMD -MP -c $< -o $@
 
 # Darwin: the exported-symbols list is door.map's global pattern with the C symbol underscore.
 $(OUT)/door.exp: door.map
@@ -202,14 +202,17 @@ confined: $(CORE_OBJ)
 	echo "PASS  $(words $(CORE_OBJ)) core and host objects: no CUDA symbol or header; the device group only through device/Seam.h"
 
 # The fixture unit library and three variants of its size block (FIXTURE_BLOCK
-# in test/fixture_unit.c): a wrong sizeof(ScalarHandle), none exported, the v1 tag.
+# in test/fixture_unit.c): a wrong sizeof(ScalarHandle), none exported, the v1 tag, a unit meta of another major.
 FIXTURE_BAD := $(OUT)/libfixture_wrong_size.so $(OUT)/libfixture_no_block.so $(OUT)/libfixture_v1_tag.so
-block_of = $(if $(findstring wrong_size,$1),1,$(if $(findstring no_block,$1),2,$(if $(findstring v1_tag,$1),3,$(if $(findstring _alt,$1),4,0))))
+block_of = $(if $(findstring wrong_size,$1),1,$(if $(findstring no_block,$1),2,$(if $(findstring v1_tag,$1),3,$(if $(findstring _alt,$1),4,$(if $(findstring other_major,$1),5,$(if $(findstring lib_reserved,$1),6,0))))))
 
 # The alternate library (FIXTURE_BLOCK 4): "axpb" of another digest and value, for the reload rows; the test finds it beside the fixture.
 FIXTURE_ALT := $(OUT)/libfixture_alt.so
 
-$(FIXTURE) $(FIXTURE_BAD) $(FIXTURE_ALT): test/fixture_unit.c
+# The libraries whose meta is of another major (FIXTURE_BLOCK 5) and whose library meta has a non-zero reserved member (6): the test finds them beside the fixture.
+FIXTURE_OTHER_MAJOR := $(OUT)/libfixture_other_major.so $(OUT)/libfixture_lib_reserved.so
+
+$(FIXTURE) $(FIXTURE_BAD) $(FIXTURE_ALT) $(FIXTURE_OTHER_MAJOR): test/fixture_unit.c
 	@mkdir -p $(OUT)
 	$(CC) $(DEPFLAGS) $(CFLAGS_C) -DFIXTURE_BLOCK=$(call block_of,$@) -fPIC -shared -fvisibility=hidden -o $@ $<
 
@@ -287,7 +290,7 @@ CAPTURE_NODE_TEST := $(OUT)/capture_node_type_test
 $(CAPTURE_NODE_TEST): test/capture_node_type_test.cu | check-inputs check-cuda
 	@mkdir -p $(OUT)
 	$(NVCC) -std=c++20 -O2 $(CUDA_GENCODE) -Wno-deprecated-gpu-targets -Werror all-warnings -ccbin $(CXX) -Xcompiler -Wall,-Wextra \
-	  -DAETHER_HAS_CUDA -diag-suppress=20050 -include $(CUDA_WING_FACTS) -I$(ROOT) -I$(AETHER_INCLUDE) -MMD -MP -o $@ $< -cudart static -ldl -lrt
+	  -DAETHER_HAS_CUDA -diag-suppress=20050 -include $(CUDA_FACTS) -I$(ROOT) -I$(AETHER_INCLUDE) -MMD -MP -o $@ $< -cudart static -ldl -lrt
 
 $(NO_CUBLAS): test/no_cublas.c
 	@mkdir -p $(OUT)
@@ -310,7 +313,7 @@ $(EMPTY_ROUTES_TEST): test/empty_routes_test.c $(EMPTY_ROUTES_CTX) $(filter-out 
 	$(CC) $(DEPFLAGS) $(CFLAGS_C) -c $< -o $@.o
 	$(CXX) -o $@ $@.o $(EMPTY_ROUTES_CTX) $(filter-out $(OUT)/Context.o,$(OBJ)) $(CUDART) -ldl -lm -pthread
 
-test: symbols confined $(FIXTURE) $(FIXTURE_BAD) $(FIXTURE_ALT) $(TEST) $(REV_FIXTURE) $(REV_TEST) $(GRAPH_FIXTURE) $(GRAPH_TEST) $(GEMM_FIXTURE) $(GEMM_TEST) $(WEIGHT_ROWS_TEST) $(EMPTY_ROUTES_TEST)
+test: symbols confined $(FIXTURE) $(FIXTURE_BAD) $(FIXTURE_ALT) $(FIXTURE_OTHER_MAJOR) $(TEST) $(REV_FIXTURE) $(REV_TEST) $(GRAPH_FIXTURE) $(GRAPH_TEST) $(GEMM_FIXTURE) $(GEMM_TEST) $(WEIGHT_ROWS_TEST) $(EMPTY_ROUTES_TEST)
 	$(TEST) $(FIXTURE) $(FIXTURE_BAD)
 	$(REV_TEST) $(REV_FIXTURE)
 	$(GRAPH_TEST) $(GRAPH_FIXTURE) $(REV_FIXTURE)
@@ -323,14 +326,41 @@ test: symbols confined $(FIXTURE) $(FIXTURE_BAD) $(FIXTURE_ALT) $(TEST) $(REV_FI
 # run by reverse_test against ORACLE_reverse (the old path's states and gradients). The twin's and the vjp's size
 # blocks are renamed: the primal's is the library's.
 # Rows that restate a property of the runtime over the fixture library: one binary each, run by ``test``.
-ROW_TESTS := single_sample step_history default_events graph_param_update graph_nodiff member_enable
+ROW_TESTS := single_sample step_history default_events graph_param_update graph_nodiff member_enable handle_rows
 ROW_BINS := $(ROW_TESTS:%=$(OUT)/%_test)
 $(ROW_BINS): $(OUT)/%_test: test/%_test.c test/row_util.h $(LIB)
 	$(CC) $(DEPFLAGS) $(CFLAGS_C) -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) -lm -pthread
+# close_library of a handle the door never opened: a bounded search, run over the door's own objects.
+CLOSE_LIBRARY_TEST := $(OUT)/close_library_test
+$(CLOSE_LIBRARY_TEST): test/close_library_test.cpp test/row_util.h $(OBJ) | check-inputs
+	$(CXX) $(CXXFLAGS_DOOR) -I$(CURDIR)/test -MMD -MP -MT $@ -o $@ $< $(OBJ) $(CUDART) -ldl -pthread
+.PHONY: close-library
+close-library: $(CLOSE_LIBRARY_TEST) $(FIXTURE)
+	$(CLOSE_LIBRARY_TEST) $(FIXTURE)
+test: close-library
+
+# One library copy never runs another's context: the library loaded twice (the test copies its file).
+COPY_ROWS_TEST := $(OUT)/copy_rows_test
+$(COPY_ROWS_TEST): test/copy_rows_test.c test/row_util.h
+	$(CC) $(DEPFLAGS) $(CFLAGS_C) -o $@ $< -ldl
+.PHONY: copy-rows
+copy-rows: $(COPY_ROWS_TEST) $(LIB)
+	$(COPY_ROWS_TEST) $(LIB)
+test: copy-rows
+
 .PHONY: rows
 rows: $(ROW_BINS) $(FIXTURE) $(GRAPH_FIXTURE)
 	$(foreach t,$(ROW_TESTS),$(OUT)/$(t)_test $(if $(filter graph_%,$(t)),$(GRAPH_FIXTURE),$(FIXTURE)) &&) true
 test: rows
+
+# The device seam: the object of the library's device-side group (Absent.o, or Device.o with CUDA) defines every function of device/Seam.h.
+.PHONY: seam
+seam: $(OUT)/device/$(if $(CUDA),Device,Absent).o
+	sh test/seam_defined.sh device/Seam.h $<
+test: seam
+# The gemm route seam links only into a device test, yet it compiles on every host: the host test compiles it, so a change
+# of the door's inner types that breaks it shows where no device is.
+test: $(OUT)/test/gemm_route_seam.o
 
 # The layout pin of the door's header: its digest is the one pinned for its major, the generated asserts are a fresh
 # write, and each planted change of the header turns the digest red. CLANG names the compiler that parses the header.
@@ -665,7 +695,7 @@ check-cuda:
 	@test -n "$(CUDA)" -a -x "$(NVCC)" || { echo "set CUDA to a CUDA toolkit root"; exit 1; }
 
 # $(1) the image file, $(2) the symbol, $(3) the object: it exports the image's bytes as $(2) and their count as
-# the uint64_t $(2)_size (the two symbols a meta names in device_image and device_image_size).
+# the uint64_t $(2)_size (the two symbols the facts image and image_size of a cuda record name).
 embed = printf '.section .rodata\n.balign 16\n.globl $(2)\n.type $(2),@object\n$(2):\n.incbin "%s"\n$(2)_end:\n.balign 8\n.globl $(2)_size\n.type $(2)_size,@object\n$(2)_size:\n.quad $(2)_end - $(2)\n.section .note.GNU-stack,"",@progbits\n' $(1) > $(3:.o=.S) && $(CC) -c $(3:.o=.S) -o $(3)
 
 DEVICE_FIXTURE := $(OUT)/libfixture_device.so
@@ -696,7 +726,7 @@ $(DEVICE_FIXTURE): test/fixture_device.c $(OUT)/fixture_device.fatbin $(OUT)/fat
 $(DEVICE_TEST): test/door_device_test.c $(LIB) | check-cuda
 	$(CC) $(DEPFLAGS) $(CFLAGS_C) -DEG_TEST_DIR='"$(CURDIR)/test"' -isystem $(CUDA)/include -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) $(CUDART) -lm -pthread
 
-device: check-cuda symbols $(FIXTURE) $(FIXTURE_BAD) $(FIXTURE_ALT) $(TEST) $(DEVICE_FIXTURE) $(DEVICE_TEST) $(GEMM_FIXTURE) $(GEMM_DEVICE_TEST) $(GEMM_ROUTE_TEST) $(NO_CUBLAS) $(GRAPH_FIXTURE) $(REV_FIXTURE) $(GRAPH_TEST)
+device: check-cuda symbols $(FIXTURE) $(FIXTURE_BAD) $(FIXTURE_ALT) $(FIXTURE_OTHER_MAJOR) $(TEST) $(DEVICE_FIXTURE) $(DEVICE_TEST) $(GEMM_FIXTURE) $(GEMM_DEVICE_TEST) $(GEMM_ROUTE_TEST) $(NO_CUBLAS) $(GRAPH_FIXTURE) $(REV_FIXTURE) $(GRAPH_TEST)
 
 # Device rows over the device fixture: built by ``device-rows`` and run through the GPU pool (the library is built with the
 # CUDA toolchain and a device context needs the driver); ``device`` builds what they link.
@@ -736,7 +766,7 @@ $(OUT)/libpair_dev_$(1).so: $$(KERNEL_CUDA_$(1)) $$(META_CUDA_$(1)) | check-inpu
 	@test -f "$$(KERNEL_CUDA_$(1))" -a -f "$$(META_CUDA_$(1))" -a -d "$$(PAIR_CUDA_WING_DIR)" || \
 	  { echo "set KERNEL_CUDA_$(1), META_CUDA_$(1) and PAIR_CUDA_WING_DIR"; exit 1; }
 	@mkdir -p $(OUT)
-	$$(PAIR_NVCC) $$(DEPFLAGS) $$(if $$(shell grep -l EG_IMAGE_PTX $$(META_CUDA_$(1))),-ptx,-cubin) $$(PAIR_DEVICE_FLAGS) \
+	$$(PAIR_NVCC) $$(DEPFLAGS) $$(if $$(shell grep -l EG_FACT_IMAGE_FORMAT_PTX $$(META_CUDA_$(1))),-ptx,-cubin) $$(PAIR_DEVICE_FLAGS) \
 	  -ccbin $$(PAIR_CCBIN) -I $$(AETHER_INCLUDE) -I $$(AETHER_INCLUDE)/eagle \
 	  -I$$(PAIR_CUDA_WING_DIR) $$(KERNEL_CUDA_$(1)) -o $(OUT)/pair_dev_$(1).image
 	$$(call embed,$(OUT)/pair_dev_$(1).image,$(1)__image,$(OUT)/pair_dev_$(1)_image.o)
@@ -787,7 +817,7 @@ $(foreach r,$(SPLIT_DEVICE_ROWS),$(eval $(call SPLIT_DEVICE_RULES,$(r))))
 # run's own images (PTX_<unit>, PTX_<unit>_tape, PTX_<unit>_step_vjp: the PTX it loaded) with the host meta (META_reverse,
 # META_timed) whose image fields name them (act: _pend_body, the active-set step: compacting every 4 and 16 steps, and reordering 4096 samples; auto: rr_pend_auto's K-step twin; kstep: steps_reverse FUSED); run $(OUT)/device_reverse_test <library> <oracle dir> <3 digests> <primal> <window>
 # through the GPU pool against the old device run's states, report and gradients.
-cuda_meta = sed 's/M(host_entry, "\([A-Za-z0-9_]*\)_host"), M(device_image, NULL), M(device_function, NULL)\(.*\)EG_IMAGE_NONE\(.*\)M(device_image_size, NULL)/M(host_entry, NULL), M(device_image, "\1__image"), M(device_function, "\1")\2EG_IMAGE_PTX\3M(device_image_size, "\1__image_size")/' $(1) > $(2)
+cuda_meta = sed 's/^static const struct eg_unit_target \([A-Za-z0-9_]*\)_host_target = {\(.*\)M(n_facts, 0), M(key, EG_TARGET_KEY_HOST), M(entry, "\([A-Za-z0-9_]*\)_host")\(.*\)M(facts, NULL)};/static const struct eg_unit_fact \1_f0 = {M(struct_size, sizeof(struct eg_unit_fact)), M(kind, EG_FACT_TEXT), M(name, EG_FACT_IMAGE), M(text, "\3__image"), M(number, 0)}; static const struct eg_unit_fact \1_f1 = {M(struct_size, sizeof(struct eg_unit_fact)), M(kind, EG_FACT_NUMBER), M(name, EG_FACT_IMAGE_FORMAT), M(text, NULL), M(number, EG_FACT_IMAGE_FORMAT_PTX)}; static const struct eg_unit_fact \1_f2 = {M(struct_size, sizeof(struct eg_unit_fact)), M(kind, EG_FACT_TEXT), M(name, EG_FACT_IMAGE_SIZE), M(text, "\3__image_size"), M(number, 0)}; static const struct eg_unit_fact* const \1_facts[] = {\&\1_f0, \&\1_f1, \&\1_f2}; static const struct eg_unit_target \1_host_target = {\2M(n_facts, 3), M(key, EG_TARGET_KEY_CUDA), M(entry, "\3")\4M(facts, \1_facts)};/' $(1) > $(2)
 define DEV_REV_RULES
 $(OUT)/libpair_dev_rev_$(1).so: $$(PTX_$(1)) $$(PTX_$(1)_tape) $$(PTX_$(1)_step_vjp) $$(META_$(2)) | check-cuda
 	@test -f "$$(PTX_$(1))" -a -f "$$(PTX_$(1)_tape)" -a -f "$$(PTX_$(1)_step_vjp)" || \

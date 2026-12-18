@@ -23,14 +23,16 @@ static eg_status launch_axpb(eg_ctx* ctx, eg_unit* axpb, eg_structure structure,
     eg_plane* planes[2] = { row_plane(ctx, &ty, y + first, count, kDLFloat, 64), row_plane(ctx, &tx, x_in + first, count, kDLFloat, 64) };
     eg_plan* p = planes[0] && planes[1] ? row_plan(ctx, axpb, structure, count) : NULL;
     const int32_t uniform_slots[2] = { 2, 3 };
-    const void* const values[2] = { &a, &b };
+    const eg_value_kind kinds[2]   = { EG_VALUE_REAL, EG_VALUE_REAL };
+    const eg_value values[2]       = { { .r = a }, { .r = b } };
     const int32_t plane_slots[2] = { 0, 1 };
     struct eg_bind_desc d;
     memset(&d, 0, sizeof(d));
     d.struct_size = sizeof(d);
     d.n_planes = 2, d.n_uniforms = 2;
     d.plane_slots = plane_slots, d.planes = planes;
-    d.uniform_slots = uniform_slots, d.uniform_values = values;
+    d.uniform_slots = uniform_slots, d.uniform_kinds = kinds,
+    d.uniform_values = values;
     eg_status s = p ? eg_bind(ctx, p, &d) : EG_FAULT;
     if (s == EG_OK) s = eg_launch(ctx, p, NULL);
     eg_plan_free(ctx, p);

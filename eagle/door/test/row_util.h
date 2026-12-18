@@ -146,14 +146,17 @@ static inline eg_plan* row_plan_bound(eg_ctx* ctx, eg_unit* unit, eg_structure s
     int32_t count = 0;
     for (int32_t s = 0; s < n_slots; ++s)
         if (planes[s] != NULL) slots[count] = s, bound[count++] = planes[s];
-    const void* value = uniform;
+    const eg_value_kind kind = EG_VALUE_REAL;
+    const eg_value value     = { .r = uniform != NULL ? *uniform : 0.0 };
     struct eg_bind_desc d;
     memset(&d, 0, sizeof(d));
     d.struct_size = sizeof(d);
     d.n_planes = count;
     d.plane_slots = slots;
     d.planes = bound;
-    if (uniform != NULL) d.n_uniforms = 1, d.uniform_slots = &uniform_slot, d.uniform_values = &value;
+    if (uniform != NULL)
+        d.n_uniforms = 1, d.uniform_slots = &uniform_slot,
+        d.uniform_kinds = &kind, d.uniform_values = &value;
     if (eg_bind(ctx, p, &d) == EG_OK) return p;
     eg_plan_free(ctx, p);
     return NULL;

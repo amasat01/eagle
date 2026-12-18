@@ -56,8 +56,12 @@ static eg_plan* plan_of(eg_ctx* ctx, eg_unit* unit, eg_structure structure, int6
     return eg_plan_new(ctx, &d, &p) == EG_OK ? p : NULL;
 }
 
-static struct eg_bind_desc binds(int32_t n_planes, const int32_t* slots, eg_plane* const* planes, int32_t n_uniforms,
-                                 const int32_t* uslots, const void* const* values) {
+static struct eg_bind_desc binds(int32_t n_planes, const int32_t* slots,
+    eg_plane* const* planes, int32_t n_uniforms, const int32_t* uslots,
+    const eg_value* values)
+{
+    static const eg_value_kind real[3] = { EG_VALUE_REAL, EG_VALUE_REAL,
+        EG_VALUE_REAL }; /* every uniform of these units is a real */
     struct eg_bind_desc d;
     memset(&d, 0, sizeof(d));
     d.struct_size = sizeof(d);
@@ -66,6 +70,7 @@ static struct eg_bind_desc binds(int32_t n_planes, const int32_t* slots, eg_plan
     d.planes = planes;
     d.n_uniforms = n_uniforms;
     d.uniform_slots = uslots;
+    d.uniform_kinds  = real;
     d.uniform_values = values;
     return d;
 }
@@ -109,7 +114,7 @@ static int lin_bind(eg_ctx* ctx, eg_plan* plan, struct lin* s) {
     const int32_t slots[] = { 0, 1, 2, 4 };
     eg_plane* const planes[] = { s->px, s->pt, s->pdone, s->pT };
     const int32_t us[] = { 5, 6 };
-    const void* const uv[] = { &LA, &LB };
+    const eg_value uv[]         = { { .r = LA }, { .r = LB } };
     const struct eg_bind_desc d = binds(4, slots, planes, 2, us, uv);
     return s->px && s->pt && s->pT && s->pdone && eg_bind(ctx, plan, &d) == EG_OK;
 }
@@ -549,7 +554,7 @@ static void outside_run(eg_ctx* ctx, eg_unit* p, eg_unit* const* units, const eg
                             host_plane(ctx, &tx, n, o->x, kDLFloat, 64), host_plane(ctx, &ttf, n, tfin, kDLFloat, 64),
                             host_plane(ctx, &tdn, n, done, kDLBool, 8) };
     const int32_t slots[5] = { 0, 1, 2, 3, 5 }, us[2] = { 6, 7 };
-    const void* const uv[2] = { &c, &dt };
+    const eg_value uv[2]         = { { .r = c }, { .r = dt } };
     const struct eg_bind_desc bd = binds(5, slots, planes, 2, us, uv);
     eg_plane* const sp[2] = { host_plane(ctx, &s1, n, sx, kDLFloat, 64), host_plane(ctx, &s2, n, sv, kDLFloat, 64) };
     eg_plane* const gp[5] = { host_plane(ctx, &g1, n, o->gx, kDLFloat, 64), host_plane(ctx, &g2, n, o->gv, kDLFloat, 64),
@@ -664,7 +669,7 @@ static void pair_rows(eg_ctx* ctx, int argc, char** argv) {
                                     host_plane(ctx, &tx, pn, x, kDLFloat, 64), host_plane(ctx, &ttf, pn, tfin, kDLFloat, 64),
                                     host_plane(ctx, &tdn, pn, done, kDLBool, 8), ps ? host_plane(ctx, &tcc, pn, cps, kDLFloat, 64) : NULL };
             const int32_t slots[6] = { 0, 1, 2, ps ? 4 : 3, mask_slot, c_slot }, us[2] = { c_slot, dt_slot };
-            const void* const uv[2] = { &c, &dt };
+            const eg_value uv[2] = { { .r = c }, { .r = dt } };
             const struct eg_bind_desc bd = ps ? binds(6, slots, planes, 1, us + 1, uv + 1) : binds(5, slots, planes, 2, us, uv);
             eg_plan* plan = plan_of(ctx, p, structures[si], pn);
             eg_runner* r = NULL;

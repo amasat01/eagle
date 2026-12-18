@@ -260,10 +260,14 @@ int main(int argc, char** argv) {
         eg_plane* planes[4] = { dplane(ctx, &sp_, zeros, PN, kDLFloat, 64), dplane(ctx, &sp_, zeros, PN, kDLFloat, 64), dplane(ctx, &sp_, x0, PN, kDLFloat, 64),
                                 dplane(ctx, &sp_, none, PN, kDLBool, 8) };
         const int32_t slots[4] = { 0, 1, 2, 4 }, us[3] = { 5, 6, 7 };
-        const void* const uv[3] = { &uvals[0], &uvals[1], &uvals[2] };
+        const eg_value_kind uk[3]
+            = { EG_VALUE_REAL, EG_VALUE_REAL, EG_VALUE_REAL };
+        const eg_value uv[3]
+            = { { .r = uvals[0] }, { .r = uvals[1] }, { .r = uvals[2] } };
         struct eg_bind_desc bd = binds(4, slots, planes);
         bd.n_uniforms = 3;
         bd.uniform_slots = us;
+        bd.uniform_kinds       = uk;
         bd.uniform_values = uv;
         struct eg_plan_desc pd;
         memset(&pd, 0, sizeof(pd));

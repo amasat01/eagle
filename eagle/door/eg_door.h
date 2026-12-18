@@ -89,13 +89,15 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "eg_unit_meta.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 /* ---- version ------------------------------------------------------------- */
 
-#define EG_DOOR_VERSION_MAJOR 2u
+#define EG_DOOR_VERSION_MAJOR 3u
 
 /* ---- status: one value per refusal kind ---------------------------------- */
 
@@ -142,14 +144,6 @@ typedef int32_t eg_reduce_policy;
 #define EG_REDUCE_COMPENSATED 0 /**< compensated, canonical order (the default) */
 #define EG_REDUCE_FIXED 1       /**< plain sum in a fixed leaf order */
 
-typedef int32_t eg_reduce_op;
-#define EG_REDUCE_SUM 0
-#define EG_REDUCE_MAX 1
-#define EG_REDUCE_MIN 2
-#define EG_REDUCE_ALL 3 /**< over a uint8 mask */
-#define EG_REDUCE_ANY                                                          \
-    4 /**< the or over a uint8 mask; 0 when no element is set */
-
 typedef int32_t eg_steps_reverse;
 #define EG_STEPS_REVERSE_PER_STEP 0
 #define EG_STEPS_REVERSE_FUSED 1
@@ -176,23 +170,6 @@ typedef int32_t eg_no_event;
 #define EG_NO_EVENT_REFUSE 0 /**< a sample with no crossing in its stop step is refused */
 #define EG_NO_EVENT_ZERO 1   /**< its stop stays the stepped one */
 
-/** What a derived unit is to a runner. The caller builds every derived unit
- * before the runner; eagle only runs them. */
-typedef int32_t eg_derived_role;
-#define EG_DERIVED_TAPE 0         /**< the one-step taping twin (record) */
-#define EG_DERIVED_TAPE_FUSED 1   /**< the K-step taping twin (record) */
-#define EG_DERIVED_STEP_VJP 2     /**< the per-step vjp (reverse) */
-#define EG_DERIVED_FUSED_VJP 3    /**< the K-step vjp (steps_reverse fused) */
-#define EG_DERIVED_REFINE_ENTRY 4 /**< the event refine entry (events refine)  \
-                                   */
-#define EG_DERIVED_REFINE_NEWTON                                               \
-    5 /**< refine entry + its jvp in the event time */
-#define EG_DERIVED_REFINE_VJP                                                  \
-    6 /**< vjp of the refine entry (refine + record) */
-#define EG_DERIVED_STATE_GUARD 7 /**< the state guard (refine) */
-#define EG_DERIVED_STATE_GUARD_VJP                                             \
-    8 /**< vjp of the state guard (refine + record) */
-
 /** The launch shape a run took. */
 typedef int32_t eg_run_mode;
 #define EG_MODE_HOST 0      /**< the host loop */
@@ -213,145 +190,6 @@ typedef int32_t eg_cond_kind;
 #define EG_CAP_DEVICE (UINT64_C(1) << 1)
 #define EG_CAP_COND_IF_ELSE (UINT64_C(1) << 2)
 #define EG_CAP_COND_SWITCH (UINT64_C(1) << 3)
-
-/* ---- unit meta: constant data inside every unit library ------------------ */
-
-/**
- * Every unit library links ONE generated C translation unit of constant data
- * next to its kernel texts (which stay byte-identical) and exports ONE symbol:
- *
- *     const struct eg_library_meta* eg_unit_library_meta(void);
- *
- * (C linkage, default visibility, no side effects, no constructors). Eagle
- * reaches it with dlsym on the library's own handle, so two libraries never
- * collide. Each struct of the tree starts with ``struct_size``, its exact
- * ``sizeof``: a record of another size, or with a non-zero reserved member, is
- * refused by name. ``schema_major`` must equal EG_META_SCHEMA_MAJOR, and any
- * change of a record moves it. Structs are
- * reached through pointers or pointer arrays, never as arrays of structs.
- * The structs below ``eg_unit_meta`` (body, launch, finish, team) are
- * forward-declared here and defined by the typed-meta design.
- */
-#define EG_META_SCHEMA_MAJOR 1u
-#define EG_UNIT_LIBRARY_META_SYMBOL "eg_unit_library_meta"
-/** Bytes of a unit digest. The unit's builder defines what it hashes; eagle
- * only compares. */
-#define EG_DIGEST_BYTES 32
-
-struct eg_unit_body;   /**< the typed walk (eg_unit_meta.h): slots, cells, keyed
-                          and team planes, ... */
-struct eg_unit_launch; /**< lane space, block, box, plane axes, wide placement
-                        */
-struct eg_unit_finish; /**< mask slot, steps (or EG_STEPS_AUTO), steps_max */
-struct eg_unit_team;   /**< a stage's team record */
-struct eg_unit_derived; /**< what a derived unit is to its primal: tape,
-                           reserved slots, slot sources */
-struct eg_unit_gemm;    /**< the matrix products of a dense-contraction unit
-                           (eg_unit_meta.h) */
-struct eg_unit_group;   /**< the group of lanes a unit's body runs over
-                           (eg_unit_meta.h) */
-
-/** A unit named file-independently: its name and digest, never a path. */
-struct eg_unit_ref {
-    uint32_t struct_size;
-    uint32_t reserved0;
-    const char* name;
-    uint8_t digest[EG_DIGEST_BYTES];
-};
-
-/** What the unit of a stage ranges over (``eg_unit_stage.space``). */
-#define EG_STAGE_LANES 0 /**< the lanes of the launch */
-#define EG_STAGE_RUN                                                           \
-    1 /**< the run: one call, after the stages before it folded their cells    \
-         (no team) */
-#define EG_STAGE_KEYS                                                          \
-    2 /**< the keys of the keyed record ``keyed``: one call over the keys,     \
-         after the stages before it folded the keyed plane (no team) */
-
-/** One stage of a split unit: the stage unit by reference, its cells and team.
- */
-struct eg_unit_stage {
-    uint32_t struct_size;
-    int32_t n_cells_in, n_cells_out;
-    int32_t space; /**< EG_STAGE_*; a stage that ranges over the run or the keys
-                      has no team */
-    const struct eg_unit_ref* unit;
-    const char* const* cells_in;
-    const char* const* cells_out;
-    const struct eg_unit_team* team; /**< NULL: no team */
-    int32_t keyed; /**< space KEYS: the record in the unit's keyed table whose
-                      keys the stage ranges over; else -1 */
-    int32_t reserved0;
-};
-
-/** One unit of the library. */
-struct eg_unit_meta {
-    uint32_t struct_size;
-    uint32_t flags; /**< EG_UNIT_CALLER_CARDS, EG_UNIT_CHECKED (eg_unit_meta.h);
-                       other bits are refused */
-    const char* name;
-    uint8_t digest[EG_DIGEST_BYTES];
-    int32_t pattern;     /**< enum of the typed-meta design */
-    int32_t scalar_type; /**< 0 float64, 1 float32, 2 banded: a REAL slot is an
-                            8-byte cell crossing as unsigned 64-bit, made with
-                            eg_banded_pack (refused on a host structure as not
-                            written) */
-    const char* host_entry; /**< symbol of the serial v2 entry, NULL: none */
-    const char*
-        device_image; /**< symbol of the embedded device image, NULL: none */
-    const char* device_function; /**< kernel name inside that image */
-    uint64_t
-        device_image_bytes; /**< 0 when ``device_image_size`` names the size */
-    int32_t device_image_format; /**< EG_IMAGE_* of eg_unit_meta.h: 0 none, 1
-                                    ptx, 2 cubin, 3 fatbin */
-    int32_t n_stages;            /**< 0: not a split unit */
-    const struct eg_unit_stage* const* stages;
-    const struct eg_unit_body* body;
-    const struct eg_unit_launch* launch;
-    const struct eg_unit_finish* finish; /**< NULL: no finish */
-    const char*
-        device_image_size; /**< symbol of a ``uint64_t`` holding the image's
-                              byte count (written at compile time); NULL when
-                              ``device_image`` is NULL */
-    const struct eg_unit_derived*
-        derived;                 /**< NULL: a primal unit (eg_unit_meta.h) */
-    const char* device_compiler; /**< the compiler that made the image, e.g.
-                                    "nvcc 12.6"; NULL: no image */
-    const char* device_flags;    /**< its flags, as given; NULL: no image */
-    int32_t device_ptx_isa; /**< PTX ISA of the image's PTX, major * 10 + minor
-                               (85 = 8.5); 0: no PTX. eg_unit_load refuses an
-                               image with no machine code for the device whose
-                               PTX is newer than the driver takes */
-    int32_t reserved1;
-    const struct eg_unit_gemm*
-        gemm; /**< NULL: none; the matrix products a DEVICE plan runs instead of
-                 a kernel (eg_unit_meta.h) */
-    /* read only with EG_UNIT_CHECKED in ``flags`` */
-    int32_t fault_slot; /**< CHECKED UNIT (EG_UNIT_CHECKED): the SHARED int64
-                           LOOKUP slot of 2 cells (slot ordinal, index) the
-                           unit's generated checks claim (see ``eg_unit_load``);
-                           ignored without the flag */
-    int32_t reserved2;
-    const struct eg_unit_group*
-        group; /**< NULL: the unit has no group; else the set of lanes its body
-                  runs over (eg_unit_meta.h) */
-};
-
-/** The top of the tree: what ``eg_unit_library_meta`` returns. */
-struct eg_library_meta {
-    uint32_t struct_size;
-    uint32_t schema_major, schema_minor;
-    uint32_t n_units;
-    const struct eg_unit_meta* const* units;
-};
-
-/** The exported symbol's type (eagle dlsyms EG_UNIT_LIBRARY_META_SYMBOL). */
-typedef const struct eg_library_meta* (*eg_unit_library_meta_fn)(void);
-
-/** The function every unit library defines (EG_UNIT_LIBRARY_META_SYMBOL);
- *  declared here so a unit library including this header has its definition
- *  checked. Eagle itself never links it: it reaches it by dlsym. */
-const struct eg_library_meta* eg_unit_library_meta(void);
 
 /* ---- structs ------------------------------------------------------------- */
 
@@ -451,8 +289,37 @@ struct eg_plan_desc {
     const int64_t* part_count;    /**< n_partitions entries, else NULL (always NULL with EG_PLAN_SPLIT_EVENLY) */
 };
 
+/** How a uniform's number is stated: a whole number, a real number, or a bool.
+ */
+typedef int32_t eg_value_kind;
+#define EG_VALUE_INT 0  /**< the number is ``eg_value.i`` */
+#define EG_VALUE_REAL 1 /**< the number is ``eg_value.r`` */
+#define EG_VALUE_BOOL 2 /**< ``eg_value.i`` is 0 or 1 */
+
+/** One uniform's number as the caller holds it; the door converts it once to
+ * the slot's wire type. */
+typedef union eg_value {
+    int64_t i;
+    double r;
+} eg_value;
+
 /** INPUT to ``eg_bind`` and ``eg_reverse``: planes and uniforms by SLOT, the
- *  index in the unit meta's slot table (the caller resolves names to slots). */
+ *  index in the unit meta's slot table (the caller resolves names to slots).
+ *  A uniform is given as a kind and a number and converts to the slot's wire
+ *  type (int32, uint32, int64, float32, float64, banded real, bool) exactly,
+ *  or is refused naming the unit, the slot and the reason:
+ *    - an integer slot takes INT in its range, a whole finite REAL in its
+ *      range, and BOOL as 0 or 1;
+ *    - a float slot takes INT that converts back to itself, REAL as is (a
+ *      float32 slot rounds to nearest and refuses a finite value past its
+ *      range), and refuses NaN, infinities and BOOL;
+ *    - a banded slot takes INT exact in float64 and REAL inside the band, and
+ *      refuses BOOL;
+ *    - a bool slot takes INT and BOOL 0 or 1, and refuses REAL.
+ *  A kind other than the three, a uniform array that is NULL with
+ *  ``n_uniforms > 0``, a slot named twice, and a slot that is a plane are
+ *  refused by name. A call that fails changes nothing. ``eg_reverse`` takes no
+ *  uniforms in its seeds or gradients. */
 struct eg_bind_desc {
     uint32_t struct_size;
     uint32_t flags; /**< none defined: must be 0 */
@@ -461,10 +328,8 @@ struct eg_bind_desc {
     const int32_t* plane_slots; /**< n_planes slot indices */
     eg_plane* const* planes; /**< n_planes planes (eagle takes a reference) */
     const int32_t* uniform_slots;       /**< n_uniforms slot indices */
-    const void* const*
-        uniform_values; /**< each read at the slot's wire size (at most 8 bytes:
-                           bool 1, int32/uint32 4, int64 8, a real 4 or 8 by the
-                           unit's scalar); bytes beyond it are ignored */
+    const eg_value_kind* uniform_kinds; /**< n_uniforms kinds */
+    const eg_value* uniform_values;     /**< n_uniforms numbers */
 };
 
 /** Runner flags. */
@@ -508,8 +373,8 @@ struct eg_runner_desc {
                           and window K) or AUTO: a record of a K-step unit
                           (finish.steps K > 1, window 0 or K, events STEP) takes
                           the row of the unit's table for this target
-                          (host_steps_reverse for a host runner,
-                          device_steps_reverse for a device one) nearest (state
+                          (the steps_reverse table of the record of the runner's
+                          own key) nearest (state
                           width, K) by log2 distance, ties to the smaller
                           (width, K, lo, hi); FUSED when the run's regime (n, or
                           n / (SMs * resident threads per SM) for a per-resident
@@ -985,7 +850,11 @@ eg_status eg_host_threads(eg_ctx* ctx, int32_t threads);
  * "unit 'u': slot k ('name'): index i outside its N elements" (N: the slot's
  * plane length); a replay or run stops there. The next launch starts from
  * cleared cells. ``eg_plan_entry_figures`` reports EG_ENTRY_CHECKED for a plan
- * of a checked unit.
+ * of a checked unit. A unit that reads a lookup set (an index map the caller
+ * binds, ``eg_unit_launch.index_map_slot``) must be checked, so that an entry
+ * of the map outside its plane is a FAULT by name at launch and never a read
+ * past the plane; a unit with an index map and no EG_UNIT_CHECKED is refused
+ * BAD_REQUEST at load.
  */
 eg_status eg_unit_load(eg_ctx* ctx, const struct eg_unit_load_desc* desc, eg_unit** out);
 
@@ -1165,6 +1034,21 @@ eg_status eg_plan_free(eg_ctx* ctx, eg_plan* plan);
 eg_status eg_bind(eg_ctx* ctx, eg_plan* plan, const struct eg_bind_desc* desc);
 
 /**
+ * Drop the planes of the named slots: they become unbound, and a launch of the
+ * plan is refused naming the first unbound slot until they are bound again.
+ * The plan handle, every other plane slot's binding and every uniform's value
+ * stay; a dropped plane loses this plan's reference only. Refused BAD_REQUEST
+ * by name, changing nothing: a slot out of range or named twice, a slot eagle
+ * makes, a slot with no plane bound, a uniform slot (a uniform is rebound,
+ * never unbound), a call while recording, and a plan a graph or a runner holds
+ * (unbind it after they are freed), so no recorded graph and no runner replays
+ * a slot that lost its plane. ``n_slots == 0`` is accepted and does nothing;
+ * ``slots`` may then be NULL.
+ */
+eg_status eg_plan_unbind(
+    eg_ctx* ctx, eg_plan* plan, int32_t n_slots, const int32_t* slots);
+
+/**
  * Zero the named OUTPUT slots' bound planes in place, and what eagle owns for
  * each: its compensation companion (zeroed) and an ordered scatter's target
  * scratch plane (made again, as eg_bind does for a rebound target). On a
@@ -1233,7 +1117,9 @@ eg_status eg_banded_pack_scalar(eg_ctx* ctx, double x, uint64_t* out);
  * finished before it (a mask set at bind) are not counted. A mix plane the
  * caller binds is never zeroed: the unit adds into it. Inside ``eg_run`` the
  * finished counter keeps counting over the runner's batch (``eg_runner_reset``
- * clears it). Status: OK; BAD_REQUEST (a slot unbound); FAULT.
+ * clears it). A launch allocates nothing and takes no lock but the context's.
+ * Status: OK; BAD_REQUEST (a slot unbound, named by its number and name);
+ * FAULT.
  */
 eg_status eg_launch(eg_ctx* ctx, eg_plan* plan, uint64_t* tiles);
 
@@ -1586,14 +1472,6 @@ eg_status eg_fft_run(eg_ctx* ctx, eg_fft* plan, eg_plane* in, eg_plane* out);
 eg_status eg_fft_free(eg_ctx* ctx, eg_fft* plan);
 
 /* ---- matrix products ----------------------------------------------------- */
-
-/** ``eg_gemm_desc.flags`` (also ``eg_unit_gemm_call.flags``). */
-#define EG_GEMM_TRANS_A (1u << 0) /**< op(A) = A^T: A is stored (k, m) */
-#define EG_GEMM_TRANS_B (1u << 1) /**< op(B) = B^T: B is stored (n, k) */
-#define EG_GEMM_TRANS_C                                                        \
-    (1u << 2) /**< C is stored through a transposed view: (n, m) */
-#define EG_GEMM_ACCUMULATE                                                     \
-    (1u << 3) /**< C += product (beta 1); without: C = product (beta 0) */
 
 /**
  * INPUT to ``eg_gemm_new``: the product ``C = op(A) op(B)`` (``C += `` with EG_GEMM_ACCUMULATE) of three row-major

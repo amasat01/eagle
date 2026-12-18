@@ -116,10 +116,13 @@ static int phase_make(struct side* s, struct phase* f, eg_unit* osc, eg_unit* co
     const double uvals[3] = { 0.0, 0.05, 2.0 };    /* the oscillator's a, dt, w */
     const int32_t slots[4] = { 0, 1, 2, 4 }, us[3] = { 5, 6, 7 };
     eg_plane* const planes[4] = { f->pt, f->pv, f->px, f->pd };
-    const void* const uv[3] = { &uvals[0], &uvals[1], &uvals[2] };
+    const eg_value_kind uk[3] = { EG_VALUE_REAL, EG_VALUE_REAL, EG_VALUE_REAL };
+    const eg_value uv[3]
+        = { { .r = uvals[0] }, { .r = uvals[1] }, { .r = uvals[2] } };
     struct eg_bind_desc bd = binds(4, slots, planes);
     bd.n_uniforms = 3;
     bd.uniform_slots = us;
+    bd.uniform_kinds       = uk;
     bd.uniform_values = uv;
     struct eg_plan_desc pd;
     memset(&pd, 0, sizeof(pd));

@@ -54,7 +54,9 @@ void count_live(const std::vector<std::int64_t>& classes, const unsigned char* m
 }
 
 /** @brief The live mix now: the classes the segmented plan holds (@p classify: run the classify unit first) and the mask as it stands. */
-void live_mix(eg_ctx& ctx, eg_plan_s& first, eg_plan_s& seg, bool device, bool classify, pol::Mix& mix) {
+void live_mix(Context& ctx, eg_plan_s& first, eg_plan_s& seg, bool device,
+    bool classify, pol::Mix& mix)
+{
     const std::int64_t n = first.n_samples;
     const DLTensor& t = first.bindings[static_cast<std::size_t>(first.unit->finish.mask_slot)].plane->tensor->dl_tensor;
     const std::size_t width = t.dtype.bits / 8;
@@ -76,10 +78,10 @@ void live_mix(eg_ctx& ctx, eg_plan_s& first, eg_plan_s& seg, bool device, bool c
 }
 
 /** @brief Bind the planes and uniforms the runner's plan holds to the segmented plan's slots of the same name (eagle's own slots of the group are made by the plan). */
-void sync_bindings(eg_ctx& ctx, const eg_plan_s& first, eg_plan_s& seg) {
-    std::vector<std::int32_t> plane_slots, uniform_slots;
+void sync_bindings(Context& ctx, const eg_plan_s& first, eg_plan_s& seg)
+{
+    std::vector<std::int32_t> plane_slots;
     std::vector<eg_plane*> planes;
-    std::vector<const void*> values;
     const eg_unit_s& su = *seg.unit;
     for (std::size_t i = 0; i < su.slots.size(); ++i) {
         const SlotFacts& sl = su.slots[i];
@@ -95,8 +97,9 @@ void sync_bindings(eg_ctx& ctx, const eg_plan_s& first, eg_plan_s& seg) {
         if (from == nullptr)
             refuse(EG_BAD_REQUEST, "unit '" + first.unit->name + "': the segmented set's slot '" + sl.name + "' is not a bound slot of the AUTO unit");
         if (sl.role == EG_ROLE_UNIFORM) {
-            uniform_slots.push_back(static_cast<std::int32_t>(i));
-            values.push_back(from->value);
+            bind_value(seg, static_cast<int>(i), from->value,
+                sizeof(from->value)); // the wire bytes the AUTO unit's slot
+                                      // already holds
         } else if (from->plane != seg.bindings[i].plane) {
             plane_slots.push_back(static_cast<std::int32_t>(i));
             planes.push_back(from->plane);
@@ -105,17 +108,17 @@ void sync_bindings(eg_ctx& ctx, const eg_plan_s& first, eg_plan_s& seg) {
     eg_bind_desc d{};
     d.struct_size = sizeof(d);
     d.n_planes = static_cast<std::int32_t>(planes.size());
-    d.n_uniforms = static_cast<std::int32_t>(uniform_slots.size());
     d.plane_slots = plane_slots.data();
     d.planes = planes.data();
-    d.uniform_slots = uniform_slots.data();
-    d.uniform_values = values.data();
+    const Replay replaying; // the planes are the AUTO plan's own: a holder
+                            // moving them to its segment plan
     bind(ctx, &seg, &d);
 }
 
 }  // namespace
 
-void look_check(const eg_ctx& ctx, const eg_runner_desc& desc) {
+void look_check(const Context& ctx, const eg_runner_desc& desc)
+{
     if (desc.plans == nullptr) return;
     for (int i = 0; i < desc.n_plans; ++i) {
         if (ctx.plans.count(desc.plans[i]) == 0 || desc.plans[i]->unit->auto_seg == nullptr) continue;
@@ -131,7 +134,8 @@ void look_check(const eg_ctx& ctx, const eg_runner_desc& desc) {
     }
 }
 
-void look_attach(eg_ctx& ctx, eg_runner_s& runner) {
+void look_attach(Context& ctx, eg_runner_s& runner)
+{
     eg_plan_s& first = *runner.plans[0];
     if (first.unit->auto_seg == nullptr) return;
     auto* look  = new AutoLook;
@@ -151,7 +155,8 @@ void look_attach(eg_ctx& ctx, eg_runner_s& runner) {
     plan_new(ctx, &d, &look->seg);
 }
 
-void look_reset(eg_ctx& ctx, eg_runner_s& runner) {
+void look_reset(Context& ctx, eg_runner_s& runner)
+{
     AutoLook& L = *runner.look;
     L.gain = 1.0;
     L.looks = L.entries = L.leaves = 0;
@@ -161,7 +166,8 @@ void look_reset(eg_ctx& ctx, eg_runner_s& runner) {
     seg_reset(ctx, *L.seg);
 }
 
-void look_free(eg_ctx& ctx, eg_runner_s& runner) {
+void look_free(Context& ctx, eg_runner_s& runner)
+{
     if (runner.look == nullptr) return;
     if (runner.look->seg != nullptr)
         plan_release(ctx, runner.look->seg);
@@ -169,7 +175,8 @@ void look_free(eg_ctx& ctx, eg_runner_s& runner) {
     runner.look = nullptr;
 }
 
-void look_run(eg_ctx& ctx, eg_runner_s* runner, eg_run_report* report) {
+void look_run(Context& ctx, eg_runner_s* runner, eg_run_report* report)
+{
     check_report(report);
     for (const eg_plan_s* p : runner->plans) check_bound(*p);
     AutoLook& L = *runner->look;

@@ -397,7 +397,10 @@ static void run_case(eg_ctx* ctx, eg_unit* unit, const struct unit_spec* u, cons
     const int32_t first_uniform = u->nplanes + __builtin_popcount(u->made);
     const int32_t uniform_slots[3] = { first_uniform, first_uniform + 1, first_uniform + 2 };
     const double one = 1.0;
-    const void* const values[3] = { u->uni[0] != 0.0 ? &u->uni[0] : &one, &u->uni[1], &u->uni[2] };
+    const eg_value_kind kinds[3]
+        = { EG_VALUE_REAL, EG_VALUE_REAL, EG_VALUE_REAL };
+    const eg_value values[3] = { { .r = u->uni[0] != 0.0 ? u->uni[0] : one },
+        { .r = u->uni[1] }, { .r = u->uni[2] } };
     struct eg_bind_desc b;
     memset(&b, 0, sizeof(b));
     b.struct_size = sizeof(b);
@@ -406,6 +409,7 @@ static void run_case(eg_ctx* ctx, eg_unit* unit, const struct unit_spec* u, cons
     b.planes = planes;
     b.n_uniforms = u->has_uniform;
     b.uniform_slots = u->has_uniform ? uniform_slots : NULL;
+    b.uniform_kinds  = u->has_uniform ? kinds : NULL;
     b.uniform_values = u->has_uniform ? values : NULL;
     if (s == EG_OK) s = eg_bind(ctx, plan, &b);
     if (s == EG_OK) s = eg_launch(ctx, plan, NULL);
