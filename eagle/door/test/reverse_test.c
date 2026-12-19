@@ -508,7 +508,7 @@ static void lin_freed_rows(eg_ctx* ctx, const char* lib) {
     eg_unit* units[2] = { load_byte(ctx, lib, "lin", 0xE1), load_byte(ctx, lib, "lin_vjp", 0xE4) };
     const eg_derived_role roles[2] = { EG_DERIVED_TAPE, EG_DERIVED_STEP_VJP };
     eg_plan* plan = lin ? plan_of(ctx, lin, EG_STRUCTURE_HOST_TEAM, LN) : NULL;
-    struct lin s;
+    struct lin s = { 0 };    // its planes wrap this frame's arrays: freed before the function returns
     eg_runner* r = NULL;
     const struct eg_runner_desc d = recorded(&plan, LSTEPS, 1, 0u, roles, units);
     int ok = plan && units[0] && units[1] && lin_bind(ctx, plan, &s) && eg_runner_new(ctx, &d, &r) == EG_OK;
@@ -553,6 +553,7 @@ static void lin_freed_rows(eg_ctx* ctx, const char* lib) {
     for (int i = 0; i < 5; ++i) eg_plane_free(ctx, made[i]);
     eg_runner_free(ctx, r);
     eg_plan_free(ctx, plan);
+    lin_free(ctx, &s);
 }
 
 static void auto_rows(eg_ctx* ctx, const char* lib) {
