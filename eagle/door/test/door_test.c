@@ -4378,8 +4378,13 @@ static void release_under_callers_lock(void* user) {
     pthread_mutex_unlock(&callers_lock);
 }
 
+/* The hand-over between the two threads: the main thread opens round r by storing turn = r, and the caller thread answers
+ * each round with one door call under its lock, then stores done = r. Each round thus has one call of the caller thread,
+ * made while the main thread is inside its own door calls, and neither thread can keep the lock from the other. */
 struct lock_order {
     eg_ctx* ctx;
+    int turn;
+    int done;
     int stop;
     int failed;
 };
@@ -4387,7 +4392,12 @@ struct lock_order {
 /* A caller thread that keeps its own lock across every door call, as a Python thread keeps the interpreter lock. */
 static void* call_door_holding_callers_lock(void* arg) {
     struct lock_order* s = arg;
-    while (!__atomic_load_n(&s->stop, __ATOMIC_ACQUIRE)) {
+    int answered = 0;
+    for (;;) {
+        int turn;
+        while ((turn = __atomic_load_n(&s->turn, __ATOMIC_ACQUIRE)) == answered && !__atomic_load_n(&s->stop, __ATOMIC_ACQUIRE))
+            sched_yield();
+        if (turn == answered) return NULL;
         struct eg_ctx_info info;
         memset(&info, 0, sizeof(info));
         info.struct_size = sizeof(info);
@@ -4395,9 +4405,9 @@ static void* call_door_holding_callers_lock(void* arg) {
         if (eg_ctx_info(s->ctx, &info) != EG_OK)
             __atomic_store_n(&s->failed, 1, __ATOMIC_RELEASE);
         pthread_mutex_unlock(&callers_lock);
-        sched_yield();
+        answered = turn;
+        __atomic_store_n(&s->done, turn, __ATOMIC_RELEASE);
     }
-    return NULL;
 }
 
 /* The deleter of a plane and the release of a host node take a lock that another thread holds while it waits for the context:
@@ -4407,13 +4417,14 @@ static void check_callers_code_runs_outside_the_lock(void) {
     static double v = 1.0;
     struct tensor t;
     struct host_log log = { 0 };
-    struct lock_order order = { make_ctx(), 0, 0 };
+    struct lock_order order = { make_ctx(), 0, 0, 0, 0 };
     pthread_t thread;
     int ok = order.ctx != NULL
         && start_thread(&thread, call_door_holding_callers_lock, &order) == 0;
     const int started = ok;
     alarm(60);
     for (int i = 0; ok && i < ROUNDS; ++i) {
+        __atomic_store_n(&order.turn, i + 1, __ATOMIC_RELEASE);
         eg_plane* plane = wrap(order.ctx, &t, &v, 1, kDLFloat, 64);
         struct eg_host_node_desc d;
         memset(&d, 0, sizeof(d));
@@ -4426,6 +4437,8 @@ static void check_callers_code_runs_outside_the_lock(void) {
         t.managed.deleter = delete_under_callers_lock;
         ok = plane != NULL && eg_host_node_new(order.ctx, &d, &node) == EG_OK && eg_plane_free(order.ctx, plane) == EG_OK && t.deleted == 1 &&
              eg_host_node_free(order.ctx, node) == EG_OK && log.released == i + 1;
+        while (__atomic_load_n(&order.done, __ATOMIC_ACQUIRE) != i + 1)
+            sched_yield();
     }
     alarm(0);
     __atomic_store_n(&order.stop, 1, __ATOMIC_RELEASE);
