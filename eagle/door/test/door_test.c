@@ -1024,6 +1024,31 @@ static void check_size_block(eg_ctx* ctx, char** paths) {
           "a library exporting no size block refused BAD_REQUEST, naming the symbol");
 }
 
+/* The default budget reads OMP_NUM_THREADS once (eg_host_threads): a context made after the variable changes keeps the
+ * budget the first read gave. Runs before any row starts a thread, so the setenv races no reader. */
+static void check_default_budget_read_once(void)
+{
+    struct eg_ctx_info before, after;
+    memset(&before, 0, sizeof(before));
+    before.struct_size = sizeof(before);
+    after = before;
+    eg_ctx* first = make_ctx();
+    const int read = first != NULL && eg_ctx_info(first, &before) == EG_OK;
+    const char* old = getenv("OMP_NUM_THREADS");
+    char* kept = old ? strdup(old) : NULL;
+    char changed[16];
+    snprintf(changed, sizeof(changed), "%d", before.host_threads + 3);
+    setenv("OMP_NUM_THREADS", changed, 1);
+    eg_ctx* second = make_ctx();
+    const int ok = read && second != NULL && eg_ctx_info(second, &after) == EG_OK && after.host_threads == before.host_threads;
+    if (kept) setenv("OMP_NUM_THREADS", kept, 1);
+    else unsetenv("OMP_NUM_THREADS");
+    free(kept);
+    if (first) eg_ctx_free(first);
+    if (second) eg_ctx_free(second);
+    check(ok, "the default host budget reads OMP_NUM_THREADS once: a context made after it changes keeps the first budget");
+}
+
 /* eg_library_info answers without a context: the major the door's macro
  * states, the host's DLPack type and the library's name on a host build; a NULL
  * out and a struct of another size are refused BAD_REQUEST and nothing is
@@ -12608,6 +12633,7 @@ int main(int argc, char** argv) {
         "type kDLCPU, reserved members 0");
     check(eg_host_threads(ctx, 4) == EG_OK && eg_ctx_info(ctx, &info) == EG_OK && info.host_threads == 4,
           "eg_host_threads(4) is in effect for this context");
+    check_default_budget_read_once();
     eg_unit* unit = NULL;
     check(load(ctx, "axpb", 0xA1, &unit) == EG_OK && unit != NULL, "eg_unit_load axpb");
     if (unit == NULL) return 1;
