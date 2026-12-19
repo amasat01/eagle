@@ -1548,7 +1548,7 @@ static void stage_once_device(eg_ctx* ctx, const char* dev_lib) {
         uint64_t tiles = 0;
         int ok = load_split(ctx, dev_lib, "donce", 0xE9, 2, names, bytes, deps, &unit) &&
                  plan_n(ctx, unit, EG_STRUCTURE_DEVICE, n, 0, NULL, NULL, &p) == EG_OK && bind_planes(ctx, p, 3, slots, planes) == EG_OK &&
-                 eg_launch(ctx, p, &tiles) == EG_OK;
+                 eg_launch(ctx, p, &tiles) == EG_OK && eg_sync(ctx) == EG_OK;
         if (ok && n > 0) cudaMemcpy(y, dy, (size_t)n * sizeof(double), cudaMemcpyDeviceToHost);
         if (ok) cudaMemcpy(t, dt, sizeof(double), cudaMemcpyDeviceToHost);
         int doubled = ok;
@@ -1563,6 +1563,86 @@ static void stage_once_device(eg_ctx* ctx, const char* dev_lib) {
         cudaFree(dx), cudaFree(dy), cudaFree(dt);
         free(x), free(y);
     }
+}
+
+/* The oracle of "dwin32" / "dwin64": y[i] is the least sample number j with key(x[j]) == i % 4, or -1 when no sample has that key. */
+static void winners_oracle(const double* x, int64_t n, double* want) {
+    for (int64_t i = 0; i < n; ++i) {
+        want[i] = -1.0;
+        for (int64_t j = 0; j < n; ++j)
+            if ((int64_t)x[j] == i % 4) { want[i] = (double)j; break; }
+    }
+}
+
+/* "dwin32" and "dwin64": the device twins of the host row "stage winners". The ONCE team plane of unsigned sample numbers (uint32 in a unit
+ * of 4-byte addresses, uint64 in one of 8) is refilled all ones before every run, so the second run's larger least numbers win and a key no
+ * lane reaches reads -1; equal to the oracle bitwise in both runs. */
+static void stage_winners_device(eg_ctx* ctx, const char* dev_lib) {
+    static const char* const names32[2] = { "dwinw32", "dwinr32" }, *const names64[2] = { "dwinw64", "dwinr64" };
+    static const uint8_t bytes32[2] = { 0xB1, 0xB2 }, bytes64[2] = { 0xB3, 0xB4 };
+    const int64_t n = 301;
+    for (int wi = 0; wi < 2; ++wi) {
+        double *x = calloc((size_t)n, sizeof(double)), *y = calloc((size_t)n, sizeof(double)), *want = calloc((size_t)n, sizeof(double));
+        double *dx = dev_doubles(NULL, (int)n), *dy = dev_doubles(NULL, (int)n);
+        struct tensor tx, ty;
+        eg_plane *px = wrap(ctx, &tx, dx, 1, n, 0, 1, 0), *py = wrap(ctx, &ty, dy, 1, n, 0, 1, 0);
+        eg_unit *deps[2] = { NULL, NULL }, *unit = NULL;
+        eg_plan* p = NULL;
+        const int32_t slots[2] = { 0, 1 };
+        eg_plane* planes[2] = { py, px };
+        int ok = load_split(ctx, dev_lib, wi ? "dwin64" : "dwin32", wi ? 0xB6 : 0xB5, 2, wi ? names64 : names32, wi ? bytes64 : bytes32, deps,
+                            &unit) &&
+                 plan_n(ctx, unit, EG_STRUCTURE_DEVICE, n, 0, NULL, NULL, &p) == EG_OK && bind_planes(ctx, p, 2, slots, planes) == EG_OK;
+        for (int run = 0; run < 2; ++run) {
+            /* run 0: keys 0, 1, 2 from sample 5 on, key 3 never; run 1: key 0 only from sample 200 on, keys 1 and 2 never */
+            for (int64_t i = 0; i < n; ++i)
+                x[i] = run == 0 ? (i < 5 ? -1.0 : (double)((i * 7) % 3)) : (i < 200 ? (double)(3 + i % 2) : 0.0);
+            winners_oracle(x, n, want);
+            uint64_t tiles = 0;
+            const int ran = ok && cudaMemcpy(dx, x, (size_t)n * sizeof(double), cudaMemcpyHostToDevice) == cudaSuccess &&
+                            eg_launch(ctx, p, &tiles) == EG_OK && eg_sync(ctx) == EG_OK && cudaMemcpy(y, dy, (size_t)n * sizeof(double), cudaMemcpyDeviceToHost) == cudaSuccess;
+            if (!ran) reason_has(ctx, "(the stage winners row)");
+            char what[200];
+            snprintf(what, sizeof(what), "stage winners: DEVICE %s run %d: the least sample number per key, all ones where none won, bitwise",
+                     wi ? "uint64 (8-byte addresses)" : "uint32", run);
+            check(ran && memcmp(y, want, sizeof(double) * (size_t)n) == 0, what);
+        }
+        eg_plane_free(ctx, px), eg_plane_free(ctx, py), eg_plan_free(ctx, p);
+        eg_unit_free(ctx, unit), eg_unit_free(ctx, deps[0]), eg_unit_free(ctx, deps[1]);
+        cudaFree(dx), cudaFree(dy);
+        free(x), free(y), free(want);
+    }
+}
+
+/* "dfill": a ONCE team plane of doubles promised 3.0 at the start of every run; the once stage overwrites it with -7 after the sample stage
+ * read it, so each of two runs reads 3.0 only if the device refilled the whole double before it. */
+static void stage_fill_device(eg_ctx* ctx, const char* dev_lib) {
+    static const char* const names[2] = { "dfillr", "dfillw" };
+    static const uint8_t bytes[2] = { 0xB7, 0xB8 };
+    const int64_t n = 37;
+    double* y = calloc((size_t)n, sizeof(double));
+    double* dy = dev_doubles(NULL, (int)n);
+    struct tensor ty;
+    eg_plane* py = wrap(ctx, &ty, dy, 1, n, 0, 1, 0);
+    eg_unit *deps[2] = { NULL, NULL }, *unit = NULL;
+    eg_plan* p = NULL;
+    const int32_t slots[1] = { 0 };
+    eg_plane* planes[1] = { py };
+    const int ok = load_split(ctx, dev_lib, "dfill", 0xB9, 2, names, bytes, deps, &unit) &&
+                   plan_n(ctx, unit, EG_STRUCTURE_DEVICE, n, 0, NULL, NULL, &p) == EG_OK && bind_planes(ctx, p, 1, slots, planes) == EG_OK;
+    for (int run = 0; run < 2; ++run) {
+        uint64_t tiles = 0;
+        int ran = ok && eg_launch(ctx, p, &tiles) == EG_OK && eg_sync(ctx) == EG_OK && cudaMemcpy(y, dy, (size_t)n * sizeof(double), cudaMemcpyDeviceToHost) == cudaSuccess;
+        if (!ran) reason_has(ctx, "(the stage fill row)");
+        for (int64_t i = 0; i < n; ++i) ran = ran && y[i] == 3.0;
+        char what[160];
+        snprintf(what, sizeof(what), "stage fill: DEVICE run %d: a double team plane promised 3.0 reads 3.0 in every lane", run);
+        check(ran, what);
+    }
+    eg_plane_free(ctx, py), eg_plan_free(ctx, p);
+    eg_unit_free(ctx, unit), eg_unit_free(ctx, deps[0]), eg_unit_free(ctx, deps[1]);
+    cudaFree(dy);
+    free(y);
 }
 
 /* eg_library_info of a library built with the device group, without a context: DLPack's CUDA device type, the name "cuda" and the door
@@ -3874,16 +3954,32 @@ static void persist_refusals(eg_ctx* ctx, const char* dev_lib, eg_unit* dosc) {
 /* dosc32 (an int32 steps word) and doscwide (8-byte addresses, a uint64 finished counter) through the runner, fused and persistent:
  * the door writes each steps word and zeroes and reads each counter at the width its slot states, so both leave dosc's bits and its
  * report (dosc is the oracle: the same kernel body over the other widths). */
+/* Leave all ones in the small blocks the device pool hands out next on @p stream: a cell the door then makes on that stream holds
+ * zero only where the door zeroed it, so a read past the cell's stated width sees all ones instead of a zero that hides it. */
+static int poison_small_blocks(cudaStream_t stream) {
+    void* blocks[64] = { NULL };
+    int ok = 1;
+    for (int k = 0; k < 64; ++k)
+        ok = ok && cudaMallocAsync(&blocks[k], 64, stream) == cudaSuccess && cudaMemsetAsync(blocks[k], 0xFF, 64, stream) == cudaSuccess;
+    for (int k = 0; k < 64; ++k)
+        if (blocks[k] != NULL) cudaFreeAsync(blocks[k], stream);
+    return ok;
+}
+
 static void persist_widths(eg_ctx* ctx, const char* dev_lib, eg_unit* dosc, int64_t small, int64_t big) {
-    eg_unit *narrow = NULL, *wide = NULL;
-    check(load(ctx, dev_lib, "dosc32", 0xCB, &narrow) == EG_OK && load(ctx, dev_lib, "doscwide", 0xCC, &wide) == EG_OK,
-          "eg_unit_load dosc32 (an int32 steps word) and doscwide (8-byte addresses, a uint64 finished counter)");
-    if (narrow == NULL || wide == NULL) {
-        eg_unit_free(ctx, narrow), eg_unit_free(ctx, wide);
+    eg_unit *narrow = NULL, *wide = NULL, *wide32 = NULL;
+    check(load(ctx, dev_lib, "dosc32", 0xCB, &narrow) == EG_OK && load(ctx, dev_lib, "doscwide", 0xCC, &wide) == EG_OK &&
+              load(ctx, dev_lib, "dosc8c32", 0xBA, &wide32) == EG_OK,
+          "eg_unit_load dosc32 (an int32 steps word), doscwide (8-byte addresses, a uint64 finished counter) and dosc8c32 (8-byte "
+          "addresses, a uint32 finished counter)");
+    if (narrow == NULL || wide == NULL || wide32 == NULL) {
+        eg_unit_free(ctx, narrow), eg_unit_free(ctx, wide), eg_unit_free(ctx, wide32);
         return;
     }
+    cudaStream_t poison = NULL;
+    if (cudaStreamCreateWithFlags(&poison, cudaStreamNonBlocking) != cudaSuccess) poison = NULL;
     const int64_t budgets[2] = { 1000, 37 };
-    int ran_ok[2] = { 1, 1 }, same_ok[2] = { 1, 1 };
+    int ran_ok[3] = { 1, 1, 1 }, same_ok[3] = { 1, 1, 1 };
     for (int si = 0; si < 2; ++si)
         for (int bi = 0; bi < 2; ++bi) {
             struct osc_data in, want;
@@ -3891,15 +3987,18 @@ static void persist_widths(eg_ctx* ctx, const char* dev_lib, eg_unit* dosc, int6
             osc_fill(&in, OSC_MIXED);
             struct eg_run_report r0;
             if (!osc_runner_run(ctx, dosc, &in, 0, budgets[bi], &r0, &want, NULL)) {
-                ran_ok[0] = ran_ok[1] = 0;
+                ran_ok[0] = ran_ok[1] = ran_ok[2] = 0;
                 osc_data_free(&in);
                 continue;
             }
-            eg_unit* const units[2] = { narrow, wide };
-            for (int ui = 0; ui < 2; ++ui) {
+            eg_unit* const units[3] = { narrow, wide, wide32 };
+            for (int ui = 0; ui < 3; ++ui) {
                 struct osc_data got;
                 struct eg_run_report r;
-                const int ran = osc_runner_run(ctx, units[ui], &in, 0, budgets[bi], &r, &got, NULL);
+                /* the 4-byte counter of the 8-byte unit is made on a stream whose pool blocks hold all ones: a wider read is not zero */
+                const int poisoned = units[ui] != wide32 || (eg_stream_use(ctx, (uint64_t)(uintptr_t)poison) == EG_OK && poison_small_blocks(poison));
+                const int ran = poisoned && osc_runner_run(ctx, units[ui], &in, 0, budgets[bi], &r, &got, NULL);
+                if (units[ui] == wide32) eg_stream_use(ctx, 0);
                 ran_ok[ui] &= ran;
                 same_ok[ui] &= ran && memcmp(got.x, want.x, (size_t)in.n * sizeof(double)) == 0 &&
                                memcmp(got.k, want.k, (size_t)in.n * sizeof(int32_t)) == 0 && memcmp(got.term, want.term, (size_t)in.n) == 0 &&
@@ -3910,6 +4009,11 @@ static void persist_widths(eg_ctx* ctx, const char* dev_lib, eg_unit* dosc, int6
         }
     check(ran_ok[0] && same_ok[0], "a device runner of a unit with an int32 steps word runs (fused and persistent, budgets 1000 and 37) and leaves the bits and the report of the int64 word");
     check(ran_ok[1] && same_ok[1], "a device runner of a unit of 8-byte addresses with a uint64 finished counter runs (fused and persistent) and leaves the bits and the report of the uint32 counter");
+    check(ran_ok[2] && same_ok[2], "a device runner of a unit of 8-byte addresses with a uint32 finished counter runs (fused and persistent) and leaves the bits and the report of the unit of 4-byte addresses");
+    eg_plan* capped = NULL;
+    check(plan_n(ctx, wide32, EG_STRUCTURE_DEVICE, (int64_t)UINT32_MAX + 1, 0, NULL, NULL, &capped) == EG_BAD_REQUEST && capped == NULL &&
+              reason_has(ctx, "32-bit finished counter"),
+          "eg_plan_new DEVICE of a unit of 8-byte addresses with a uint32 finished counter and 2^32 samples is refused naming the counter");
     struct osc_data in;
     if (osc_data_new(&in, small)) {
         osc_fill(&in, OSC_MIXED);
@@ -3922,6 +4026,8 @@ static void persist_widths(eg_ctx* ctx, const char* dev_lib, eg_unit* dosc, int6
     }
     eg_unit_free(ctx, narrow);
     eg_unit_free(ctx, wide);
+    eg_unit_free(ctx, wide32);
+    if (poison != NULL) cudaStreamSynchronize(poison), cudaStreamDestroy(poison);
 }
 
 static void persist_rows(eg_ctx* ctx, const char* dev_lib) {
@@ -6589,6 +6695,8 @@ int main(int argc, char** argv) {
     recorded_split_device(ctx, dev_lib);
     library_info_device(ctx);
     stage_once_device(ctx, dev_lib);
+    stage_winners_device(ctx, dev_lib);
+    stage_fill_device(ctx, dev_lib);
     describe_recording_device(ctx);
     team_stage_cell_device(ctx, dev_lib);
     recorded_team_split_device(ctx, dev_lib);

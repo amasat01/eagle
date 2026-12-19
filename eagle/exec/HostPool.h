@@ -90,13 +90,19 @@ inline int cgroup_cpu_cap() {
     return std::getline(max, text) ? cgroup_cpu_cap(text) : 0;
 }
 
-/** @brief The first value of `OMP_NUM_THREADS` when it is a positive integer, else 0. */
-inline int omp_num_threads_env() {
-    const char* env = std::getenv("OMP_NUM_THREADS");
-    if (env == nullptr) return 0;
+/** @brief The first value of an `OMP_NUM_THREADS` text when it is a positive integer, else 0 (also for NULL). */
+inline int omp_num_threads_value(const char* text) {
+    if (text == nullptr) return 0;
     char* end = nullptr;
-    const long v = std::strtol(env, &end, 10);
-    return (end != env && v > 0 && v < (1 << 15)) ? static_cast<int>(v) : 0;
+    const long v = std::strtol(text, &end, 10);
+    return (end != text && v > 0 && v < (1 << 15)) ? static_cast<int>(v) : 0;
+}
+
+/** @brief omp_num_threads_value of `OMP_NUM_THREADS`, read once per process, so a launch never searches the
+ *  environment and never races a caller's setenv. */
+inline int omp_num_threads_env() {
+    static const int threads = omp_num_threads_value(std::getenv("OMP_NUM_THREADS"));
+    return threads;
 }
 
 inline void cpu_relax() {
@@ -206,7 +212,7 @@ inline int host_max_threads() {
     const int set = host_threads_setting().load(std::memory_order_relaxed);
     if (set > 0) return set;
     if (detail::host_thread_team() > 0) return detail::host_thread_team();
-    static const int env = detail::omp_num_threads_env();
+    const int env = detail::omp_num_threads_env();
     return env > 0 ? env : detail::host_default_threads();
 }
 

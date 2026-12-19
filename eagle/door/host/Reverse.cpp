@@ -260,6 +260,7 @@ eg_plan_s* inner_plan(
     desc.policy      = EG_REDUCE_FIXED;
     desc.n_samples   = n;
     eg_plan* made    = nullptr;
+    const Replay holding; // a plan of a unit the door holds (a runner's derived unit, a graph's vjp): the caller may have freed its handle
     plan_new(ctx, &desc, &made);
     eg_plan_s* plan  = reinterpret_cast<eg_plan_s*>(made);
     plan->caller_ref = false;

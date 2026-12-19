@@ -1024,6 +1024,31 @@ static void check_size_block(eg_ctx* ctx, char** paths) {
           "a library exporting no size block refused BAD_REQUEST, naming the symbol");
 }
 
+/* The default budget reads OMP_NUM_THREADS once (eg_host_threads): a context made after the variable changes keeps the
+ * budget the first read gave. Runs before any row starts a thread, so the setenv races no reader. */
+static void check_default_budget_read_once(void)
+{
+    struct eg_ctx_info before, after;
+    memset(&before, 0, sizeof(before));
+    before.struct_size = sizeof(before);
+    after = before;
+    eg_ctx* first = make_ctx();
+    const int read = first != NULL && eg_ctx_info(first, &before) == EG_OK;
+    const char* old = getenv("OMP_NUM_THREADS");
+    char* kept = old ? strdup(old) : NULL;
+    char changed[16];
+    snprintf(changed, sizeof(changed), "%d", before.host_threads + 3);
+    setenv("OMP_NUM_THREADS", changed, 1);
+    eg_ctx* second = make_ctx();
+    const int ok = read && second != NULL && eg_ctx_info(second, &after) == EG_OK && after.host_threads == before.host_threads;
+    if (kept) setenv("OMP_NUM_THREADS", kept, 1);
+    else unsetenv("OMP_NUM_THREADS");
+    free(kept);
+    if (first) eg_ctx_free(first);
+    if (second) eg_ctx_free(second);
+    check(ok, "the default host budget reads OMP_NUM_THREADS once: a context made after it changes keeps the first budget");
+}
+
 /* eg_library_info answers without a context: the major the door's macro
  * states, the host's DLPack type and the library's name on a host build; a NULL
  * out and a struct of another size are refused BAD_REQUEST and nothing is
@@ -10772,6 +10797,55 @@ static void check_auto_unpriced(eg_ctx* ctx)
         eg_unit_free(ctx, cls);
 }
 
+/* Loads the "sga" group (classify, both branches, the AUTO unit "sga_heavy") into @p units: [0] classify, [1] branch 1, [2] branch 0, [3] AUTO. */
+static int load_auto_group(eg_ctx* ctx, eg_unit* units[4]) {
+    memset(units, 0, 4 * sizeof(units[0]));
+    if (load(ctx, "sga__cls", 0xC1, &units[0]) != EG_OK || load(ctx, "sga__k1", 0xC3, &units[1]) != EG_OK) return 0;
+    eg_unit* sdeps[2] = { units[1], units[0] };
+    if (load_with(ctx, "sga__k0", 0xC2, sdeps, 2, &units[2]) != EG_OK) return 0;
+    eg_unit* adeps[3] = { units[2], units[1], units[0] };
+    return load_with(ctx, "sga_heavy", 0xC7, adeps, 3, &units[3]) == EG_OK;
+}
+
+/* A runner made after the caller freed its handles to every unit of an AUTO group (the AUTO unit, its segmented set's branch units and
+ * classify unit) attaches its look, whose segmented plan the runner holds, and runs equal to the run with the handles kept; a plan of the
+ * caller on a freed unit is still refused by name. "heavy 20 20 4" of test/auto_decisions.txt splits at step 0, so the segmented plan runs. */
+static void check_auto_look_after_caller_free(eg_ctx* ctx) {
+    static struct auto_set kept, freed;
+    eg_unit *kept_units[4], *freed_units[4];
+    eg_runner *r_kept = NULL, *r_freed = NULL;
+    struct eg_run_report rep_kept, rep_freed;
+    memset(&rep_kept, 0, sizeof(rep_kept)), memset(&rep_freed, 0, sizeof(rep_freed));
+    rep_kept.struct_size = rep_freed.struct_size = sizeof(rep_kept);
+    auto_inputs(&kept, 20, 20), auto_inputs(&freed, 20, 20);
+    int ok = load_auto_group(ctx, kept_units) && load_auto_group(ctx, freed_units) && auto_plan(ctx, kept_units[3], &kept, 1) &&
+             auto_plan(ctx, freed_units[3], &freed, 1);
+    for (int i = 0; i < 4; ++i)    /* the caller lets go of every unit; the plan holds the AUTO unit, which holds its segmented set */
+        if (freed_units[i] != NULL) ok = ok && eg_unit_free(ctx, freed_units[i]) == EG_OK;
+    struct eg_runner_desc dk = runner_desc(&kept.plan, 1, 4), df = runner_desc(&freed.plan, 1, 4);
+    ok = ok && eg_runner_new(ctx, &dk, &r_kept) == EG_OK && eg_run(ctx, r_kept, &rep_kept) == EG_OK;
+    const eg_status made = ok ? eg_runner_new(ctx, &df, &r_freed) : EG_BAD_REQUEST;
+    if (made != EG_OK) {
+        char buf[512];
+        size_t len = 0;
+        if (eg_error(ctx, buf, sizeof(buf), &len) == EG_OK) printf("      runner_new: %s\n", buf);
+    }
+    ok = ok && made == EG_OK && eg_run(ctx, r_freed, &rep_freed) == EG_OK;
+    ok = ok && memcmp(kept.k, freed.k, sizeof(kept.k)) == 0 && memcmp(kept.how, freed.how, sizeof(kept.how)) == 0 &&
+         memcmp(kept.mask, freed.mask, sizeof(kept.mask)) == 0 && rep_freed.launches == rep_kept.launches &&
+         rep_freed.class_sorts == rep_kept.class_sorts && rep_kept.class_sorts > 0 && rep_freed.dispatch_policy == rep_kept.dispatch_policy;
+    check(ok, "AUTO look: a runner made after the caller freed every unit of the group attaches its segmented plan and runs equal to the run "
+              "with the handles kept, bitwise");
+    eg_plan* own = NULL;
+    check(freed_units[2] != NULL && plan(ctx, freed_units[2], EG_STRUCTURE_HOST_TEAM, SGN, 0, NULL, NULL, &own) == EG_BAD_REQUEST && own == NULL &&
+              reason_has(ctx, "freed by the caller"),
+          "AUTO look: the caller's own plan of a branch unit it freed is refused BAD_REQUEST by name while the runner holds it");
+    eg_runner_free(ctx, r_freed), eg_runner_free(ctx, r_kept);
+    eg_plan_free(ctx, freed.plan), eg_plan_free(ctx, kept.plan);
+    for (int i = 0; i < 4; ++i)
+        if (kept_units[i] != NULL) eg_unit_free(ctx, kept_units[i]);
+}
+
 static void check_auto_look(eg_ctx* ctx) {
     eg_unit *cls = NULL, *k1 = NULL, *k0 = NULL, *auto_unit[4] = { NULL, NULL, NULL, NULL }, *fused = NULL;
     const char* names[4] = { "sga_rare", "sga_even", "sga_scalar", "sga_heavy" };
@@ -12608,6 +12682,7 @@ int main(int argc, char** argv) {
         "type kDLCPU, reserved members 0");
     check(eg_host_threads(ctx, 4) == EG_OK && eg_ctx_info(ctx, &info) == EG_OK && info.host_threads == 4,
           "eg_host_threads(4) is in effect for this context");
+    check_default_budget_read_once();
     eg_unit* unit = NULL;
     check(load(ctx, "axpb", 0xA1, &unit) == EG_OK && unit != NULL, "eg_unit_load axpb");
     if (unit == NULL) return 1;
@@ -12623,6 +12698,7 @@ int main(int argc, char** argv) {
     check_weight_row(ctx);
     check_member_id(ctx);
     check_auto_look(ctx);
+    check_auto_look_after_caller_free(ctx);
     check_auto_unpriced(ctx);
     check_segmented_members(ctx);
     check_team_stage_cell(ctx);

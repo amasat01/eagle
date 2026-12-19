@@ -501,6 +501,60 @@ static void auto_case(eg_ctx* ctx, const char* lib, const char* name, uint8_t by
     if (p) eg_unit_free(ctx, p);
 }
 
+/* The caller frees its handles to the primal, the taping twin and the step vjp once the recorded runner holds them: the run and eg_reverse
+ * (whose plans of the twin and the vjp the runner makes) give the closed-form values; a caller's own plan of the freed vjp is refused. */
+static void lin_freed_rows(eg_ctx* ctx, const char* lib) {
+    eg_unit* lin = load_byte(ctx, lib, "lin", 0xE0);
+    eg_unit* units[2] = { load_byte(ctx, lib, "lin", 0xE1), load_byte(ctx, lib, "lin_vjp", 0xE4) };
+    const eg_derived_role roles[2] = { EG_DERIVED_TAPE, EG_DERIVED_STEP_VJP };
+    eg_plan* plan = lin ? plan_of(ctx, lin, EG_STRUCTURE_HOST_TEAM, LN) : NULL;
+    struct lin s;
+    eg_runner* r = NULL;
+    const struct eg_runner_desc d = recorded(&plan, LSTEPS, 1, 0u, roles, units);
+    int ok = plan && units[0] && units[1] && lin_bind(ctx, plan, &s) && eg_runner_new(ctx, &d, &r) == EG_OK;
+    ok = ok && eg_unit_free(ctx, lin) == EG_OK && eg_unit_free(ctx, units[0]) == EG_OK && eg_unit_free(ctx, units[1]) == EG_OK;
+    struct eg_run_report rep;
+    memset(&rep, 0, sizeof(rep));
+    rep.struct_size = sizeof(rep);
+    ok = ok && eg_run(ctx, r, &rep) == EG_OK;
+    double seed[LN], gx[LN], gt[LN], ga = -1.0, gb = -1.0, want_da = 0.0, want_db = 0.0;
+    for (int i = 0; i < LN; ++i) seed[i] = 1.0;
+    struct tensor ts, tgx, tgt, tga, tgb;
+    eg_plane* ps = host_plane(ctx, &ts, LN, seed, kDLFloat, 64);
+    eg_plane* pgx = host_plane(ctx, &tgx, LN, gx, kDLFloat, 64);
+    eg_plane* pgt = host_plane(ctx, &tgt, LN, gt, kDLFloat, 64);
+    eg_plane* pga = host_plane(ctx, &tga, 1, &ga, kDLFloat, 64);
+    eg_plane* pgb = host_plane(ctx, &tgb, 1, &gb, kDLFloat, 64);
+    const int32_t sslot[] = { 0 }, gslot[] = { 0, 1, 5, 6 };
+    eg_plane* const sp[] = { ps };
+    eg_plane* const gp[] = { pgx, pgt, pga, pgb };
+    const struct eg_bind_desc sd = binds(1, sslot, sp, 0, NULL, NULL), gd = binds(4, gslot, gp, 0, NULL, NULL);
+    const eg_status reversed = ok ? eg_reverse(ctx, r, &sd, &gd) : EG_BAD_REQUEST;
+    if (ok && reversed != EG_OK) {
+        char buf[512];
+        size_t len = 0;
+        if (eg_error(ctx, buf, sizeof(buf), &len) == EG_OK) printf("      eg_reverse: %s\n", buf);
+    }
+    ok = ok && reversed == EG_OK;
+    for (int i = 0; ok && i < LN; ++i) {
+        double xk, dx, da, db;
+        lin_closed(1.0 + i / 8.0, 1 + (i * 7) % LSTEPS, &xk, &dx, &da, &db);
+        want_da += da, want_db += db;
+        ok = s.x[i] == xk && close_to(gx[i], dx) && gt[i] == 0.0;
+    }
+    check(ok && close_to(ga, want_da) && close_to(gb, want_db),
+          "freed by the caller: a recorded run and eg_reverse over a primal, twin and vjp the runner holds give the closed-form values");
+    eg_plan* own = NULL;
+    check(r != NULL && eg_plan_new(ctx, &(struct eg_plan_desc){ .struct_size = sizeof(struct eg_plan_desc), .unit = units[1],
+                                                                 .structure = EG_STRUCTURE_HOST_TEAM, .n_samples = LN },
+                                   &own) == EG_BAD_REQUEST && own == NULL && reason_has(ctx, "freed by the caller"),
+          "freed by the caller: the caller's own plan of the vjp it freed is refused BAD_REQUEST by name while the runner holds it");
+    eg_plane* const made[] = { ps, pgx, pgt, pga, pgb };
+    for (int i = 0; i < 5; ++i) eg_plane_free(ctx, made[i]);
+    eg_runner_free(ctx, r);
+    eg_plan_free(ctx, plan);
+}
+
 static void auto_rows(eg_ctx* ctx, const char* lib) {
     struct auto_out a, b;
     auto_case(ctx, lib, "lin3_in", 0xA0, 1, 0, EG_STEPS_REVERSE_AUTO, &a);
@@ -764,6 +818,7 @@ int main(int argc, char** argv) {
     check(eg_ctx_new(&st, &ctx) == EG_OK, "eg_ctx_new host context");
     if (argc == 2) {
         lin_rows(ctx, argv[1]);
+        lin_freed_rows(ctx, argv[1]);
         auto_rows(ctx, argv[1]);
     }
     else pair_rows(ctx, argc, argv);

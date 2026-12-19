@@ -154,6 +154,7 @@ void look_attach(Context& ctx, eg_runner_s& runner)
     d.unit = first.unit->auto_seg;
     d.structure = first.structure;
     d.n_samples = first.n_samples;
+    const Replay holding; // the runner's own plan of a unit it holds: the caller may have freed its handle to it
     plan_new(ctx, &d, &look->seg);
 }
 

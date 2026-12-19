@@ -1402,9 +1402,10 @@ void check_member(const std::unordered_set<H*>& set, const H* handle,
                   "another context)");
 }
 
-/** @brief How many replays by holders (a runner's loop, a graph's launch) this
- * thread is inside: a handle the caller freed that a holder keeps is refused to
- * a caller's entry, never to the holder's replay of it. */
+/** @brief How many calls by holders (a runner's loop, a graph's launch, the plans
+ * a runner or a reverse makes of the units it holds) this thread is inside: a
+ * handle the caller freed that a holder keeps is refused to a caller's entry,
+ * never to the holder's own call on it. */
 inline thread_local int replay_depth = 0;
 struct Replay {
     Replay() { ++replay_depth; }
