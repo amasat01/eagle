@@ -2690,6 +2690,39 @@ static void check_auto_device(eg_ctx* ctx, const char* dev_lib) {
         eg_runner_free(ctx, r);
         dset_free(ctx, &q);
     }
+    {   /* a runner made after the caller freed every unit of a second copy of the group attaches its look and runs equal to the kept group's run */
+        eg_unit *fcls = NULL, *fk1 = NULL, *fk0 = NULL, *fheavy = NULL;
+        int ok = load(ctx, dev_lib, "dsga__cls", 0x91, &fcls) == EG_OK && load(ctx, dev_lib, "dsga__k1", 0x93, &fk1) == EG_OK;
+        eg_unit* fsdeps[2] = { fk1, fcls };
+        struct eg_unit_ref r0 = { .struct_size = sizeof(r0), .name = "dsga__k0" };
+        memset(r0.digest, 0x92, EG_DIGEST_BYTES);
+        struct eg_unit_load_desc d0 = { .struct_size = sizeof(d0), .path = dev_lib, .unit = &r0, .deps = fsdeps, .n_deps = 2 };
+        ok = ok && eg_unit_load(ctx, &d0, &fk0) == EG_OK;
+        eg_unit* fadeps[3] = { fk0, fk1, fcls };
+        struct eg_unit_ref rh = { .struct_size = sizeof(rh), .name = names[3] };
+        memset(rh.digest, 0x94 + 3, EG_DIGEST_BYTES);
+        struct eg_unit_load_desc dh = { .struct_size = sizeof(dh), .path = dev_lib, .unit = &rh, .deps = fadeps, .n_deps = 3 };
+        ok = ok && eg_unit_load(ctx, &dh, &fheavy) == EG_OK;
+        static struct dset kept, freed;
+        eg_runner *rk = NULL, *rf = NULL;
+        struct eg_run_report rep_k, rep_f;
+        ok = ok && dauto_new(ctx, auto_unit[3], 20, 100, 1, &kept) && dauto_new(ctx, fheavy, 20, 100, 1, &freed);
+        eg_unit* const caller_units[4] = { fheavy, fk0, fk1, fcls };    /* the plan holds the AUTO unit, which holds its segmented set */
+        for (int i = 0; i < 4; ++i) ok = ok && eg_unit_free(ctx, caller_units[i]) == EG_OK;
+        ok = ok && dset_run(ctx, &kept, 400, &rk, &rep_k) == EG_OK;
+        const eg_status ran = ok ? dset_run(ctx, &freed, 400, &rf, &rep_f) : EG_FAULT;
+        if (ok && ran != EG_OK) reason_has(ctx, "\x01");    /* prints the refusal */
+        ok = ok && ran == EG_OK && memcmp(kept.k, freed.k, sizeof(kept.k)) == 0 && memcmp(kept.pos, freed.pos, sizeof(kept.pos)) == 0 &&
+             memcmp(kept.mask, freed.mask, sizeof(kept.mask)) == 0 && rep_f.launches == rep_k.launches && rep_f.finished == SGN;
+        check(ok, "DEVICE AUTO look: a runner made after the caller freed every unit of the group attaches its segmented plan and runs equal to the "
+                  "run with the handles kept, bitwise");
+        eg_plan* own = NULL;
+        check(fk0 != NULL && plan_n(ctx, fk0, EG_STRUCTURE_DEVICE, SGN, 0, NULL, NULL, &own) == EG_BAD_REQUEST && own == NULL &&
+                  reason_has(ctx, "freed by the caller"),
+              "DEVICE AUTO look: the caller's own plan of a branch unit it freed is refused BAD_REQUEST by name while the runner holds it");
+        eg_runner_free(ctx, rk), eg_runner_free(ctx, rf);
+        dset_free(ctx, &kept), dset_free(ctx, &freed);
+    }
     for (int u = 0; u < 4; ++u) eg_unit_free(ctx, auto_unit[u]);
     eg_unit_free(ctx, k0), eg_unit_free(ctx, k1), eg_unit_free(ctx, cls), eg_unit_free(ctx, fused);
 }
@@ -5120,6 +5153,31 @@ static void default_stream_pieces_row(eg_ctx* ctx, eg_unit* plain) {
     eg_stream_use(ctx, 0);
 }
 
+/* A device graph holds the runner whose run it recorded: after the caller frees its handle to the runner the graph still replays the run, which
+ * starts the runner afresh and steps every sample to its limit (the closed form); the caller's own eg_run of the freed handle is refused by name. */
+static void held_runner_after_caller_free_device(eg_ctx* ctx, eg_unit* plain) {
+    static struct dcount held;
+    eg_graph* g = NULL;
+    int ok = dcount_new(ctx, plain, 0, 0.0, &held) == EG_OK;
+    if (ok) dcount_inputs(&held);
+    ok = ok && eg_record_begin(ctx) == EG_OK && eg_run(ctx, held.runner, NULL) == EG_OK && eg_record_end(ctx, NULL, &g) == EG_OK &&
+         eg_runner_free(ctx, held.runner) == EG_OK;
+    eg_runner* const freed = held.runner;
+    held.runner = NULL;
+    const eg_status replayed = ok ? eg_graph_launch(ctx, g) : EG_FAULT;
+    if (ok && replayed != EG_OK) reason_has(ctx, "\x01");    /* prints the refusal */
+    int stage = 0;
+    ok = ok && (stage = 1, replayed == EG_OK) && (stage = 2, eg_sync(ctx) == EG_OK) &&
+         (stage = 3, cudaMemcpy(held.k, held.dk, sizeof(held.k), cudaMemcpyDeviceToHost) == cudaSuccess);
+    for (int i = 0; ok && i < DN; ++i) ok = (stage = 4, held.k[i] == held.limit[i]);
+    if (!ok) printf("      stopped at stage %d\n", stage);
+    check(ok, "a device graph replays the run of a runner the caller freed: every sample at its limit, the closed form");
+    check(freed != NULL && eg_run(ctx, freed, NULL) == EG_BAD_REQUEST && reason_has(ctx, "freed by the caller"),
+          "the caller's own eg_run of the runner it freed is refused BAD_REQUEST by name while the graph holds it");
+    if (g) eg_graph_free(ctx, g);
+    dcount_free(ctx, &held);
+}
+
 /* A recording whose capture the caller breaks (a wait on the recorded stream) fails by name at its end, and the next loop, on
  * another stream, runs: the failed capture leaves nothing behind. */
 static void failed_capture_row(eg_ctx* ctx, eg_unit* plain) {
@@ -5170,6 +5228,7 @@ static void default_stream_capture_rows(eg_ctx* ctx, eg_unit* plain, eg_unit* ac
     default_stream_run_row(ctx, active, 4, 0.5, "the same loop over a reordering active set on the driver's default stream");
     default_stream_replay_row(ctx, plain);
     default_stream_pieces_row(ctx, plain);
+    held_runner_after_caller_free_device(ctx, plain);
     failed_capture_row(ctx, plain);
     captured_caller_row(ctx, plain);
 }

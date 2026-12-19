@@ -3540,6 +3540,7 @@ void device_graph_launch(Context& ctx, eg_graph* handle)
 {
     auto* graph = reinterpret_cast<DeviceGraph*>(handle);
     device_quiet(ctx, "eg_graph_launch", EG_NOT_WRITTEN, "a graph inside a device graph is not written in this build of the door");
+    const Replay replaying;    // the runners the graph holds run as its own, also after the caller freed its handles to them
     if (graph->failure) raise_step_failure(*graph->failure);    // a host node of an earlier replay failed
     Current current(ctx.dev);
     reapply_bindings(*graph);
