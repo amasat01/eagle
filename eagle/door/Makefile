@@ -128,12 +128,15 @@ LIB := $(OUT)/libeagle_door.$(SOEXT)
 FIXTURE := $(OUT)/libfixture_unit.so
 TEST := $(OUT)/door_test
 
-.PHONY: all lib symbols confined test check-inputs check-cuda pairs pair-reverse pair-reverse-active pair-reverse-timed pair-reverse-ps pair-reverse-fused pair-reverse-kstep pair-reverse-kstep-auto pair-reverse-param pair-device-reverse-param pair-reverse-kstep3 pair-reverse-kstep7 pair-reverse-kstep8 pair-reverse-reorder pair-reverse-counter pair-refine pair-refine-reverse pair-refine-graph pair-device-refine-graph pair-refine-pend pair-refine-reverse-pend pair-refine-reverse-grid pair-refine-reverse-grid-refused pair-status-grid pair-status-tangent pair-status-two device pair-device-reverse pair-device-refine pair-device-refine-reverse $(PAIR_UNITS:%=pair-%) $(PAIR_DEVICE_UNITS:%=pair-device-%)
+.PHONY: all lib symbols confined test check-inputs check-integers check-cuda pairs pair-reverse pair-reverse-active pair-reverse-timed pair-reverse-ps pair-reverse-fused pair-reverse-kstep pair-reverse-kstep-auto pair-reverse-param pair-device-reverse-param pair-reverse-kstep3 pair-reverse-kstep7 pair-reverse-kstep8 pair-reverse-reorder pair-reverse-counter pair-refine pair-refine-reverse pair-refine-graph pair-device-refine-graph pair-refine-pend pair-refine-reverse-pend pair-refine-reverse-grid pair-refine-reverse-grid-refused pair-status-grid pair-status-tangent pair-status-two device pair-device-reverse pair-device-refine pair-device-refine-reverse $(PAIR_UNITS:%=pair-%) $(PAIR_DEVICE_UNITS:%=pair-device-%)
 all: test
 
-check-inputs:
-	@test -n "$(AETHER_INCLUDE)" || { echo "set AETHER_INCLUDE"; exit 1; }
+# the device fixtures need only the integer header: they check it alone, so an empty INTEGERS_DIR never becomes a bare -I
+check-integers:
 	@test -f "$(INTEGERS_DIR)/raptor_integers.h" || { echo "set INTEGERS_DIR to the directory holding the IR contract's raptor_integers.h"; exit 1; }
+
+check-inputs: check-integers
+	@test -n "$(AETHER_INCLUDE)" || { echo "set AETHER_INCLUDE"; exit 1; }
 	@test -f "$(FACTS)" || { echo "set FACTS to the facts header of the build"; exit 1; }
 	@test -f "$(DOOR_ROWS)" || { echo "set DOOR_ROWS to a row header (default test/rows/: host_device for a CUDA door, host for a host-only door)"; exit 1; }
 
@@ -246,7 +249,7 @@ REV_FIXTURE := $(OUT)/libfixture_reverse.so
 REV_TEST := $(OUT)/reverse_test
 
 # With CUDA the fixture carries the device functions of test/fixture_reverse.cu (sm_61 fatbin), so the graph test records runs of DEVICE runners.
-$(OUT)/fixture_reverse.fatbin: test/fixture_reverse.cu | check-cuda
+$(OUT)/fixture_reverse.fatbin: test/fixture_reverse.cu | check-integers check-cuda
 	@mkdir -p $(OUT)
 	$(NVCC) $(DEPFLAGS) -fatbin -arch=sm_61 -Wno-deprecated-gpu-targets -std=c++20 -ccbin $(CXX) -I$(ROOT) -I$(INTEGERS_DIR) $< -o $@
 
@@ -264,7 +267,7 @@ GRAPH_TEST := $(OUT)/graph_reverse_test
 
 # With CUDA the fixture carries the device functions of test/fixture_graph.cu (sm_61 fatbin); the test runs its gradient rows on a
 # DEVICE context too when the machine has a device.
-$(OUT)/fixture_graph.fatbin: test/fixture_graph.cu | check-cuda
+$(OUT)/fixture_graph.fatbin: test/fixture_graph.cu | check-integers check-cuda
 	@mkdir -p $(OUT)
 	$(NVCC) $(DEPFLAGS) -fatbin -arch=sm_61 -Wno-deprecated-gpu-targets -std=c++20 -ccbin $(CXX) -I$(ROOT) -I$(INTEGERS_DIR) $< -o $@
 
@@ -285,7 +288,7 @@ NO_CUBLAS := $(OUT)/libno_cublas.so
 
 # With CUDA the fixture carries the device functions of test/fixture_gemm.cu (sm_61 fatbin), so a DEVICE plan the door
 # cannot route to cuBLAS has a kernel.
-$(OUT)/fixture_gemm.fatbin: test/fixture_gemm.cu | check-cuda
+$(OUT)/fixture_gemm.fatbin: test/fixture_gemm.cu | check-integers check-cuda
 	@mkdir -p $(OUT)
 	$(NVCC) $(DEPFLAGS) -fatbin -arch=sm_61 -Wno-deprecated-gpu-targets -std=c++20 -ccbin $(CXX) -I$(ROOT) -I$(INTEGERS_DIR) $< -o $@
 
@@ -733,18 +736,18 @@ embed = printf '.section .rodata\n.balign 16\n.globl $(2)\n.type $(2),@object\n$
 DEVICE_FIXTURE := $(OUT)/libfixture_device.so
 DEVICE_TEST := $(OUT)/door_device_test
 
-$(OUT)/fixture_device.fatbin: test/fixture_device.cu | check-cuda
+$(OUT)/fixture_device.fatbin: test/fixture_device.cu | check-integers check-cuda
 	@mkdir -p $(OUT)
 	$(NVCC) $(DEPFLAGS) -fatbin -arch=sm_61 -Wno-deprecated-gpu-targets -std=c++20 -ccbin $(CXX) -I$(ROOT) -I$(INTEGERS_DIR) $< -o $@
 
 # The same kernel as nvcc 12.9 images (test/fixture_device.cu): a fatbin with sm_61 code and compute_61 PTX, PTX only, and an sm_70 cubin.
-$(OUT)/fat129.fatbin: test/fixture_device.cu | check-cuda
+$(OUT)/fat129.fatbin: test/fixture_device.cu | check-integers check-cuda
 	@mkdir -p $(OUT)
 	$(NVCC) $(DEPFLAGS) -fatbin -gencode arch=compute_61,code=[sm_61,compute_61] -Wno-deprecated-gpu-targets -std=c++20 -ccbin $(CXX) -I$(ROOT) -I$(INTEGERS_DIR) $< -o $@
-$(OUT)/ptx129.ptx: test/fixture_device.cu | check-cuda
+$(OUT)/ptx129.ptx: test/fixture_device.cu | check-integers check-cuda
 	@mkdir -p $(OUT)
 	$(NVCC) $(DEPFLAGS) -ptx -arch=compute_61 -Wno-deprecated-gpu-targets -std=c++20 -ccbin $(CXX) -I$(ROOT) -I$(INTEGERS_DIR) $< -o $@
-$(OUT)/sass70.fatbin: test/fixture_device.cu | check-cuda
+$(OUT)/sass70.fatbin: test/fixture_device.cu | check-integers check-cuda
 	@mkdir -p $(OUT)
 	$(NVCC) $(DEPFLAGS) -fatbin -gencode arch=compute_70,code=sm_70 -Wno-deprecated-gpu-targets -std=c++20 -ccbin $(CXX) -I$(ROOT) -I$(INTEGERS_DIR) $< -o $@
 
