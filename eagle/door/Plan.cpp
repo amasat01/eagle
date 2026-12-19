@@ -47,30 +47,41 @@ std::int64_t row_grain(const eg_unit_s& unit) {
     return grain;
 }
 
-/** @brief Whether @p unit, a stage of it or a member of its segmented group takes the sample count as an NSAMPLES uniform. */
-bool takes_nsamples(const eg_unit_s& unit) {
-    for (const SlotFacts& s : unit.slots)
-        if (s.role == EG_ROLE_NSAMPLES) return true;
+/** @brief Whether @p unit, a stage of it or a member of its segmented group is a unit for which @p holds is true. */
+template<typename Holds>
+bool any_unit_run(const eg_unit_s& unit, const Holds& holds) {
+    if (holds(unit)) return true;
     for (const StageFacts& st : unit.stages)
-        if (st.unit != &unit && takes_nsamples(*st.unit)) return true;
+        if (st.unit != &unit && any_unit_run(*st.unit, holds)) return true;
     if (unit.seg.present) {
         for (const eg_unit_s* m : unit.seg.branches)
-            if (m != &unit && takes_nsamples(*m)) return true;
+            if (m != &unit && any_unit_run(*m, holds)) return true;
         for (const eg_unit_s* m : { unit.seg.classify, unit.seg.sweep })
-            if (m != nullptr && m != &unit && takes_nsamples(*m)) return true;
+            if (m != nullptr && m != &unit && any_unit_run(*m, holds)) return true;
     }
     return false;
 }
 
-/** @brief The most samples a host plan of @p unit counts, and the 32-bit holder that sets it (nullptr: nothing narrow, any count).
- *  A host structure keeps a lane in 64 bits except where a unit states a narrower holder; the holders on the host path:
- *  - the NSAMPLES uniform (by the unit ABI) and the finished counter of a unit with a finish: uint32, 2^32 - 1;
+/** @brief Whether @p unit, a stage of it or a member of its segmented group takes the sample count in a 32-bit NSAMPLES slot (a UINT32
+ *  slot: a unit of 4-byte addresses; a UINT64 slot holds any count). */
+bool takes_nsamples(const eg_unit_s& unit) {
+    return any_unit_run(unit, [](const eg_unit_s& u) {
+        return std::any_of(u.slots.begin(), u.slots.end(),
+                           [](const SlotFacts& s) { return s.role == EG_ROLE_NSAMPLES && s.dtype == EG_DTYPE_UINT32; });
+    });
+}
+
+/** @brief The most samples a plan of @p unit counts, on any structure, and the 32-bit holder that sets it (nullptr: nothing
+ *  narrow, any count). A lane is kept in 64 bits except where a unit states a narrower holder:
+ *  - the NSAMPLES uniform of a unit of 4-byte addresses (UINT32) and a uint32 finished counter, whatever the address width: 2^32 - 1;
  *    a runner's counters and the segmented group's member calls share them;
+ *  - the address type of a unit of 4-byte addresses (it, a stage or a member), with no other holder: uint32, 2^32 - 1;
  *  - the active map (Context.h ActiveState, Runner.cpp compact), a 32-bit index map, the key-order plane of a KEY group, the lane a
  *    cell that takes a position stores (Ops.cpp ScanWinner), a segmented group's permutation and stale map (Context.h SegState):
  *    int32 lanes, 2^31 - 1.
- *  A unit with a 64-bit index map and none of these runs over any count. A device structure is not decided here. */
-std::int64_t host_most_samples(const eg_unit_s& unit, const char*& holder) {
+ *  A unit of 8-byte addresses with a 64-bit index map and none of these runs over any count. A holder named first keeps the name
+ *  when the address type sets the same limit. */
+std::int64_t most_samples(const eg_unit_s& unit, const char*& holder) {
     constexpr std::int64_t most32 = std::numeric_limits<std::int32_t>::max(), most_u32 = std::numeric_limits<std::uint32_t>::max();
     std::int64_t most = std::numeric_limits<std::int64_t>::max();
     holder = nullptr;
@@ -84,8 +95,10 @@ std::int64_t host_most_samples(const eg_unit_s& unit, const char*& holder) {
     if (std::any_of(unit.cells.begin(), unit.cells.end(), [](const CellFacts& c) { return c.position; }) ||
         std::any_of(unit.split_cells.begin(), unit.split_cells.end(), [](const SplitCell& c) { return c.position; }))
         narrow(most32, "32-bit lane of a cell's position");
-    if (unit.finish.present) narrow(most_u32, "32-bit finished counter");
+    if (unit.finish.present && unit.slots[static_cast<std::size_t>(unit.finish.counter_slot)].dtype == EG_DTYPE_UINT32)
+        narrow(most_u32, "32-bit finished counter");
     if (takes_nsamples(unit)) narrow(most_u32, "32-bit NSAMPLES uniform");
+    if (any_unit_run(unit, [](const eg_unit_s& u) { return u.address_bytes == 4; })) narrow(most_u32, "32-bit address");
     return most;
 }
 
@@ -360,6 +373,8 @@ DLDataType scratch_dtype(std::int32_t dtype, std::int32_t scalar) {
     switch (dtype) {
         case EG_DTYPE_INT64: return DLDataType{ kDLInt, 64, 1 };
         case EG_DTYPE_INT32: return DLDataType{ kDLInt, 32, 1 };
+        case EG_DTYPE_UINT32: return DLDataType{ kDLUInt, 32, 1 };
+        case EG_DTYPE_UINT64: return DLDataType{ kDLUInt, 64, 1 };
         case EG_DTYPE_BOOL: return DLDataType{ kDLBool, 8, 1 };
         case EG_DTYPE_BAND_PARTIAL: return DLDataType{ kDLUInt, 128, 1 };
         default: return real_dtype(scalar);    // REAL: the record check lets no other type through
@@ -380,6 +395,7 @@ bool dtype_ok(const DLDataType& t, const SlotFacts& s, std::int32_t scalar) {
         case EG_DTYPE_INT64: return t.code == kDLInt && t.bits == 64;
         case EG_DTYPE_INT32: return t.code == kDLInt && t.bits == 32;
         case EG_DTYPE_UINT32: return t.code == kDLUInt && t.bits == 32;
+        case EG_DTYPE_UINT64: return t.code == kDLUInt && t.bits == 64;
         case EG_DTYPE_BAND_PARTIAL: return t.code == kDLUInt && t.bits == 128;
         default: return (t.code == kDLBool || t.code == kDLUInt) && t.bits == 8;  // EG_DTYPE_BOOL (a mask too)
     }
@@ -810,16 +826,13 @@ void plan_new(Context& ctx, const eg_plan_desc* desc, eg_plan** out)
     if (d.policy != EG_REDUCE_COMPENSATED && d.policy != EG_REDUCE_FIXED)
         refuse(EG_BAD_REQUEST, "unknown reduce policy " + std::to_string(d.policy));
     if (d.n_samples < 0) refuse(EG_BAD_REQUEST, "n_samples " + std::to_string(d.n_samples) + " < 0");
-    // A plan counts what the structures it will use hold. A device structure counts samples in uint32 (the NSAMPLES uniform and
-    // a runner's finished counter). A host structure keeps lanes in 64 bits; only a unit's stated 32-bit holder (see
-    // host_most_samples) limits its plan, so a unit with a 64-bit index map runs over more than 2^31 - 1 lanes.
+    // A plan keeps lanes in 64 bits on every structure; only a unit's stated 32-bit holders and its own address type (see
+    // most_samples) limit it, so a unit of 8-byte addresses with a 64-bit index map runs over more than 2^32 - 1 lanes.
     const char* holder = nullptr;
-    const std::int64_t most_samples = device ? static_cast<std::int64_t>(std::numeric_limits<std::uint32_t>::max())
-                                             : host_most_samples(*d.unit, holder);
-    if (d.n_samples > most_samples)
-        refuse(EG_BAD_REQUEST, "unit '" + d.unit->name + "': n_samples " + std::to_string(d.n_samples) + " is above " + std::to_string(most_samples) +
-               ", the most " + (device ? "a device plan counts (the unit ABI's NSAMPLES uniform and a runner's finished counter are uint32)"
-                                       : std::string("its ") + holder + " counts"));
+    const std::int64_t most = most_samples(*d.unit, holder);
+    if (d.n_samples > most)
+        refuse(EG_BAD_REQUEST, "unit '" + d.unit->name + "': n_samples " + std::to_string(d.n_samples) + " is above " +
+               std::to_string(most) + ", the most its " + holder + " counts");
     if (!device && d.unit->scalar_type == EG_SCALAR_BANDED)
         refuse(EG_NOT_WRITTEN, "unit '" + d.unit->name + "': a BANDED unit on a host structure");
     if (!device && d.unit->host_entry == nullptr && d.unit->stages.empty())
@@ -891,6 +904,10 @@ void plan_new(Context& ctx, const eg_plan_desc* desc, eg_plan** out)
     plan->unit = d.unit;
     plan->structure = d.structure;
     plan->n_samples = d.n_samples;
+    if (d.unit->finish.present)    // the finished counter at the width its slot states
+        plan->finished.set_bytes(d.unit->slots[static_cast<std::size_t>(d.unit->finish.counter_slot)].dtype == EG_DTYPE_UINT64 ? 8 : 4);
+    if (takes_nsamples(*d.unit)) plan->samples32 = static_cast<std::uint32_t>(d.n_samples);    // checked against the uniform above
+    plan->samples64 = static_cast<std::uint64_t>(d.n_samples);    // n_samples >= 0, checked above
     try {
         plan->parts = std::move(parts);
         plan->gemm = std::move(gemm);
@@ -900,13 +917,13 @@ void plan_new(Context& ctx, const eg_plan_desc* desc, eg_plan** out)
             device_plan_cells(*plan);
             bind_handle(*plan, d.unit->finish.counter_slot, reinterpret_cast<void*>(plan->device_counter), 1);
         } else if (d.unit->finish.present) {    // the finished counter: one uint32 cell (its element count)
-            bind_handle(*plan, d.unit->finish.counter_slot, &plan->finished, 1);
+            bind_handle(*plan, d.unit->finish.counter_slot, plan->finished.data(), 1);
         }
         for (std::size_t i = 0; i < d.unit->slots.size(); ++i)    // eagle passes the sample count
             if (d.unit->slots[i].role == EG_ROLE_NSAMPLES) {
                 eg_plan_s::Binding& b = plan->bindings[i];
-                const std::uint32_t n32 = static_cast<std::uint32_t>(d.n_samples);
-                std::memcpy(b.value, &n32, sizeof(n32));
+                const bool wide = d.unit->slots[i].dtype == EG_DTYPE_UINT64;
+                std::memcpy(b.value, nsamples_param(*plan, d.unit->slots[i]), wide ? sizeof(plan->samples64) : sizeof(plan->samples32));
                 b.bound = true;
                 plan->params[i] = b.value;
             }
@@ -954,8 +971,8 @@ void plan_new(Context& ctx, const eg_plan_desc* desc, eg_plan** out)
             const std::int64_t count = t.unit == EG_UNIT_ONCE ? 1 : t.unit == EG_UNIT_KEY ? key_count(*d.unit, d.unit->keyed[static_cast<std::size_t>(t.keyed)], d.n_samples) : d.n_samples;
             const std::int64_t units = t.wide != EG_WIDE_WARP_TILED ? count : device ? (count + 31) / 32 * 32 : 1;
             sizes.push_back(t.unit == EG_UNIT_TARGET ? 0 : std::max<std::int64_t>(1, t.per_lane * units));    // a TARGET plane is made when its target is bound
-            if (device && t.fill_promised && t.wide == EG_WIDE_NONE && t.dtype == EG_DTYPE_REAL && d.unit->scalar_type != EG_SCALAR_FLOAT32 && t.fill != 0)
-                refuse(EG_NOT_WRITTEN, "unit '" + d.unit->name + "': team plane '" + t.name + "' is refilled with a nonzero double on the device, which is not written");
+            if (device && t.fill_promised && t.wide == EG_WIDE_NONE && t.dtype == EG_DTYPE_REAL && d.unit->scalar_type == EG_SCALAR_BANDED && t.fill != 0)
+                refuse(EG_NOT_WRITTEN, "unit '" + d.unit->name + "': team plane '" + t.name + "' is refilled with a nonzero banded value on the device, which is not written");
         }
         if (device && !sizes.empty()) {    // the planes together must fit the device (the old bind's refusal, naming the stage that needs most)
             std::vector<std::int64_t> bytes;
@@ -998,14 +1015,16 @@ void plan_new(Context& ctx, const eg_plan_desc* desc, eg_plan** out)
             const SegFacts& g = d.unit->seg;
             SegState& st = plan->seg;
             const DLDataType i64{ kDLInt, 64, 1 };
+            st.cls_bytes = index_bytes(d.unit->slots[static_cast<std::size_t>(g.class_slot)].dtype);    // the class plane at the width the unit states
             if (device) {    // the offsets and class planes live in device memory; the sort's own buffers are made at the first launch
                 plan->segdev.push_back(make_plane(ctx, i64, { g.k + 1 }, true));
-                plan->segdev.push_back(make_plane(ctx, i64, { std::max<std::int64_t>(d.n_samples, 1) }, true));
+                const DLDataType cls{ kDLInt, static_cast<std::uint8_t>(st.cls_bytes * 8), 1 };
+                plan->segdev.push_back(make_plane(ctx, cls, { std::max<std::int64_t>(d.n_samples, 1) }, true));
                 bind_handle(*plan, g.offsets_slot, plan->segdev[0]->tensor->dl_tensor.data, static_cast<std::uint64_t>(g.k) + 1);
                 bind_handle(*plan, g.class_slot, plan->segdev[1]->tensor->dl_tensor.data, static_cast<std::uint64_t>(d.n_samples));
             } else {
                 st.offsets.assign(static_cast<std::size_t>(g.k) + 1, 0);
-                st.cls.assign(static_cast<std::size_t>(d.n_samples), 0);
+                st.cls.assign(static_cast<std::size_t>(d.n_samples) * st.cls_bytes, 0);
                 bind_handle(*plan, g.offsets_slot, st.offsets.data(), static_cast<std::uint64_t>(g.k) + 1);
                 bind_handle(*plan, g.class_slot, st.cls.data(), static_cast<std::uint64_t>(d.n_samples));
             }
@@ -1337,6 +1356,14 @@ void* steps_cell(const eg_plan_s& plan) {
     return plan.structure == EG_STRUCTURE_DEVICE ? reinterpret_cast<void*>(plan.device_steps) : static_cast<void*>(const_cast<std::int64_t*>(&plan.steps_word));
 }
 
+std::int64_t steps_of(const eg_plan_s& plan) {
+    return index_at(steps_cell(plan), index_bytes(plan.unit->slots[static_cast<std::size_t>(plan.unit->finish.steps_slot)].dtype), 0);
+}
+
+void set_steps(eg_plan_s& plan, std::int64_t steps) {
+    put_index(steps_cell(plan), index_bytes(plan.unit->slots[static_cast<std::size_t>(plan.unit->finish.steps_slot)].dtype), 0, steps);
+}
+
 namespace {
 /** @brief Read @p bytes at @p at into @p out: device memory (ordered after the context's queued work) for a DEVICE plan, else host memory. */
 void read_cell(const eg_plan_s& plan, const void* at, void* out, std::size_t bytes) {
@@ -1365,10 +1392,16 @@ void plan_counters(Context& ctx, const eg_plan_s* plan,
     c.finished = -1;
     c.steps = -1;
     if (u.finish.present) {
-        std::uint32_t finished = 0;
-        read_cell(*plan, plan->structure == EG_STRUCTURE_DEVICE ? reinterpret_cast<const void*>(plan->device_counter) : &plan->finished, &finished, sizeof(finished));
+        FinishCell finished = plan->finished;    // the counter's width
+        read_cell(*plan, plan->structure == EG_STRUCTURE_DEVICE ? reinterpret_cast<const void*>(plan->device_counter) : plan->finished.data(),
+                  finished.data(), finished.bytes());
         c.finished = finished;
-        if (u.finish.steps_slot >= 0) read_cell(*plan, steps_cell(*plan), &c.steps, sizeof(c.steps));
+        if (u.finish.steps_slot >= 0) {
+            const std::size_t bytes = index_bytes(u.slots[static_cast<std::size_t>(u.finish.steps_slot)].dtype);
+            unsigned char word[8] = {};
+            read_cell(*plan, steps_cell(*plan), word, bytes);
+            c.steps = index_at(word, bytes, 0);
+        }
     }
     if (mix_cap > 0) {
         std::size_t group = 0;

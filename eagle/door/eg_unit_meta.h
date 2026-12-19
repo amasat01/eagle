@@ -3,7 +3,7 @@
 /**
  * @file eg_unit_meta.h
  * @brief The unit meta: the constant data every unit library carries and the
- *        runtime reads when it loads a unit (EG_META_SCHEMA_MAJOR 2). The
+ *        runtime reads when it loads a unit (EG_META_SCHEMA_MAJOR 3). The
  *        library tree, the unit, its stages, body, launch, finish, team,
  *        group, derived, gemm and target records, and every closed set they
  *        need. This header stands alone: a unit library's meta source includes
@@ -74,7 +74,7 @@ extern "C" {
 /* ---- version and the exported symbol --------------------------------------
  */
 
-#define EG_META_SCHEMA_MAJOR 2u
+#define EG_META_SCHEMA_MAJOR 3u
 #define EG_UNIT_LIBRARY_META_SYMBOL "eg_unit_library_meta"
 /** Bytes of a unit digest. The unit's builder defines what it hashes; the
  * runtime only compares. */
@@ -176,9 +176,11 @@ typedef int32_t eg_wire_dtype;
 #define EG_DTYPE_REAL 0         /**< the unit's scalar_type: f64, f32, or in a banded unit an 8-byte cell crossing as unsigned 64-bit (eg_banded_pack) */
 #define EG_DTYPE_INT64 1        /**< signed 64-bit, and nothing else */
 #define EG_DTYPE_INT32 2        /**< signed 32-bit, and nothing else */
-#define EG_DTYPE_UINT32 3       /**< unsigned 32-bit (the finished counter, a mix counter) */
+#define EG_DTYPE_UINT32 3       /**< unsigned 32-bit (a mix counter; the NSAMPLES value of a 4-byte unit; a finished counter of any unit) */
 #define EG_DTYPE_BOOL 4
 #define EG_DTYPE_BAND_PARTIAL 5 /**< 16 bytes: a partial sum of a BANDED unit's team plane */
+#define EG_DTYPE_UINT64 6       /**< unsigned 64-bit, a unit of 8-byte addresses only: its NSAMPLES value and a plane of its sample
+                                     numbers (a winner plane, all ones where no lane won), its finished counter; not a uniform or a mask */
 
 /** How a unit's loads and stores relate samples (eg_plan_new's structure check). */
 typedef int32_t eg_access;
@@ -326,7 +328,7 @@ struct eg_unit_keyed {
  *  every stage unit binds by name. */
 struct eg_unit_team_plane {
     uint32_t struct_size;
-    eg_wire_dtype dtype;      /**< REAL, INT32 or BAND_PARTIAL */
+    eg_wire_dtype dtype;      /**< REAL, INT32, BAND_PARTIAL, UINT32 or UINT64 (a unit of 8-byte addresses only): an unsigned plane holds sample numbers */
     eg_plane_unit unit;       /**< what a slice stands for */
     eg_plane_layout layout;   /**< the plane's own shape */
     eg_wide_layout wide;      /**< wide placement: the unit count and whether it is filled */
@@ -334,7 +336,8 @@ struct eg_unit_team_plane {
     int32_t target_slot;      /**< unit TARGET: the slot whose cells the slices stand for, else -1 */
     int32_t reserved0;
     int64_t per_lane;         /**< elements of one slice */
-    int64_t fill;             /**< value at the start of every run; read only when ``fill_promised`` is 1 and ``wide`` is NONE */
+    int64_t fill;             /**< value at the start of every run; read only when ``fill_promised`` is 1 and ``wide`` is NONE; on an unsigned
+                                   plane -1 is all ones and any other value is one of the plane's width */
     const char* name;         /**< joins the stage slot of that name; reasons (the scratch byte refusal) */
     int32_t target_stage;     /**< unit TARGET: index in the kernel's stages of the unit whose body holds ``target_slot``; -1: this unit */
     int32_t fill_promised;    /**< 1: ``fill`` is promised at the start of every run; 0: no fill is promised and ``fill`` is not read */
@@ -363,7 +366,8 @@ struct eg_unit_dispatch {
     uint32_t struct_size;
     eg_dispatch_strategy strategy;
     int32_t mix_slot;         /**< AUTO: the uint32 branch-mix counters eagle makes (unless the caller binds some) and the kernel fills, else -1 */
-    int32_t class_slot;       /**< a classify unit: its per-sample class plane; a dynamic branch unit: the class plane eagle makes; else -1 */
+    int32_t class_slot;       /**< a classify unit: its per-sample class plane; a dynamic branch unit: the class plane eagle makes; else -1.
+                                   INT32 or INT64, the width the unit states (one width for the group's units) */
     int32_t stale_slot;       /**< SEGMENTED with a dynamic selector: per-sample stale mask eagle makes, else -1 */
     int32_t offsets_slot;     /**< a branch unit: the K+1 run offsets eagle makes, else -1 */
     const struct eg_unit_ref* classify; /**< a static-selector branch unit: the classify unit (passed in deps), NULL: none */
@@ -486,8 +490,9 @@ struct eg_unit_finish {
     uint32_t struct_size;
     uint32_t flags;           /**< EG_FINISH_* */
     int32_t mask_slot;        /**< the TERMINATED slot it marks (the plan carrying the finish) */
-    int32_t counter_slot;     /**< the uint32 LOOKUP cell it counts newly finished samples into (eagle-made) */
-    int32_t steps_slot;       /**< steps AUTO: the one-cell int64 LOOKUP word the runner sets per launch (eagle makes it unless the caller binds a plane there), else -1 */
+    int32_t counter_slot;     /**< the LOOKUP cell it counts newly finished samples into (eagle-made), of the unit's address type:
+                                   UINT32 at 4 bytes, UINT64 at 8 */
+    int32_t steps_slot;       /**< steps AUTO: the one-cell INT32 or INT64 LOOKUP word the runner sets per launch at that width (eagle makes it unless the caller binds a plane there), else -1 */
     int32_t reserved0;
     int64_t steps;            /**< steps one launch takes, >= 1; EG_STEPS_AUTO; 0 (absent) is refused, EG_BAD_REQUEST */
     int64_t steps_max;        /**< AUTO: the most steps one launch takes, >= 1; else 0 */
@@ -753,12 +758,12 @@ struct eg_unit_derived {
     int32_t tape_slot;
     int32_t n_taped;
     int32_t tape_rows;        /**< rows per recorded step: the sum of the taped rows */
-    int32_t steps_slot;       /**< applied steps, int64 per sample */
-    int32_t tape_on_slot;
+    int32_t steps_slot;       /**< applied steps per sample, INT32 or INT64 */
+    int32_t tape_on_slot;     /**< the tape switch: a uniform, INT32 or INT64 */
     int32_t time0_slot;       /**< the time plane's start copy */
-    int32_t fused_steps_slot; /**< the int64 word of steps a fused launch fuses, set by the runner, on any derived unit
+    int32_t fused_steps_slot; /**< the word of steps a fused launch fuses, set by the runner, on any derived unit
                                    that reads one (the K-step twin; the K-step reverse unit if it reads one); a LOOKUP
-                                   int64 with no link. A launch takes at most the twin's finish.steps_max when its
+                                   INT32 or INT64 with no link. A launch takes at most the twin's finish.steps_max when its
                                    finish.steps is AUTO, else finish.steps. A FUSED_VJP compiles K in: steps_reverse
                                    FUSED needs the primal's finish.steps equal to the record window (K) */
     int32_t n_links;
@@ -956,10 +961,12 @@ struct eg_unit_meta {
     const struct eg_unit_group* group; /**< NULL: the unit has no group; else
                                           the set of lanes its body runs over */
     int32_t address_bytes; /**< 4 or 8: the width of the unit's addresses
-                              (the index width of its build);
-                              ``eg_unit_load`` refuses a value other than the
-                              one the library's
-                                ``eagle_layout_sizes`` states */
+                              (the index width of its build), its own and not
+                              the runtime's: units of both widths load side by
+                              side. ``eg_unit_load`` refuses any other value and
+                              a value other than the one the library's
+                              ``eagle_layout_sizes`` states. Its NSAMPLES slot
+                              is its address type: UINT32 at 4, UINT64 at 8 */
     int32_t n_targets;
     const struct eg_unit_target* const*
         targets; /**< ``n_targets`` records sorted by key, keys unique (TARGET

@@ -15,6 +15,7 @@
 #include <cstring>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <limits>
 #include <memory>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -128,8 +129,8 @@ T read_record(const T* in, const std::string& what)
     return *in;
 }
 
-/** @brief Check one slot and copy its facts (the roles and dtypes this slice runs). */
-SlotFacts read_slot(const eg_unit_slot* in, const std::string& unit, int index) {
+/** @brief Check one slot of a unit of @p address_bytes addresses and copy its facts (the roles and dtypes this slice runs). */
+SlotFacts read_slot(const eg_unit_slot* in, const std::string& unit, int index, std::int32_t address_bytes) {
     const std::string what = "unit '" + unit + "' slot " + std::to_string(index);
     const eg_unit_slot s    = read_record(in, what);
     const std::string named = what + " ('" + (s.name ? s.name : "?") + "')";
@@ -148,8 +149,14 @@ SlotFacts read_slot(const eg_unit_slot* in, const std::string& unit, int index) 
                " without a gather pattern on a GATHER slot");
     if (s.role < EG_ROLE_MUTABLE || s.role > EG_ROLE_EXTENT)
         refuse(EG_NOT_WRITTEN, named + ": unknown role " + std::to_string(s.role));
-    if (s.dtype < EG_DTYPE_REAL || s.dtype > EG_DTYPE_BAND_PARTIAL)
+    if (s.dtype < EG_DTYPE_REAL || s.dtype > EG_DTYPE_UINT64)
         refuse(EG_NOT_WRITTEN, named + ": unknown dtype " + std::to_string(s.dtype));
+    if (s.dtype == EG_DTYPE_UINT64 && (s.role == EG_ROLE_UNIFORM || s.role == EG_ROLE_TERMINATED))    // uint64 is a plane row
+        refuse(EG_NOT_WRITTEN, named + ": a UINT64 " + (s.role == EG_ROLE_UNIFORM ? "uniform" : "mask") +
+               " is not written: a UINT64 slot is a plane of sample numbers or the sample count");
+    if (s.dtype == EG_DTYPE_UINT64 && s.role != EG_ROLE_NSAMPLES && address_bytes != 8)    // a sample number is the unit's index width
+        refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + named + ": a UINT64 plane holds a sample number of a unit of 8-byte "
+               "addresses, and this unit's addresses are " + std::to_string(address_bytes) + " bytes");
     if (s.rank < 0 || (s.rank > 0 && s.shape == nullptr))
         refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + named + " rank " +
                std::to_string(s.rank));
@@ -168,8 +175,9 @@ SlotFacts read_slot(const eg_unit_slot* in, const std::string& unit, int index) 
         refuse(EG_NOT_WRITTEN, named + ": a slot of rank > 0 outside the plane roles is not written yet");
     if ((s.flags & EG_SLOT_ZEROED) && s.role != EG_ROLE_PLANE_OUT)
         refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + named + " states EG_SLOT_ZEROED, which only a PLANE_OUT slot may");
-    if (s.role == EG_ROLE_NSAMPLES && s.dtype != EG_DTYPE_UINT32)
-        refuse(EG_NOT_WRITTEN, named + ": an NSAMPLES slot of a dtype other than UINT32 is not written");
+    if (s.role == EG_ROLE_NSAMPLES && s.dtype != (address_bytes == 8 ? EG_DTYPE_UINT64 : EG_DTYPE_UINT32))    // the unit's address type
+        refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + named + ": the sample count of a unit of " + std::to_string(address_bytes) +
+               "-byte addresses is " + (address_bytes == 8 ? "UINT64" : "UINT32") + ", its address type");
     if (s.role == EG_ROLE_EXTENT && s.dtype != EG_DTYPE_INT64)
         refuse(EG_NOT_WRITTEN,
             named
@@ -231,14 +239,16 @@ void read_finish(const eg_unit_meta& m, eg_unit_s& unit) {
             refuse(EG_NOT_WRITTEN, "unit '" + unit.name + "' finish: unknown flag bits " + std::to_string(f.flags));
         if (role_of(f.mask_slot) != EG_ROLE_TERMINATED)
             refuse(EG_BAD_REQUEST, what + "mask_slot " + std::to_string(f.mask_slot) + " is not a TERMINATED slot");
-        if (role_of(f.counter_slot) != EG_ROLE_LOOKUP || unit.slots[f.counter_slot].dtype != EG_DTYPE_UINT32)
-            refuse(EG_BAD_REQUEST, what + "counter_slot " + std::to_string(f.counter_slot) +
-                   " is not a uint32 LOOKUP slot");
+        // a count of samples at the width its slot states: a uint32 counter limits the plan (most_samples), a uint64 one is a unit of
+        // 8-byte addresses' (read_slot refuses it elsewhere)
+        if (role_of(f.counter_slot) != EG_ROLE_LOOKUP ||
+            (unit.slots[f.counter_slot].dtype != EG_DTYPE_UINT32 && unit.slots[f.counter_slot].dtype != EG_DTYPE_UINT64))
+            refuse(EG_BAD_REQUEST, what + "counter_slot " + std::to_string(f.counter_slot) + " is not a uint32 or uint64 LOOKUP slot (the finished counter)");
         if (f.steps == EG_STEPS_AUTO) {
-            if (role_of(f.steps_slot) != EG_ROLE_LOOKUP || unit.slots[f.steps_slot].dtype != EG_DTYPE_INT64 ||
+            if (role_of(f.steps_slot) != EG_ROLE_LOOKUP || !index_dtype(unit.slots[f.steps_slot].dtype) ||
                 f.steps_slot == f.counter_slot)
                 refuse(EG_BAD_REQUEST, what + "steps_slot " + std::to_string(f.steps_slot) +
-                       " is not an int64 LOOKUP slot (steps AUTO)");
+                       " is not an int32 or int64 LOOKUP slot (steps AUTO)");
             if (f.steps_max < 1) refuse(EG_BAD_REQUEST, what + "steps_max " + std::to_string(f.steps_max) + " (>= 1 with steps AUTO)");
         } else {
             if (f.steps < 1) refuse(EG_BAD_REQUEST, what + "steps " + std::to_string(f.steps) + " (>= 1 or AUTO)");
@@ -338,6 +348,9 @@ void read_dispatch(const eg_unit_body& body, eg_unit_s& unit) {
         const bool role = written ? (s.role == EG_ROLE_MUTABLE || s.role == EG_ROLE_OUT) : s.role == EG_ROLE_LOOKUP;
         return role && s.dtype == dtype && s.rank == 0;
     };
+    const auto class_slot_is = [&](std::int32_t slot) {    // a class plane: per sample, written, in an index width the unit states
+        return slot_is(slot, true, EG_DTYPE_INT32) || slot_is(slot, true, EG_DTYPE_INT64);
+    };
     const auto ref_of = [](const eg_unit_ref* r) {
         RefFacts f;
         f.name = r->name != nullptr ? r->name : "";
@@ -400,8 +413,8 @@ void read_dispatch(const eg_unit_body& body, eg_unit_s& unit) {
             m.min_elements = d.k;
         }
         if (cls_record) {
-            if (!slot_is(d.class_slot, true, EG_DTYPE_INT64))
-                refuse(EG_BAD_REQUEST, at + "classify record: class slot " + std::to_string(d.class_slot) + " is not a per-sample int64 MUTABLE or OUT slot");
+            if (!class_slot_is(d.class_slot))
+                refuse(EG_BAD_REQUEST, at + "classify record: class slot " + std::to_string(d.class_slot) + " is not a per-sample int32 or int64 MUTABLE or OUT slot");
             unit.slots[static_cast<std::size_t>(d.class_slot)].made = true;
             f.classify_record = true;
             f.cls = d.class_slot;
@@ -415,8 +428,8 @@ void read_dispatch(const eg_unit_body& body, eg_unit_s& unit) {
                 refuse(EG_BAD_REQUEST, at + "offsets slot " + std::to_string(d.offsets_slot) + " is not an int64 LOOKUP slot");
             const bool dynamic = d.stale_slot != -1;
             if (dynamic) {
-                if (!slot_is(d.class_slot, true, EG_DTYPE_INT64))
-                    refuse(EG_BAD_REQUEST, at + "class slot " + std::to_string(d.class_slot) + " is not a per-sample int64 MUTABLE or OUT slot");
+                if (!class_slot_is(d.class_slot))
+                    refuse(EG_BAD_REQUEST, at + "class slot " + std::to_string(d.class_slot) + " is not a per-sample int32 or int64 MUTABLE or OUT slot");
                 if (!slot_is(d.stale_slot, true, EG_DTYPE_BOOL))
                     refuse(EG_BAD_REQUEST, at + "stale slot " + std::to_string(d.stale_slot) + " is not a per-sample bool MUTABLE or OUT slot");
                 if (d.class_slot == d.stale_slot || d.class_slot == d.offsets_slot)
@@ -476,8 +489,16 @@ void read_team_planes(const eg_unit_body& body, eg_unit_s& unit) {
         if (t.name == nullptr) refuse(EG_BAD_REQUEST, who + "has a team plane without a name");
         const std::string name = t.name;
         const std::string at = "unit '" + unit.name + "': team plane '" + name + "'";
-        if (t.dtype != EG_DTYPE_REAL && t.dtype != EG_DTYPE_INT32 && t.dtype != EG_DTYPE_BAND_PARTIAL)
+        if (t.dtype != EG_DTYPE_REAL && t.dtype != EG_DTYPE_INT32 && t.dtype != EG_DTYPE_BAND_PARTIAL && t.dtype != EG_DTYPE_UINT32 &&
+            t.dtype != EG_DTYPE_UINT64)
             refuse(EG_BAD_REQUEST, who + "team plane '" + name + "' has dtype " + std::to_string(t.dtype));
+        if (t.dtype == EG_DTYPE_UINT64 && unit.address_bytes != 8)    // a sample number is the unit's index width
+            refuse(EG_BAD_REQUEST, who + "team plane '" + name + "': a UINT64 plane holds a sample number of a unit of 8-byte addresses, and this unit's "
+                   "addresses are " + std::to_string(unit.address_bytes) + " bytes");
+        if (t.fill_promised != 0 && t.wide == EG_WIDE_NONE && (t.dtype == EG_DTYPE_UINT32 || t.dtype == EG_DTYPE_UINT64) &&
+            (t.fill < -1 || (t.dtype == EG_DTYPE_UINT32 && t.fill > std::int64_t{ std::numeric_limits<std::uint32_t>::max() })))
+            refuse(EG_BAD_REQUEST, who + "team plane '" + name + "' of unsigned dtype " + std::to_string(t.dtype) + " has fill " + std::to_string(t.fill) +
+                   ": an unsigned fill is -1 (all ones) or a value of the plane's width");
         if (t.dtype == EG_DTYPE_BAND_PARTIAL && (unit.scalar_type != EG_SCALAR_BANDED || (t.fill_promised != 0 && t.fill != 0)))
             refuse(EG_BAD_REQUEST, who + "team plane '" + name + "' holds BAND_PARTIAL elements, which only a banded unit has, with no fill but zero");
         if (t.unit < EG_UNIT_LANE || t.unit > EG_UNIT_ONCE || t.layout < EG_LAYOUT_FLAT || t.layout > EG_LAYOUT_PLANE_MAJOR)
@@ -547,7 +568,7 @@ void read_body(const eg_unit_meta& m, eg_unit_s& unit) {
     if (body.n_slots < 0 || (body.n_slots > 0 && body.slots == nullptr))
         refuse(EG_BAD_REQUEST, "meta that contradicts itself: unit '" + unit.name + "' n_slots " +
                std::to_string(body.n_slots));
-    for (int i = 0; i < body.n_slots; ++i) unit.slots.push_back(read_slot(body.slots[i], unit.name, i));
+    for (int i = 0; i < body.n_slots; ++i) unit.slots.push_back(read_slot(body.slots[i], unit.name, i, unit.address_bytes));
     for (int i = 0; i < body.n_slots; ++i) {    // a plane sized like another slot's: that slot is a LOOKUP of this unit
         const SlotFacts& s = unit.slots[static_cast<std::size_t>(i)];
         if (s.like == -1) continue;
@@ -710,24 +731,19 @@ eg_unit_meta find_unit(const eg_library_meta* lib, const eg_unit_ref& ref, std::
 
 /**
  * @brief Check the size block the unit's library exports beside a host entry:
- * ``eagle_abi_tag`` must be the v2 tag (the entry eg_launch calls is the v2
- * serial range) and ``eagle_layout_sizes`` must equal eagle's own layout sizes,
- * field by field (the check ``plugin/gref_abi.h`` states). A missing symbol or
- * a mismatch is refused BAD_REQUEST, naming the symbol or the field and both values.
+ * ``eagle_layout_sizes`` must equal eagle's own layout sizes, field by field
+ * (the check ``plugin/gref_abi.h`` states), its index field the unit's own
+ * @p address_bytes and not the door's. A missing symbol or a mismatch is
+ * refused BAD_REQUEST, naming the symbol or the field and both values. What a
+ * unit library exports is versioned by the meta's schema major (find_unit).
  */
-void check_size_block(void* library, const std::string& unit) {
-    const auto* tag = static_cast<const char*>(::dlsym(library, "eagle_abi_tag"));
-    if (tag == nullptr)
-        refuse(EG_BAD_REQUEST, "unit '" + unit + "': the library does not export 'eagle_abi_tag'");
-    if (plugin::abi_version_of(tag) != 2)
-        refuse(EG_BAD_REQUEST, "unit '" + unit + "': eagle_abi_tag is '" + tag + "', this door runs '" +
-               EAGLE_AETHER_ABI_V2 + "'");
+void check_size_block(void* library, const std::string& unit, std::int32_t address_bytes) {
     const auto* sizes = static_cast<const std::uint64_t*>(::dlsym(library, plugin::kEagleLayoutSymbol));
     if (sizes == nullptr)
         refuse(EG_BAD_REQUEST, "unit '" + unit + "': the library does not export '" +
                plugin::kEagleLayoutSymbol + "'");
     try {
-        plugin::check_layout_sizes(sizes, "unit '" + unit + "'");
+        plugin::check_layout_sizes(sizes, "unit '" + unit + "'", static_cast<std::uint64_t>(address_bytes));
     } catch (const std::runtime_error& e) {
         refuse(EG_BAD_REQUEST, e.what());
     }
@@ -1055,7 +1071,7 @@ void read_group(const eg_unit_meta& m, const OwnTargets& own, eg_unit_s& unit)
         for (const GroupScratchFacts& before : f.scratch)
             if (before.name == s.name)
                 refuse(EG_BAD_REQUEST, named + "is declared twice");
-        if (s.dtype < EG_DTYPE_REAL || s.dtype > EG_DTYPE_BAND_PARTIAL)
+        if (s.dtype < EG_DTYPE_REAL || s.dtype > EG_DTYPE_UINT64)
             refuse(EG_NOT_WRITTEN,
                 at + ": unknown dtype " + std::to_string(s.dtype));
         const std::int64_t width = scratch_width(s.dtype, unit.scalar_type);
@@ -1213,8 +1229,6 @@ void check_facts(const eg_unit_target& t, bool device, const std::string& at) {
  *  Another key's record is never read beyond its key. */
 OwnTargets find_own_targets(const eg_unit_meta& m, const eg_unit_s& unit) {
     const std::string who = "meta that contradicts itself: unit '" + unit.name + "' ";
-    if (m.address_bytes != 4 && m.address_bytes != 8)
-        refuse(EG_BAD_REQUEST, who + "address_bytes " + std::to_string(m.address_bytes) + " is neither 4 nor 8");
     if (m.n_targets < 0 || (m.n_targets > 0 && m.targets == nullptr))
         refuse(EG_BAD_REQUEST, who + "n_targets " + std::to_string(m.n_targets) + " without targets");
     OwnTargets own;
@@ -1260,7 +1274,7 @@ void read_target(const eg_unit_target& t, bool device, bool device_only, void* l
         if (sym == nullptr && !device_only)
             refuse(EG_FAULT, "unit '" + unit.name + "': the library lacks its host entry '" + t.entry + "'");
         unit.host_entry = reinterpret_cast<exec::HostEntryV2>(sym);
-        if (sym != nullptr) check_size_block(library, unit.name);
+        if (sym != nullptr) check_size_block(library, unit.name, unit.address_bytes);
     }
     read_box(t, device, unit);
     if (t.steps_reverse != nullptr && !unit.finish.present)
@@ -1313,6 +1327,10 @@ void read_unit(const eg_unit_meta& m, void* library, eg_unit_s& unit) {
         refuse(EG_NOT_WRITTEN, "unit '" + unit.name + "': unknown scalar_type " +
                std::to_string(m.scalar_type));
     unit.scalar_type = m.scalar_type;
+    if (m.address_bytes != 4 && m.address_bytes != 8)
+        refuse(EG_BAD_REQUEST, "meta that contradicts itself: unit '" + unit.name + "' address_bytes " + std::to_string(m.address_bytes) +
+               " is neither 4 nor 8");
+    unit.address_bytes = m.address_bytes;
     if (m.n_stages < 0 || (m.n_stages > 0 && m.stages == nullptr))
         refuse(EG_BAD_REQUEST, "meta that contradicts itself: unit '" + unit.name + "' n_stages " +
                std::to_string(m.n_stages));
@@ -1778,7 +1796,11 @@ void resolve_segmented(
                 if (mi >= records.size() && S.dynamic && js == m.active_map_slot) { join[j] = SegFacts::kMap; continue; }
                 if (mi >= records.size() && S.dynamic && js == m.active_count_slot) { join[j] = SegFacts::kCount; continue; }
                 if (mi < records.size() && js == rec->offsets) { join[j] = S.offsets_slot; continue; }
-                if (mi < records.size() && S.dynamic && js == rec->cls) { join[j] = S.class_slot; continue; }
+                if (mi < records.size() && S.dynamic && js == rec->cls) {
+                    compatible(unit.slots[static_cast<std::size_t>(S.class_slot)], m.slots[j], m);    // one class plane, read at one width
+                    join[j] = S.class_slot;
+                    continue;
+                }
                 if (mi < records.size() && S.dynamic && js == rec->stale) { join[j] = S.stale_slot; continue; }
                 if (mi >= records.size() && !S.dynamic && js == rec->cls) {    // the classify unit's class plane: one for the group, eagle's
                     if (S.class_slot < 0) {
@@ -1787,6 +1809,7 @@ void resolve_segmented(
                         unit.slots.push_back(std::move(cs));
                         S.class_slot = static_cast<std::int32_t>(unit.slots.size()) - 1;
                     }
+                    compatible(unit.slots[static_cast<std::size_t>(S.class_slot)], m.slots[j], m);    // one class plane, read at one width
                     join[j] = S.class_slot;
                     continue;
                 }

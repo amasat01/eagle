@@ -11,8 +11,39 @@
 
 #include "eagle/door/eg_unit_meta.h"
 
-/** The index width the test libraries state in ``eagle_layout_sizes``. */
+/** The address width the test libraries state in their units and in ``eagle_layout_sizes``: 4 unless the
+ *  build states 8 (the wide fixture library is the same source built with ``-DEG_TEST_ADDRESS_BYTES=8``). */
+#ifndef EG_TEST_ADDRESS_BYTES
 #define EG_TEST_ADDRESS_BYTES 4
+#endif
+
+/** The sample count's slot dtype and C type at that width (the unit's address type), and the other width's dtype. */
+#if EG_TEST_ADDRESS_BYTES == 8
+#define EG_TEST_ADDRESS_DTYPE EG_DTYPE_UINT64
+#define EG_TEST_OTHER_ADDRESS_DTYPE EG_DTYPE_UINT32
+typedef uint64_t eg_test_address;
+#elif EG_TEST_ADDRESS_BYTES == 4
+#define EG_TEST_ADDRESS_DTYPE EG_DTYPE_UINT32
+#define EG_TEST_OTHER_ADDRESS_DTYPE EG_DTYPE_UINT64
+typedef uint32_t eg_test_address;
+#else
+#error "EG_TEST_ADDRESS_BYTES is 4 or 8"
+#endif
+
+/** The width the test libraries state for their control planes (the steps word and plane, the class plane, the tape switch):
+ *  8 unless the build states 4 (the index32 fixture libraries are the same sources built with ``-DEG_TEST_INDEX_BYTES=4``). */
+#ifndef EG_TEST_INDEX_BYTES
+#define EG_TEST_INDEX_BYTES 8
+#endif
+#if EG_TEST_INDEX_BYTES == 8
+#define EG_TEST_INDEX_DTYPE EG_DTYPE_INT64
+typedef int64_t eg_test_index;
+#elif EG_TEST_INDEX_BYTES == 4
+#define EG_TEST_INDEX_DTYPE EG_DTYPE_INT32
+typedef int32_t eg_test_index;
+#else
+#error "EG_TEST_INDEX_BYTES is 4 or 8"
+#endif
 
 /** One record of key @p key_ and the members after it. */
 #define EG_TEST_TARGET(key_, ...) \

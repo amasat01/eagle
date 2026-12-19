@@ -241,6 +241,35 @@ inline bool zeroed_out(const SlotFacts& s) { return s.role == EG_ROLE_PLANE_OUT 
 /** @brief A written plane the caller's own values stay in (a store target). */
 inline bool kept_out(const SlotFacts& s) { return s.role == EG_ROLE_PLANE_OUT && !s.zeroed; }
 
+/** @brief Whether @p dtype is a signed index width a control plane (a steps word or plane, a class plane, the tape switch) may
+ *  state: its table row's, int32, or int64. */
+inline bool index_dtype(std::int32_t dtype) { return dtype == EG_DTYPE_INT32 || dtype == EG_DTYPE_INT64; }
+/** @brief The bytes of one element of a control plane of index dtype @p dtype (index_dtype): 4 or 8. */
+inline std::size_t index_bytes(std::int32_t dtype) { return dtype == EG_DTYPE_INT32 ? 4 : 8; }
+/** @brief Element @p i of a signed integer plane of @p bytes (4 or 8) per element at @p data, widened to 64 bits. */
+inline std::int64_t index_at(const void* data, std::size_t bytes, std::size_t i) {
+    const char* at = static_cast<const char*>(data) + i * bytes;
+    if (bytes == 4) {
+        std::int32_t v = 0;
+        std::memcpy(&v, at, sizeof(v));
+        return v;
+    }
+    std::int64_t v = 0;
+    std::memcpy(&v, at, sizeof(v));
+    return v;
+}
+/** @brief Store @p v as element @p i of a signed integer plane of @p bytes (4 or 8) per element at @p data; the caller holds
+ *  @p v in the plane's range. */
+inline void put_index(void* data, std::size_t bytes, std::size_t i, std::int64_t v) {
+    char* at = static_cast<char*>(data) + i * bytes;
+    if (bytes == 4) {
+        const std::int32_t narrow = static_cast<std::int32_t>(v);
+        std::memcpy(at, &narrow, sizeof(narrow));
+    } else {
+        std::memcpy(at, &v, sizeof(v));
+    }
+}
+
 /** @brief The fact of target record @p t named @p name, nullptr: it states none. */
 inline const eg_unit_fact* find_fact(const eg_unit_target& t, const char* name)
 {
@@ -496,6 +525,8 @@ struct eg_unit_s {
     std::string path;                         ///< the library file the unit was loaded from, named by a refusal of its device image
     std::int32_t scalar_type = 0;
     std::int32_t access = 0;
+    std::int32_t address_bytes = 4;           ///< 4 or 8: the width of the unit's own addresses (its build's, eg_unit_meta.address_bytes),
+                                              ///< not the door's: it sets the most samples a plan of the unit counts and its NSAMPLES type
     std::vector<eagle::door::SlotFacts> slots;
     eagle::door::FinishFacts finish;
     eagle::door::DerivedFacts derived;        ///< a derived unit (eg_unit_meta.derived), else not present
@@ -574,10 +605,51 @@ struct eg_plane_s {
 namespace eagle {
 namespace door {
 
+/** @brief The finished counter eagle makes for a finishing unit: one cell of the width the unit's counter slot states (4 bytes:
+ *  UINT32, a unit of 4-byte addresses; 8: UINT64, a unit of 8-byte addresses). The unit adds into it; the door reads and sets it
+ *  at that width. */
+class FinishCell {
+public:
+    /** @brief The cell's width: 4 or 8 bytes. */
+    void set_bytes(std::size_t bytes) { bytes_ = bytes; }
+    std::size_t bytes() const { return bytes_; }
+    void* data() { return cell_; }
+    const void* data() const { return cell_; }
+    /** @brief The count, read at the cell's width. */
+    operator std::int64_t() const {
+        if (bytes_ == 8) {
+            std::uint64_t v = 0;
+            std::memcpy(&v, cell_, sizeof(v));
+            return static_cast<std::int64_t>(v);
+        }
+        std::uint32_t v = 0;
+        std::memcpy(&v, cell_, sizeof(v));
+        return v;
+    }
+    /** @brief Set the count to @p count (0 up to the cell's range), written at the cell's width. */
+    FinishCell& operator=(std::int64_t count) {
+        if (bytes_ == 8) {
+            const std::uint64_t v = static_cast<std::uint64_t>(count);
+            std::memcpy(cell_, &v, sizeof(v));
+        } else {
+            const std::uint32_t v = static_cast<std::uint32_t>(count);
+            std::memcpy(cell_, &v, sizeof(v));
+        }
+        return *this;
+    }
+
+private:
+    alignas(8) unsigned char cell_[8] = {};
+    std::size_t bytes_ = 4;
+};
+
 /** @brief What a SEGMENTED plan keeps between launches: the planes eagle makes for the group and the sort of the last launch. */
 struct SegState {
     std::vector<std::int64_t> offsets;        ///< the k+1 run offsets of the live samples
-    std::vector<std::int64_t> cls;            ///< the class of the sample at each slot of the arrangement
+    std::vector<unsigned char> cls;           ///< the class of the sample at each slot of the arrangement, cls_bytes each
+    std::size_t cls_bytes = 8;                ///< the width of the class slot the unit states: 4 (int32) or 8 (int64)
+    /** @brief The class at slot @p i of the arrangement. */
+    std::int64_t cls_at(std::size_t i) const { return index_at(cls.data(), cls_bytes, i); }
     std::vector<std::uint8_t> stale;          ///< dynamic: the samples whose branch moved, by slot of the arrangement
     std::vector<std::int32_t> perm;           ///< slot -> sample of the kept sort (empty: the identity)
     std::vector<std::int32_t> map;            ///< dynamic: the stale live slots the sweep runs over
@@ -640,6 +712,10 @@ struct eg_plan_s {
     eg_unit_s* unit = nullptr;
     eg_structure structure = EG_STRUCTURE_HOST_TEAM;
     std::int64_t n_samples = 0;
+    std::uint32_t samples32 = 0;              ///< n_samples as a UINT32 NSAMPLES slot (a unit of 4-byte addresses) holds it: set by
+                                              ///< eg_plan_new for a unit that reads one, after refusing a count above 2^32 - 1
+    std::uint64_t samples64 = 0;              ///< n_samples as a UINT64 NSAMPLES slot (a unit of 8-byte addresses) holds it: set by
+                                              ///< eg_plan_new after the holder check
     std::vector<eagle::exec::Partition> parts;
     std::vector<eagle::door::GemmCall> gemm;  ///< the unit's gemm calls with this plan's extents (empty: not a gemm unit)
     std::vector<Binding> bindings;            ///< one per slot; never resized after eg_plan_new
@@ -660,7 +736,7 @@ struct eg_plan_s {
     mutable eagle::door::SegState seg;        ///< a SEGMENTED plan: its planes and sort
     /** @brief DEVICE: the scratch planes of SEGMENTED member @p mi, the unit @p m: the planned unit's are ``team``, another member's ``segteam``. */
     const std::vector<eg_plane_s*>& seg_team(const eg_unit_s& m, std::size_t mi) const { return &m == unit ? team : segteam[mi]; }
-    std::uint32_t finished = 0;               ///< the eagle-made finished counter of a finishing unit
+    eagle::door::FinishCell finished;         ///< the eagle-made finished counter of a finishing unit, at its counter slot's width
     std::int64_t steps_word = 0;              ///< eagle's own steps word of an AUTO unit, read when the caller binds none (`steps_cell`)
     std::uint64_t device_counter = 0;         ///< DEVICE with a finish: the device cell of the finished counter
     std::uint64_t device_steps = 0;           ///< DEVICE with steps AUTO: eagle's own device int64 steps word (`steps_cell`)
@@ -677,6 +753,12 @@ struct eg_plan_s {
 
 namespace eagle {
 namespace door {
+
+/** @brief The sample count an NSAMPLES slot @p slot of a unit @p plan runs reads, in the slot's own width: the 64-bit count for a
+ *  UINT64 slot (a unit of 8-byte addresses), else the checked 32-bit one (a UINT32 slot, a unit of 4-byte addresses). */
+inline const void* nsamples_param(const eg_plan_s& plan, const SlotFacts& slot) {
+    return slot.dtype == EG_DTYPE_UINT64 ? static_cast<const void*>(&plan.samples64) : static_cast<const void*>(&plan.samples32);
+}
 
 /** @brief The cells of the plane an ordered scatter stage @p st adds into: the elements of the caller's plane bound to its target slot. */
 inline std::int64_t scatter_cells(const eg_plan_s& plan, const StageFacts& st) {
@@ -723,7 +805,7 @@ struct ActiveState {
     std::int64_t every_steps = 1;             ///< steps between two compactions
     std::vector<std::int32_t> map;            ///< ascending live slots; never resized (plans point into it)
     std::uint32_t count = 0;                  ///< the live prefix launched
-    std::uint32_t done_at_last = 0;           ///< the finished count at the last compaction
+    std::int64_t done_at_last = 0;            ///< the finished count at the last compaction
     bool reorder = false;                     ///< EG_RUN_REORDER over at least MIN_REORDER_SPAN samples
     double theta = 0.0;
     std::vector<std::int32_t> perm, inv;      ///< slot -> sample and sample -> slot, while reordered
@@ -1320,9 +1402,10 @@ void check_member(const std::unordered_set<H*>& set, const H* handle,
                   "another context)");
 }
 
-/** @brief How many replays by holders (a runner's loop, a graph's launch) this
- * thread is inside: a handle the caller freed that a holder keeps is refused to
- * a caller's entry, never to the holder's replay of it. */
+/** @brief How many calls by holders (a runner's loop, a graph's launch, the plans
+ * a runner or a reverse makes of the units it holds) this thread is inside: a
+ * handle the caller freed that a holder keeps is refused to a caller's entry,
+ * never to the holder's own call on it. */
 inline thread_local int replay_depth = 0;
 struct Replay {
     Replay() { ++replay_depth; }
@@ -1422,6 +1505,10 @@ void plan_counters(Context& ctx, const eg_plan_s* plan,
     std::int32_t* n_mix);
 /** @brief The steps word of an AUTO plan (its unit has ``finish.steps_slot``): the caller's bound plane, else eagle's own cell (a DEVICE plan's is a device address). */
 void* steps_cell(const eg_plan_s& plan);
+/** @brief The value of a host plan's steps word, read at the width its steps slot states. */
+std::int64_t steps_of(const eg_plan_s& plan);
+/** @brief Set a host plan's steps word to @p steps, written at the width its steps slot states. */
+void set_steps(eg_plan_s& plan, std::int64_t steps);
 void check_bound(const eg_plan_s& plan);
 void bind(Context& ctx, eg_plan_s* plan, const eg_bind_desc* desc);
 void unbind(Context& ctx, eg_plan_s* plan, std::int32_t n_slots,

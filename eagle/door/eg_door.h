@@ -280,10 +280,11 @@ struct eg_plan_desc {
     eg_structure structure;
     eg_reduce_policy policy;      /**< order of the unit's sums over samples */
     int64_t n_samples;            /**< 0 up to what the unit's holders count, else BAD_REQUEST naming the holder. A device structure counts up to
-                                       2^32 - 1 (the NSAMPLES uniform is uint32). A host structure keeps lanes in 64 bits, so a unit whose index
-                                       map is 64-bit runs over any count; a unit with an NSAMPLES uniform or a finish (a uint32 finished counter)
-                                       is limited to 2^32 - 1, and one with an active map, a 32-bit index map, a KEY group, a segmented group or
-                                       a cell that takes a position (int32 lanes) to 2^31 - 1 */
+                                       2^32 - 1. A host structure keeps lanes in 64 bits, so a unit of 8-byte addresses whose index map is
+                                       64-bit runs over any count; a unit of 4-byte addresses (its address type and its NSAMPLES uniform are
+                                       uint32) or with a uint32 finished counter is limited to 2^32 - 1, and one with an active map,
+                                       a 32-bit index map, a KEY group, a segmented group or a cell that takes a position (int32 lanes) to
+                                       2^31 - 1 */
     int64_t n_partitions;         /**< 0: one partition, the whole range; with EG_PLAN_SPLIT_EVENLY the number of parts (>= 1) */
     const int64_t* part_base;     /**< n_partitions entries, else NULL (always NULL with EG_PLAN_SPLIT_EVENLY) */
     const int64_t* part_count;    /**< n_partitions entries, else NULL (always NULL with EG_PLAN_SPLIT_EVENLY) */
@@ -1266,8 +1267,8 @@ eg_status eg_reverse(eg_ctx* ctx, eg_runner* runner, const struct eg_bind_desc* 
 
 /**
  * Reduce ``in`` over samples into ``out``. Recordable.
- * Status: OK; BAD_REQUEST (shape/dtype, ``index`` with an op other than min and max); NOT_WRITTEN (an op/dtype pair; on a device
- * context ``index``, EG_REDUCE_ANY and uint32).
+ * Status: OK; BAD_REQUEST (shape/dtype, ``index`` with an op other than min and max); NOT_WRITTEN (an op/dtype pair: a uint32 or
+ * uint64 plane takes min and max only; on a device context ``index``, EG_REDUCE_ANY and uint32 and uint64).
  */
 eg_status eg_reduce(eg_ctx* ctx, const struct eg_reduce_desc* desc);
 

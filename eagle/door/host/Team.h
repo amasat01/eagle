@@ -65,6 +65,10 @@ inline std::uint64_t run_split(const eg_plan_s& plan, int threads) {
         const std::int64_t count = elements(d);
         if (t.dtype == EG_DTYPE_INT32)
             std::fill_n(static_cast<std::int32_t*>(d.data), count, static_cast<std::int32_t>(t.fill));
+        else if (t.dtype == EG_DTYPE_UINT32)    // -1 is all ones (the load allows no other negative fill)
+            std::fill_n(static_cast<std::uint32_t*>(d.data), count, static_cast<std::uint32_t>(t.fill));
+        else if (t.dtype == EG_DTYPE_UINT64)
+            std::fill_n(static_cast<std::uint64_t*>(d.data), count, static_cast<std::uint64_t>(t.fill));
         else if (plan.unit->scalar_type == EG_SCALAR_FLOAT32)
             std::fill_n(static_cast<float*>(d.data), count, static_cast<float>(t.fill));
         else
@@ -76,7 +80,9 @@ inline std::uint64_t run_split(const eg_plan_s& plan, int threads) {
         std::vector<void*> params(n_slots);
         std::vector<plugin::ScalarHandle> handles(n_slots);
         std::vector<plugin::GRefMirror> mirrors(n_slots);
+        // the stage's sample count (its key count for a stage over keys) in either width: an NSAMPLES slot reads its own
         std::uint32_t n32 = static_cast<std::uint32_t>(plan.n_samples);
+        std::uint64_t n64 = static_cast<std::uint64_t>(plan.n_samples);
         for (std::size_t j = 0; j < n_slots; ++j) {
             if (st.row_of[j] >= 0 || st.comp_of[j] >= 0) {    // the rows this stage writes into a cell: eagle's
                 const std::size_t c = static_cast<std::size_t>(st.row_of[j] >= 0 ? st.row_of[j] : st.comp_of[j]);
@@ -117,7 +123,7 @@ inline std::uint64_t run_split(const eg_plan_s& plan, int threads) {
                 h.deviceId = 0;
                 params[j] = &h;
             } else {
-                params[j] = &n32;
+                params[j] = st.unit->slots[j].dtype == EG_DTYPE_UINT64 ? static_cast<void*>(&n64) : static_cast<void*>(&n32);
             }
         }
         if (st.space == EG_STAGE_RUN) {    // a run-wide value: one call, after the folds of the stages before it, whatever the sample count (a call
@@ -129,6 +135,7 @@ inline std::uint64_t run_split(const eg_plan_s& plan, int threads) {
         if (st.space == EG_STAGE_KEYS) {    // a value per key: one serial call over the keys of the keyed plane, whose index is the key's, after its fold
             const std::int64_t keys = key_count(*plan.unit, plan.unit->keyed[static_cast<std::size_t>(st.keyed)], plan.n_samples);
             n32 = static_cast<std::uint32_t>(keys);
+            n64 = static_cast<std::uint64_t>(keys);
             if (keys > 0) {
                 exec::HostTeam::run_serial(st.unit->host_entry, params.data(), exec::Partition{ 0, keys, keys });
                 ++tiles;

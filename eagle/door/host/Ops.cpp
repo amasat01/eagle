@@ -29,13 +29,13 @@ namespace host {
 
 namespace {
 
-enum Code : std::int32_t { kF32, kF64, kI32, kI64, kU8, kU32, kNone };
+enum Code : std::int32_t { kF32, kF64, kI32, kI64, kU8, kU32, kU64, kNone };
 
 Code code_of(const DLDataType& t) {
     if (t.lanes != 1) return kNone;
     if (t.code == kDLFloat) return t.bits == 32 ? kF32 : t.bits == 64 ? kF64 : kNone;
     if (t.code == kDLInt) return t.bits == 32 ? kI32 : t.bits == 64 ? kI64 : kNone;
-    if (t.code == kDLUInt) return t.bits == 32 ? kU32 : kNone;
+    if (t.code == kDLUInt) return t.bits == 32 ? kU32 : t.bits == 64 ? kU64 : kNone;
     return t.code == kDLBool && t.bits == 8 ? kU8 : kNone;
 }
 
@@ -279,8 +279,8 @@ ReduceOp reduce_check(const Context& ctx, const eg_reduce_desc& desc)
     if (mask_op != (code == kU8))
         refuse(EG_NOT_WRITTEN, mask_op ? std::string("eg_reduce: op ") + (r.op == EG_REDUCE_ALL ? "ALL" : "ANY") + " takes a bool plane"
                                        : "eg_reduce: a bool plane takes op ALL or ANY only");
-    if (code == kU32 && r.op != EG_REDUCE_MIN && r.op != EG_REDUCE_MAX)
-        refuse(EG_NOT_WRITTEN, "eg_reduce: dtype uint32 is served by ops MIN and MAX only");
+    if ((code == kU32 || code == kU64) && r.op != EG_REDUCE_MIN && r.op != EG_REDUCE_MAX)
+        refuse(EG_NOT_WRITTEN, std::string("eg_reduce: dtype ") + (code == kU32 ? "uint32" : "uint64") + " is served by ops MIN and MAX only");
     if (desc.index != nullptr) {
         check_handle(ctx.planes, desc.index, "eg_reduce_desc.index");
         const DLTensor& x = desc.index->tensor->dl_tensor;
@@ -337,6 +337,7 @@ void reduce_exec(const ReduceOp& r, int threads) {
         case kI32: by_op<std::int32_t>(r, threads); break;
         case kI64: by_op<std::int64_t>(r, threads); break;
         case kU32: by_op<std::uint32_t>(r, threads); break;
+        case kU64: by_op<std::uint64_t>(r, threads); break;
         default:
             if (r.op == EG_REDUCE_ANY) mask_columns<LogicalOr>(r, threads);
             else mask_columns<aether::LogicalAndOp>(r, threads);
@@ -392,6 +393,7 @@ void fold_plan(const eg_plan_s& plan, int threads, std::int64_t first_row, std::
             case kI32: write_identity<std::int32_t>(r); break;
             case kI64: write_identity<std::int64_t>(r); break;
             case kU32: write_identity<std::uint32_t>(r); break;
+            case kU64: write_identity<std::uint64_t>(r); break;
             default: write_identity<std::uint8_t>(r);
         }
     }

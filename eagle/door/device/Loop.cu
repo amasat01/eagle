@@ -81,12 +81,13 @@ __global__ void staleLiveKernel(unsigned char* stale, const unsigned char* dead,
 
 __global__ void reorderCountKernel(const unsigned* fire, unsigned* reorders) { *reorders += *fire != 0 ? 1u : 0u; }
 
-__global__ void maskCountKernel(const unsigned char* mask, long long n, unsigned width, unsigned* counter) {
+template <typename CountT>
+__global__ void maskCountKernel(const unsigned char* mask, long long n, unsigned width, CountT* counter) {
     for (long long i = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x; i < n;
          i += static_cast<long long>(gridDim.x) * blockDim.x) {
         bool set = false;
         for (unsigned b = 0; b < width; ++b) set = set || mask[i * width + b] != 0;
-        if (set) atomicAdd(counter, 1u);
+        if (set) atomicAdd(counter, static_cast<CountT>(1));
     }
 }
 
@@ -151,13 +152,17 @@ void cells_read(std::uint64_t stream, std::uint64_t cells, unsigned* values, uns
     stream_wait(stream);
 }
 
-void mask_count(std::uint64_t stream, const void* mask, std::int64_t n, unsigned width, unsigned* counter) {
+void mask_count(std::uint64_t stream, const void* mask, std::int64_t n, unsigned width, void* counter,
+                std::size_t counter_bytes) {
     const auto s = reinterpret_cast<cudaStream_t>(stream);
-    EAGLE_CHECK_ALWAYS(cudaMemsetAsync(counter, 0, sizeof(unsigned), s));
+    EAGLE_CHECK_ALWAYS(cudaMemsetAsync(counter, 0, counter_bytes, s));
     if (n <= 0) return;
-    const long long blocks = (n + 255) / 256 < 1024 ? (n + 255) / 256 : 1024;
-    maskCountKernel<<<static_cast<unsigned>(blocks), 256, 0, s>>>(static_cast<const unsigned char*>(mask), n, width,
-                                                                   counter);
+    const auto blocks = static_cast<unsigned>((n + 255) / 256 < 1024 ? (n + 255) / 256 : 1024);
+    const auto* bytes = static_cast<const unsigned char*>(mask);
+    if (counter_bytes == 8)
+        maskCountKernel<<<blocks, 256, 0, s>>>(bytes, n, width, static_cast<unsigned long long*>(counter));
+    else
+        maskCountKernel<<<blocks, 256, 0, s>>>(bytes, n, width, static_cast<unsigned*>(counter));
     EAGLE_CHECK_ALWAYS(cudaGetLastError());
 }
 

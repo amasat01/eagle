@@ -115,8 +115,12 @@ void device_launch_prefix(eg_plan_s&, std::int64_t, std::int64_t)
 {
 }
 void device_mask_count(
-    Context&, const void*, std::int64_t, unsigned, std::uint64_t)
+    Context&, const eg_plan_s&, const void*, std::int64_t, unsigned)
 {
+}
+std::int64_t device_finished(Context&, const eg_plan_s&)
+{
+    refuse(EG_NOT_WRITTEN, "structure DEVICE: the device group is not built");
 }
 void device_pair_sum(Context&, bool, const void*, std::int64_t, void*, void*)
 {

@@ -103,14 +103,16 @@ inline void gather(Owned& o, const std::vector<std::int32_t>& perm, std::size_t 
         }
 }
 
-/** @brief The argument list of unit @p m (member @p mi): its slots joined to the plan's, a sorted copy where the plane is owned. */
-inline std::vector<void*> params_of(const eg_plan_s& plan, std::size_t mi, const eg_unit_s& m, std::vector<Owned>& owned, std::uint32_t* n32) {
+/** @brief The argument list of unit @p m (member @p mi): its slots joined to the plan's, a sorted copy where the plane is owned, and
+ *  the plan's sample count in the width of the member's own NSAMPLES slot. */
+inline std::vector<void*> params_of(const eg_plan_s& plan, std::size_t mi, const eg_unit_s& m, std::vector<Owned>& owned) {
     const SegFacts& g = plan.unit->seg;
     const std::size_t arity = &m == plan.unit ? g.own_slots : m.slots.size();    // the planned unit has grown the group's extra slots after its own
     std::vector<void*> params(arity);
     for (std::size_t j = 0; j < arity; ++j) {
         const std::int32_t s = g.join[mi][j];
-        void* arg = n32;
+        // the entry reads a by-value NSAMPLES slot and never writes it
+        void* arg = const_cast<void*>(nsamples_param(plan, m.slots[j]));
         if (s == SegFacts::kMap) arg = &plan.seg.map_h;
         else if (s == SegFacts::kCount) arg = &plan.seg.count_h;
         else if (s >= 0) {
@@ -131,7 +133,6 @@ inline std::uint64_t run_unit(const eg_plan_s& plan, std::size_t mi, const eg_un
     std::vector<void*> stage_params;
     std::vector<plugin::ScalarHandle> handles;
     std::vector<plugin::GRefMirror> mirrors;
-    std::uint32_t n32 = static_cast<std::uint32_t>(plan.n_samples);
     if (!m.stages.empty()) {
         const StageFacts& st = m.stages[0];
         const std::size_t n_slots = st.unit->slots.size();
@@ -155,8 +156,8 @@ inline std::uint64_t run_unit(const eg_plan_s& plan, std::size_t mi, const eg_un
                 h.deviceType = plugin::kEagleAbiDeviceCPU;
                 h.deviceId = 0;
                 stage_params[j] = &h;
-            } else {
-                stage_params[j] = &n32;
+            } else {    // the sample count in the width of the stage's own NSAMPLES slot, read and never written
+                stage_params[j] = const_cast<void*>(nsamples_param(plan, st.unit->slots[j]));
             }
         }
     }
@@ -176,14 +177,13 @@ inline std::uint64_t classify_host(const eg_plan_s& plan, int threads) {
     const SegFacts& g = plan.unit->seg;
     SegState& S = plan.seg;
     const std::size_t n = static_cast<std::size_t>(plan.n_samples), k = static_cast<std::size_t>(g.k);
-    std::uint32_t n32 = static_cast<std::uint32_t>(plan.n_samples);
     const std::string at = "unit '" + plan.unit->name + "': dispatch group '" + g.name + "': ";
     std::vector<seg::Owned> none;
-    std::vector<void*> p = seg::params_of(plan, k, *g.classify, none, &n32);
+    std::vector<void*> p = seg::params_of(plan, k, *g.classify, none);
     const std::uint64_t tiles = seg::run_unit(plan, k, *g.classify, p, plan.n_samples, threads);
     for (std::size_t i = 0; i < n; ++i)
-        if (S.cls[i] < 0 || S.cls[i] >= g.k)
-            refuse(EG_BAD_REQUEST, at + "the classify unit wrote class " + std::to_string(S.cls[i]) + " for sample " + std::to_string(i) + ", outside [0, " + std::to_string(g.k) + ")");
+        if (S.cls_at(i) < 0 || S.cls_at(i) >= g.k)
+            refuse(EG_BAD_REQUEST, at + "the classify unit wrote class " + std::to_string(S.cls_at(i)) + " for sample " + std::to_string(i) + ", outside [0, " + std::to_string(g.k) + ")");
     S.perm.clear();
     S.sorted = false;
     return tiles;
@@ -196,7 +196,6 @@ inline std::uint64_t run_segmented(const eg_plan_s& plan, int threads) {
     const std::size_t n = static_cast<std::size_t>(plan.n_samples), k = static_cast<std::size_t>(g.k);
     std::uint64_t tiles = 0;
     if (n == 0) return 0;
-    std::uint32_t n32 = static_cast<std::uint32_t>(plan.n_samples);
     const std::string at = "unit '" + plan.unit->name + "': dispatch group '" + g.name + "': ";
     if (!g.dynamic) tiles += classify_host(plan, threads);    // the classes of every sample, in sample order, from the classify unit
     std::vector<seg::Owned> owned = seg::collect(plan, !g.dynamic);
@@ -211,7 +210,7 @@ inline std::uint64_t run_segmented(const eg_plan_s& plan, int threads) {
         std::vector<std::size_t> start(k + 2, 0);    // the live samples by class, then the dead; stable
         std::vector<std::uint8_t> key(n);
         for (std::size_t s = 0; s < n; ++s) {
-            const std::int64_t c = std::clamp<std::int64_t>(S.cls[s], 0, g.k - 1);    // the class plane of the arrangement (a static class is in range already)
+            const std::int64_t c = std::clamp<std::int64_t>(S.cls_at(s), 0, g.k - 1);    // the class plane of the arrangement (a static class is in range already)
             key[s] = live(s) ? static_cast<std::uint8_t>(c) : static_cast<std::uint8_t>(k);
             ++start[static_cast<std::size_t>(key[s]) + 1];
         }
@@ -228,7 +227,7 @@ inline std::uint64_t run_segmented(const eg_plan_s& plan, int threads) {
         ++S.sorts;
     }
     for (std::size_t j = 0; j < k; ++j) {
-        std::vector<void*> p = seg::params_of(plan, j, *g.branches[j], owned, &n32);
+        std::vector<void*> p = seg::params_of(plan, j, *g.branches[j], owned);
         tiles += seg::run_unit(plan, j, *g.branches[j], p, S.run_len[j], threads);
     }
     if (g.dynamic) {    // the samples whose branch moved: the fused unit completes them (a live sample the guarded unit kept, not committed)
@@ -238,7 +237,7 @@ inline std::uint64_t run_segmented(const eg_plan_s& plan, int threads) {
         S.stale_now = static_cast<std::int64_t>(stale);
         if (stale > 0) {
             S.count = static_cast<std::uint32_t>(stale);
-            std::vector<void*> p = seg::params_of(plan, k, *g.sweep, owned, &n32);
+            std::vector<void*> p = seg::params_of(plan, k, *g.sweep, owned);
             tiles += seg::run_unit(plan, k, *g.sweep, p, static_cast<std::int64_t>(stale), threads);
         }
     }

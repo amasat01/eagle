@@ -201,6 +201,34 @@ void cells_free(Context& ctx, std::uint64_t cells) noexcept
     device_free(ctx, reinterpret_cast<void*>(cells));
 }
 
+/** @brief The cells (4 bytes each) of @p plan's finished counter: 1 for a uint32 counter slot, 2 for a uint64. */
+unsigned counter_cells(const eg_plan_s& plan) { return static_cast<unsigned>(plan.finished.bytes() / sizeof(unsigned)); }
+
+/** @brief The cells of @p plan's steps word: 1 for an int32 steps slot, 2 for an int64. */
+unsigned steps_cells(const eg_plan_s& plan) {
+    return static_cast<unsigned>(index_bytes(plan.unit->slots[static_cast<std::size_t>(plan.unit->finish.steps_slot)].dtype) / sizeof(unsigned));
+}
+
+/** @brief @p plan's device finished counter, read on @p stream at its slot's width. */
+std::int64_t counter_read(std::uint64_t stream, const eg_plan_s& plan) {
+    unsigned cell[2] = {};
+    cells_read(stream, plan.device_counter, cell, counter_cells(plan));
+    return static_cast<std::int64_t>(cell[0] | (static_cast<std::uint64_t>(cell[1]) << 32));
+}
+
+/** @brief Queue on @p stream: @p plan's device finished counter = the set samples of its @p n-sample mask @p mask. */
+void counter_from_mask(std::uint64_t stream, const eg_plan_s& plan, const DLTensor& mask, std::int64_t n) {
+    mask_count(stream, static_cast<const char*>(mask.data) + mask.byte_offset, n, mask.dtype.bits / 8u,
+               reinterpret_cast<void*>(plan.device_counter), plan.finished.bytes());
+}
+
+/** @brief Queue on @p stream the write of @p steps (0 up to the word's range) into @p plan's steps word, at its slot's width. */
+void steps_write(std::uint64_t stream, const eg_plan_s& plan, std::int64_t steps) {
+    const unsigned word[2] = { static_cast<unsigned>(static_cast<std::uint64_t>(steps) & 0xFFFFFFFFu),
+                               static_cast<unsigned>(static_cast<std::uint64_t>(steps) >> 32) };
+    cells_write(stream, reinterpret_cast<std::uint64_t>(steps_cell(plan)), word, steps_cells(plan));
+}
+
 /** @brief The runner's reorder scratch, grown to stage @p planes (a recorded run moves eagle's own planes too). */
 void* reorder_scratch(DeviceRun& r, std::int64_t n, const std::vector<DevicePlane>& planes) {
     const std::size_t need = reorder_scratch_bytes(n, planes);
@@ -870,17 +898,27 @@ void launch_split(const eg_plan_s& plan) {
     const DeviceState& d = plan.ctx->dev;
     const eg_unit_s& u = *plan.unit;
     const auto s = reinterpret_cast<CUstream>(static_cast<std::uint64_t>(d.stream));
-    EG_DRIVER(cuMemsetD32Async);
+    EG_DRIVER(cuMemsetD2D32Async);
     EG_DRIVER(cuLaunchKernel);
     for (std::size_t k = 0; k < u.team_planes.size(); ++k) {
         const TeamPlaneFacts& t = u.team_planes[k];
         if (!t.fill_promised || t.wide != EG_WIDE_NONE) continue;
         const DLTensor& tensor = plan.team[k]->tensor->dl_tensor;
-        std::uint32_t word = 0;
-        if (t.dtype == EG_DTYPE_INT32) word = static_cast<std::uint32_t>(static_cast<std::int32_t>(t.fill));
-        else if (u.scalar_type == EG_SCALAR_FLOAT32) { const float f = static_cast<float>(t.fill); std::memcpy(&word, &f, sizeof(word)); }
-        check(cuMemsetD32Async_(reinterpret_cast<CUdeviceptr>(tensor.data), word, static_cast<std::size_t>(elements(tensor)) * tensor.dtype.bits / 32, s),
-              "unit '" + u.name + "': refilling team plane '" + t.name + "'");
+        const std::size_t width = tensor.dtype.bits / 8;
+        std::uint32_t words[4] = { 0, 0, 0, 0 };    // the element's bits in 32-bit words, low first; a band partial's fill is zero
+        if (t.dtype == EG_DTYPE_INT32 || t.dtype == EG_DTYPE_UINT32 || t.dtype == EG_DTYPE_UINT64) {
+            const std::uint64_t bits = static_cast<std::uint64_t>(t.fill);    // -1 is all ones at either width
+            std::memcpy(words, &bits, width);
+        } else if (t.dtype == EG_DTYPE_REAL && u.scalar_type == EG_SCALAR_FLOAT32) {
+            const float value = static_cast<float>(t.fill);
+            std::memcpy(words, &value, sizeof(value));
+        } else if (t.dtype == EG_DTYPE_REAL && u.scalar_type == EG_SCALAR_FLOAT64) {
+            const double value = static_cast<double>(t.fill);
+            std::memcpy(words, &value, sizeof(value));
+        }
+        for (std::size_t w = 0; w < width / 4; ++w)    // word w of every element: one row of one word per element, pitch the element
+            check(cuMemsetD2D32Async_(reinterpret_cast<CUdeviceptr>(tensor.data) + 4 * w, width, words[w], 1, static_cast<std::size_t>(elements(tensor)), s),
+                  "unit '" + u.name + "': refilling team plane '" + t.name + "'");
     }
     for (const StageFacts& st : u.stages) {
         const eg_unit_s& su = *st.unit;
@@ -888,7 +926,8 @@ void launch_split(const eg_plan_s& plan) {
         std::vector<void*> params(n_slots);
         std::vector<plugin::ScalarHandle> handles(n_slots);
         std::vector<plugin::GRefMirror> mirrors(n_slots);
-        std::uint32_t n32 = static_cast<std::uint32_t>(plan.n_samples);
+        std::uint32_t n32 = plan.samples32;    // the count a stage's NSAMPLES slot receives, at the slot's width
+        std::uint64_t n64 = plan.samples64;
         for (std::size_t j = 0; j < n_slots; ++j) {
             if (st.row_of[j] >= 0 || st.comp_of[j] >= 0) {    // the rows this stage writes into a cell: eagle's
                 const std::size_t c = static_cast<std::size_t>(st.row_of[j] >= 0 ? st.row_of[j] : st.comp_of[j]);
@@ -929,7 +968,7 @@ void launch_split(const eg_plan_s& plan) {
                 h.deviceId = 0;
                 params[j] = &h;
             } else {
-                params[j] = &n32;
+                params[j] = su.slots[j].dtype == EG_DTYPE_UINT64 ? static_cast<void*>(&n64) : static_cast<void*>(&n32);
             }
         }
         const auto fn = reinterpret_cast<CUfunction>(su.function);
@@ -944,6 +983,7 @@ void launch_split(const eg_plan_s& plan) {
         if (st.space == EG_STAGE_KEYS) {    // a value per key: one lane per key of the keyed plane, whose index is the key's, after its fold
             const std::int64_t keys = key_count(u, u.keyed[static_cast<std::size_t>(st.keyed)], plan.n_samples);
             n32 = static_cast<std::uint32_t>(keys);
+            n64 = static_cast<std::uint64_t>(keys);
             if (keys > 0) run_kernel(su, fn, params, exec::Partition{ 0, keys, keys }, s,
                                   su.block > 0 ? static_cast<unsigned>(su.block) : resolved_block(d, su, keys));
             continue;
@@ -991,13 +1031,23 @@ void launch_split(const eg_plan_s& plan) {
 
 namespace seg = host::seg;
 
+/** @brief The classes @p plan's classify unit wrote into its device class plane, one per sample, read at the slot's width. */
+std::vector<std::int64_t> classes_read(Context& ctx, const eg_plan_s& plan) {
+    const std::size_t n = static_cast<std::size_t>(plan.n_samples), bytes = plan.seg.cls_bytes;
+    const DLTensor& ct = plan.segdev[1]->tensor->dl_tensor;
+    std::vector<unsigned char> raw(n * bytes);
+    device_read(ctx, static_cast<const char*>(ct.data) + ct.byte_offset, raw.data(), raw.size());
+    std::vector<std::int64_t> cls(n);
+    for (std::size_t i = 0; i < n; ++i) cls[i] = index_at(raw.data(), bytes, i);
+    return cls;
+}
+
 /** @brief Queue the classify unit of a static selector over every sample (the old runner launches it at block 256). */
 void classify_on_device(const eg_plan_s& plan) {
     const SegFacts& g = plan.unit->seg;
     const std::int64_t n = plan.n_samples;
-    std::uint32_t n32 = static_cast<std::uint32_t>(n);
     std::vector<seg::Owned> none;
-    std::vector<void*> p = seg::params_of(plan, static_cast<std::size_t>(g.k), *g.classify, none, &n32);
+    std::vector<void*> p = seg::params_of(plan, static_cast<std::size_t>(g.k), *g.classify, none);
     run_kernel(*plan.unit, reinterpret_cast<CUfunction>(g.classify->function), p, exec::Partition{ 0, n, n }, reinterpret_cast<CUstream>(static_cast<std::uint64_t>(plan.ctx->dev.stream)), 256);
 }
 
@@ -1015,14 +1065,13 @@ void launch_segmented(const eg_plan_s& plan) {
     const unsigned K = static_cast<unsigned>(g.k);
     if (n == 0) return;
     const std::string at = "unit '" + plan.unit->name + "': dispatch group '" + g.name + "': ";
-    std::uint32_t n32 = static_cast<std::uint32_t>(n);
     if (!g.dynamic) classify_on_device(plan);    // the classes of every sample, in sample order
     std::vector<seg::Owned> owned = seg::collect(plan, !g.dynamic, true);
     if (g.dynamic)    // the class and stale planes are slot-indexed scratch to the units: moved with the sort like the planes they sit beside, kept in sample order
         for (std::int32_t slot : { g.class_slot, g.stale_slot }) {
             seg::Owned o;
             const DLTensor& t = plan.segdev[slot == g.class_slot ? 1 : 2]->tensor->dl_tensor;
-            o.slot = slot, o.data = static_cast<char*>(t.data) + t.byte_offset, o.elem = slot == g.class_slot ? 8 : 1, o.rows = 1, o.written = true;
+            o.slot = slot, o.data = static_cast<char*>(t.data) + t.byte_offset, o.elem = slot == g.class_slot ? S.cls_bytes : 1, o.rows = 1, o.written = true;
             o.bind = plan.bindings[static_cast<std::size_t>(slot)];
             owned.push_back(std::move(o));
         }
@@ -1055,23 +1104,19 @@ void launch_segmented(const eg_plan_s& plan) {
     if (g.dynamic) {    // the sort key: the classes the units wrote, taken again when the batch has gone stale (the first sort sees all zeros, as the old runner's)
         std::int64_t live = n;    // the live samples: every one without a mask, else the zero bytes of the caller's mask
         if (mask != nullptr) {
-            mask_count(stream, mask->data, n, 1, cells + 3);
+            mask_count(stream, mask->data, n, 1, cells + 3, sizeof(unsigned));
             unsigned dead = 0;
             cells_read(stream, reinterpret_cast<std::uint64_t>(cells + 3), &dead, 1);
             live = n - dead;
         }
         if (!S.sorted || static_cast<double>(S.stale_now) > host::kStaleMax * static_cast<double>(std::max<std::int64_t>(live, 1))) {
-            std::vector<std::int64_t> cls(un);
-            const DLTensor& ct = plan.segdev[1]->tensor->dl_tensor;
-            device_read(ctx, static_cast<char*>(ct.data) + ct.byte_offset, cls.data(), un * sizeof(std::int64_t));
+            const std::vector<std::int64_t> cls = classes_read(ctx, plan);
             for (std::size_t i = 0; i < un; ++i) S.sortkey[i] = static_cast<std::uint8_t>(std::clamp<std::int64_t>(cls[i], 0, g.k - 1));
             S.sorted = true;
         }
         device_write(ctx, cls8, S.sortkey.data(), un);
     } else {    // the class plane as bytes: read back, range-checked (the old class sort refuses a class outside [0, k)), written as uint8
-        std::vector<std::int64_t> cls(un);
-        const DLTensor& ct = plan.segdev[1]->tensor->dl_tensor;
-        device_read(ctx, static_cast<char*>(ct.data) + ct.byte_offset, cls.data(), un * sizeof(std::int64_t));
+        const std::vector<std::int64_t> cls = classes_read(ctx, plan);
         std::vector<std::uint8_t> bytes(un);
         for (std::size_t i = 0; i < un; ++i) {
             if (cls[i] < 0 || cls[i] >= g.k)
@@ -1141,7 +1186,7 @@ void launch_segmented(const eg_plan_s& plan) {
         for (std::size_t s = 0; s < u.slots.size(); ++s) {
             if (st.source_of[s] >= 0) sp[s] = p[static_cast<std::size_t>(st.source_of[s])];
             else if (st.plane_of[s] >= 0) plane_arg(-1, sp, s, plan.seg_team(u, mi)[static_cast<std::size_t>(st.plane_of[s])], u.slots[s], &u.team_planes[static_cast<std::size_t>(st.plane_of[s])], handles, mirrors);
-            else sp[s] = &n32;
+            else sp[s] = const_cast<void*>(nsamples_param(plan, u.slots[s]));
         }
         return sp;
     };
@@ -1149,7 +1194,7 @@ void launch_segmented(const eg_plan_s& plan) {
         const std::int64_t run = static_cast<std::int64_t>(off[j + 1]) - static_cast<std::int64_t>(off[j]);
         if (run <= 0) continue;
         const eg_unit_s& u = *g.branches[j];
-        std::vector<void*> p = seg::params_of(plan, j, u, owned, &n32);
+        std::vector<void*> p = seg::params_of(plan, j, u, owned);
         std::vector<plugin::ScalarHandle> handles;
         std::vector<plugin::GRefMirror> mirrors;
         if (!u.stages.empty()) p = stage_args(u, j, p, handles, mirrors);
@@ -1165,7 +1210,7 @@ void launch_segmented(const eg_plan_s& plan) {
         S.stale_now = stale;
         if (stale > 0) {
             const eg_unit_s& u = *g.sweep;
-            std::vector<void*> p = seg::params_of(plan, K, u, owned, &n32);
+            std::vector<void*> p = seg::params_of(plan, K, u, owned);
             if (!u.stages.empty()) {    // a split sweep: its one stage over the stage's own slots (a team stage is a grid over the batch, the kernel reads the active count)
                 const StageFacts& st = u.stages[0];
                 std::vector<plugin::ScalarHandle> handles;
@@ -1217,7 +1262,7 @@ namespace {
 
 /** @brief Queue the zeroing of @p plan's eagle-made finished counter on @p stream (none: nothing). */
 void finished_zero(const eg_plan_s& plan, std::uint64_t stream) {
-    if (plan.device_counter != 0) zero_bytes(stream, reinterpret_cast<void*>(plan.device_counter), sizeof(unsigned));
+    if (plan.device_counter != 0) zero_bytes(stream, reinterpret_cast<void*>(plan.device_counter), plan.finished.bytes());
 }
 
 }  // namespace
@@ -1243,11 +1288,11 @@ void device_loop_drop(eg_runner_s& runner) {
     runner.dev.loop = nullptr;
 }
 
-/** @brief A DEVICE plan's eagle-made finished counter: one zeroed device cell. */
+/** @brief A DEVICE plan's eagle-made finished counter and (steps AUTO) steps word: zeroed device cells, each at its slot's width. */
 void device_plan_cells(eg_plan_s& plan) {
     Current current(plan.ctx->dev);
-    plan.device_counter = cells_new(*plan.ctx, 1);
-    if (plan.unit->finish.steps == EG_STEPS_AUTO) plan.device_steps = cells_new(*plan.ctx, 2);    // the int64 steps word, 0
+    plan.device_counter = cells_new(*plan.ctx, counter_cells(plan));
+    if (plan.unit->finish.steps == EG_STEPS_AUTO) plan.device_steps = cells_new(*plan.ctx, steps_cells(plan));
 }
 
 /** @brief Free what device_plan_cells made. */
@@ -1364,11 +1409,17 @@ void device_launch_prefix(eg_plan_s& plan, std::int64_t count, std::int64_t of) 
     }
 }
 
-void device_mask_count(Context& ctx, const void* mask, std::int64_t n,
-    unsigned width, std::uint64_t counter)
+void device_mask_count(Context& ctx, const eg_plan_s& plan, const void* mask, std::int64_t n,
+    unsigned width)
 {
     Current current(ctx.dev);
-    mask_count(ctx.dev.stream, mask, n, width, reinterpret_cast<unsigned*>(counter));
+    mask_count(ctx.dev.stream, mask, n, width, reinterpret_cast<void*>(plan.device_counter), plan.finished.bytes());
+}
+
+std::int64_t device_finished(Context& ctx, const eg_plan_s& plan)
+{
+    Current current(ctx.dev);
+    return counter_read(ctx.dev.stream, plan);
 }
 
 void device_pair_sum(Context& ctx, bool f64, const void* in, std::int64_t n,
@@ -1958,9 +2009,10 @@ void persist_geometry(const DeviceState& d, const eg_unit_s& u, int blocks, int 
 
 /** @brief The budget of a no-graph runner written to its first plan's steps word, which the fused and persist entries read at each launch. */
 void write_budget(const DeviceState& dev, const eg_plan_s& plan, std::int64_t max_steps) {
-    const unsigned word[2] = { static_cast<unsigned>(static_cast<std::uint64_t>(max_steps) & 0xFFFFFFFFu),
-                               static_cast<unsigned>(static_cast<std::uint64_t>(max_steps) >> 32) };
-    cells_write(dev.stream, reinterpret_cast<std::uint64_t>(steps_cell(plan)), word, 2);
+    if (steps_cells(plan) == 1 && max_steps > std::numeric_limits<std::int32_t>::max())
+        refuse(EG_BAD_REQUEST, "unit '" + plan.unit->name + "' reads an int32 steps word: max_steps " + std::to_string(max_steps) +
+               " is past its range (2^31 - 1); state an int64 steps slot or run fewer steps");
+    steps_write(dev.stream, plan, max_steps);
 }
 
 /** @brief The no-graph entry of a runner over an automatic unit (``Runner._build_auto`` / ``_build_fast``, its
@@ -2042,12 +2094,10 @@ void fast_run(Context& ctx, eg_runner_s* runner, eg_run_report* report)
     if (persist) {
         const unsigned zero[kFastCells] = {};
         cells_write(stream, r.fast, zero, kFastCells);
-        cells_write(stream, first.device_counter, zero, 1);
+        cells_write(stream, first.device_counter, zero, counter_cells(first));
     }
     const DLTensor& t = first.bindings[static_cast<std::size_t>(f.mask_slot)].plane->tensor->dl_tensor;
-    if (!counts)
-        mask_count(stream, static_cast<const char*>(t.data) + t.byte_offset, n, t.dtype.bits / 8u,
-                   reinterpret_cast<unsigned*>(first.device_counter));
+    if (!counts) counter_from_mask(stream, first, t, n);
     if (persist) {
         long long base = 0, count = n, samples = n;
         void* next = reinterpret_cast<void*>(r.fast);
@@ -2066,12 +2116,12 @@ void fast_run(Context& ctx, eg_runner_s* runner, eg_run_report* report)
     } else {
         launch_on(first, stream, false);
     }
-    unsigned steps_read = 0, finished = 0;
+    unsigned steps_read = 0;
     unsigned long long fill_cells[2] = { 0, 0 };
     if (persist) cells_read(stream, r.fast + sizeof(unsigned), &steps_read, 1);
     if (persist && r.slot_fill) cells_read(stream, r.fast + kFastUtilOffset, reinterpret_cast<unsigned*>(fill_cells), 4);
-    cells_read(stream, first.device_counter, &finished, 1);
-    const bool done = static_cast<std::int64_t>(finished) == n;
+    const std::int64_t finished = counter_read(stream, first);
+    const bool done = finished == n;
     eg_run_report out{};
     out.flags = (done ? EG_REPORT_DONE : 0u) | (persist || !done ? EG_REPORT_EXACT_STEPS : 0u);
     out.mode = r.mode;
@@ -2106,10 +2156,8 @@ void paced_run(Context& ctx, eg_runner_s* runner, eg_run_report* report)
     const DLTensor& t = first.bindings[static_cast<std::size_t>(f.mask_slot)].plane->tensor->dl_tensor;
     Current current(ctx.dev);
     const auto finished_now = [&] {
-        unsigned count = 0;
-        mask_count(stream, static_cast<const char*>(t.data) + t.byte_offset, n, t.dtype.bits / 8u, reinterpret_cast<unsigned*>(first.device_counter));
-        cells_read(stream, first.device_counter, &count, 1);
-        return static_cast<std::int64_t>(count);
+        counter_from_mask(stream, first, t, n);
+        return counter_read(stream, first);
     };
     eg_run_report out{};
     std::int64_t fin = finished_now(), k = policy::kBandK0, done = 0,
@@ -2346,18 +2394,17 @@ void stepped_run(Context& ctx, eg_runner_s* runner, eg_run_report* report)
     const std::uint64_t stream = ctx.dev.stream;
     Current current(ctx.dev);
     const DLTensor& t = first.bindings[static_cast<std::size_t>(f.mask_slot)].plane->tensor->dl_tensor;
-    mask_count(stream, static_cast<const char*>(t.data) + t.byte_offset, n, t.dtype.bits / 8u, reinterpret_cast<unsigned*>(first.device_counter));
+    counter_from_mask(stream, first, t, n);
     const std::int64_t cap = loop_cap(runner->max_steps, launch_steps(f, runner->plans.size()));
-    unsigned finished = 0;
     std::int64_t launches = 0;
-    cells_read(stream, first.device_counter, &finished, 1);
-    while (launches < cap && static_cast<std::int64_t>(finished) != n) {
+    std::int64_t finished = counter_read(stream, first);
+    while (launches < cap && finished != n) {
         run_step(*runner, [&](eg_graph_s* g) { device_graph_launch(ctx, g); }, [&](eg_plan_s* p) { if (p == &first) device_launch(*p); });
-        cells_read(stream, first.device_counter, &finished, 1);
+        finished = counter_read(stream, first);
         ++launches;
     }
     eg_run_report out{};
-    out.flags = (static_cast<std::int64_t>(finished) == n ? EG_REPORT_DONE : 0u) | (launch_steps(f, runner->plans.size()) == 1 ? EG_REPORT_EXACT_STEPS : 0u);
+    out.flags = (finished == n ? EG_REPORT_DONE : 0u) | (launch_steps(f, runner->plans.size()) == 1 ? EG_REPORT_EXACT_STEPS : 0u);
     out.mode = EG_MODE_BAND;
     out.n = n;
     out.finished = finished;
@@ -2418,6 +2465,8 @@ void device_run(Context& ctx, eg_runner_s* runner, eg_run_report* report)
         loop_free(r.loop);
         r.loop = nullptr;
     }
+    if (counter_cells(first) != 1)    // the captured loop's guard (eagle::CountGuard) and its compaction gates read a 32-bit count
+        refuse(EG_NOT_WRITTEN, "unit '" + first.unit->name + "': a uint64 finished counter is not written for a captured device loop");
     auto* counter = reinterpret_cast<unsigned*>(first.device_counter);
     unsigned compactions0 = 0, reorders0 = 0;
     if (runner->active) cells_read(stream, r.cells + 5 * sizeof(unsigned), &compactions0, 1);
@@ -2425,11 +2474,8 @@ void device_run(Context& ctx, eg_runner_s* runner, eg_run_report* report)
     const DLTensor& t = first.bindings[static_cast<std::size_t>(f.mask_slot)].plane->tensor->dl_tensor;
     if (runner->active && t.dtype.bits != 8)
         refuse(EG_BAD_REQUEST, "the mask of an active set on a device is a bool or uint8 plane, got " + std::to_string(t.dtype.bits) + " bits");
-    if (f.steps == EG_STEPS_AUTO) {    // a several-plan step: the finisher takes one step per launch, the runner writes its steps word
-        const unsigned one_step[2] = { 1, 0 };
-        cells_write(stream, reinterpret_cast<std::uint64_t>(steps_cell(first)), one_step, 2);
-    }
-    mask_count(stream, static_cast<const char*>(t.data) + t.byte_offset, n, t.dtype.bits / 8u, counter);
+    if (f.steps == EG_STEPS_AUTO) steps_write(stream, first, 1);    // a several-plan step: the finisher takes one step per launch
+    counter_from_mask(stream, first, t, n);
     if (r.loop == nullptr) {
         const auto t0 = std::chrono::steady_clock::now();
         auto* cells = reinterpret_cast<unsigned*>(r.cells);
@@ -2461,13 +2507,13 @@ void device_run(Context& ctx, eg_runner_s* runner, eg_run_report* report)
         r.bound = std::move(bound);
     }
     loop_launch(r.loop, stream);
-    unsigned ran = 0, finished = 0;
+    unsigned ran = 0;
     cells_read(stream, r.cells + sizeof(unsigned), &ran, 1);
-    cells_read(stream, first.device_counter, &finished, 1);
+    const std::int64_t finished = counter_read(stream, first);
     eg_run_report out{};
     unsigned compactions = 0;
     if (runner->active) cells_read(stream, r.cells + 5 * sizeof(unsigned), &compactions, 1);
-    out.flags = (static_cast<std::int64_t>(finished) == n ? EG_REPORT_DONE : 0u) | (every == 1 ? EG_REPORT_EXACT_STEPS : 0u);
+    out.flags = (finished == n ? EG_REPORT_DONE : 0u) | (every == 1 ? EG_REPORT_EXACT_STEPS : 0u);
     out.mode = EG_MODE_BAND;
     out.n = n;
     out.finished = finished;
