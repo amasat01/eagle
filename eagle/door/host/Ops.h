@@ -32,12 +32,13 @@ struct ReduceOp {
 };
 
 ReduceOp reduce_check(const Context& ctx, const eg_reduce_desc& desc);
+ReduceOp reduce_of(const eg_reduce_desc& desc);
 void reduce_exec(const ReduceOp& r, int threads);
 
 /** @brief Check the fold of the rows of a cell: ``desc.comp`` holds the compensation rows of a sum, or the rows of the lanes that won (@p lanes
  *  is then the same plane) of a minimum or maximum, which folds pairs (value, lane) and writes the value, or with @p position the lane of the
  *  winner (@p samples when there is none). */
-ReduceOp cell_reduce_check(const Context& ctx, eg_reduce_desc desc,
+ReduceOp cell_reduce_check(eg_reduce_desc desc,
     bool position, std::int64_t samples);
 
 /** @brief A checked scan: the two planes, the op, the form and the element type (see Ops.cpp). */
@@ -89,6 +90,7 @@ struct OrderOp {
 };
 
 OrderOp order_check(const Context& ctx, const eg_order_desc& desc);
+OrderOp order_of(const eg_order_desc& desc);
 /** @brief Run the checked sort @p o on at most @p threads threads: the stable
  * permutation is one value, so every thread count gives the same bits. Refuses
  * (EG_BAD_REQUEST) with the number of keys outside [0, bound). */

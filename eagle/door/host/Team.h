@@ -173,7 +173,7 @@ inline std::uint64_t run_split(const eg_plan_s& plan, int threads) {
             rd.out = sc.source >= 0 ? plan.bindings[static_cast<std::size_t>(sc.source)].plane : plan.outs[c];
             rd.comp = plan.comps[c];
             rd.op = sc.op;
-            reduce_exec(cell_reduce_check(*plan.ctx, rd, sc.position, plan.n_samples), threads);
+            reduce_exec(cell_reduce_check(rd, sc.position, plan.n_samples), threads);
         }
     }
     check_scatter_status(plan);
@@ -191,7 +191,7 @@ inline void order_groups(const eg_plan_s& plan, int threads) {
         std::fill_n(first, g.key_bound + 1, 0);
         return;
     }
-    order_exec(order_check(*plan.ctx, key_order_desc(plan)), threads);
+    order_exec(order_of(key_order_desc(plan)), threads);    // the plan's own key plane (Context.h: plan-held planes)
     const std::string why = long_key_run(*plan.unit, first);
     if (!why.empty()) refuse(EG_BAD_REQUEST, why);
 }

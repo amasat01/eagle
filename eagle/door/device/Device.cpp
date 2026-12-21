@@ -1746,7 +1746,7 @@ void record_run_check(
 void queue_key_runs(const eg_plan_s& plan) {
     Context& ctx       = *plan.ctx;
     const eg_unit_s& u = *plan.unit;
-    queue_sort(ctx, host::order_check(ctx, host::key_order_desc(plan)));
+    queue_sort(ctx, host::order_of(host::key_order_desc(plan)));    // the plan's own key plane (Context.h: plan-held planes)
     if (u.group_record.max_size < 1 || plan.n_samples == 0) return;
     const void* starts = first_element(plan.key_starts);
     const std::size_t bytes = static_cast<std::size_t>(u.group_record.key_bound + 1) * sizeof(std::int32_t);

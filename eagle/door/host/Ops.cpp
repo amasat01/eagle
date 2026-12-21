@@ -236,8 +236,18 @@ void by_op(const ReduceOp& r, int threads) {
 
 }  // namespace
 
-/** @brief Check a reduce request; refuses as eg_reduce states. */
+/** @brief Check a reduce request of the caller: its handles, then the request (reduce_of). */
 ReduceOp reduce_check(const Context& ctx, const eg_reduce_desc& desc)
+{
+    check_handle(ctx.planes, desc.in, "eg_reduce_desc.in");
+    check_handle(ctx.planes, desc.out, "eg_reduce_desc.out");
+    if (desc.index != nullptr) check_handle(ctx.planes, desc.index, "eg_reduce_desc.index");
+    if (desc.comp != nullptr) check_handle(ctx.planes, desc.comp, "eg_reduce_desc.comp");
+    return reduce_of(desc);
+}
+
+/** @brief Check a reduce over planes that are known handles (the caller's, checked, or a plan's own); refuses as eg_reduce states. */
+ReduceOp reduce_of(const eg_reduce_desc& desc)
 {
     if (desc.flags & ~EG_REDUCE_PAIR)
         refuse(EG_BAD_REQUEST, "eg_reduce_desc.flags: unknown bits " + std::to_string(desc.flags & ~EG_REDUCE_PAIR));
@@ -247,8 +257,6 @@ ReduceOp reduce_check(const Context& ctx, const eg_reduce_desc& desc)
         refuse(EG_BAD_REQUEST, "unknown reduce op " + std::to_string(desc.op));
     if (desc.index != nullptr && desc.op != EG_REDUCE_MIN && desc.op != EG_REDUCE_MAX)
         refuse(EG_BAD_REQUEST, "eg_reduce: index (a position) takes op MIN or MAX only; a sum, an all or an any has no single lane");
-    check_handle(ctx.planes, desc.in, "eg_reduce_desc.in");
-    check_handle(ctx.planes, desc.out, "eg_reduce_desc.out");
     ReduceOp r;
     r.in = desc.in;
     r.out = desc.out;
@@ -282,7 +290,6 @@ ReduceOp reduce_check(const Context& ctx, const eg_reduce_desc& desc)
     if ((code == kU32 || code == kU64) && r.op != EG_REDUCE_MIN && r.op != EG_REDUCE_MAX)
         refuse(EG_NOT_WRITTEN, std::string("eg_reduce: dtype ") + (code == kU32 ? "uint32" : "uint64") + " is served by ops MIN and MAX only");
     if (desc.index != nullptr) {
-        check_handle(ctx.planes, desc.index, "eg_reduce_desc.index");
         const DLTensor& x = desc.index->tensor->dl_tensor;
         if (x.dtype.code != kDLInt || x.dtype.bits != 32 || x.dtype.lanes != 1)
             refuse(EG_BAD_REQUEST, "eg_reduce: index must be an int32 plane");
@@ -296,7 +303,6 @@ ReduceOp reduce_check(const Context& ctx, const eg_reduce_desc& desc)
     }
     const bool fsum = r.op == EG_REDUCE_SUM && (code == kF32 || code == kF64);
     if (desc.comp != nullptr) {
-        check_handle(ctx.planes, desc.comp, "eg_reduce_desc.comp");
         if (!fsum) refuse(EG_NOT_WRITTEN, "eg_reduce: comp takes a float32 or float64 sum");
         const DLTensor& c = desc.comp->tensor->dl_tensor;
         if (!same_dtype(c.dtype, in.dtype)) refuse(EG_BAD_REQUEST, "eg_reduce: comp dtype differs from in");
@@ -314,12 +320,11 @@ ReduceOp reduce_check(const Context& ctx, const eg_reduce_desc& desc)
     return r;
 }
 
-ReduceOp cell_reduce_check(const Context& ctx, eg_reduce_desc desc,
-    bool position, std::int64_t samples)
+ReduceOp cell_reduce_check(eg_reduce_desc desc, bool position, std::int64_t samples)
 {
     eg_plane* lanes = desc.op == EG_REDUCE_SUM ? nullptr : desc.comp;
     if (lanes != nullptr) desc.comp = nullptr;
-    ReduceOp r = reduce_check(ctx, desc);
+    ReduceOp r = reduce_of(desc);    // the plan's own rows and bound cell planes (Context.h: plan-held planes)
     if (lanes != nullptr) {    // the rows carry the lane that won each: fold pairs
         r.lanes = lanes;
         r.position = position;
@@ -380,7 +385,7 @@ void fold_plan(const eg_plan_s& plan, int threads, std::int64_t first_row, std::
         d.comp = plan.comps[i];
         d.out = plan.bindings[c.slot].plane;
         d.op = c.op;
-        ReduceOp r = cell_reduce_check(*plan.ctx, d, c.position, plan.n_samples);
+        ReduceOp r = cell_reduce_check(d, c.position, plan.n_samples);
         if (end_row > first_row) {
             r.first = first_row;
             r.n = end_row - first_row;
@@ -871,15 +876,21 @@ std::string dropped_adds(const eg_plan_s& plan, const StageFacts& st,
         + of;
 }
 
-/** @brief Check a sort request; refuses as eg_order_by_key states. */
+/** @brief Check a sort request of the caller: its handles, then the request (order_of). */
 OrderOp order_check(const Context& ctx, const eg_order_desc& desc)
+{
+    check_handle(ctx.planes, desc.keys, "eg_order_desc.keys");
+    check_handle(ctx.planes, desc.order, "eg_order_desc.order");
+    check_handle(ctx.planes, desc.starts, "eg_order_desc.starts");
+    return order_of(desc);
+}
+
+/** @brief Check a sort over planes that are known handles (the caller's, checked, or a plan's own); refuses as eg_order_by_key states. */
+OrderOp order_of(const eg_order_desc& desc)
 {
     if (desc.flags != 0)
         refuse(EG_BAD_REQUEST,
             "eg_order_desc.flags: unknown bits " + std::to_string(desc.flags));
-    check_handle(ctx.planes, desc.keys, "eg_order_desc.keys");
-    check_handle(ctx.planes, desc.order, "eg_order_desc.order");
-    check_handle(ctx.planes, desc.starts, "eg_order_desc.starts");
     const DLTensor& keys   = desc.keys->tensor->dl_tensor;
     const DLTensor& order  = desc.order->tensor->dl_tensor;
     const DLTensor& starts = desc.starts->tensor->dl_tensor;

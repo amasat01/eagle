@@ -6097,6 +6097,40 @@ static void check_made(eg_ctx* ctx) {
     }
     check(all, "cells: rows of 4 samples folded into the cells by their op after each launch (MIN 1, MAX 10; "
                "again 2 and 20; SERIAL and TEAM)");
+    {    /* the caller frees its references once the plan holds the planes: the folds read the plan's own cell planes */
+        eg_plane *px = wrap(ctx, &tx, x, 10, kDLFloat, 64), *pt = wrap(ctx, &tt, tot, 1, kDLFloat, 64), *pm = wrap(ctx, &tm, mx, 1, kDLFloat, 64);
+        const int32_t slots[3] = { 2, 0, 1 };
+        eg_plane* planes[3] = { px, pt, pm };
+        struct eg_bind_desc bd;
+        memset(&bd, 0, sizeof(bd));
+        bd.struct_size = sizeof(bd);
+        bd.n_planes = 3;
+        bd.plane_slots = slots;
+        bd.planes = planes;
+        eg_plan *p = NULL, *other = NULL;
+        tot[0] = mx[0] = -1.0;
+        for (int i = 0; i < 10; ++i) x[i] = (double)(i + 1);
+        int ok = px && pt && pm && plan(ctx, cells, EG_STRUCTURE_HOST_TEAM, 10, 0, NULL, NULL, &p) == EG_OK && eg_bind(ctx, p, &bd) == EG_OK &&
+                 eg_plane_free(ctx, px) == EG_OK && eg_plane_free(ctx, pt) == EG_OK && eg_plane_free(ctx, pm) == EG_OK;
+        const eg_status first = ok ? eg_launch(ctx, p, NULL) : EG_FAULT;
+        if (ok && first != EG_OK) {
+            char buf[512];
+            size_t len = 0;
+            if (eg_error(ctx, buf, sizeof(buf), &len) == EG_OK) printf("      eg_launch: %s\n", buf);
+        }
+        ok = ok && first == EG_OK && tot[0] == 1.0 && mx[0] == 10.0;
+        for (int i = 0; i < 10; ++i) x[i] = (double)(2 * i + 2);
+        ok = ok && eg_launch(ctx, p, NULL) == EG_OK && tot[0] == 2.0 && mx[0] == 20.0;
+        check(ok && tx.deleted + tt.deleted + tm.deleted == 0,
+              "cells: a plan whose caller freed its references to the bound planes folds its cells into them (MIN 1, MAX 10; again 2 and "
+              "20); no deleter has run");
+        check(plan(ctx, cells, EG_STRUCTURE_HOST_TEAM, 10, 0, NULL, NULL, &other) == EG_OK && eg_bind(ctx, other, &bd) == EG_BAD_REQUEST &&
+                  reason_has(ctx, "freed by the caller"),
+              "cells: the caller's eg_bind of a plane it freed is still refused BAD_REQUEST by name while another plan holds it");
+        eg_plan_free(ctx, other);
+        eg_plan_free(ctx, p);
+        check(tx.deleted == 1 && tt.deleted == 1 && tm.deleted == 1, "cells: eg_plan_free runs each freed plane's deleter once");
+    }
     {
         double two[2] = { 0.0, 0.0 };
         eg_plane *px = wrap(ctx, &tx, x, 10, kDLFloat, 64), *pt = wrap(ctx, &tt, tot, 1, kDLFloat, 64),
@@ -12275,6 +12309,49 @@ static void check_group_key_launch(eg_ctx* ctx) {
     eg_unit_free(ctx, small);
 }
 
+/* A plan reads the planes it binds after the caller frees its own references: a KEY group's launch sorts the bound key plane (the
+ * plan's own until eg_plan_free) and writes the values the kept handles give; every plane's deleter runs once, at eg_plan_free. */
+static void check_group_key_after_caller_free(eg_ctx* ctx) {
+    eg_unit* unit = NULL;
+    check(load(ctx, "grp_key", 0x44, &unit) == EG_OK, "plan-held planes: the KEY group unit loads");
+    if (unit == NULL) return;
+    const int64_t n = 21;
+    double x[32], y[32];
+    int32_t key[32];
+    for (int64_t l = 0; l < n; ++l) {
+        x[l] = (double)(l % 5 + 1);
+        key[l] = (int32_t)((l * 5) % 8 & ~1);
+        y[l] = -1.0;
+    }
+    struct tensor tx, tk, ty;
+    eg_plane *px = wrap(ctx, &tx, x, n, kDLFloat, 64), *pk = wrap(ctx, &tk, key, n, kDLInt, 32), *py = wrap(ctx, &ty, y, n, kDLFloat, 64);
+    eg_plan* p = NULL;
+    eg_status s = px && pk && py ? plan(ctx, unit, EG_STRUCTURE_HOST_TEAM, n, 0, NULL, NULL, &p) : EG_FAULT;
+    const int32_t plane_slots[3] = { 0, 1, 2 }, uniform_slots[1] = { 3 };
+    eg_plane* const planes[3] = { px, pk, py };
+    const eg_value_kind kinds[1] = { EG_VALUE_REAL };
+    const eg_value values[1] = { { .r = 0.0 } };
+    struct eg_bind_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.n_planes = 3;
+    d.n_uniforms = 1;
+    d.plane_slots = plane_slots;
+    d.planes = planes;
+    d.uniform_slots = uniform_slots;
+    d.uniform_kinds = kinds;
+    d.uniform_values = values;
+    if (s == EG_OK) s = eg_bind(ctx, p, &d);
+    if (s == EG_OK) s = eg_plane_free(ctx, px) == EG_OK && eg_plane_free(ctx, pk) == EG_OK && eg_plane_free(ctx, py) == EG_OK ? EG_OK : EG_FAULT;
+    if (s == EG_OK) s = eg_launch(ctx, p, NULL);
+    check(s == EG_OK && key_group_matches(x, key, n, y) && tx.deleted + tk.deleted + ty.deleted == 0,
+          "plan-held planes: a KEY group launch after the caller freed its key, input and output planes sorts the plan's key plane and "
+          "writes every lane's fold; no deleter has run");
+    eg_plan_free(ctx, p);
+    check(tx.deleted == 1 && tk.deleted == 1 && ty.deleted == 1, "plan-held planes: eg_plan_free runs each freed plane's deleter once");
+    eg_unit_free(ctx, unit);
+}
+
 /* A group unit's record states the planes it assumes distinct memory (its host text reaches them through restrict pointers). A bind that
    gives two of them, one written, the same or overlapping memory is refused BAD_REQUEST naming the kernel and both parameters; disjoint
    slices of one array pass and the launch writes right values; two planes that are only read may share memory. */
@@ -12742,6 +12819,7 @@ int main(int argc, char** argv) {
     check_group_accepted(ctx);
     check_group_launch(ctx);
     check_group_key_launch(ctx);
+    check_group_key_after_caller_free(ctx);
     check_group_distinct(ctx);
     check_group_scratch_plane(ctx);
     check_group_work_plane(ctx);

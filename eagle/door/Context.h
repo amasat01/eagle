@@ -1417,6 +1417,12 @@ struct Replay {
 /** @brief ``check_member``, and refuse a handle the caller freed that a holder
  * (a graph, a runner, a plan) still keeps alive: every entry of the caller
  * checks its handles with this; the holders' own replays do not go through it.
+ *
+ * Plan-held planes: a plane bound into a plan is the plan's own until
+ * ``eg_plan_free`` or a rebind of that slot, so the plan's launches, folds,
+ * key sorts, waits and counters read it whatever the caller's reference, and
+ * never through this check (host::reduce_of, host::order_of); only a handle a
+ * caller hands to an entry is checked here.
  */
 template<class H>
 void check_handle(const std::unordered_set<H*>& set, const H* handle,
