@@ -32,6 +32,7 @@
 #include <dirent.h>
 #include <link.h>
 #endif
+#include <ctype.h>
 #include <math.h>
 #include <pthread.h>
 #include <sched.h>
@@ -48,7 +49,7 @@
 /* The interface, checked when this file compiles: one counter per door, no
  * minor counter, and every struct that crosses the door starts with its
  * uint32_t size word. */
-_Static_assert(EG_DOOR_VERSION_MAJOR == 3u, "the run door is major 3");
+_Static_assert(EG_DOOR_VERSION_MAJOR == 4u, "the run door is major 4");
 #define STARTS_WITH_SIZE(T)                                                    \
     _Static_assert(offsetof(struct T, struct_size) == 0                        \
             && _Generic(((struct T*)0)->struct_size, uint32_t: 1, default: 0), \
@@ -465,9 +466,9 @@ static void check_fresh_load(eg_ctx* ctx) {
     rmdir(dir);
 }
 
-/* ---- a banded partial sum passed between stages through a team plane ------- */
+/* ---- an emulated partial sum passed between stages through a team plane ---- */
 
-/* "bsplit" passes a 16-byte partial sum between two stages. A banded unit runs on a device alone, so the values are proven there;
+/* "bsplit" passes a 16-byte partial sum between two stages. An emulated unit runs on a device alone, so the values are proven there;
  * here the load: the unit and its stages are taken, the same split stated by a float64 unit is not. */
 static void check_stage_partial(eg_ctx* ctx) {
     eg_unit *stages[2] = { NULL, NULL }, *split = NULL, *wrong = NULL;
@@ -485,11 +486,11 @@ static void check_stage_partial(eg_ctx* ctx) {
     d.n_deps = 2;
     check(load(ctx, "partw", 0x51, &stages[0]) == EG_OK && load(ctx, "partr", 0x52, &stages[1]) == EG_OK &&
               eg_unit_load(ctx, &d, &split) == EG_OK && split != NULL,
-          "stage partial: a banded split unit with a partial-sum team plane loads, as do its stages with their partial-sum slots");
+          "stage partial: an emulated split unit with a partial-sum team plane loads, as do its stages with their partial-sum slots");
     ref.name = "bsplit64";
     memset(ref.digest, 0x54, EG_DIGEST_BYTES);
-    check(eg_unit_load(ctx, &d, &wrong) == EG_BAD_REQUEST && wrong == NULL && reason_has(ctx, "which only a banded unit has"),
-          "stage partial: a partial-sum team plane in a unit that is not banded is refused by name");
+    check(eg_unit_load(ctx, &d, &wrong) == EG_BAD_REQUEST && wrong == NULL && reason_has(ctx, "which only an emulated unit has"),
+          "stage partial: a partial-sum team plane in a unit that is not emulated is refused by name");
     eg_unit_free(ctx, split);
     eg_unit_free(ctx, stages[0]);
     eg_unit_free(ctx, stages[1]);
@@ -6660,7 +6661,7 @@ static void check_target_records(eg_ctx* ctx) {
         const size_t head = slash ? (size_t)(slash - library_path) + 1 : 0;
         snprintf(other_major, sizeof(other_major), "%.*slibfixture_other_major.so", (int)head, library_path);
         check(load_from(ctx, other_major, "axpb", 0xA1, &other) == EG_BAD_REQUEST && other == NULL
-                && reason_has(ctx, "unit meta of schema major 4: this eagle reads major 3"),
+                && reason_has(ctx, "unit meta of schema major 5: this eagle reads major 4"),
             "a unit meta of another major is refused BAD_REQUEST naming both majors");
     }
 }
@@ -6697,35 +6698,128 @@ static void check_unit_flags(eg_ctx* ctx) {
     eg_unit_free(ctx, cards);
 }
 
-/* eg_banded_*: the cells of known values are aether's own words (0, 1, -1, 0.5, 3 and 2^99 + a fraction); the band is [2^-94, 2^126). */
-static void check_banded(eg_ctx* ctx) {
+/* eg_emulated_*: the cells of known values are aether's own words (0, 1, -1, 0.5, 3 and 2^99 + a fraction); the precision
+ * holds [2^-94, 2^126). The buffers are sized from eg_emulated_layout, never from a width of the test's own. */
+static void check_emulated(eg_ctx* ctx) {
+    uint32_t cell = 0, partial = 0;
+    check(eg_emulated_layout(ctx, &cell, &partial) == EG_OK && cell == sizeof(uint64_t) && partial == 2 * sizeof(uint64_t),
+          "eg_emulated_layout: an 8-byte cell and a 16-byte partial");
+    check(eg_emulated_layout(ctx, NULL, &partial) == EG_BAD_REQUEST && reason_has(ctx, "eg_emulated_layout: cell_bytes is NULL") &&
+              eg_emulated_layout(ctx, &cell, NULL) == EG_BAD_REQUEST && reason_has(ctx, "eg_emulated_layout: partial_bytes is NULL"),
+          "eg_emulated_layout: a NULL width refused BAD_REQUEST by name");
     const double in[5] = {0.0, 1.0, -1.0, 0.5, 3.0};
     const uint64_t want[5] = {0x0000000000000000ull, 0x3f80000000000000ull, 0xbf80000000000000ull, 0x3f00000000000000ull, 0x4040000000000000ull};
     uint64_t cells[5], one = 7, sentinel = 0x1234;
     double back[5];
-    int ok = eg_banded_pack(ctx, in, cells, 5) == EG_OK && memcmp(cells, want, sizeof(want)) == 0;
-    ok = ok && eg_banded_unpack(ctx, want, back, 5) == EG_OK && memcmp(back, in, sizeof(in)) == 0;
-    ok = ok && eg_banded_pack_scalar(ctx, -1.0, &one) == EG_OK && one == want[2];
-    check(ok, "eg_banded_pack / unpack / pack_scalar: known cells bitwise and the round trip");
+    int ok = eg_emulated_pack(ctx, in, 5, cells, 5 * cell) == EG_OK && memcmp(cells, want, sizeof(want)) == 0;
+    ok = ok && eg_emulated_unpack(ctx, want, 5 * cell, back, 5) == EG_OK && memcmp(back, in, sizeof(in)) == 0;
+    ok = ok && eg_emulated_pack_scalar(ctx, -1.0, &one, cell) == EG_OK && one == want[2];
+    check(ok, "eg_emulated_pack / unpack / pack_scalar: known cells bitwise and the round trip");
+    /* a buffer at an odd address: the door copies cells, so no alignment is asked */
+    unsigned char odd[1 + 5 * sizeof(uint64_t)];
+    double odd_back[5];
+    check(eg_emulated_pack(ctx, in, 5, odd + 1, 5 * cell) == EG_OK && memcmp(odd + 1, want, sizeof(want)) == 0 &&
+              eg_emulated_unpack(ctx, odd + 1, 5 * cell, odd_back, 5) == EG_OK && memcmp(odd_back, in, sizeof(in)) == 0,
+          "eg_emulated_pack / unpack: a buffer at an odd address holds the same cells");
     const double wide = 0x1.93e5939a08ceap+99;
     uint64_t wide_cell = 0;
-    check(eg_banded_pack(ctx, &wide, &wide_cell, 1) == EG_OK && wide_cell == 0x7149f2c9cd046750ull &&
-              eg_banded_unpack(ctx, &wide_cell, back, 1) == EG_OK && back[0] == wide,
-          "eg_banded_pack: a value near the top of the band keeps its cell and its value");
+    check(eg_emulated_pack(ctx, &wide, 1, &wide_cell, cell) == EG_OK && wide_cell == 0x7149f2c9cd046750ull &&
+              eg_emulated_unpack(ctx, &wide_cell, cell, back, 1) == EG_OK && back[0] == wide,
+          "eg_emulated_pack: a value near the top of the range keeps its cell and its value");
     const double bad[3] = {1.0, 1e-30, 1e40};
     cells[1] = sentinel;
-    check(eg_banded_pack(ctx, bad, cells, 3) == EG_BAD_REQUEST && reason_has(ctx, "element 1") && reason_has(ctx, "outside tier 1's exact window"),
-          "eg_banded_pack refuses the first value outside the band by element and reason");
+    check(eg_emulated_pack(ctx, bad, 3, cells, 3 * cell) == EG_BAD_REQUEST && reason_has(ctx, "eg_emulated_pack: element 1: "),
+          "eg_emulated_pack refuses the first value the precision cannot hold by element and reason");
     one = sentinel;
-    check(eg_banded_pack_scalar(ctx, 1e40, &one) == EG_BAD_REQUEST && reason_has(ctx, "outside tier 1's exact window") && one == sentinel,
-          "eg_banded_pack_scalar refuses a value outside the band and leaves out as it was");
-    check(eg_banded_pack(ctx, NULL, NULL, 0) == EG_OK && eg_banded_unpack(ctx, NULL, NULL, 0) == EG_OK, "eg_banded_pack / unpack with n == 0 are OK");
-    check(eg_banded_pack(ctx, NULL, cells, 1) == EG_BAD_REQUEST && reason_has(ctx, "in is NULL") &&
-              eg_banded_pack(ctx, in, NULL, 1) == EG_BAD_REQUEST && reason_has(ctx, "out is NULL") &&
-              eg_banded_unpack(ctx, NULL, back, 1) == EG_BAD_REQUEST && reason_has(ctx, "in is NULL") &&
-              eg_banded_unpack(ctx, want, NULL, 1) == EG_BAD_REQUEST && reason_has(ctx, "out is NULL") &&
-              eg_banded_pack_scalar(ctx, 1.0, NULL) == EG_BAD_REQUEST && reason_has(ctx, "out is NULL"),
-          "eg_banded_*: NULL with n > 0 is BAD_REQUEST by reason");
+    check(eg_emulated_pack_scalar(ctx, 1e40, &one, cell) == EG_BAD_REQUEST && reason_has(ctx, "eg_emulated_pack_scalar: ") && one == sentinel,
+          "eg_emulated_pack_scalar refuses a value the precision cannot hold and leaves out as it was");
+    /* a missing value and the infinities are held, not refused: each has a cell of its own and unpacks to what was packed */
+    const double special[3] = {NAN, INFINITY, -INFINITY};
+    uint64_t special_cells[3] = {0, 0, 0};
+    double special_back[3] = {0.0, 0.0, 0.0};
+    check(eg_emulated_pack(ctx, special, 3, special_cells, 3 * cell) == EG_OK && special_cells[0] == 0x7ffff80000000000ull &&
+              special_cells[1] == 0x7ffff00000000000ull && special_cells[2] == 0xfffff00000000000ull &&
+              eg_emulated_unpack(ctx, special_cells, 3 * cell, special_back, 3) == EG_OK && isnan(special_back[0]) &&
+              special_back[1] == INFINITY && special_back[2] == -INFINITY,
+          "eg_emulated_pack holds NaN and the infinities in cells of their own, and eg_emulated_unpack gives them back");
+    one = sentinel;
+    check(eg_emulated_pack_scalar(ctx, NAN, &one, cell) == EG_OK && one == 0x7ffff80000000000ull,
+          "eg_emulated_pack_scalar holds NaN as eg_emulated_pack does");
+    check(eg_emulated_pack(ctx, NULL, 0, NULL, 0) == EG_OK && eg_emulated_unpack(ctx, NULL, 0, NULL, 0) == EG_OK,
+          "eg_emulated_pack / unpack with n == 0 and no bytes are OK");
+    check(eg_emulated_pack(ctx, NULL, 1, cells, cell) == EG_BAD_REQUEST && reason_has(ctx, "in is NULL") &&
+              eg_emulated_pack(ctx, in, 1, NULL, cell) == EG_BAD_REQUEST && reason_has(ctx, "out is NULL") &&
+              eg_emulated_unpack(ctx, NULL, cell, back, 1) == EG_BAD_REQUEST && reason_has(ctx, "in is NULL") &&
+              eg_emulated_unpack(ctx, want, cell, NULL, 1) == EG_BAD_REQUEST && reason_has(ctx, "out is NULL") &&
+              eg_emulated_pack_scalar(ctx, 1.0, NULL, cell) == EG_BAD_REQUEST && reason_has(ctx, "out is NULL"),
+          "eg_emulated_*: NULL with n > 0 is BAD_REQUEST by reason");
+    /* the length: a short buffer is never overrun, a long one was sized from another width; both refused by name, nothing written */
+    char text[160];
+    cells[4] = sentinel;
+    snprintf(text, sizeof text, "eg_emulated_pack: out holds %u bytes, 5 cells need %u", 5 * cell - 1, 5 * cell);
+    check(eg_emulated_pack(ctx, in, 5, cells, 5 * cell - 1) == EG_BAD_REQUEST && reason_has(ctx, text) && cells[4] == sentinel,
+          "eg_emulated_pack: an out buffer one byte short refused BAD_REQUEST naming its bytes and the bytes the cells need");
+    snprintf(text, sizeof text, "eg_emulated_pack: out holds %u bytes, 4 cells need %u", 5 * cell, 4 * cell);
+    check(eg_emulated_pack(ctx, in, 4, cells, 5 * cell) == EG_BAD_REQUEST && reason_has(ctx, text),
+          "eg_emulated_pack: an out buffer longer than the cells refused by name");
+    snprintf(text, sizeof text, "eg_emulated_unpack: in holds %u bytes, 5 cells need %u", 4 * cell, 5 * cell);
+    back[4] = 0.25;
+    check(eg_emulated_unpack(ctx, want, 4 * cell, back, 5) == EG_BAD_REQUEST && reason_has(ctx, text) && back[4] == 0.25,
+          "eg_emulated_unpack: an in buffer short of the cells refused by name, out untouched");
+    snprintf(text, sizeof text, "eg_emulated_pack_scalar: out holds 4 bytes, 1 cell needs %u", cell);
+    one = sentinel;
+    check(eg_emulated_pack_scalar(ctx, 1.0, &one, 4) == EG_BAD_REQUEST && reason_has(ctx, text) && one == sentinel,
+          "eg_emulated_pack_scalar: an out of half a cell refused by name, out untouched");
+    check(eg_emulated_pack(ctx, in, UINT64_MAX / 2, cells, sizeof cells) == EG_BAD_REQUEST &&
+              reason_has(ctx, "eg_emulated_pack: out holds 40 bytes") && reason_has(ctx, "need more than 2^64"),
+          "eg_emulated_pack: a count whose cells pass 2^64 bytes refused by name, not wrapped");
+    check(eg_emulated_pack(ctx, in, 0, cells, cell) == EG_BAD_REQUEST && reason_has(ctx, "0 cells need 0"),
+          "eg_emulated_pack: bytes with no cells refused by name");
+}
+
+/* Every refusal of the three emulated entries speaks of the precision, never of the type that emulates it: no "band" in any case. */
+static int names_no_strategy(eg_ctx* ctx) {
+    char text[4096];
+    size_t len = 0;
+    if (eg_error(ctx, text, sizeof text, &len) != EG_OK) return 0;
+    for (char* c = text; *c; ++c) *c = (char)tolower((unsigned char)*c);
+    if (strstr(text, "band") == NULL) return 1;
+    printf("      reason: %s\n", text);
+    return 0;
+}
+static void check_emulated_refusal_words(eg_ctx* ctx) {
+    const double big = 1e40, tiny = 1e-30;
+    uint64_t cells[2] = {0, 0};
+    double back[2];
+    check(eg_emulated_pack(ctx, &big, 1, cells, 8) == EG_BAD_REQUEST && names_no_strategy(ctx),
+          "emulated refusal words: eg_emulated_pack of a value above the range names no emulating type");
+    check(eg_emulated_pack(ctx, &tiny, 1, cells, 8) == EG_BAD_REQUEST && names_no_strategy(ctx),
+          "emulated refusal words: eg_emulated_pack of a value below the range names no emulating type");
+    check(eg_emulated_pack_scalar(ctx, big, cells, 8) == EG_BAD_REQUEST && names_no_strategy(ctx),
+          "emulated refusal words: eg_emulated_pack_scalar of a value above the range names no emulating type");
+    check(eg_emulated_pack(ctx, &big, 1, cells, 7) == EG_BAD_REQUEST && names_no_strategy(ctx) &&
+              eg_emulated_unpack(ctx, cells, 9, back, 1) == EG_BAD_REQUEST && names_no_strategy(ctx) &&
+              eg_emulated_unpack(ctx, NULL, 8, back, 1) == EG_BAD_REQUEST && names_no_strategy(ctx) &&
+              eg_emulated_pack_scalar(ctx, 1.0, NULL, 8) == EG_BAD_REQUEST && names_no_strategy(ctx),
+          "emulated refusal words: the length and NULL refusals of the three entries name no emulating type");
+}
+
+/* The names this door retired: none comes back, as a macro of the headers or as an entry of the library. */
+#if defined(EG_SCALAR_FLOAT64) || defined(EG_SCALAR_FLOAT32) || defined(EG_SCALAR_BANDED) || defined(EG_DTYPE_BAND_PARTIAL)
+#define RETIRED_MACRO_DEFINED 1
+#else
+#define RETIRED_MACRO_DEFINED 0
+#endif
+static void check_retired_names(void) {
+    check(!RETIRED_MACRO_DEFINED, "the retired precision macros (EG_SCALAR_*, EG_DTYPE_BAND_PARTIAL) are not defined");
+    static const char* const entries[] = {"eg_banded_pack", "eg_banded_unpack", "eg_banded_pack_scalar"};
+    for (size_t i = 0; i < sizeof entries / sizeof entries[0]; ++i) {
+        char what[96];
+        snprintf(what, sizeof what, "the retired entry %s is not exported", entries[i]);
+        check(dlsym(RTLD_DEFAULT, entries[i]) == NULL, what);
+    }
+    check(dlsym(RTLD_DEFAULT, "eg_emulated_layout") != NULL, "eg_emulated_layout is exported");
+    check(EG_DOOR_VERSION_MAJOR == 4u && EG_META_SCHEMA_MAJOR == 4u, "the run door is major 4; the unit meta is schema major 4");
 }
 
 /* ---- typed uniforms: the conversion table, and the sentences around it ----
@@ -7041,7 +7135,7 @@ static void check_uniform_conversion(eg_ctx* ctx)
         "a desc whose second value is refused leaves the first slot's value as "
         "it was");
 
-    /* the float32 and the banded unit */
+    /* the float32 and the emulated unit */
     struct held_rig f32;
     int ok32 = held_open(&f32, ctx, "unif32", 0xFB, 2);
     const struct convert_row to_float32[] = {
@@ -12932,7 +13026,9 @@ int main(int argc, char** argv) {
     check_clear(ctx, unit);
     check_set_count(ctx, unit);
     check_unit_flags(ctx);
-    check_banded(ctx);
+    check_emulated(ctx);
+    check_emulated_refusal_words(ctx);
+    check_retired_names();
     check_figures(ctx);
     check_reset(ctx);
     if (!device_group) check_no_device_group(ctx);

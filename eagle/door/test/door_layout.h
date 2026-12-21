@@ -652,7 +652,7 @@ _Static_assert((EG_DISPATCH_MAX_BRANCHES) == (16), "EG_DISPATCH_MAX_BRANCHES: va
 _Static_assert((EG_DISPATCH_POLICY_SEGMENTED) == (1), "EG_DISPATCH_POLICY_SEGMENTED: value");
 _Static_assert((EG_DISPATCH_POLICY_SWITCH) == (0), "EG_DISPATCH_POLICY_SWITCH: value");
 _Static_assert((EG_DISPATCH_POLICY_UNPRICED) == (2), "EG_DISPATCH_POLICY_UNPRICED: value");
-_Static_assert((EG_DOOR_VERSION_MAJOR) == (3u), "EG_DOOR_VERSION_MAJOR: value");
+_Static_assert((EG_DOOR_VERSION_MAJOR) == (4u), "EG_DOOR_VERSION_MAJOR: value");
 _Static_assert((EG_ENTRY_CHECKED) == ((1u << 3)), "EG_ENTRY_CHECKED: value");
 _Static_assert((EG_ENTRY_DEVICE) == ((1u << 0)), "EG_ENTRY_DEVICE: value");
 _Static_assert((EG_ENTRY_GEMM) == ((1u << 2)), "EG_ENTRY_GEMM: value");

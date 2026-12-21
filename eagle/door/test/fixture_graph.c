@@ -733,7 +733,7 @@ VJP_OF(d_scale_open_vjp, 0, 4, scale_open_links);
 #define UNIT_OF(var, name_, byte, targets_, body_, derived_)                                                          \
     static const struct eg_unit_meta var = { .struct_size = sizeof(struct eg_unit_meta), .name = name_,             \
                                              .digest = DIGEST(byte), .pattern = EG_PATTERN_PURE,                    \
-                                             .scalar_type = EG_SCALAR_FLOAT64, targets_,                            \
+                                             .precision = EG_PRECISION_FLOAT64, targets_,                            \
                                              .body = &body_, .launch = &launch, .finish = NULL, .derived = derived_ }
 #define UNIT(var, name_, byte, symbol_, body_, derived_, function_) \
     UNIT_OF(var, name_, byte, UNIT_TARGETS(symbol_, function_), body_, derived_)
@@ -808,7 +808,7 @@ static const struct eg_unit_launch set_vjp_launch
               .name        = name_,                                            \
               .digest      = DIGEST(byte),                                     \
               .pattern     = EG_PATTERN_PURE,                                  \
-              .scalar_type = EG_SCALAR_FLOAT64,                                \
+              .precision = EG_PRECISION_FLOAT64,                                \
               HOST_TARGET(.entry = symbol_),                                   \
               .body       = &body_,                                            \
               .launch     = &launch_,                                          \
@@ -840,7 +840,7 @@ static const struct eg_unit_team_plane* const kset_split_planes[] = { &win_plane
 static const struct eg_unit_body kset_split_body = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_CROSS_SAMPLE_WRITE,
     .n_slots = 6, .n_team_planes = 1, .scatter_chunks = 1, .slots = kset_split_slots, .team_planes = kset_split_planes };
 static const struct eg_unit_meta u_kset_split_vjp = { .struct_size = sizeof(struct eg_unit_meta), .address_bytes = EG_TEST_ADDRESS_BYTES, .name = "kset_split_vjp", .digest = DIGEST(0x33),
-    .pattern = EG_PATTERN_PURE, .scalar_type = EG_SCALAR_FLOAT64, .n_stages = 2, .stages = kset_split_stages,
+    .pattern = EG_PATTERN_PURE, .precision = EG_PRECISION_FLOAT64, .n_stages = 2, .stages = kset_split_stages,
     .body = &kset_split_body, .launch = &launch, .derived = &d_kset_split_vjp };
 
 UNIT_OF(u_scale_vjp_comp, "scale_vjp_comp", 0x22,

@@ -148,7 +148,7 @@ static const struct eg_unit_finish finish_one = {
     static const struct eg_unit_gemm gemm_##tag = { .struct_size = sizeof(struct eg_unit_gemm), .n_calls = ncalls, \
         .lane_fanin = fanin, .calls = calls_##tag };                                                           \
     static const struct eg_unit_meta unit_##tag = { .struct_size = sizeof(struct eg_unit_meta), .name = #tag, \
-        .digest = DIGEST(byte), .pattern = EG_PATTERN_PURE, .scalar_type = scalar,                      \
+        .digest = DIGEST(byte), .pattern = EG_PATTERN_PURE, .precision = scalar,                      \
         UNIT_TARGETS(symbol_, #tag "_dev"), .body = &body_, .launch = &launch_, .finish = finish_, .gemm = &gemm_##tag }
 
 #define TA EG_GEMM_TRANS_A
@@ -169,8 +169,8 @@ static const struct eg_unit_finish finish_one = {
     ENTRY(W##_sq, reference, 0) ENTRY(W##_rect, reference, 0) ENTRY(W##_ta, reference, 0) ENTRY(W##_tb, reference, 0) \
     ENTRY(W##_tc, reference, 0) ENTRY(W##_all, reference, 0) ENTRY(W##_lane, reference, 0) ENTRY(W##_wide, reference, 2)
 
-FORWARD(f64, 0x30, EG_SCALAR_FLOAT64, reference_f64)
-FORWARD(f32, 0x40, EG_SCALAR_FLOAT32, reference_f32)
+FORWARD(f64, 0x30, EG_PRECISION_FLOAT64, reference_f64)
+FORWARD(f32, 0x40, EG_PRECISION_FLOAT32, reference_f32)
 
 /* The adjoint of Y = W X (W (3, 5), X (5, 4), Y (3, 4)): dW = dY X^T, then dX += W^T dY. */
 #define ADJOINT(W, byte, scalar, reference)                                                                    \
@@ -180,35 +180,35 @@ FORWARD(f32, 0x40, EG_SCALAR_FLOAT32, reference_f32)
     static const struct eg_unit_gemm gemm_##W##_vjp = { .struct_size = sizeof(struct eg_unit_gemm), .n_calls = 2, \
         .calls = calls_##W##_vjp };                                                                            \
     static const struct eg_unit_meta unit_##W##_vjp = { .struct_size = sizeof(struct eg_unit_meta), .name = #W "_vjp", \
-        .digest = DIGEST(byte), .pattern = EG_PATTERN_PURE, .scalar_type = scalar,                      \
+        .digest = DIGEST(byte), .pattern = EG_PATTERN_PURE, .precision = scalar,                      \
         UNIT_TARGETS(#W "_vjp_host", #W "_vjp_dev"), .body = &body_vjp, .launch = &launch_plain, .gemm = &gemm_##W##_vjp }; \
     ENTRY(W##_vjp, reference, 0)
-ADJOINT(f64, 0x50, EG_SCALAR_FLOAT64, reference_f64)
-ADJOINT(f32, 0x51, EG_SCALAR_FLOAT32, reference_f32)
+ADJOINT(f64, 0x50, EG_PRECISION_FLOAT64, reference_f64)
+ADJOINT(f32, 0x51, EG_PRECISION_FLOAT32, reference_f32)
 
 /* Records the door refuses (digest 0x60 + n). The shapes are the forward (3, 5) x (5, 4) unless the defect is in them. */
 #define BAD(tag, n, scalar, body_, flags, as, bs, cs, ncalls, fanin, ar, ac, br, bc, cr, cc) \
     UNIT(tag, 0x60 + n, scalar, "noop_host", body_, launch_plain, NULL, ncalls, fanin, flags, as, bs, cs, ar, ac, br, bc, cr, cc)
-BAD(bad_slot, 0, EG_SCALAR_FLOAT64, body_abc, 0, 0, 1, 9, 1, 0, 3, 5, 5, 4, 3, 4);
-BAD(bad_role, 1, EG_SCALAR_FLOAT64, body_abc, 0, 0, 1, 0, 1, 0, 3, 5, 5, 4, 3, 4);
-BAD(bad_dtype, 2, EG_SCALAR_FLOAT64, body_abci, 0, 0, 1, 2, 1, 0, 3, 5, 5, 4, 3, 4);
-BAD(bad_ncalls, 3, EG_SCALAR_FLOAT64, body_abc, 0, 0, 1, 2, 0, 0, 3, 5, 5, 4, 3, 4);
-BAD(bad_extent, 4, EG_SCALAR_FLOAT64, body_abc, 0, 0, 1, 2, 1, 0, 0, 5, 5, 4, 3, 4);
-BAD(bad_lane, 5, EG_SCALAR_FLOAT64, body_abc, 0, 0, 1, 2, 1, 0, 3, 5, 5, LANE, 3, LANE);
-BAD(bad_flag, 6, EG_SCALAR_FLOAT64, body_abc, 1u << 7, 0, 1, 2, 1, 0, 3, 5, 5, 4, 3, 4);
-BAD(bad_banded, 7, EG_SCALAR_BANDED, body_abc, 0, 0, 1, 2, 1, 0, 3, 5, 5, 4, 3, 4);
-BAD(bad_k, 8, EG_SCALAR_FLOAT64, body_abc, 0, 0, 1, 2, 1, 0, 3, 5, 4, 4, 3, 4);
-BAD(bad_c, 9, EG_SCALAR_FLOAT64, body_abc, 0, 0, 1, 2, 1, 0, 3, 5, 5, 4, 3, 3);
-BAD(bad_param_plane, 10, EG_SCALAR_FLOAT64, body_param_plane, 0, 0, 1, 2, 1, 0, 3, 5, 5, 4, 3, 4);
-UNIT(gemm_index, 0x70, EG_SCALAR_FLOAT64, "gemm_index_host", body_index, launch_index, NULL, 1, 0, 0, 0, 1, 2, 3, 5, 5, 4, 3, 4);
-UNIT(gemm_finish, 0x71, EG_SCALAR_FLOAT64, "gemm_finish_host", body_finish, launch_plain, &finish_one, 1, 0, 0, 4, 5, 6, 3, 5, 5, 4, 3, 4);
+BAD(bad_slot, 0, EG_PRECISION_FLOAT64, body_abc, 0, 0, 1, 9, 1, 0, 3, 5, 5, 4, 3, 4);
+BAD(bad_role, 1, EG_PRECISION_FLOAT64, body_abc, 0, 0, 1, 0, 1, 0, 3, 5, 5, 4, 3, 4);
+BAD(bad_dtype, 2, EG_PRECISION_FLOAT64, body_abci, 0, 0, 1, 2, 1, 0, 3, 5, 5, 4, 3, 4);
+BAD(bad_ncalls, 3, EG_PRECISION_FLOAT64, body_abc, 0, 0, 1, 2, 0, 0, 3, 5, 5, 4, 3, 4);
+BAD(bad_extent, 4, EG_PRECISION_FLOAT64, body_abc, 0, 0, 1, 2, 1, 0, 0, 5, 5, 4, 3, 4);
+BAD(bad_lane, 5, EG_PRECISION_FLOAT64, body_abc, 0, 0, 1, 2, 1, 0, 3, 5, 5, LANE, 3, LANE);
+BAD(bad_flag, 6, EG_PRECISION_FLOAT64, body_abc, 1u << 7, 0, 1, 2, 1, 0, 3, 5, 5, 4, 3, 4);
+BAD(bad_emulated, 7, EG_PRECISION_EMULATED, body_abc, 0, 0, 1, 2, 1, 0, 3, 5, 5, 4, 3, 4);
+BAD(bad_k, 8, EG_PRECISION_FLOAT64, body_abc, 0, 0, 1, 2, 1, 0, 3, 5, 4, 4, 3, 4);
+BAD(bad_c, 9, EG_PRECISION_FLOAT64, body_abc, 0, 0, 1, 2, 1, 0, 3, 5, 5, 4, 3, 3);
+BAD(bad_param_plane, 10, EG_PRECISION_FLOAT64, body_param_plane, 0, 0, 1, 2, 1, 0, 3, 5, 5, 4, 3, 4);
+UNIT(gemm_index, 0x70, EG_PRECISION_FLOAT64, "gemm_index_host", body_index, launch_index, NULL, 1, 0, 0, 0, 1, 2, 3, 5, 5, 4, 3, 4);
+UNIT(gemm_finish, 0x71, EG_PRECISION_FLOAT64, "gemm_finish_host", body_finish, launch_plain, &finish_one, 1, 0, 0, 4, 5, 6, 3, 5, 5, 4, 3, 4);
 ENTRY(gemm_index, reference_f64, 0)
 ENTRY(gemm_finish, reference_f64, 0)
 
 #define LISTED(X)                                                                                              \
     X(f64_sq) X(f64_rect) X(f64_ta) X(f64_tb) X(f64_tc) X(f64_all) X(f64_lane) X(f64_wide) X(f64_vjp)         \
     X(f32_sq) X(f32_rect) X(f32_ta) X(f32_tb) X(f32_tc) X(f32_all) X(f32_lane) X(f32_wide) X(f32_vjp)         \
-    X(bad_slot) X(bad_role) X(bad_dtype) X(bad_ncalls) X(bad_extent) X(bad_lane) X(bad_flag) X(bad_banded)    \
+    X(bad_slot) X(bad_role) X(bad_dtype) X(bad_ncalls) X(bad_extent) X(bad_lane) X(bad_flag) X(bad_emulated)    \
     X(bad_k) X(bad_c) X(bad_param_plane) X(gemm_index) X(gemm_finish)
 #define POINTER(tag) &unit_##tag,
 static const struct eg_unit_meta* const units[] = { LISTED(POINTER) };

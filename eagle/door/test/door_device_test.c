@@ -1673,6 +1673,36 @@ static void team_stage_cell_device(eg_ctx* ctx, const char* dev_lib) {
     for (int k = 0; k < 3; ++k) eg_unit_free(ctx, deps[k]);
 }
 
+/* A DEVICE split unit one of whose stages reads values of every sample (a once stage of "donce", a team stage of "dts") runs only over the
+ * whole range: a plan of part of it is refused naming the unit, the stage and the way out, and the whole range in one partition is made
+ * (the device twin of the host row "split partial"; the refusal is the plan's, before any launch). */
+static void split_partial_device(eg_ctx* ctx, const char* dev_lib) {
+    enum { SAMPLES = 70 };
+    static const char* const once_names[2] = { "donca", "doncb" };
+    static const uint8_t once_bytes[2] = { 0xE7, 0xE8 };
+    static const char* const team_names[3] = { "dteam", "dsum", "dtread" };
+    static const uint8_t team_bytes[3] = { 0xF5, 0xFB, 0xF6 };
+    const struct { const char* name; uint8_t byte; int n; const char* const* names; const uint8_t* bytes; const char* stage; } units[2] = {
+        { "donce", 0xE9, 2, once_names, once_bytes, "doncb" }, { "dts", 0xF7, 3, team_names, team_bytes, "dteam" } };
+    const int64_t base[1] = { 10 }, count[1] = { 20 };
+    for (int u = 0; u < 2; ++u) {
+        eg_unit *deps[3] = { NULL, NULL, NULL }, *unit = NULL;
+        eg_plan* p = NULL;
+        char what[200];
+        const int loaded = load_split(ctx, dev_lib, units[u].name, units[u].byte, units[u].n, units[u].names, units[u].bytes, deps, &unit);
+        snprintf(what, sizeof(what), "split partial: a DEVICE plan of '%s' over part of the range is refused BAD_REQUEST naming its stage '%s' and the whole range",
+                 units[u].name, units[u].stage);
+        check(loaded && plan_n(ctx, unit, EG_STRUCTURE_DEVICE, SAMPLES, 1, base, count, &p) == EG_BAD_REQUEST && p == NULL &&
+                  reason_has(ctx, units[u].name) && reason_has(ctx, units[u].stage) && reason_has(ctx, "plan the whole range [0, 70)"),
+              what);
+        if (p != NULL) eg_plan_free(ctx, p), p = NULL;
+        snprintf(what, sizeof(what), "split partial: a DEVICE plan of '%s' over the whole range in one partition is made", units[u].name);
+        check(loaded && plan_n(ctx, unit, EG_STRUCTURE_DEVICE, SAMPLES, 0, NULL, NULL, &p) == EG_OK && eg_plan_free(ctx, p) == EG_OK, what);
+        eg_unit_free(ctx, unit);
+        for (int k = 0; k < units[u].n; ++k) eg_unit_free(ctx, deps[k]);
+    }
+}
+
 /* The team stage, split cell and stage fold of "dts", recorded and replayed with x rewritten. The oracle is the serial reference:
  * tot = sum 2 x, y = 2 x + tot; per replay acc += x, comp += 0.5, acc += comp, comp = 0.125. */
 static void recorded_team_split_device(eg_ctx* ctx, const char* dev_lib) {
@@ -1842,7 +1872,7 @@ static void recorded_prefix_cells_device(eg_ctx* ctx, const char* dev_lib) {
                 xf[i] = (float)x[i];
                 ik[i] = i + r;
             }
-            if (banded) ok = eg_banded_pack(ctx, x, words, LANES) == EG_OK;
+            if (banded) ok = eg_emulated_pack(ctx, x, LANES, words, sizeof words) == EG_OK;
             cudaMemcpy(dev[3], banded ? (const void*)words : width == 4 ? (const void*)xf : (const void*)x, LANES * width, cudaMemcpyHostToDevice);
             cudaMemcpy(dik, ik, sizeof(ik), cudaMemcpyHostToDevice);
             cudaMemcpy(dc, &counts[r], sizeof(uint32_t), cudaMemcpyHostToDevice);
@@ -1855,7 +1885,7 @@ static void recorded_prefix_cells_device(eg_ctx* ctx, const char* dev_lib) {
             for (int k = 0; k < 3; ++k) {
                 uint64_t word = 0;
                 cudaMemcpy(&word, dev[k], width, cudaMemcpyDeviceToHost);
-                if (banded) ok = ok && eg_banded_unpack(ctx, &word, &got[k], 1) == EG_OK;
+                if (banded) ok = ok && eg_emulated_unpack(ctx, &word, sizeof word, &got[k], 1) == EG_OK;
                 else if (width == 4) {
                     float f;
                     memcpy(&f, &word, sizeof(f));
@@ -6759,6 +6789,7 @@ int main(int argc, char** argv) {
     describe_recording_device(ctx);
     team_stage_cell_device(ctx, dev_lib);
     recorded_team_split_device(ctx, dev_lib);
+    split_partial_device(ctx, dev_lib);
     recorded_scatter_device(ctx, dev_lib);
     recorded_prefix_cells_device(ctx, dev_lib);
     reset_device(ctx, dev_lib);

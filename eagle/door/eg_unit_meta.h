@@ -3,7 +3,7 @@
 /**
  * @file eg_unit_meta.h
  * @brief The unit meta: the constant data every unit library carries and the
- *        runtime reads when it loads a unit (EG_META_SCHEMA_MAJOR 3). The
+ *        runtime reads when it loads a unit (EG_META_SCHEMA_MAJOR 4). The
  *        library tree, the unit, its stages, body, launch, finish, team,
  *        group, derived, gemm and target records, and every closed set they
  *        need. This header stands alone: a unit library's meta source includes
@@ -47,8 +47,8 @@
  *    ``eg_unit_stage`` cells are. ``eg_unit_load`` resolves every such name
  *    ONCE into index maps (source slot -> stage slot, per stage); no name is
  *    looked up after the load call returns.
- *  - EG_SCALAR_BANDED on a host structure is refused by ``eg_plan_new`` with
- *    EG_NOT_WRITTEN.
+ *  - EG_PRECISION_EMULATED on a host structure is refused by ``eg_plan_new``
+ *    with EG_NOT_WRITTEN.
  *  - Names are NUL-terminated ASCII. Flags are 0 / 1. Absence is NULL, -1 or a
  *    count of 0 as each member states; never a text.
  *  - Contradictions inside the tree (an index out of range, a slot of the
@@ -74,7 +74,7 @@ extern "C" {
 /* ---- version and the exported symbol --------------------------------------
  */
 
-#define EG_META_SCHEMA_MAJOR 3u
+#define EG_META_SCHEMA_MAJOR 4u
 #define EG_UNIT_LIBRARY_META_SYMBOL "eg_unit_library_meta"
 /** Bytes of a unit digest. The unit's builder defines what it hashes; the
  * runtime only compares. */
@@ -146,11 +146,11 @@ typedef int32_t eg_derived_role;
 typedef int32_t eg_unit_pattern;
 #define EG_PATTERN_PURE 0 /**< the serial v2 entry over samples (the one pattern written) */
 
-/** ``eg_unit_meta.scalar_type``: what Real is on the wire. */
-typedef int32_t eg_scalar_type;
-#define EG_SCALAR_FLOAT64 0
-#define EG_SCALAR_FLOAT32 1
-#define EG_SCALAR_BANDED 2 /**< banded accumulators: every REAL slot is an 8-byte cell crossing as unsigned 64-bit, made with eg_banded_pack; a host structure refuses it as EG_NOT_WRITTEN */
+/** ``eg_unit_meta.precision``: what Real is on the wire. */
+typedef int32_t eg_precision;
+#define EG_PRECISION_FLOAT64 0
+#define EG_PRECISION_FLOAT32 1
+#define EG_PRECISION_EMULATED 2 /**< emulated: every REAL slot is one cell of ``cell_bytes`` (eg_emulated_layout) crossing as one unsigned integer of that width, made with eg_emulated_pack; a host structure refuses it as EG_NOT_WRITTEN */
 
 /** ``eg_unit_fact.kind``: which member of a fact holds its value. */
 #define EG_FACT_TEXT 0   /**< ``text`` holds the value; ``number`` is 0 */
@@ -173,12 +173,12 @@ typedef int32_t eg_slot_role;
  *  binds, not the IR leaf's (what eg_bind checks a plane's dtype against; a
  *  uniform's value is read at it; an index-set map is 32 or 64 bits by it). */
 typedef int32_t eg_wire_dtype;
-#define EG_DTYPE_REAL 0         /**< the unit's scalar_type: f64, f32, or in a banded unit an 8-byte cell crossing as unsigned 64-bit (eg_banded_pack) */
+#define EG_DTYPE_REAL 0         /**< the unit's precision: f64, f32, or in an emulated unit one cell crossing as one unsigned integer of its width (eg_emulated_pack) */
 #define EG_DTYPE_INT64 1        /**< signed 64-bit, and nothing else */
 #define EG_DTYPE_INT32 2        /**< signed 32-bit, and nothing else */
 #define EG_DTYPE_UINT32 3       /**< unsigned 32-bit (a mix counter; the NSAMPLES value of a 4-byte unit; a finished counter of any unit) */
 #define EG_DTYPE_BOOL 4
-#define EG_DTYPE_BAND_PARTIAL 5 /**< 16 bytes: a partial sum of a BANDED unit's team plane */
+#define EG_DTYPE_EMULATED_PARTIAL 5 /**< ``partial_bytes`` (eg_emulated_layout): one partial sum of an EMULATED unit's team plane */
 #define EG_DTYPE_UINT64 6       /**< unsigned 64-bit, a unit of 8-byte addresses only: its NSAMPLES value and a plane of its sample
                                      numbers (a winner plane, all ones where no lane won), its finished counter; not a uniform or a mask */
 
@@ -328,7 +328,7 @@ struct eg_unit_keyed {
  *  every stage unit binds by name. */
 struct eg_unit_team_plane {
     uint32_t struct_size;
-    eg_wire_dtype dtype;      /**< REAL, INT32, BAND_PARTIAL, UINT32 or UINT64 (a unit of 8-byte addresses only): an unsigned plane holds sample numbers */
+    eg_wire_dtype dtype;      /**< REAL, INT32, EMULATED_PARTIAL, UINT32 or UINT64 (a unit of 8-byte addresses only): an unsigned plane holds sample numbers */
     eg_plane_unit unit;       /**< what a slice stands for */
     eg_plane_layout layout;   /**< the plane's own shape */
     eg_wide_layout wide;      /**< wide placement: the unit count and whether it is filled */
@@ -542,7 +542,7 @@ typedef int32_t eg_scratch_kind;
 struct eg_unit_group_scratch {
     uint32_t struct_size;
     eg_wire_dtype dtype; /**< REAL, INT64, INT32 or BOOL: the type of one scalar
-                            of a value (a unit's scratch is never a BAND_PARTIAL
+                            of a value (a unit's scratch is never an EMULATED_PARTIAL
                             or UINT32 plane) */
     int32_t rank;        /**< the length of ``shape``: 0 for a scalar value */
     int32_t reserved0;
@@ -551,7 +551,7 @@ struct eg_unit_group_scratch {
     int64_t elements; /**< scalars per group: the group's size bound times the
                          product of ``shape``, >= 1 */
     int64_t bytes;    /**< bytes per group: ``elements`` times the width of
-                         ``dtype`` (REAL is the unit's ``scalar_type``: 4 bytes for
+                         ``dtype`` (REAL is the unit's ``precision``: 4 bytes for
                          FLOAT32, else 8; INT64 8; INT32 4; BOOL 1) */
     const char* name; /**< the declared name; reasons quote it */
     int32_t slot; /**< the unit's LOOKUP slot of this entry's element type that
@@ -788,8 +788,8 @@ struct eg_unit_derived {
  * ``eg_plan_entry_figures``; a DEVICE runner launches the kernel. cuBLAS is
  * opened at run time (libcublas.so.13, then .12), never linked; a routable
  * DEVICE plan whose cuBLAS cannot be opened is EG_FAULT naming the files tried,
- * never a silent fall back to the kernel. Both widths run (``scalar_type``
- * float32: S, float64: D); a banded unit (EG_SCALAR_BANDED) with the member is
+ * never a silent fall back to the kernel. Both widths run (``precision``
+ * float32: S, float64: D); an emulated unit (EG_PRECISION_EMULATED) with the member is
  * refused EG_NOT_WRITTEN at ``eg_unit_load``, and the library never states one.
  *
  * Every plane is one dense row-major matrix view of its slot: rows as stated,
@@ -940,10 +940,11 @@ struct eg_unit_meta {
     const char* name;
     uint8_t digest[EG_DIGEST_BYTES];
     eg_unit_pattern pattern;
-    eg_scalar_type scalar_type; /**< FLOAT64, FLOAT32, or BANDED: a REAL slot is
-                                   an 8-byte cell crossing as unsigned 64-bit,
-                                   made with eg_banded_pack (refused on a host
-                                   structure as not written) */
+    eg_precision precision;     /**< FLOAT64, FLOAT32, or EMULATED: a REAL slot
+                                   is one cell crossing as one unsigned integer
+                                   of its width, made with eg_emulated_pack
+                                   (refused on a host structure as not
+                                   written) */
     int32_t n_stages;           /**< 0: not a split unit */
     int32_t reserved1;
     const struct eg_unit_stage* const* stages;

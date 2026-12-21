@@ -43,7 +43,7 @@ LAUNCH(launch_wide, 4096);
 #define UNIT(var, name_, byte, function_, launch_)                                                        \
     static const struct eg_unit_meta var = {                                                                \
         .struct_size = sizeof(struct eg_unit_meta), .name = name_, .digest = DIGEST(byte),                 \
-        .pattern = EG_PATTERN_PURE, .scalar_type = EG_SCALAR_FLOAT64,                                   \
+        .pattern = EG_PATTERN_PURE, .precision = EG_PRECISION_FLOAT64,                                   \
         CUDA_TARGET(.entry = function_, IMAGE_FACTS("launch__image", "launch__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)), \
         .body = &body, .launch = &launch_ }
 UNIT(unit_hog, "hog", 0xA7, "hog", launch_any);

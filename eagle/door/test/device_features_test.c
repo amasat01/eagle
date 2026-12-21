@@ -264,7 +264,7 @@ static void banded(eg_ctx* ctx, const char* lib, const char* hex, const char* di
     struct dplane* const wrong[1] = { &pf };
     const int32_t real_slot[1] = { 1 };
     const int made = plan && dplane_new(ctx, &pf, CELLS, kDLFloat, 64, x);
-    check(made && bind(ctx, plan, 1, real_slot, wrong) == EG_BAD_REQUEST && reason_has(ctx, "a banded cell is not a double; pack it with eg_banded_pack"),
+    check(made && bind(ctx, plan, 1, real_slot, wrong) == EG_BAD_REQUEST && reason_has(ctx, "an emulated cell is not a double; pack it with eg_emulated_pack"),
           "BANDED unit: a float64 plane on a real slot is refused BAD_REQUEST by name");
     if (made) dplane_free(ctx, &pf);
     if (plan) eg_plan_free(ctx, plan);

@@ -97,7 +97,7 @@ extern "C" {
 
 /* ---- version ------------------------------------------------------------- */
 
-#define EG_DOOR_VERSION_MAJOR 3u
+#define EG_DOOR_VERSION_MAJOR 4u
 
 /* ---- status: one value per refusal kind ---------------------------------- */
 
@@ -309,15 +309,15 @@ typedef union eg_value {
 /** INPUT to ``eg_bind`` and ``eg_reverse``: planes and uniforms by SLOT, the
  *  index in the unit meta's slot table (the caller resolves names to slots).
  *  A uniform is given as a kind and a number and converts to the slot's wire
- *  type (int32, uint32, int64, float32, float64, banded real, bool) exactly,
+ *  type (int32, uint32, int64, float32, float64, emulated real, bool) exactly,
  *  or is refused naming the unit, the slot and the reason:
  *    - an integer slot takes INT in its range, a whole finite REAL in its
  *      range, and BOOL as 0 or 1;
  *    - a float slot takes INT that converts back to itself, REAL as is (a
  *      float32 slot rounds to nearest and refuses a finite value past its
  *      range), and refuses NaN, infinities and BOOL;
- *    - a banded slot takes INT exact in float64 and REAL inside the band, and
- *      refuses BOOL;
+ *    - an emulated slot takes INT exact in float64 and REAL the precision
+ *      holds (eg_emulated_pack's rule), and refuses BOOL;
  *    - a bool slot takes INT and BOOL 0 or 1, and refuses REAL.
  *  A kind other than the three, a uniform array that is NULL with
  *  ``n_uniforms > 0``, a slot named twice, and a slot that is a plane are
@@ -937,7 +937,7 @@ typedef int32_t eg_mem;
 
 /** INPUT to ``eg_plane_new``. The dtype is the DLPack code and bit width a
  *  plane may carry (as ``eg_plane_wrap`` accepts): float 64/32, int 64/32/16/8,
- *  uint 128/64/32/16/8 (128 holds a banded partial sum), bool 8, one lane. A node runs on the device of its planes: a plane
+ *  uint 128/64/32/16/8 (128 holds an emulated partial sum), bool 8, one lane. A node runs on the device of its planes: a plane
  *  states its member by ``device`` when made and by its DLPack device (type and
  *  id) when wrapped, and a node whose planes sit on two members is refused by
  *  name with ``eg_copy`` as the way. */
@@ -1086,29 +1086,47 @@ eg_status eg_clear(eg_ctx* ctx, eg_plan* plan, int32_t n_slots, const int32_t* s
 eg_status eg_set_count(eg_ctx* ctx, eg_plan* plan, uint32_t m);
 
 /**
- * Host float64 to 8-byte banded cells: ``out[i]`` is the cell of ``in[i]``,
- * for ``n`` values, on the host, before return. Stops at the first value
- * outside the band (its reason names the element and carries the band's own
- * text); ``out`` is then undefined. ``n == 0`` is OK and touches nothing.
- * Status: OK; BAD_REQUEST (``in`` or ``out`` NULL with ``n`` > 0, a value
- * outside the band).
+ * The widths of the emulated precision: ``*cell_bytes`` gets the bytes of one
+ * cell (one emulated real: an element of a REAL plane of an EMULATED unit, and
+ * what eg_emulated_pack writes), ``*partial_bytes`` the bytes of one partial
+ * sum (an element of an EMULATED_PARTIAL plane). A caller sizes its buffers
+ * from them and never states a width of its own.
+ * Status: OK; BAD_REQUEST (``cell_bytes`` or ``partial_bytes`` NULL).
  */
-eg_status eg_banded_pack(eg_ctx* ctx, const double* in, uint64_t* out, uint64_t n);
+eg_status eg_emulated_layout(eg_ctx* ctx, uint32_t* cell_bytes, uint32_t* partial_bytes);
 
 /**
- * Banded cells to host float64: ``out[i]`` is the value of ``in[i]``, for
- * ``n`` cells, on the host, before return. Every cell decodes. ``n == 0`` is
+ * Host float64 to emulated cells: cell ``i`` of ``out`` is the cell of
+ * ``in[i]``, for ``n`` values, on the host, before return. ``out`` holds
+ * ``out_bytes`` bytes, which must be ``n`` times ``cell_bytes``
+ * (eg_emulated_layout); it needs no alignment. NaN and the infinities are
+ * held, each in a cell of its own that unpacks to it; a finite value the
+ * precision cannot hold stops the pack (its reason names the element and
+ * carries the precision's own text), and ``out`` is then undefined. ``n == 0`` with
+ * ``out_bytes == 0`` is OK and touches nothing.
+ * Status: OK; BAD_REQUEST (``out_bytes`` not ``n`` cells, ``in`` or ``out``
+ * NULL with ``n`` > 0, a value the precision cannot hold).
+ */
+eg_status eg_emulated_pack(eg_ctx* ctx, const double* in, uint64_t n, void* out, uint64_t out_bytes);
+
+/**
+ * Emulated cells to host float64: ``out[i]`` is the value of cell ``i`` of
+ * ``in``, for ``n`` cells, on the host, before return. ``in`` holds
+ * ``in_bytes`` bytes, which must be ``n`` times ``cell_bytes``; it needs no
+ * alignment. Every cell decodes, exactly. ``n == 0`` with ``in_bytes == 0`` is
  * OK and touches nothing.
- * Status: OK; BAD_REQUEST (``in`` or ``out`` NULL with ``n`` > 0).
+ * Status: OK; BAD_REQUEST (``in_bytes`` not ``n`` cells, ``in`` or ``out``
+ * NULL with ``n`` > 0).
  */
-eg_status eg_banded_unpack(eg_ctx* ctx, const uint64_t* in, double* out, uint64_t n);
+eg_status eg_emulated_unpack(eg_ctx* ctx, const void* in, uint64_t in_bytes, double* out, uint64_t n);
 
 /**
- * One float64 to one banded cell, as ``eg_banded_pack`` with ``n == 1``;
- * ``*out`` is untouched on a refusal.
- * Status: OK; BAD_REQUEST (``out`` NULL, ``x`` outside the band).
+ * One float64 to one emulated cell, as ``eg_emulated_pack`` with ``n == 1``:
+ * ``out_bytes`` must be ``cell_bytes``; ``out`` is untouched on a refusal.
+ * Status: OK; BAD_REQUEST (``out_bytes`` not one cell, ``out`` NULL, ``x`` a
+ * value the precision cannot hold).
  */
-eg_status eg_banded_pack_scalar(eg_ctx* ctx, double x, uint64_t* out);
+eg_status eg_emulated_pack_scalar(eg_ctx* ctx, double x, void* out, uint64_t out_bytes);
 
 /**
  * Launch the bound plan once over each of its partitions. ``*tiles`` gets the

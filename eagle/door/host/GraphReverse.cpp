@@ -56,7 +56,7 @@ std::size_t byte_count(const eg_plane_s& p) { return static_cast<std::size_t>(el
  * uniform's per-sample gradient rows in. */
 std::size_t scalar_bytes(const eg_unit_s& u)
 {
-    return u.scalar_type == EG_SCALAR_FLOAT32 ? 4 : 8;
+    return u.precision == EG_PRECISION_FLOAT32 ? 4 : 8;
 }
 
 /** @brief The slots a unit reads the set of samples it runs through: an index

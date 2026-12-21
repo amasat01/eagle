@@ -174,7 +174,7 @@ static void shapes_of(const struct eg_unit_meta* u, int64_t n, int slack, struct
             struct matrix* m = &out[(*count)++];
             memset(m, 0, sizeof(*m));
             m->slot = slots[j];
-            m->bits = u->scalar_type == EG_SCALAR_FLOAT32 ? 32 : 64;
+            m->bits = u->precision == EG_PRECISION_FLOAT32 ? 32 : 64;
             m->rows = raw[j][0] == EG_GEMM_PER_LANE ? n / g->lane_fanin : raw[j][0];
             m->cols = (raw[j][1] == EG_GEMM_PER_LANE ? n / g->lane_fanin : raw[j][1]) + slack;
             m->elements = m->rows * m->cols;
@@ -610,12 +610,12 @@ static void refusal_rows(eg_ctx* ctx, const char* path) {
     struct { const char* unit; eg_status status; const char* reason; } loads[] = {
         { "bad_slot", EG_BAD_REQUEST, "c_slot 9 is outside the 3 slots" },
         { "bad_role", EG_BAD_REQUEST, "is not a written role" },
-        { "bad_dtype", EG_BAD_REQUEST, "is not of the unit's scalar_type" },
+        { "bad_dtype", EG_BAD_REQUEST, "is not of the unit's precision" },
         { "bad_ncalls", EG_BAD_REQUEST, "n_calls 0 without calls" },
         { "bad_extent", EG_BAD_REQUEST, "has the extent 0" },
         { "bad_lane", EG_BAD_REQUEST, "an EG_GEMM_PER_LANE extent and lane_fanin 0" },
         { "bad_flag", EG_NOT_WRITTEN, "unknown flag bits 128" },
-        { "bad_banded", EG_NOT_WRITTEN, "a banded unit with a gemm record" },
+        { "bad_emulated", EG_NOT_WRITTEN, "an emulated unit with a gemm record" },
         { "bad_param_plane", EG_BAD_REQUEST, "is PARAM_PLANE but not a LOOKUP" } };
     for (size_t i = 0; i < sizeof(loads) / sizeof(loads[0]); ++i) {
         eg_unit* unit = NULL;

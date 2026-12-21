@@ -426,7 +426,7 @@ static const struct eg_unit_derived d_fused_vjp = { .struct_size = sizeof(struct
 #define UNIT_OF(var, name_, byte, targets_, body_, launch_, finish_, derived_)                                       \
     static const struct eg_unit_meta var = { .struct_size = sizeof(struct eg_unit_meta), .name = name_,             \
                                              .digest = DIGEST(byte), .pattern = EG_PATTERN_PURE,                    \
-                                             .scalar_type = EG_SCALAR_FLOAT64, targets_,                            \
+                                             .precision = EG_PRECISION_FLOAT64, targets_,                            \
                                              .body = &body_, .launch = &launch_, .finish = finish_, .derived = derived_ }
 #define UNIT_IMAGE(var, name_, byte, symbol_, body_, launch_, finish_, derived_, function_) \
     UNIT_OF(var, name_, byte, UNIT_TARGETS(symbol_, function_), body_, launch_, finish_, derived_)

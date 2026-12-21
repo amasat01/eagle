@@ -7,7 +7,7 @@
 #include "eagle/door/device/Seam.h"
 
 #include <aether/aether.h>
-#include <aether/banded/banded.h>
+#include <aether/emulated.h>
 
 #include <cstring>
 #include <memory>
@@ -19,13 +19,13 @@ namespace door {
 
 namespace {
 
-/** @brief The dtypes a host plane may carry: float64/32, int64/32/16/8, uint64 (a banded cell)/32/16/8, bool (int8: the status plane of eg_run_events). */
+/** @brief The dtypes a host plane may carry: float64/32, int64/32/16/8, uint64 (an emulated cell)/32/16/8, bool (int8: the status plane of eg_run_events). */
 bool known_dtype(const DLDataType& t) {
     if (t.lanes != 1) return false;
     switch (t.code) {
         case kDLFloat: return t.bits == 64 || t.bits == 32;
         case kDLInt: return t.bits == 64 || t.bits == 32 || t.bits == 16 || t.bits == 8;
-        case kDLUInt: return t.bits == 128 || t.bits == 64 || t.bits == 32 || t.bits == 16 || t.bits == 8;    // 128: a banded partial sum
+        case kDLUInt: return t.bits == 128 || t.bits == 64 || t.bits == 32 || t.bits == 16 || t.bits == 8;    // 128: an emulated partial sum
         case kDLBool: return t.bits == 8;
         default: return false;
     }
@@ -55,14 +55,15 @@ std::int64_t checked_elements(const std::int64_t* shape, int ndim,
 
 }  // namespace
 
-/** @brief The cell of @p x; a value outside the band is refused with aether's
- * reason, naming @p what. */
-std::uint64_t banded_cell(double x, const std::string& what)
+/** @brief Writes the cell of @p x at @p out; a value the precision cannot hold is refused with aether's reason, after
+ * @p what. */
+void emulated_cell(double x, const std::string& what, void* out)
 {
     try {
-        return aether::banded::BandedReal::fromDouble(x).toBits();
+        const aether::emulated::Cell cell = aether::emulated::pack(x, what.c_str());
+        std::memcpy(out, &cell, sizeof cell);
     } catch (const aether::Error& e) {
-        refuse(EG_BAD_REQUEST, what + ": " + e.what());
+        refuse(EG_BAD_REQUEST, e.what());
     }
 }
 
@@ -361,29 +362,59 @@ void plane_release(Context& ctx, eg_plane_s* plane)
     }
 }
 
-/** @brief eg_banded_pack: stops at the first value outside the band; @p out is then undefined. */
-void banded_pack(
-    Context&, const double* in, std::uint64_t* out, std::uint64_t n)
+/** @brief eg_emulated_layout: the facade's widths. */
+void emulated_layout(Context&, std::uint32_t* cell_bytes, std::uint32_t* partial_bytes)
 {
-    if (n > 0 && (in == nullptr || out == nullptr))
-        refuse(EG_BAD_REQUEST, std::string("eg_banded_pack: ") + (in == nullptr ? "in" : "out") + " is NULL with n > 0");
-    for (std::uint64_t i = 0; i < n; ++i) out[i] = banded_cell(in[i], "eg_banded_pack: element " + std::to_string(i));
+    if (cell_bytes == nullptr || partial_bytes == nullptr)
+        refuse(EG_BAD_REQUEST, std::string("eg_emulated_layout: ") + (cell_bytes == nullptr ? "cell_bytes" : "partial_bytes") + " is NULL");
+    *cell_bytes    = aether::emulated::cell_bytes;
+    *partial_bytes = aether::emulated::partial_bytes;
 }
 
-/** @brief eg_banded_unpack: every cell decodes, so only NULL is refused. */
-void banded_unpack(
-    Context&, const std::uint64_t* in, double* out, std::uint64_t n)
+namespace {
+
+/** @brief Refuses a buffer of @p bytes that is not @p n cells, naming the entry and the buffer: a short one would be
+ *  overrun, a long one means the caller sized it from another width. */
+void check_cells(const char* entry, const char* buffer, std::uint64_t bytes, std::uint64_t n)
 {
-    if (n > 0 && (in == nullptr || out == nullptr))
-        refuse(EG_BAD_REQUEST, std::string("eg_banded_unpack: ") + (in == nullptr ? "in" : "out") + " is NULL with n > 0");
-    for (std::uint64_t i = 0; i < n; ++i) out[i] = aether::banded::BandedReal::fromBits(in[i]).toDouble();
+    constexpr std::uint64_t width = aether::emulated::cell_bytes;
+    if (n > UINT64_MAX / width || bytes != n * width)
+        refuse(EG_BAD_REQUEST, std::string(entry) + ": " + buffer + " holds " + std::to_string(bytes) + " bytes, " + std::to_string(n) +
+                                   (n == 1 ? " cell needs " : " cells need ") +
+                                   (n > UINT64_MAX / width ? "more than 2^64" : std::to_string(n * width)));
 }
 
-/** @brief eg_banded_pack_scalar: one value; @p out is untouched on a refusal. */
-void banded_pack_scalar(Context&, double x, std::uint64_t* out)
+}  // namespace
+
+/** @brief eg_emulated_pack: stops at the first value the precision cannot hold; @p out is then undefined. */
+void emulated_pack(Context&, const double* in, std::uint64_t n, void* out, std::uint64_t out_bytes)
 {
-    if (out == nullptr) refuse(EG_BAD_REQUEST, "eg_banded_pack_scalar: out is NULL");
-    *out = banded_cell(x, "eg_banded_pack_scalar");
+    check_cells("eg_emulated_pack", "out", out_bytes, n);
+    if (n > 0 && (in == nullptr || out == nullptr))
+        refuse(EG_BAD_REQUEST, std::string("eg_emulated_pack: ") + (in == nullptr ? "in" : "out") + " is NULL with n > 0");
+    for (std::uint64_t i = 0; i < n; ++i)
+        emulated_cell(in[i], "eg_emulated_pack: element " + std::to_string(i), static_cast<char*>(out) + i * aether::emulated::cell_bytes);
+}
+
+/** @brief eg_emulated_unpack: every cell decodes, so only the length and NULL are refused. */
+void emulated_unpack(Context&, const void* in, std::uint64_t in_bytes, double* out, std::uint64_t n)
+{
+    check_cells("eg_emulated_unpack", "in", in_bytes, n);
+    if (n > 0 && (in == nullptr || out == nullptr))
+        refuse(EG_BAD_REQUEST, std::string("eg_emulated_unpack: ") + (in == nullptr ? "in" : "out") + " is NULL with n > 0");
+    for (std::uint64_t i = 0; i < n; ++i) {
+        aether::emulated::Cell cell;
+        std::memcpy(&cell, static_cast<const char*>(in) + i * aether::emulated::cell_bytes, sizeof cell);
+        out[i] = aether::emulated::unpack(cell);
+    }
+}
+
+/** @brief eg_emulated_pack_scalar: one value; @p out is untouched on a refusal. */
+void emulated_pack_scalar(Context&, double x, void* out, std::uint64_t out_bytes)
+{
+    check_cells("eg_emulated_pack_scalar", "out", out_bytes, 1);
+    if (out == nullptr) refuse(EG_BAD_REQUEST, "eg_emulated_pack_scalar: out is NULL");
+    emulated_cell(x, "eg_emulated_pack_scalar", out);
 }
 
 }  // namespace door

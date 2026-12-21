@@ -993,7 +993,7 @@ static const struct eg_unit_meta unit_axpb = {
     .name = "axpb",
     .digest = DIGEST(AXPB_DIGEST_BYTE),
     .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64,
+    .precision = EG_PRECISION_FLOAT64,
     HOST_TARGET(.entry = "axpb_host"),
     .body = &body,
     .launch = &launch,
@@ -1006,7 +1006,7 @@ static const struct eg_unit_meta unit_axpb_cards = {
     .name = "axpb_cards",
     .digest = DIGEST(0xD4),
     .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64,
+    .precision = EG_PRECISION_FLOAT64,
     HOST_TARGET(.entry = "axpb_host"),
     .body = &body,
     .launch = &launch,
@@ -1018,7 +1018,7 @@ static const struct eg_unit_meta unit_axpb_badflag = {
     .name = "axpb_badflag",
     .digest = DIGEST(0xD5),
     .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64,
+    .precision = EG_PRECISION_FLOAT64,
     HOST_TARGET(.entry = "axpb_host"),
     .body = &body,
     .launch = &launch,
@@ -1043,7 +1043,7 @@ static const struct eg_unit_meta unit_axpb_launch_size = {
     .name                = "axpb_launch_size",
     .digest              = DIGEST(0xF6),
     .pattern             = EG_PATTERN_PURE,
-    .scalar_type         = EG_SCALAR_FLOAT64,
+    .precision         = EG_PRECISION_FLOAT64,
     HOST_TARGET(.entry = "axpb_host"),
     .body                = &body,
     .launch              = &launch_other_size,
@@ -1053,7 +1053,7 @@ static const struct eg_unit_meta unit_axpb_derived_reserved = {
     .name                = "axpb_derived_reserved",
     .digest              = DIGEST(0xF7),
     .pattern             = EG_PATTERN_PURE,
-    .scalar_type         = EG_SCALAR_FLOAT64,
+    .precision         = EG_PRECISION_FLOAT64,
     HOST_TARGET(.entry = "axpb_host"),
     .body                = &body,
     .launch              = &launch,
@@ -1070,7 +1070,7 @@ static const struct eg_unit_meta unit_axpb_stage_reserved = {
     .name                = "axpb_stage_reserved",
     .digest              = DIGEST(0xF8),
     .pattern             = EG_PATTERN_PURE,
-    .scalar_type         = EG_SCALAR_FLOAT64,
+    .precision         = EG_PRECISION_FLOAT64,
     HOST_TARGET(.entry = "axpb_host"),
     .n_stages            = 1,
     .stages              = stage_reserved_list,
@@ -1081,18 +1081,18 @@ static const struct eg_unit_meta unit_axpb_stage_reserved = {
 /* axpb with an address width that is neither 4 nor 8: 2, and 16 */
 static const struct eg_unit_meta unit_axpb_address_width = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_address_width", .digest = DIGEST(0xFF), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, .address_bytes = 2, .n_targets = 1,
+    .precision = EG_PRECISION_FLOAT64, .address_bytes = 2, .n_targets = 1,
     .targets = (const struct eg_unit_target* const[]){ EG_TEST_TARGET(EG_TARGET_KEY_HOST, .entry = "axpb_host") },
     .body = &body, .launch = &launch };
 static const struct eg_unit_meta unit_axpb_address_16 = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_address_16", .digest = DIGEST(0xFF), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, .address_bytes = 16, .n_targets = 1,
+    .precision = EG_PRECISION_FLOAT64, .address_bytes = 16, .n_targets = 1,
     .targets = (const struct eg_unit_target* const[]){ EG_TEST_TARGET(EG_TARGET_KEY_HOST, .entry = "axpb_host") },
     .body = &body, .launch = &launch };
 /* axpb with a "cuda" record no host door reads (a fact it does not know, in a record of the key's own shape), and the unit's own "host" record. */
 static const struct eg_unit_meta unit_axpb_cuda_ignored = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_cuda_ignored", .digest = DIGEST(0xF9), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64,
+    .precision = EG_PRECISION_FLOAT64,
     CUDA_AND_HOST_TARGETS((.entry = "absent_device_entry", .n_facts = 1,
                               .facts = (const struct eg_unit_fact* const[]){ EG_TEST_FACT(7, "unknown", .number = 3) }),
         (.entry = "axpb_host")),
@@ -1100,29 +1100,29 @@ static const struct eg_unit_meta unit_axpb_cuda_ignored = {
 /* axpb with two "host" records, and with an address width other than its library's */
 static const struct eg_unit_meta unit_axpb_two_hosts = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_two_hosts", .digest = DIGEST(0xFA), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, .address_bytes = EG_TEST_ADDRESS_BYTES, .n_targets = 2,
+    .precision = EG_PRECISION_FLOAT64, .address_bytes = EG_TEST_ADDRESS_BYTES, .n_targets = 2,
     .targets = (const struct eg_unit_target* const[]){ EG_TEST_TARGET(EG_TARGET_KEY_HOST, .entry = "axpb_host"),
         EG_TEST_TARGET(EG_TARGET_KEY_HOST, .entry = "axpb_host") },
     .body = &body, .launch = &launch };
 static const struct eg_unit_meta unit_axpb_address_bytes = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_address_bytes", .digest = DIGEST(0xFB), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, .address_bytes = 12 - EG_TEST_ADDRESS_BYTES, .n_targets = 1,
+    .precision = EG_PRECISION_FLOAT64, .address_bytes = 12 - EG_TEST_ADDRESS_BYTES, .n_targets = 1,
     .targets = (const struct eg_unit_target* const[]){ EG_TEST_TARGET(EG_TARGET_KEY_HOST, .entry = "axpb_host") },
     .body = &body, .launch = &launch };
 /* axpb whose "host" record states a fold for a body of no companion, a fact the host runtime does not know, and a record of another size */
 static const struct eg_unit_meta unit_axpb_host_folds = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_host_folds", .digest = DIGEST(0xFC), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64,
+    .precision = EG_PRECISION_FLOAT64,
     HOST_TARGET(.entry = "axpb_host", .n_folds = 1, .folds = (const char* const[]){ "axpb_host" }), .body = &body, .launch = &launch };
 static const struct eg_unit_meta unit_axpb_host_fact = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_host_fact", .digest = DIGEST(0xFD), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64,
+    .precision = EG_PRECISION_FLOAT64,
     HOST_TARGET(.entry = "axpb_host", .n_facts = 1,
         .facts = (const struct eg_unit_fact* const[]){ EG_TEST_FACT(EG_FACT_TEXT, EG_FACT_COMPILER, .text = "cc") }),
     .body = &body, .launch = &launch };
 static const struct eg_unit_meta unit_axpb_host_size = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_host_size", .digest = DIGEST(0xFE), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, .address_bytes = EG_TEST_ADDRESS_BYTES, .n_targets = 1,
+    .precision = EG_PRECISION_FLOAT64, .address_bytes = EG_TEST_ADDRESS_BYTES, .n_targets = 1,
     .targets = (const struct eg_unit_target* const[]){ &(const struct eg_unit_target){ .struct_size = sizeof(struct eg_unit_target) - 8u,
         .key = EG_TARGET_KEY_HOST, .entry = "axpb_host" } },
     .body = &body, .launch = &launch };
@@ -1132,7 +1132,7 @@ static const struct eg_unit_meta unit_wait = {
     .name = "wait",
     .digest = DIGEST(0xB2),
     .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64,
+    .precision = EG_PRECISION_FLOAT64,
     HOST_TARGET(.entry = "wait_host"),
     .body = &body,
     .launch = &launch,
@@ -1144,12 +1144,12 @@ static const struct eg_unit_body tick_body = {
     .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 1, .slots = tick_slots };
 static const struct eg_unit_meta unit_tick = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "tick", .digest = DIGEST(0xB8), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "tick_host"),
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "tick_host"),
     .body = &tick_body, .launch = &launch };
 
 static const struct eg_unit_meta unit_spans = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "spans", .digest = DIGEST(0xB9), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "spans_host"),
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "spans_host"),
     .body = &tick_body, .launch = &launch };
 
 static const struct eg_unit_ref stage_ref = {
@@ -1163,7 +1163,7 @@ static const struct eg_unit_meta unit_split = {
     .name = "axpb_split",
     .digest = DIGEST(0xC3),
     .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64,
+    .precision = EG_PRECISION_FLOAT64,
     .n_stages = 1,
     .stages = stages,
     .body = &body,
@@ -1193,7 +1193,7 @@ static const struct eg_unit_body count_body = {
     static const struct eg_unit_meta var = {                             \
         .struct_size = sizeof(struct eg_unit_meta), .name = name_,       \
         .digest = DIGEST(byte), .pattern = EG_PATTERN_PURE,              \
-        .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = symbol_),           \
+        .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = symbol_),           \
     .body = &count_body,       \
         .launch = &launch, .finish = &finish_ }
 
@@ -1209,7 +1209,7 @@ static const struct eg_unit_body count_other_body = {
     .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 4, .slots = count_other_slots };
 static const struct eg_unit_meta unit_count1_counter_other = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "count1_counter_other", .digest = DIGEST(0x7D), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "count1_other_host"), .body = &count_other_body, .launch = &launch, .finish = &finish1 };
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "count1_other_host"), .body = &count_other_body, .launch = &launch, .finish = &finish1 };
 /* count1 whose mask is uint64, and one whose limit is a uint64 uniform: uint64 is neither */
 SLOT_OF(slot_mask64, EG_ROLE_TERMINATED, EG_DTYPE_UINT64, "mask");
 SLOT_OF(slot_limit64, EG_ROLE_UNIFORM, EG_DTYPE_UINT64, "limit");
@@ -1221,10 +1221,10 @@ static const struct eg_unit_body limit64_body = {
     .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 4, .slots = limit64_slots };
 static const struct eg_unit_meta unit_count1_mask64 = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "count1_mask64", .digest = DIGEST(0x7E), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "count1_host"), .body = &mask64_body, .launch = &launch, .finish = &finish1 };
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "count1_host"), .body = &mask64_body, .launch = &launch, .finish = &finish1 };
 static const struct eg_unit_meta unit_count1_limit64 = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "count1_limit64", .digest = DIGEST(0x7F), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "count1_host"), .body = &limit64_body, .launch = &launch, .finish = &finish1 };
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "count1_host"), .body = &limit64_body, .launch = &launch, .finish = &finish1 };
 
 /* The active-set variants: the map and the live count are LOOKUP slots 4 and 5. */
 SLOT_OF(slot_map, EG_ROLE_LOOKUP, EG_DTYPE_INT32, "active_map");
@@ -1252,7 +1252,7 @@ static const struct eg_unit_launch launch_active = {
     static const struct eg_unit_meta var = {                             \
         .struct_size = sizeof(struct eg_unit_meta), .name = name_,       \
         .digest = DIGEST(byte), .pattern = EG_PATTERN_PURE,              \
-        .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = symbol_),           \
+        .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = symbol_),           \
     .body = &active_body,      \
         .launch = &launch_active, .finish = &finish_ }
 ACTIVE_UNIT(unit_count1a, "count1a", 0xE1, "count1a_host", finish1);
@@ -1275,11 +1275,11 @@ static const struct eg_unit_finish finish_auto = {
     .steps = EG_STEPS_AUTO, .steps_max = 64, .step_ops = -1, .fp64_ops_ir = -1, };
 static const struct eg_unit_meta unit_countA = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "countA", .digest = DIGEST(0xF1), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "countA_host"),
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "countA_host"),
     .body = &auto_body, .launch = &launch, .finish = &finish_auto };
 static const struct eg_unit_meta unit_countAa = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "countAa", .digest = DIGEST(0xF2), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "countAa_host"),
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "countAa_host"),
     .body = &auto_active_body, .launch = &launch_auto_active, .finish = &finish_auto };
 
 /* "vecs": rank-1 and rank-2 slots */
@@ -1305,7 +1305,7 @@ static const struct eg_unit_body vecs_body = {
     .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 8, .slots = vecs_slots };
 static const struct eg_unit_meta unit_vecs = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "vecs", .digest = DIGEST(0x71), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "vecs_host"),
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "vecs_host"),
     .body = &vecs_body, .launch = &launch };
 /* "vecs" whose sample count's slot is of the other address width's type than the unit's, and one whose int plane is unsigned 64-bit */
 static const struct eg_unit_slot* const vecs_nn_other_slots[] = { &slot_v, &slot_w, &slot_mm, &slot_idx, &slot_table,
@@ -1314,7 +1314,7 @@ static const struct eg_unit_body vecs_nn_other_body = {
     .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 8, .slots = vecs_nn_other_slots };
 static const struct eg_unit_meta unit_vecs_nn_other = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "vecs_nn_other", .digest = DIGEST(0x7A), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "vecs_host"),
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "vecs_host"),
     .body = &vecs_nn_other_body, .launch = &launch };
 static const struct eg_unit_slot* const vecs_idx64_slots[] = { &slot_v, &slot_w, &slot_mm, &slot_idx64, &slot_table,
                                                                &slot_nn, &slot_o, &slot_a };
@@ -1322,7 +1322,7 @@ static const struct eg_unit_body vecs_idx64_body = {
     .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 8, .slots = vecs_idx64_slots };
 static const struct eg_unit_meta unit_vecs_idx64 = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "vecs_idx64", .digest = DIGEST(0x7B), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "vecs_host"),
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "vecs_host"),
     .body = &vecs_idx64_body, .launch = &launch };
 
 /* count1 with an int32 mask (plain and with the active set), and count1 carrying EG_FINISH_ENTRY_COUNTS */
@@ -1335,18 +1335,18 @@ static const struct eg_unit_body ia_body = {
     .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 6, .slots = ia_slots };
 static const struct eg_unit_meta unit_count1i = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "count1i", .digest = DIGEST(0x81), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "count1i_host"),
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "count1i_host"),
     .body = &i_body, .launch = &launch, .finish = &finish1 };
 static const struct eg_unit_meta unit_count1ia = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "count1ia", .digest = DIGEST(0x82), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "count1ia_host"),
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "count1ia_host"),
     .body = &ia_body, .launch = &launch_active, .finish = &finish1 };
 static const struct eg_unit_finish finish1e = {
     .struct_size = sizeof(struct eg_unit_finish), .flags = EG_FINISH_ENTRY_COUNTS, .mask_slot = 2, .counter_slot = 3,
     .steps_slot = -1, .steps = 1, .steps_max = 0, .step_ops = -1, .fp64_ops_ir = -1, };
 static const struct eg_unit_meta unit_count1e = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "count1e", .digest = DIGEST(0x83), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "count1_host"),
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "count1_host"),
     .body = &count_body, .launch = &launch, .finish = &finish1e };
 
 /* an index set (slots y, x, map, count) and a prefix set (slots y, x, count) */
@@ -1374,7 +1374,7 @@ static const struct eg_unit_meta unit_lanes
           .name        = "lanes",
           .digest      = DIGEST(0x91),
           .pattern     = EG_PATTERN_PURE,
-          .scalar_type = EG_SCALAR_FLOAT64,
+          .precision = EG_PRECISION_FLOAT64,
           HOST_TARGET(.entry = "lanes_host"),
           .body       = &lane_body,
           .launch     = &launch_lanes,
@@ -1387,7 +1387,7 @@ static const struct eg_unit_meta unit_lanes_unchecked
           .name        = "lanes_unchecked",
           .digest      = DIGEST(0x94),
           .pattern     = EG_PATTERN_PURE,
-          .scalar_type = EG_SCALAR_FLOAT64,
+          .precision = EG_PRECISION_FLOAT64,
           HOST_TARGET(.entry = "lanes_host"),
           .body   = &lane_body,
           .launch = &launch_lanes };
@@ -1398,7 +1398,7 @@ static const struct eg_unit_meta unit_lanes_stray
           .name        = "lanes_stray",
           .digest      = DIGEST(0x95),
           .pattern     = EG_PATTERN_PURE,
-          .scalar_type = EG_SCALAR_FLOAT64,
+          .precision = EG_PRECISION_FLOAT64,
           HOST_TARGET(.entry = "lanes_stray_host"),
           .body       = &lane_body,
           .launch     = &launch_lanes,
@@ -1406,7 +1406,7 @@ static const struct eg_unit_meta unit_lanes_stray
           .fault_slot = 4 };
 static const struct eg_unit_meta unit_prefix = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "prefix", .digest = DIGEST(0x92), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "prefix_host"),
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "prefix_host"),
     .body = &prefix_body, .launch = &launch_prefix };
 
 /* a unit that holds uniforms of every wire type (a float64 unit: int32, uint32,
@@ -1448,7 +1448,7 @@ static const struct eg_unit_meta unit_unif
           .name        = "unif",
           .digest      = DIGEST(0xFA),
           .pattern     = EG_PATTERN_PURE,
-          .scalar_type = EG_SCALAR_FLOAT64,
+          .precision = EG_PRECISION_FLOAT64,
           HOST_TARGET(.entry = "unif_host"),
           .body   = &unif_body,
           .launch = &launch };
@@ -1457,7 +1457,7 @@ static const struct eg_unit_meta unit_unif32
           .name        = "unif32",
           .digest      = DIGEST(0xFB),
           .pattern     = EG_PATTERN_PURE,
-          .scalar_type = EG_SCALAR_FLOAT32,
+          .precision = EG_PRECISION_FLOAT32,
           HOST_TARGET(.entry = "unif32_host"),
           .body   = &unif1_body,
           .launch = &launch };
@@ -1480,7 +1480,7 @@ static const struct eg_unit_meta unit_lanes64
           .name        = "lanes64",
           .digest      = DIGEST(0x93),
           .pattern     = EG_PATTERN_PURE,
-          .scalar_type = EG_SCALAR_FLOAT64,
+          .precision = EG_PRECISION_FLOAT64,
           HOST_TARGET(.entry = "lanes64_host"),
           .body       = &lane64_body,
           .launch     = &launch_lanes64,
@@ -1493,7 +1493,7 @@ static const struct eg_unit_launch launch_group = {
     .active_count_slot = 5, .index_map_slot = -1, .index_count_slot = -1, .n_plane_axes = 0, .group = GROUP };
 static const struct eg_unit_meta unit_count1g = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "count1g", .digest = DIGEST(0x84), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "count1g_host"),
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "count1g_host"),
     .body = &active_body, .launch = &launch_group, .finish = &finish1 };
 
 /* wide roles: slots wo (kept PLANE_OUT), wi (WIDE_IN), y (MUTABLE) */
@@ -1504,7 +1504,7 @@ static const struct eg_unit_body wide_body = {
     .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 3, .slots = wide_slots };
 static const struct eg_unit_meta unit_widemul = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "widemul", .digest = DIGEST(0x72), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "widemul_host"),
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "widemul_host"),
     .body = &wide_body, .launch = &launch };
 
 static const struct eg_unit_slot* const widesum_slots[] = { &slot_y, &slot_wi };
@@ -1512,7 +1512,7 @@ static const struct eg_unit_body widesum_body = {
     .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 2, .slots = widesum_slots };
 static const struct eg_unit_meta unit_widesum = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "widesum", .digest = DIGEST(0xBB), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "widesum_host"),
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "widesum_host"),
     .body = &widesum_body, .launch = &launch };
 
 /* gather: y (MUTABLE) and a GATHER 2x2 MAT_IN over a two-axis launch (runtime a, static b = 4) */
@@ -1540,7 +1540,7 @@ static const struct eg_unit_launch launch_two_axes = {
     .lane_extents = gath_extents };
 #define GATH_UNIT(var, name_, byte, body_) static const struct eg_unit_meta var = {                            \
     .struct_size = sizeof(struct eg_unit_meta), .name = name_, .digest = DIGEST(byte), .pattern = EG_PATTERN_PURE, \
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "gath_host"),         \
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "gath_host"),         \
     .body = &body_, .launch = &launch_two_axes }
 GATH_UNIT(unit_gathb, "gathb", 0x61, gb_body);
 GATH_UNIT(unit_gatha, "gatha", 0x62, ga_body);
@@ -1557,7 +1557,7 @@ static const struct eg_unit_launch launch_18 = {
     .lane_extents = gath_extents_18 };
 static const struct eg_unit_meta unit_gath18 = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "gath18", .digest = DIGEST(0xEA), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "gath_host"),
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "gath_host"),
     .body = &g18_body, .launch = &launch_18 };
 /* a broadcast vector read flat over both kept lane axes (a LOOKUP): 3 x 6 = 18 values; and a GATHER LOOKUP that also
    claims to be SHARED, which contradicts itself */
@@ -1572,11 +1572,11 @@ GATH_BODY(gl_body, gl_slots);
 GATH_BODY(gls_body, gls_slots);
 static const struct eg_unit_meta unit_gathl = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "gathl", .digest = DIGEST(0xEB), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "gath_host"),
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "gath_host"),
     .body = &gl_body, .launch = &launch_18 };
 static const struct eg_unit_meta unit_gathls = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "gathls", .digest = DIGEST(0xEC), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "gath_host"),
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "gath_host"),
     .body = &gls_body, .launch = &launch_18 };
 
 /* a thread box and a shared parameter */
@@ -1589,7 +1589,7 @@ static const struct eg_unit_launch launch_plain = { .struct_size = sizeof(struct
     .active_map_slot = -1, .active_count_slot = -1, .index_map_slot = -1, .index_count_slot = -1, .n_plane_axes = 0, .group = 1 };
 #define BOX_UNIT(var, name_, byte, box_) static const struct eg_unit_meta var = {                            \
     .struct_size = sizeof(struct eg_unit_meta), .name = name_, .digest = DIGEST(byte), .pattern = EG_PATTERN_PURE, \
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "boxed_host", .box = box_),                       \
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "boxed_host", .box = box_),                       \
     .body = &xy_body, .launch = &launch_plain }
 BOX_UNIT(unit_boxed, "boxed", 0x64, &box_4_3);
 BOX_UNIT(unit_boxbad, "boxbad", 0x65, &box_bad);
@@ -1601,7 +1601,7 @@ static const struct eg_unit_body shr_body = {
     .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 3, .slots = shr_slots };
 static const struct eg_unit_meta unit_shr = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "shr", .digest = DIGEST(0x66), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "shr_host"),
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "shr_host"),
     .body = &shr_body, .launch = &launch };
 
 /* cells and companions: zeroed PLANE_OUT slots, cell rows of 4 samples, a keyed accumulate over a lane-axis plane axis */
@@ -1628,7 +1628,7 @@ static const struct eg_unit_body cellsum_body = { .struct_size = sizeof(struct e
     .n_slots = 4, .n_cells = 1, .cell_row = 4, .slots = cellsum_slots, .cells = cell_sum_list };
 static const struct eg_unit_meta unit_cells = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "cells", .digest = DIGEST(0x67), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "cells_host"),
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "cells_host"),
     .body = &cells_body, .launch = &launch };
 /* a minimum and its position over rows of 4 samples: the value cell and the position cell fold the same pairs */
 ZSLOT_OF(slot_lo, EG_DTYPE_REAL, "lo");
@@ -1646,11 +1646,11 @@ static const struct eg_unit_body cellpos_body = { .struct_size = sizeof(struct e
     .n_slots = 5, .n_cells = 2, .cell_row = 4, .slots = cellpos_slots, .cells = cellpos_list };
 static const struct eg_unit_meta unit_cellpos = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "cellpos", .digest = DIGEST(0xF1), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "cellpos_host"),
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "cellpos_host"),
     .body = &cellpos_body, .launch = &launch };
 static const struct eg_unit_meta unit_cellsum = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "cellsum", .digest = DIGEST(0x6a), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "cells_host"),
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "cells_host"),
     .body = &cellsum_body, .launch = &launch };
 static const int32_t cell_prefix_comp[] = { 1 };
 static const struct eg_unit_cell cell_prefix_sum = { .struct_size = sizeof(struct eg_unit_cell), .op = EG_REDUCE_SUM, .internal = 0,
@@ -1664,7 +1664,7 @@ static const struct eg_unit_launch launch_prefixsum = {
     .active_count_slot = -1, .index_map_slot = -1, .index_count_slot = 3, .n_plane_axes = 0, .group = 1 };
 static const struct eg_unit_meta unit_prefixsum = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "prefixsum", .digest = DIGEST(0xBC), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "prefixsum_host"),
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "prefixsum_host"),
     .body = &prefixsum_body, .launch = &launch_prefixsum };
 static const struct eg_unit_companion comp_acc = { .struct_size = sizeof(struct eg_unit_companion), .slot = 1, .target_slot = 0 };
 static const struct eg_unit_companion comp_none = { .struct_size = sizeof(struct eg_unit_companion), .slot = 1, .target_slot = 0 };
@@ -1688,7 +1688,7 @@ static const struct eg_unit_launch launch_keyed = {
     .lane_extents = key_lane_extents, .plane_axes = key_axes_list };
 #define KEYED_UNIT(var, name_, byte, body_, fold_) static const struct eg_unit_meta var = {                         \
     .struct_size = sizeof(struct eg_unit_meta), .name = name_, .digest = DIGEST(byte), .pattern = EG_PATTERN_PURE,    \
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "keyed_host", .n_folds = 1, .folds = (const char* const[]){ fold_ }),   \
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "keyed_host", .n_folds = 1, .folds = (const char* const[]){ fold_ }),   \
     .body = &body_, .launch = &launch_keyed }
 KEYED_UNIT(unit_keyed, "keyed", 0x68, keyed_body, "keyed__fold_acc_host");
 KEYED_UNIT(unit_keyedbad, "keyedbad", 0x69, keyedbad_body, NULL);
@@ -1762,7 +1762,7 @@ static const struct eg_unit_launch launch_sweep = {
 
 #define SEG_UNIT(var, name_, byte, symbol_, body_, launch_, finish_)                                                    \
     static const struct eg_unit_meta var = { .struct_size = sizeof(struct eg_unit_meta), .name = name_,              \
-        .digest = DIGEST(byte), .pattern = EG_PATTERN_PURE, .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = symbol_),   \
+        .digest = DIGEST(byte), .pattern = EG_PATTERN_PURE, .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = symbol_),   \
     .body = &body_, .launch = &launch_, .finish = finish_ }
 SEG_UNIT(unit_sg_cls, "sg__cls", 0xE1, "sg_cls_host", sg_cls_body, launch, NULL);
 SEG_UNIT(unit_sg_k0, "sg__k0", 0xE2, "sg_k0_host", sg_branch_body, launch, &finish1);
@@ -1775,7 +1775,7 @@ COUNT_UNIT(unit_dgf, "dgf", 0xE8, "dgf_host", finish1);
 SEG_UNIT(unit_dgs_k0, "dgs__k0", 0x77, "dg_k0_host", dgs_branch_body, launch, &finish1);
 SEG_UNIT(unit_dgs_k1, "dgs__k1", 0x78, "dg_k1_host", dgs_branch_body, launch, &finish1);
 static const struct eg_unit_meta unit_dgs_sweep = { .struct_size = sizeof(struct eg_unit_meta), .name = "dgs__sweep", .digest = DIGEST(0x79),
-    .pattern = EG_PATTERN_PURE, .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "dgs_sweep_host"),
+    .pattern = EG_PATTERN_PURE, .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "dgs_sweep_host"),
     .n_stages = 1, .stages = dgs_stages, .body = &dgs_sweep_body, .launch = &launch_sweep, .finish = &finish1 };
 
 /* Members a SEGMENTED group cannot launch, each in a group of "sg" or "dgs" members where it alone is wrong: a branch that is a team
@@ -1790,7 +1790,7 @@ static const struct eg_unit_team team_of_targets = { .struct_size = sizeof(struc
     static const struct eg_unit_stage* const var##_list[] = { &var }
 #define STAGED_UNIT(var, name_, byte, symbol_, body_, launch_, finish_, stage_)                                         \
     static const struct eg_unit_meta var = { .struct_size = sizeof(struct eg_unit_meta), .name = name_,              \
-        .digest = DIGEST(byte), .pattern = EG_PATTERN_PURE, .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = symbol_),   \
+        .digest = DIGEST(byte), .pattern = EG_PATTERN_PURE, .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = symbol_),   \
     .n_stages = 1, .stages = stage_##_list, .body = &body_,                \
         .launch = &launch_, .finish = finish_ }
 
@@ -1832,7 +1832,7 @@ SEG_BODY(badbox_body, sg_k_slots, 5, badbox_list);
 SEG_UNIT(unit_badbox_k0, "badbox__k0", 0xA7, "sg_k0_host", badbox_body, launch, &finish1);
 static const struct eg_unit_box member_box = { .struct_size = sizeof(struct eg_unit_box), .axis = 0, .t = 4, .stride = 3 };
 static const struct eg_unit_meta unit_badbox_cls = { .struct_size = sizeof(struct eg_unit_meta), .name = "badbox__cls", .digest = DIGEST(0xA8),
-    .pattern = EG_PATTERN_PURE, .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "sg_cls_host", .box = &member_box),
+    .pattern = EG_PATTERN_PURE, .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "sg_cls_host", .box = &member_box),
     .body = &sg_cls_body, .launch = &launch };
 
 /* "badteamcell": a split unit whose one stage, the unit "cells" with its two cells, is a team stage: no producer defines the rows of a
@@ -1887,7 +1887,7 @@ AUTO_SET(unpriced, 0xC8);
 /* "sga_staged": a unit of one stage ("axpb") that is also an AUTO unit over a segmented set it is not given: eg_unit_load takes the
  * stage's reference, then refuses the set by name (a failed load gives the reference back). */
 static const struct eg_unit_meta unit_sga_staged = { .struct_size = sizeof(struct eg_unit_meta), .name = "sga_staged",
-    .digest = DIGEST(0xC9), .pattern = EG_PATTERN_PURE, .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "sga_host"),
+    .digest = DIGEST(0xC9), .pattern = EG_PATTERN_PURE, .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "sga_host"),
     .n_stages = 1, .stages = stages, .body = &sga_rare_body, .launch = &launch, .finish = &finish1 };
 
 
@@ -1955,11 +1955,11 @@ static const struct eg_unit_body vecr_body = {
     .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 2, .slots = vecr_slots };
 static const struct eg_unit_meta unit_vecw = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "vecw", .digest = DIGEST(0xE1), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "vecw_host"),
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "vecw_host"),
     .body = &vecw_body, .launch = &launch };
 static const struct eg_unit_meta unit_vecr = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "vecr", .digest = DIGEST(0xE2), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "vecr_host"),
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "vecr_host"),
     .body = &vecr_body, .launch = &launch };
 static const struct eg_unit_ref vecw_ref = { .struct_size = sizeof(struct eg_unit_ref), .name = "vecw", .digest = DIGEST(0xE1) };
 static const struct eg_unit_ref vecr_ref = { .struct_size = sizeof(struct eg_unit_ref), .name = "vecr", .digest = DIGEST(0xE2) };
@@ -1977,7 +1977,7 @@ static const struct eg_unit_body vecsplit_body = {
     .slots = vecsplit_slots, .team_planes = vec_planes };
 static const struct eg_unit_meta unit_vecsplit = {
     .struct_size = sizeof(struct eg_unit_meta), .address_bytes = EG_TEST_ADDRESS_BYTES, .name = "vecsplit", .digest = DIGEST(0xE3), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, .n_stages = 2, .stages = vec_stages, .body = &vecsplit_body, .launch = &launch };
+    .precision = EG_PRECISION_FLOAT64, .n_stages = 2, .stages = vec_stages, .body = &vecsplit_body, .launch = &launch };
 
 /* "oncesplit": a sample stage "oncea" and a stage "onceb" that runs once (its meta states the space RUN). "oncebad" states the space RUN
  * on a stage that also has a team and "onceflag" a space that is none, which the meta cannot mean. */
@@ -1994,11 +1994,11 @@ static const struct eg_unit_body oncesplit_body = {
     .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 3, .slots = oncesplit_slots };
 static const struct eg_unit_meta unit_oncea = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "oncea", .digest = DIGEST(0xC1), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "oncea_host"),
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "oncea_host"),
     .body = &oncea_body, .launch = &launch };
 static const struct eg_unit_meta unit_onceb = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "onceb", .digest = DIGEST(0xC2), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "onceb_host"),
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "onceb_host"),
     .body = &onceb_body, .launch = &launch };
 static const struct eg_unit_ref oncea_ref = { .struct_size = sizeof(struct eg_unit_ref), .name = "oncea", .digest = DIGEST(0xC1) };
 static const struct eg_unit_ref onceb_ref = { .struct_size = sizeof(struct eg_unit_ref), .name = "onceb", .digest = DIGEST(0xC2) };
@@ -2014,7 +2014,7 @@ static const struct eg_unit_stage* const onceflag_stages[] = { &once_stage0, &on
 #define ONCE_SPLIT(var, name_, digest_, stages_)                                                                                      \
     static const struct eg_unit_meta var = {                                                                                         \
         .struct_size = sizeof(struct eg_unit_meta), .address_bytes = EG_TEST_ADDRESS_BYTES, .name = name_, .digest = DIGEST(digest_), .pattern = EG_PATTERN_PURE,            \
-        .scalar_type = EG_SCALAR_FLOAT64, .n_stages = 2, .stages = stages_, \
+        .precision = EG_PRECISION_FLOAT64, .n_stages = 2, .stages = stages_, \
         .body = &oncesplit_body, .launch = &launch }
 ONCE_SPLIT(unit_oncesplit, "oncesplit", 0xC3, once_stages);
 ONCE_SPLIT(unit_oncebad, "oncebad", 0xC4, oncebad_stages);
@@ -2031,7 +2031,7 @@ static const struct eg_unit_body keyssplit_body = {
     .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 3, .slots = oncesplit_slots, .n_keyed = 1, .keyed = keys_table };
 static const struct eg_unit_meta unit_keysb = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "keysb", .digest = DIGEST(0xCA), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "keysb_host"),
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "keysb_host"),
     .body = &onceb_body, .launch = &launch };
 static const struct eg_unit_ref keysb_ref = { .struct_size = sizeof(struct eg_unit_ref), .name = "keysb", .digest = DIGEST(0xCA) };
 static const struct eg_unit_stage keys_stage1 = { .struct_size = sizeof(struct eg_unit_stage), .space = EG_STAGE_KEYS, .unit = &keysb_ref, .keyed = 0 };
@@ -2043,7 +2043,7 @@ static const struct eg_unit_stage* const keysteam_stages[] = { &once_stage0, &ke
 #define KEYS_SPLIT(var, name_, digest_, stages_)                                                                                      \
     static const struct eg_unit_meta var = {                                                                                         \
         .struct_size = sizeof(struct eg_unit_meta), .address_bytes = EG_TEST_ADDRESS_BYTES, .name = name_, .digest = DIGEST(digest_), .pattern = EG_PATTERN_PURE,            \
-        .scalar_type = EG_SCALAR_FLOAT64, .n_stages = 2, .stages = stages_, \
+        .precision = EG_PRECISION_FLOAT64, .n_stages = 2, .stages = stages_, \
         .body = &keyssplit_body, .launch = &launch }
 KEYS_SPLIT(unit_keyssplit, "keyssplit", 0xCB, keys_stages);
 KEYS_SPLIT(unit_keysbad, "keysbad", 0xCC, keysbad_stages);
@@ -2061,10 +2061,10 @@ static const struct eg_unit_body winr_body = {
     .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 2, .slots = winr_slots };
 static const struct eg_unit_meta unit_winw = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "winw", .digest = DIGEST(0xD8), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "winw_host"), .body = &winw_body, .launch = &launch };
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "winw_host"), .body = &winw_body, .launch = &launch };
 static const struct eg_unit_meta unit_winr = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "winr", .digest = DIGEST(0xD9), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "winr_host"), .body = &winr_body, .launch = &launch };
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "winr_host"), .body = &winr_body, .launch = &launch };
 static const struct eg_unit_ref winw_ref = { .struct_size = sizeof(struct eg_unit_ref), .name = "winw", .digest = DIGEST(0xD8) };
 static const struct eg_unit_ref winr_ref = { .struct_size = sizeof(struct eg_unit_ref), .name = "winr", .digest = DIGEST(0xD9) };
 static const struct eg_unit_stage win_stage0 = { .struct_size = sizeof(struct eg_unit_stage), .unit = &winw_ref, .team = &once_team };
@@ -2083,7 +2083,7 @@ static const struct eg_unit_slot* const winsplit_slots[] = { &slot_y, &slot_x };
     static const struct eg_unit_body var##_body = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_CROSS_SAMPLE_WRITE, \
         .n_slots = 2, .slots = winsplit_slots, .n_team_planes = 1, .team_planes = plane_##_list };                           \
     static const struct eg_unit_meta var = { .struct_size = sizeof(struct eg_unit_meta), .address_bytes = EG_TEST_ADDRESS_BYTES, \
-        .name = name_, .digest = DIGEST(digest_), .pattern = EG_PATTERN_PURE, .scalar_type = EG_SCALAR_FLOAT64, .n_stages = 2, \
+        .name = name_, .digest = DIGEST(digest_), .pattern = EG_PATTERN_PURE, .precision = EG_PRECISION_FLOAT64, .n_stages = 2, \
         .stages = win_stages, .body = &var##_body, .launch = &launch }
 WIN_SPLIT(unit_winsplit, "winsplit", 0xDA, win_plane);
 WIN_SPLIT(unit_winfill, "winfill", 0xDB, win_plane_fill);
@@ -2126,12 +2126,12 @@ static const struct eg_unit_body badkeys_cls_body
 SPACE_MEMBER(badrun, 0x85, EG_STAGE_RUN, -1, sg_cls_body);
 SPACE_MEMBER(badkeys, 0x87, EG_STAGE_KEYS, 0, badkeys_cls_body);
 
-/* "bsplit": a banded split unit; stage "partw" writes the partial-sum plane "part", stage "partr" reads it. "bsplit64" is the same
- * split stated by a float64 unit, which has no partial sums. A banded unit has no host structure, so no entry of theirs ever runs. */
+/* "bsplit": an emulated split unit; stage "partw" writes the partial-sum plane "part", stage "partr" reads it. "bsplit64" is the same
+ * split stated by a float64 unit, which has no partial sums. An emulated unit has no host structure, so no entry of theirs ever runs. */
 static const struct eg_unit_slot slot_part_out = {
-    .struct_size = sizeof(struct eg_unit_slot), .role = EG_ROLE_PLANE_OUT, .dtype = EG_DTYPE_BAND_PARTIAL, .like_slot = -1, .name = "part" };
+    .struct_size = sizeof(struct eg_unit_slot), .role = EG_ROLE_PLANE_OUT, .dtype = EG_DTYPE_EMULATED_PARTIAL, .like_slot = -1, .name = "part" };
 static const struct eg_unit_slot slot_part_in = {
-    .struct_size = sizeof(struct eg_unit_slot), .role = EG_ROLE_PLANE_IN, .dtype = EG_DTYPE_BAND_PARTIAL, .like_slot = -1, .name = "part" };
+    .struct_size = sizeof(struct eg_unit_slot), .role = EG_ROLE_PLANE_IN, .dtype = EG_DTYPE_EMULATED_PARTIAL, .like_slot = -1, .name = "part" };
 static const struct eg_unit_slot* const partw_slots[] = { &slot_part_out, &slot_x };
 static const struct eg_unit_slot* const partr_slots[] = { &slot_y, &slot_part_in };
 static const struct eg_unit_body partw_body = {
@@ -2140,11 +2140,11 @@ static const struct eg_unit_body partr_body = {
     .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 2, .slots = partr_slots };
 static const struct eg_unit_meta unit_partw = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "partw", .digest = DIGEST(0x51), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_BANDED, HOST_TARGET(.entry = "vecw_host"),
+    .precision = EG_PRECISION_EMULATED, HOST_TARGET(.entry = "vecw_host"),
     .body = &partw_body, .launch = &launch };
 static const struct eg_unit_meta unit_partr = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "partr", .digest = DIGEST(0x52), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_BANDED, HOST_TARGET(.entry = "vecr_host"),
+    .precision = EG_PRECISION_EMULATED, HOST_TARGET(.entry = "vecr_host"),
     .body = &partr_body, .launch = &launch };
 static const struct eg_unit_ref partw_ref = { .struct_size = sizeof(struct eg_unit_ref), .name = "partw", .digest = DIGEST(0x51) };
 static const struct eg_unit_ref partr_ref = { .struct_size = sizeof(struct eg_unit_ref), .name = "partr", .digest = DIGEST(0x52) };
@@ -2152,7 +2152,7 @@ static const struct eg_unit_stage part_stage0 = { .struct_size = sizeof(struct e
 static const struct eg_unit_stage part_stage1 = { .struct_size = sizeof(struct eg_unit_stage), .unit = &partr_ref };
 static const struct eg_unit_stage* const part_stages[] = { &part_stage0, &part_stage1 };
 static const struct eg_unit_team_plane part_plane = {
-    .struct_size = sizeof(struct eg_unit_team_plane), .dtype = EG_DTYPE_BAND_PARTIAL, .unit = EG_UNIT_LANE,
+    .struct_size = sizeof(struct eg_unit_team_plane), .dtype = EG_DTYPE_EMULATED_PARTIAL, .unit = EG_UNIT_LANE,
     .layout = EG_LAYOUT_FLAT, .wide = EG_WIDE_NONE, .keyed = -1, .target_slot = -1, .per_lane = 1, .name = "part", .target_stage = -1 };
 static const struct eg_unit_team_plane* const part_planes[] = { &part_plane };
 static const struct eg_unit_body bsplit_body = {
@@ -2160,10 +2160,10 @@ static const struct eg_unit_body bsplit_body = {
     .slots = vecsplit_slots, .team_planes = part_planes };
 static const struct eg_unit_meta unit_bsplit = {
     .struct_size = sizeof(struct eg_unit_meta), .address_bytes = EG_TEST_ADDRESS_BYTES, .name = "bsplit", .digest = DIGEST(0x53), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_BANDED, .n_stages = 2, .stages = part_stages, .body = &bsplit_body, .launch = &launch };
+    .precision = EG_PRECISION_EMULATED, .n_stages = 2, .stages = part_stages, .body = &bsplit_body, .launch = &launch };
 static const struct eg_unit_meta unit_bsplit64 = {
     .struct_size = sizeof(struct eg_unit_meta), .address_bytes = EG_TEST_ADDRESS_BYTES, .name = "bsplit64", .digest = DIGEST(0x54), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, .n_stages = 2, .stages = part_stages, .body = &bsplit_body, .launch = &launch };
+    .precision = EG_PRECISION_FLOAT64, .n_stages = 2, .stages = part_stages, .body = &bsplit_body, .launch = &launch };
 
 static const struct eg_unit_slot* const actrow_slots[] = { &slot_k, &slot_map, &slot_live };
 static const struct eg_unit_body actrow_body = {
@@ -2173,7 +2173,7 @@ static const struct eg_unit_launch launch_actrow = {
     .index_count_slot = -1, .group = 1 };
 static const struct eg_unit_meta unit_actrow = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "actrow", .digest = DIGEST(0xE4), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "actrow_host"),
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "actrow_host"),
     .body = &actrow_body, .launch = &launch_actrow };
 
 static const int64_t scat_tbl_shape[] = { 8 };
@@ -2189,7 +2189,7 @@ static const struct eg_unit_body scat_body = { .struct_size = sizeof(struct eg_u
 static const struct eg_unit_body scatp_body = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 5, .slots = scat_slots };
 #define SCAT_UNIT(var, name_, byte, entry_, body_, checked_, fault_)                                                                                       \
     static const struct eg_unit_meta var = { .struct_size = sizeof(struct eg_unit_meta), .name = name_, .digest = DIGEST(byte), .pattern = EG_PATTERN_PURE, \
-        .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = entry_), .body = &body_, .launch = &launch, .flags = checked_ ? EG_UNIT_CHECKED : 0u, .fault_slot = fault_ }
+        .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = entry_), .body = &body_, .launch = &launch, .flags = checked_ ? EG_UNIT_CHECKED : 0u, .fault_slot = fault_ }
 SCAT_UNIT(unit_scat, "scat", 0x71, "scat_host", scat_body, 1, 5);
 SCAT_UNIT(unit_scatp, "scatp", 0x72, "scatp_host", scatp_body, 0, 0);
 SCAT_UNIT(unit_scat_badshape, "scat_badshape", 0x73, "scat_host", scat_body, 1, 4);
@@ -2201,7 +2201,7 @@ static const struct eg_unit_launch launch_scati = { .struct_size = sizeof(struct
                                                     .index_count_slot = 6, .group = 1 };
 /* the fault cell named as the index map of the unit's launch record: refused at load */
 static const struct eg_unit_meta unit_scat_badindex = { .struct_size = sizeof(struct eg_unit_meta), .flags = EG_UNIT_CHECKED, .name = "scat_badindex", .digest = DIGEST(0x76),
-    .pattern = EG_PATTERN_PURE, .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "scat_host"), .body = &scati_body, .launch = &launch_scati,
+    .pattern = EG_PATTERN_PURE, .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "scat_host"), .body = &scati_body, .launch = &launch_scati,
     .fault_slot = 5 };
 SCAT_UNIT(unit_scat_badslot, "scat_badslot", 0x75, "scat_host", scat_body, 1, 9);
 
@@ -2213,7 +2213,7 @@ SLOT_OF(slot_wtag, EG_ROLE_MUTABLE, EG_DTYPE_UINT64, "tag");
 static const struct eg_unit_slot* const winners_slots[] = { &slot_wval, &slot_wkey, &slot_wbest, &slot_wwin, &slot_wtag };
 static const struct eg_unit_body winners_body = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 5, .slots = winners_slots };
 static const struct eg_unit_meta unit_winners = { .struct_size = sizeof(struct eg_unit_meta), .name = "winners", .digest = DIGEST(0x7C), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "winners_host"), .body = &winners_body, .launch = &launch };
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "winners_host"), .body = &winners_body, .launch = &launch };
 
 /* Named plane axes on a slot of each role that admits them (PLANE_OUT, PLANE_IN, WIDE_IN, LOOKUP), with static extents 2, 3, 4, 5; and the
  * records the loader refuses: axes on a slot of another role, a record that contradicts itself, a slot that states its axes twice. */
@@ -2249,7 +2249,7 @@ static const struct eg_unit_plane_axes* const ax_twice_list[] = { &ax_rec0, &ax_
         .active_map_slot = -1, .active_count_slot = -1, .index_map_slot = -1, .index_count_slot = -1,                  \
         .n_plane_axes = n_, .group = 1, .plane_axes = list_ };                                                         \
     static const struct eg_unit_meta var = { .struct_size = sizeof(struct eg_unit_meta), .name = name_,                \
-        .digest = DIGEST(byte), .pattern = EG_PATTERN_PURE, .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "axpb_host"), \
+        .digest = DIGEST(byte), .pattern = EG_PATTERN_PURE, .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "axpb_host"), \
     .body = &body_, .launch = &launch_##var }
 AX_UNIT(unit_ax_all, "ax_all", 0xF3, ax_body, ax_all_list, 4);
 AX_UNIT(unit_ax_uniform, "ax_uniform", 0xF4, body, ax_uniform_list, 1);
@@ -2445,7 +2445,7 @@ static const struct eg_unit_slot* const grp_planed_slots[] = { &slot_grp_x, &slo
 static const struct eg_unit_body grp_planed_body = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 5, .slots = grp_planed_slots };
 #define GRP_PLANED_UNIT(var, name_, byte, group_)                                                                                                 \
     static const struct eg_unit_meta var = { .struct_size = sizeof(struct eg_unit_meta), .name = name_, .digest = DIGEST(byte),                  \
-        .pattern = EG_PATTERN_PURE, .scalar_type = EG_SCALAR_FLOAT64, GRP_TARGET("grp_planed_host", group_),      \
+        .pattern = EG_PATTERN_PURE, .precision = EG_PRECISION_FLOAT64, GRP_TARGET("grp_planed_host", group_),      \
         .body = &grp_planed_body, .launch = &grp_launch_flat, .group = &group_ }
 GRP_PLANED_UNIT(unit_grp_planed, "grp_planed", 0x5b, grp_rec_planed);
 GRP_PLANED_UNIT(unit_grp_planed_out, "grp_planed_out", 0x5c, grp_rec_planed_out);
@@ -2454,14 +2454,14 @@ GRP_PLANED_UNIT(unit_grp_planed_int, "grp_planed_int", 0x5e, grp_rec_planed_int)
 GRP_PLANED_UNIT(unit_grp_host_plane, "grp_host_plane", 0xcb, grp_rec_host_plane);
 /* a host entry that holds the scratch in its own text never reads the slot the runtime leaves empty */
 static const struct eg_unit_meta unit_grp_device_plane = { .struct_size = sizeof(struct eg_unit_meta), .name = "grp_device_plane", .digest = DIGEST(0xcc),
-    .pattern = EG_PATTERN_PURE, .scalar_type = EG_SCALAR_FLOAT64, GRP_TARGET("grp_count_host", grp_rec_device_plane),
+    .pattern = EG_PATTERN_PURE, .precision = EG_PRECISION_FLOAT64, GRP_TARGET("grp_count_host", grp_rec_device_plane),
     .body = &grp_planed_body, .launch = &grp_launch_flat, .group = &grp_rec_device_plane };
 GRP_PLANED_UNIT(unit_grp_plane_no_slot, "grp_plane_no_slot", 0xcd, grp_rec_plane_no_slot);
 GRP_PLANED_UNIT(unit_grp_host_alien, "grp_host_alien", 0xce, grp_rec_host_alien);
 /* a record of the "cuda" key that holds a realisation no host door reads (the "host" record is whole) */
 static const eg_scratch_realisation grp_device_alien_cuda[] = { 2 };
 static const struct eg_unit_meta unit_grp_device_alien = { .struct_size = sizeof(struct eg_unit_meta), .name = "grp_device_alien",
-    .digest = DIGEST(0xcf), .pattern = EG_PATTERN_PURE, .scalar_type = EG_SCALAR_FLOAT64,
+    .digest = DIGEST(0xcf), .pattern = EG_PATTERN_PURE, .precision = EG_PRECISION_FLOAT64,
     CUDA_AND_HOST_TARGETS((.entry = "absent_device_entry", .n_realisations = 1, .realisations = grp_device_alien_cuda),
         (.entry = "grp_planed_host", .n_realisations = grp_rec_device_alien_n, .realisations = grp_rec_device_alien_realisations)),
     .body = &grp_planed_body, .launch = &grp_launch_flat, .group = &grp_rec_device_alien };
@@ -2471,7 +2471,7 @@ static const struct eg_unit_slot* const grp_work_slots[] = { &slot_grp_x, &slot_
 static const struct eg_unit_body grp_work_body = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 6, .slots = grp_work_slots };
 #define GRP_WORK_UNIT(var, name_, byte, group_)                                                                                                   \
     static const struct eg_unit_meta var = { .struct_size = sizeof(struct eg_unit_meta), .name = name_, .digest = DIGEST(byte),                  \
-        .pattern = EG_PATTERN_PURE, .scalar_type = EG_SCALAR_FLOAT64, GRP_TARGET("grp_work_host", group_),        \
+        .pattern = EG_PATTERN_PURE, .precision = EG_PRECISION_FLOAT64, GRP_TARGET("grp_work_host", group_),        \
         .body = &grp_work_body, .launch = &grp_launch_flat, .group = &group_ }
 GRP_WORK_UNIT(unit_grp_work, "grp_work", 0x5f, grp_rec_work);
 GRP_WORK_UNIT(unit_grp_work_local, "grp_work_local", 0x60, grp_rec_work_local);
@@ -2484,11 +2484,11 @@ static const struct eg_unit_slot* const grp_key_slots[] = { &slot_grp_x, &slot_g
 static const struct eg_unit_body grp_key_body = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 6, .slots = grp_key_slots };
 #define GRP_KEY_UNIT(var, name_, byte, group_)                                                                                                    \
     static const struct eg_unit_meta var = { .struct_size = sizeof(struct eg_unit_meta), .name = name_, .digest = DIGEST(byte),                  \
-        .pattern = EG_PATTERN_PURE, .scalar_type = EG_SCALAR_FLOAT64, GRP_TARGET("grp_key_host", group_),         \
+        .pattern = EG_PATTERN_PURE, .precision = EG_PRECISION_FLOAT64, GRP_TARGET("grp_key_host", group_),         \
         .body = &grp_key_body, .launch = &grp_launch_flat, .group = &group_ }
 #define GRP_UNIT_RUN(var, name_, byte, entry_, launch_, group_)                                                                                   \
     static const struct eg_unit_meta var = { .struct_size = sizeof(struct eg_unit_meta), .name = name_, .digest = DIGEST(byte),                  \
-        .pattern = EG_PATTERN_PURE, .scalar_type = EG_SCALAR_FLOAT64, GRP_TARGET(entry_, group_),              \
+        .pattern = EG_PATTERN_PURE, .precision = EG_PRECISION_FLOAT64, GRP_TARGET(entry_, group_),              \
         .body = &grp_body, .launch = &launch_, .group = &group_ }
 #define GRP_UNIT(var, name_, byte, launch_, group_) GRP_UNIT_RUN(var, name_, byte, "axpb_host", launch_, group_)
 GRP_UNIT_RUN(unit_grp_count, "grp_count", 0x41, "grp_count_host", grp_launch_flat, grp_rec_count);
@@ -2518,7 +2518,7 @@ GRP_UNIT(unit_grp_twice, "grp_twice", 0x53, grp_launch_flat, grp_rec_twice);
 GRP_UNIT(unit_grp_bad_dtype, "grp_bad_dtype", 0x54, grp_launch_flat, grp_rec_bad_dtype);
 GRP_UNIT(unit_grp_bound, "grp_bound", 0x55, grp_launch_grid, grp_rec_bound);
 static const struct eg_unit_meta unit_grp_boxed = { .struct_size = sizeof(struct eg_unit_meta), .name = "grp_boxed", .digest = DIGEST(0x56),
-    .pattern = EG_PATTERN_PURE, .scalar_type = EG_SCALAR_FLOAT64,
+    .pattern = EG_PATTERN_PURE, .precision = EG_PRECISION_FLOAT64,
     HOST_TARGET(.entry = "axpb_host", .box = &grp_box, .n_realisations = grp_rec_count_n, .realisations = grp_rec_count_realisations),
     .body = &grp_body, .launch = &grp_launch_flat, .group = &grp_rec_count };
 GRP_UNIT_RUN(unit_grp_distinct, "grp_distinct", 0x57, "grp_count_host", grp_launch_flat, grp_rec_distinct_xy);
@@ -2535,7 +2535,7 @@ static const struct eg_unit_body cell_reserved_body = { .struct_size = sizeof(st
     .n_slots = 3, .n_cells = 1, .cell_row = 4, .slots = cells_slots, .cells = cell_reserved_list };
 static const struct eg_unit_meta unit_cell_reserved = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "cell_reserved", .digest = DIGEST(0x71), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "cells_host"),
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "cells_host"),
     .body = &cell_reserved_body, .launch = &launch };
 static const struct eg_unit_dispatch disp_reserved = { .struct_size = sizeof(struct eg_unit_dispatch), .strategy = EG_DISPATCH_SEGMENTED,
     .mix_slot = -1, .class_slot = 1, .stale_slot = -1, .offsets_slot = -1, .classify = NULL, .name = "sg", .k = 2, .reserved1 = 1 };
@@ -2543,29 +2543,29 @@ static const struct eg_unit_dispatch* const disp_reserved_list[] = { &disp_reser
 SEG_BODY(dispatch_reserved_body, sg_cls_slots, 2, disp_reserved_list);
 static const struct eg_unit_meta unit_dispatch_reserved = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "dispatch_reserved", .digest = DIGEST(0x72), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "sg_cls_host"),
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "sg_cls_host"),
     .body = &dispatch_reserved_body, .launch = &launch };
 static const struct eg_unit_meta unit_realisation_count = { .struct_size = sizeof(struct eg_unit_meta), .name = "realisation_count",
-    .digest = DIGEST(0x73), .pattern = EG_PATTERN_PURE, .scalar_type = EG_SCALAR_FLOAT64,
+    .digest = DIGEST(0x73), .pattern = EG_PATTERN_PURE, .precision = EG_PRECISION_FLOAT64,
     HOST_TARGET(.entry = "grp_planed_host", .n_realisations = grp_rec_device_alien_n + 1, .realisations = grp_rec_device_alien_realisations),
     .body = &grp_planed_body, .launch = &grp_launch_flat, .group = &grp_rec_device_alien };
 static const struct eg_unit_steps_table steps_without_finish = { .struct_size = sizeof(struct eg_unit_steps_table) };
 static const struct eg_unit_meta unit_steps_without_finish = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "steps_without_finish", .digest = DIGEST(0x74), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, HOST_TARGET(.entry = "axpb_host", .steps_reverse = &steps_without_finish),
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "axpb_host", .steps_reverse = &steps_without_finish),
     .body = &body, .launch = &launch };
 static const struct eg_unit_meta unit_targets_missing = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "targets_missing", .digest = DIGEST(0x75), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, .address_bytes = EG_TEST_ADDRESS_BYTES, .n_targets = 1, .targets = NULL,
+    .precision = EG_PRECISION_FLOAT64, .address_bytes = EG_TEST_ADDRESS_BYTES, .n_targets = 1, .targets = NULL,
     .body = &body, .launch = &launch };
 static const struct eg_unit_meta unit_cuda_only = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "cuda_only", .digest = DIGEST(0x76), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, CUDA_TARGET(.entry = "axpb_device", IMAGE_FACTS("axpb__image", "axpb__image_size", EG_FACT_IMAGE_FORMAT_PTX)),
+    .precision = EG_PRECISION_FLOAT64, CUDA_TARGET(.entry = "axpb_device", IMAGE_FACTS("axpb__image", "axpb__image_size", EG_FACT_IMAGE_FORMAT_PTX)),
     .body = &body, .launch = &launch };
 /* an address width other than the library's stated for a unit with no host entry */
 static const struct eg_unit_meta unit_cuda_only_width = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "cuda_only_width", .digest = DIGEST(0x77), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, .address_bytes = 12 - EG_TEST_ADDRESS_BYTES, .n_targets = 1,
+    .precision = EG_PRECISION_FLOAT64, .address_bytes = 12 - EG_TEST_ADDRESS_BYTES, .n_targets = 1,
     .targets = (const struct eg_unit_target* const[]){ EG_TEST_TARGET(EG_TARGET_KEY_HOST, .n_facts = 0) },
     .body = &body, .launch = &launch };
 

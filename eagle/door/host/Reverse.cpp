@@ -850,7 +850,7 @@ void record_new(Context& ctx, eg_runner_s& runner, const eg_runner_desc& d)
     if (fused) r->fword_bytes = index_bytes(twin->slots[static_cast<std::size_t>(t.fused_steps_slot)].dtype);
     r->width = t.tape_rows;
     r->budget = static_cast<std::int64_t>(d.memory_budget);
-    r->scalar = pu.scalar_type == EG_SCALAR_FLOAT32 ? 4 : 8;
+    r->scalar = pu.precision == EG_PRECISION_FLOAT32 ? 4 : 8;
     std::vector<int> taped_state_of_primal(np, -1);
     for (std::size_t i = 0; i < twin->slots.size(); ++i) {
         const int s = static_cast<int>(i);

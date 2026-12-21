@@ -286,10 +286,10 @@ struct CompanionFacts {
     std::uint64_t device_fold = 0;            ///< that function (a CUfunction) once the image is loaded, 0: none
 };
 
-/** @brief What the rows of a cell folded by @p op hold in a unit of @p scalar: the one place that decides it. */
-CellElement cell_element(std::int32_t scalar, eg_reduce_op op);
+/** @brief What the rows of a cell folded by @p op hold in a unit of @p precision: the one place that decides it. */
+CellElement cell_element(std::int32_t precision, eg_reduce_op op);
 
-/** @brief The element type of a row plane holding @p element: a banded partial sum is one unsigned 128-bit element. */
+/** @brief The element type of a row plane holding @p element: one emulated partial is one unsigned element of its width. */
 DLDataType cell_row_dtype(CellElement element);
 
 /** @brief One component of a cell: its row slot and the fold (SUM is refused: the meta states no compensation slot). */
@@ -523,7 +523,7 @@ struct eg_unit_s {
     eagle::exec::HostEntryV2 host_entry = nullptr;
     std::string name;
     std::string path;                         ///< the library file the unit was loaded from, named by a refusal of its device image
-    std::int32_t scalar_type = 0;
+    std::int32_t precision = 0;
     std::int32_t access = 0;
     std::int32_t address_bytes = 4;           ///< 4 or 8: the width of the unit's own addresses (its build's, eg_unit_meta.address_bytes),
                                               ///< not the door's: it sets the most samples a plan of the unit counts and its NSAMPLES type
@@ -1519,17 +1519,16 @@ void check_bound(const eg_plan_s& plan);
 void bind(Context& ctx, eg_plan_s* plan, const eg_bind_desc* desc);
 void unbind(Context& ctx, eg_plan_s* plan, std::int32_t n_slots,
     const std::int32_t* slots);
-/** @brief The 8-byte banded cell of @p x; a value outside the band is refused
- * with aether's reason, naming @p what. */
-std::uint64_t banded_cell(double x, const std::string& what);
+/** @brief Writes the emulated cell of @p x (``cell_bytes`` bytes, no alignment) at @p out; a value the precision cannot
+ * hold is refused with aether's reason, after @p what. */
+void emulated_cell(double x, const std::string& what, void* out);
 void clear(Context& ctx, eg_plan_s* plan, std::int32_t n_slots,
     const std::int32_t* slots);
 void set_count(Context& ctx, eg_plan_s* plan, std::uint32_t m);
-void banded_pack(
-    Context& ctx, const double* in, std::uint64_t* out, std::uint64_t n);
-void banded_unpack(
-    Context& ctx, const std::uint64_t* in, double* out, std::uint64_t n);
-void banded_pack_scalar(Context& ctx, double x, std::uint64_t* out);
+void emulated_layout(Context& ctx, std::uint32_t* cell_bytes, std::uint32_t* partial_bytes);
+void emulated_pack(Context& ctx, const double* in, std::uint64_t n, void* out, std::uint64_t out_bytes);
+void emulated_unpack(Context& ctx, const void* in, std::uint64_t in_bytes, double* out, std::uint64_t n);
+void emulated_pack_scalar(Context& ctx, double x, void* out, std::uint64_t out_bytes);
 void bind_raw(eg_plan_s& plan, int slot, void* data, std::uint64_t count);
 /** @brief The sample count the plane @p t bound at @p slot of @p plan states in its handle or mirror (eg_bind's rule). */
 std::uint64_t bound_count(const eg_plan_s& plan, int slot, const DLTensor& t);

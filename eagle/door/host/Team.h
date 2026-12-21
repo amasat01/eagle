@@ -69,7 +69,7 @@ inline std::uint64_t run_split(const eg_plan_s& plan, int threads) {
             std::fill_n(static_cast<std::uint32_t*>(d.data), count, static_cast<std::uint32_t>(t.fill));
         else if (t.dtype == EG_DTYPE_UINT64)
             std::fill_n(static_cast<std::uint64_t*>(d.data), count, static_cast<std::uint64_t>(t.fill));
-        else if (plan.unit->scalar_type == EG_SCALAR_FLOAT32)
+        else if (plan.unit->precision == EG_PRECISION_FLOAT32)
             std::fill_n(static_cast<float*>(d.data), count, static_cast<float>(t.fill));
         else
             std::fill_n(static_cast<double*>(d.data), count, static_cast<double>(t.fill));

@@ -9,6 +9,8 @@
 #include "eagle/door/eg_unit_meta.h"
 #include "plugin/gref_abi.h"
 
+#include <aether/emulated.h>
+
 #include <algorithm>
 #include <cerrno>
 #include <cstddef>
@@ -183,11 +185,11 @@ SlotFacts read_slot(const eg_unit_slot* in, const std::string& unit, int index, 
             named
                 + ": an EXTENT slot of a dtype other than INT64 is not "
                   "written");
-    if (s.role == EG_ROLE_TERMINATED && (s.dtype == EG_DTYPE_REAL || s.dtype == EG_DTYPE_BAND_PARTIAL))
+    if (s.role == EG_ROLE_TERMINATED && (s.dtype == EG_DTYPE_REAL || s.dtype == EG_DTYPE_EMULATED_PARTIAL))
         refuse(EG_NOT_WRITTEN, named + ": a TERMINATED mask of a floating dtype is not written (BOOL, INT32, UINT32 "
                "and INT64 are)");
-    if (s.dtype == EG_DTYPE_BAND_PARTIAL && s.role != EG_ROLE_MUTABLE && s.role != EG_ROLE_PLANE_IN && s.role != EG_ROLE_PLANE_OUT)
-        refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + named + " states BAND_PARTIAL, which only a plane holds");
+    if (s.dtype == EG_DTYPE_EMULATED_PARTIAL && s.role != EG_ROLE_MUTABLE && s.role != EG_ROLE_PLANE_IN && s.role != EG_ROLE_PLANE_OUT)
+        refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + named + " states EMULATED_PARTIAL, which only a plane holds");
     SlotFacts facts;
     facts.role = s.role;
     facts.dtype = s.dtype;
@@ -489,7 +491,7 @@ void read_team_planes(const eg_unit_body& body, eg_unit_s& unit) {
         if (t.name == nullptr) refuse(EG_BAD_REQUEST, who + "has a team plane without a name");
         const std::string name = t.name;
         const std::string at = "unit '" + unit.name + "': team plane '" + name + "'";
-        if (t.dtype != EG_DTYPE_REAL && t.dtype != EG_DTYPE_INT32 && t.dtype != EG_DTYPE_BAND_PARTIAL && t.dtype != EG_DTYPE_UINT32 &&
+        if (t.dtype != EG_DTYPE_REAL && t.dtype != EG_DTYPE_INT32 && t.dtype != EG_DTYPE_EMULATED_PARTIAL && t.dtype != EG_DTYPE_UINT32 &&
             t.dtype != EG_DTYPE_UINT64)
             refuse(EG_BAD_REQUEST, who + "team plane '" + name + "' has dtype " + std::to_string(t.dtype));
         if (t.dtype == EG_DTYPE_UINT64 && unit.address_bytes != 8)    // a sample number is the unit's index width
@@ -499,8 +501,8 @@ void read_team_planes(const eg_unit_body& body, eg_unit_s& unit) {
             (t.fill < -1 || (t.dtype == EG_DTYPE_UINT32 && t.fill > std::int64_t{ std::numeric_limits<std::uint32_t>::max() })))
             refuse(EG_BAD_REQUEST, who + "team plane '" + name + "' of unsigned dtype " + std::to_string(t.dtype) + " has fill " + std::to_string(t.fill) +
                    ": an unsigned fill is -1 (all ones) or a value of the plane's width");
-        if (t.dtype == EG_DTYPE_BAND_PARTIAL && (unit.scalar_type != EG_SCALAR_BANDED || (t.fill_promised != 0 && t.fill != 0)))
-            refuse(EG_BAD_REQUEST, who + "team plane '" + name + "' holds BAND_PARTIAL elements, which only a banded unit has, with no fill but zero");
+        if (t.dtype == EG_DTYPE_EMULATED_PARTIAL && (unit.precision != EG_PRECISION_EMULATED || (t.fill_promised != 0 && t.fill != 0)))
+            refuse(EG_BAD_REQUEST, who + "team plane '" + name + "' holds EMULATED_PARTIAL elements, which only an emulated unit has, with no fill but zero");
         if (t.unit < EG_UNIT_LANE || t.unit > EG_UNIT_ONCE || t.layout < EG_LAYOUT_FLAT || t.layout > EG_LAYOUT_PLANE_MAJOR)
             refuse(EG_NOT_WRITTEN, at + " has an unknown unit or layout");
         if (t.wide == 1) refuse(EG_BAD_REQUEST, who + "team plane '" + name + "' is wide value 1, which is retired (a placed wide value is WARP_TILED)");
@@ -827,8 +829,8 @@ void read_gemm(const eg_unit_meta& m, eg_unit_s& unit) {
     if (m.gemm == nullptr) return;
     const std::string who = "unit '" + unit.name + "' gemm";
     const std::string bad = "meta that contradicts itself: " + who + " ";
-    if (unit.scalar_type == EG_SCALAR_BANDED)
-        refuse(EG_NOT_WRITTEN, "unit '" + unit.name + "': a banded unit with a gemm record is not written (the library never states one)");
+    if (unit.precision == EG_PRECISION_EMULATED)
+        refuse(EG_NOT_WRITTEN, "unit '" + unit.name + "': an emulated unit with a gemm record is not written (the library never states one)");
     const eg_unit_gemm g = read_record(m.gemm, who);
     if (g.n_calls < 1 || g.calls == nullptr) refuse(EG_BAD_REQUEST, bad + "n_calls " + std::to_string(g.n_calls) + " without calls");
     if (g.lane_fanin < 0) refuse(EG_BAD_REQUEST, bad + "lane_fanin " + std::to_string(g.lane_fanin));
@@ -848,7 +850,7 @@ void read_gemm(const eg_unit_meta& m, eg_unit_s& unit) {
                 refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + at + " " + which + "_slot " + std::to_string(slot) + " ('" + s.name + "') takes no plane");
             if (s.dtype != EG_DTYPE_REAL)
                 refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + at + " " + which + "_slot " + std::to_string(slot) + " ('" + s.name +
-                       "') is not of the unit's scalar_type");
+                       "') is not of the unit's precision");
             return s;
         };
         plane_slot(c.a_slot, "a");
@@ -869,13 +871,13 @@ void read_gemm(const eg_unit_meta& m, eg_unit_s& unit) {
 }
 
 /** @brief The bytes of one scalar of a group's scratch plane of wire type @p
- * dtype in a unit of @p scalar_type; 0 for a type a scratch plane never holds.
+ * dtype in a unit of @p precision; 0 for a type a scratch plane never holds.
  */
-std::int64_t scratch_width(std::int32_t dtype, std::int32_t scalar_type)
+std::int64_t scratch_width(std::int32_t dtype, std::int32_t precision)
 {
     switch (dtype) {
     case EG_DTYPE_REAL:
-        return scalar_type == EG_SCALAR_FLOAT32 ? 4 : 8;
+        return precision == EG_PRECISION_EMULATED ? aether::emulated::cell_bytes : precision == EG_PRECISION_FLOAT32 ? 4 : 8;
     case EG_DTYPE_INT64:
         return 8;
     case EG_DTYPE_INT32:
@@ -1074,7 +1076,7 @@ void read_group(const eg_unit_meta& m, const OwnTargets& own, eg_unit_s& unit)
         if (s.dtype < EG_DTYPE_REAL || s.dtype > EG_DTYPE_UINT64)
             refuse(EG_NOT_WRITTEN,
                 at + ": unknown dtype " + std::to_string(s.dtype));
-        const std::int64_t width = scratch_width(s.dtype, unit.scalar_type);
+        const std::int64_t width = scratch_width(s.dtype, unit.precision);
         if (width == 0)
             refuse(EG_NOT_WRITTEN,
                 at + " ('" + s.name + "'): a scratch plane of wire dtype "
@@ -1323,10 +1325,10 @@ void read_unit(const eg_unit_meta& m, void* library, eg_unit_s& unit) {
     if (m.pattern != EG_PATTERN_PURE)
         refuse(EG_NOT_WRITTEN, "unit '" + unit.name + "': pattern " + std::to_string(m.pattern) +
                " is not written");
-    if (m.scalar_type < EG_SCALAR_FLOAT64 || m.scalar_type > EG_SCALAR_BANDED)
-        refuse(EG_NOT_WRITTEN, "unit '" + unit.name + "': unknown scalar_type " +
-               std::to_string(m.scalar_type));
-    unit.scalar_type = m.scalar_type;
+    if (m.precision < EG_PRECISION_FLOAT64 || m.precision > EG_PRECISION_EMULATED)
+        refuse(EG_NOT_WRITTEN, "unit '" + unit.name + "': unknown precision " +
+               std::to_string(m.precision));
+    unit.precision = m.precision;
     if (m.address_bytes != 4 && m.address_bytes != 8)
         refuse(EG_BAD_REQUEST, "meta that contradicts itself: unit '" + unit.name + "' address_bytes " + std::to_string(m.address_bytes) +
                " is neither 4 nor 8");
