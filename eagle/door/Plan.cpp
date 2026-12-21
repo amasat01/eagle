@@ -804,6 +804,27 @@ static eg_plane_s* make_team_plane(Context& ctx, const eg_unit_s& unit,
     return make_plane(ctx, elem, shape, device);
 }
 
+/** @brief Refuse a plan over part of the range of a split unit one of whose stages reads values of every sample: a team stage
+ *  runs over every lane, a stage over the run or the keys and a cell fold read every sample's rows, and a scratch plane shared
+ *  across samples gathers them (run_split, launch_split), so a sample's result would depend on samples outside the range. */
+static void refuse_partial_stages(const eg_unit_s& unit, std::int64_t n)
+{
+    const auto refuse_stage = [&](const std::string& stage, const char* why) {
+        refuse(EG_BAD_REQUEST, "unit '" + unit.name + "' stage '" + stage + "' " + why + ", so the unit reads every sample: plan the whole range [0, " +
+               std::to_string(n) + ")");
+    };
+    for (const StageFacts& st : unit.stages) {
+        if (st.team) refuse_stage(st.ref_name, "runs a team over every lane");
+        if (st.space == EG_STAGE_RUN) refuse_stage(st.ref_name, "runs once over the run");
+        if (st.space == EG_STAGE_KEYS) refuse_stage(st.ref_name, "ranges over the keys");
+        if (!st.cells_in.empty() || !st.cells_out.empty()) refuse_stage(st.ref_name, "folds or reads a cell over every sample");
+    }
+    for (const TeamPlaneFacts& t : unit.team_planes)
+        if (t.unit != EG_UNIT_LANE)
+            refuse(EG_BAD_REQUEST, "unit '" + unit.name + "' passes the scratch plane '" + t.name + "' between its stages, one slice for more than one "
+                   "sample, so the unit reads every sample: plan the whole range [0, " + std::to_string(n) + ")");
+}
+
 /** @brief eg_plan_new: a host or DEVICE plan of the unit over checked partitions. */
 void plan_new(Context& ctx, const eg_plan_desc* desc, eg_plan** out)
 {
@@ -871,6 +892,9 @@ void plan_new(Context& ctx, const eg_plan_desc* desc, eg_plan** out)
     std::vector<exec::Partition> parts = read_partitions(d);
     if (d.unit->seg.present && (parts.size() != 1 || parts[0].base != 0 || parts[0].count != d.n_samples))
         refuse(EG_BAD_REQUEST, "unit '" + d.unit->name + "' runs a SEGMENTED dispatch group over the sorted samples: one whole partition");
+    std::int64_t covered = 0;
+    for (const exec::Partition& p : parts) covered += p.count;
+    if (covered != d.n_samples) refuse_partial_stages(*d.unit, d.n_samples);
     if (d.structure == EG_STRUCTURE_DEVICE)    // the device fold of a min or max does not carry the lane of the winner
         for (const CellFacts& c : d.unit->cells)
             if (c.op != EG_REDUCE_SUM && c.comp >= 0)

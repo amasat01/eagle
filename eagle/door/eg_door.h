@@ -287,7 +287,9 @@ struct eg_plan_desc {
                                        2^31 - 1 */
     int64_t n_partitions;         /**< 0: one partition, the whole range; with EG_PLAN_SPLIT_EVENLY the number of parts (>= 1) */
     const int64_t* part_base;     /**< n_partitions entries, else NULL (always NULL with EG_PLAN_SPLIT_EVENLY) */
-    const int64_t* part_count;    /**< n_partitions entries, else NULL (always NULL with EG_PLAN_SPLIT_EVENLY) */
+    const int64_t* part_count;    /**< n_partitions entries, else NULL (always NULL with EG_PLAN_SPLIT_EVENLY). Partitions that leave part of
+                                       [0, n_samples) out are refused BAD_REQUEST for a split unit one of whose stages reads every sample (a team,
+                                       a stage over the run or the keys, a cell, a scratch plane shared across samples) */
 };
 
 /** How a uniform's number is stated: a whole number, a real number, or a bool.

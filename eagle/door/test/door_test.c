@@ -652,6 +652,89 @@ static void check_stage_winners(eg_ctx* ctx, const char* path, const char* word,
           "stage winners: the split unit and its stages freed");
 }
 
+/* ---- a split unit over part of the range -------------------------------- */
+
+/* Loads the split unit @p name (digest @p byte) with its two stages in deps. */
+static eg_unit* load_split(eg_ctx* ctx, const char* name, uint8_t byte, const char* s0, uint8_t b0, const char* s1, uint8_t b1, eg_unit* stages[2]) {
+    eg_unit* split = NULL;
+    struct eg_unit_ref ref;
+    memset(&ref, 0, sizeof(ref));
+    ref.struct_size = sizeof(ref);
+    ref.name = name;
+    memset(ref.digest, byte, EG_DIGEST_BYTES);
+    struct eg_unit_load_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.path = library_path;
+    d.unit = &ref;
+    d.deps = stages;
+    d.n_deps = 2;
+    if (load(ctx, s0, b0, &stages[0]) != EG_OK || load(ctx, s1, b1, &stages[1]) != EG_OK || eg_unit_load(ctx, &d, &split) != EG_OK) return NULL;
+    return split;
+}
+
+static void free_split(eg_ctx* ctx, eg_unit* split, eg_unit* stages[2]) {
+    eg_unit_free(ctx, split), eg_unit_free(ctx, stages[0]), eg_unit_free(ctx, stages[1]);
+}
+
+/* A split unit one of whose stages reads values of every sample (a team, a stage over the run or the keys, a cell, a scratch plane
+ * shared across samples) runs only over the whole range: a plan of part of it is refused naming the unit, the stage and the way out.
+ * A split unit whose stages pass per-sample values only ("vecsplit") runs over part of the range as an unstaged unit does. */
+static void check_split_partial(eg_ctx* ctx) {
+    const int64_t base[2] = { 0, 100 }, count[2] = { 50, 60 };
+    struct { const char *name, *s0, *s1; uint8_t byte, b0, b1; const char* stage; } refused[3] = {
+        { "winsplit", "winw", "winr", 0xDA, 0xD8, 0xD9, "winw" },
+        { "oncesplit", "oncea", "onceb", 0xC3, 0xC1, 0xC2, "onceb" },
+        { "keyssplit", "oncea", "keysb", 0xCB, 0xC1, 0xCA, "keysb" } };
+    for (int u = 0; u < 3; ++u) {
+        eg_unit* stages[2] = { NULL, NULL };
+        eg_unit* split = load_split(ctx, refused[u].name, refused[u].byte, refused[u].s0, refused[u].b0, refused[u].s1, refused[u].b1, stages);
+        eg_plan* p = NULL;
+        char what[200];
+        snprintf(what, sizeof(what), "split partial: a plan of '%s' over part of the range is refused BAD_REQUEST naming its stage '%s' and the whole range",
+                 refused[u].name, refused[u].stage);
+        check(split != NULL && plan(ctx, split, EG_STRUCTURE_HOST_TEAM, 200, 1, &base[1], &count[1], &p) == EG_BAD_REQUEST && p == NULL &&
+                  reason_has(ctx, refused[u].name) && reason_has(ctx, refused[u].stage) && reason_has(ctx, "plan the whole range [0, 200)"),
+              what);
+        if (p != NULL) eg_plan_free(ctx, p);
+        snprintf(what, sizeof(what), "split partial: a plan of '%s' over the whole range in one partition is made", refused[u].name);
+        check(split != NULL && plan(ctx, split, EG_STRUCTURE_HOST_TEAM, 200, 0, NULL, NULL, &p) == EG_OK && eg_plan_free(ctx, p) == EG_OK, what);
+        free_split(ctx, split, stages);
+    }
+    eg_unit* stages[2] = { NULL, NULL };
+    eg_unit* split = load_split(ctx, "vecsplit", 0xE3, "vecw", 0xE1, "vecr", 0xE2, stages);
+    static double x[200], y[200];
+    for (int i = 0; i < 200; ++i) x[i] = (double)i / 7.0 - 3.0, y[i] = -5.0;
+    struct tensor tx, ty;
+    tensor_init(&tx, x, 200, 64);
+    tensor_init(&ty, y, 200, 64);
+    eg_plane *px = NULL, *py = NULL;
+    eg_plan* p = NULL;
+    const int32_t plane_slots[2] = { 0, 1 };
+    eg_status st = split != NULL ? eg_plane_wrap(ctx, &tx.managed, &px) : EG_FAULT;
+    if (st == EG_OK) st = eg_plane_wrap(ctx, &ty.managed, &py);
+    if (st == EG_OK) st = plan(ctx, split, EG_STRUCTURE_HOST_TEAM, 200, 2, base, count, &p);
+    eg_plane* const bound[2] = { py, px };
+    struct eg_bind_desc b;
+    memset(&b, 0, sizeof(b));
+    b.struct_size = sizeof(b);
+    b.n_planes = 2;
+    b.plane_slots = plane_slots;
+    b.planes = bound;
+    if (st == EG_OK) st = eg_bind(ctx, p, &b);
+    if (st == EG_OK) st = eg_launch(ctx, p, NULL);
+    int ok = st == EG_OK;
+    for (int i = 0; ok && i < 200; ++i) {
+        double want = 0.0;
+        for (int j = 0; j < 4; ++j) want += (double)(j + 1) * ((double)(j + 1) * x[i] + (double)j);
+        ok = (i < 50 || (i >= 100 && i < 160)) ? y[i] == want : y[i] == -5.0;
+    }
+    check(ok, "split partial: a split unit passing per-sample values runs two partitions of the range, every sample outside them untouched");
+    eg_plan_free(ctx, p);
+    eg_plane_free(ctx, px), eg_plane_free(ctx, py);
+    free_split(ctx, split, stages);
+}
+
 /* ---- a stage that runs once per run -------------------------------------- */
 
 /* "oncesplit": the sample stage doubles x, then the once stage stores n + 100 into t[0], once whatever the structure and the count, and with no sample the once value is the one of the identities (here n + 100 with n = 0).
@@ -12833,6 +12916,7 @@ int main(int argc, char** argv) {
     check_fresh_load(ctx);
     check_unload_outside_lock(ctx);
     check_stage_vector(ctx);
+    check_split_partial(ctx);
     check_stage_winners(ctx, library_path, "uint32", 0);
     check_stage_winners(ctx, wide_library(), "uint64", 1);
     check_stage_once(ctx);
