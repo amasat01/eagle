@@ -12604,7 +12604,7 @@ static void check_group_refusals(eg_ctx* ctx) {
         { "grp_larger", 0x4f, EG_BAD_REQUEST, "holds 9 values but a group holds at most 8 lanes", "a scratch larger than the size bound" },
         { "grp_unbounded", 0x52, EG_BAD_REQUEST, "needs a size bound of the group", "a scratch with no size bound" },
         { "grp_twice", 0x53, EG_BAD_REQUEST, "is declared twice", "a scratch declared twice" },
-        { "grp_bad_dtype", 0x54, EG_NOT_WRITTEN, "a scratch plane of wire dtype 3 is not written", "a scratch of a type a scratch never holds" },
+        { "grp_bad_dtype", 0x54, EG_NOT_WRITTEN, "a scratch array of wire dtype 3 is not written", "a scratch of a type a scratch never holds" },
         { "grp_phases0", 0x50, EG_BAD_REQUEST, "phases 0 (>= 1)", "a phase count below 1" },
         { "grp_alien", 0x51, EG_BAD_REQUEST, "key_slot 1, an operand of membership KEY", "an operand of another membership" },
         { "grp_key_bound0", 0x6d, EG_BAD_REQUEST, "membership KEY takes key_bound >= 1, got 0", "a KEY group whose key bound is below 1" },

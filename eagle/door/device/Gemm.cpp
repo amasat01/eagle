@@ -139,7 +139,7 @@ void gemm_product(const Context& ctx, std::uint64_t stream, const GemmCall& c,
 }
 
 void gemm_launch(const eg_plan_s& plan, std::uint64_t stream) {
-    const bool f32 = plan.unit->scalar_type == EG_SCALAR_FLOAT32;
+    const bool f32 = plan.unit->precision == EG_PRECISION_FLOAT32;
     for (const GemmCall& c : plan.gemm) {
         const auto [a, ld_a] = view(plan, c.a, c.a_rows);
         const auto [bp, ld_b] = view(plan, c.b, c.b_rows);

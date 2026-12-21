@@ -1079,7 +1079,7 @@ void read_group(const eg_unit_meta& m, const OwnTargets& own, eg_unit_s& unit)
         const std::int64_t width = scratch_width(s.dtype, unit.precision);
         if (width == 0)
             refuse(EG_NOT_WRITTEN,
-                at + " ('" + s.name + "'): a scratch plane of wire dtype "
+                at + " ('" + s.name + "'): a scratch array of wire dtype "
                     + std::to_string(s.dtype) + " is not written");
         if (s.rank < 0 || (s.rank > 0 && s.shape == nullptr))
             refuse(EG_BAD_REQUEST,

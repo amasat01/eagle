@@ -32,6 +32,8 @@
 
 #include <dlfcn.h>
 
+#include <aether/emulated.h>
+
 namespace eagle {
 namespace door {
 
@@ -708,15 +710,15 @@ void fold_cell(const eg_plan_s& plan, std::size_t i, const DLTensor& rows, const
         } else if (element == CellElement::Float64) {
             write_bytes(stream, out, &value, sizeof(value));
         } else {
-            std::uint64_t cell = 0;
-            banded_pack_scalar(*plan.ctx, value, &cell);
-            write_bytes(stream, out, &cell, sizeof(cell));
+            unsigned char cell[aether::emulated::cell_bytes] = {};
+            emulated_cell(value, "unit '" + plan.unit->name + "': the cell of no lanes", cell);
+            write_bytes(stream, out, cell, sizeof(cell));
         }
         return;
     }
     const auto at = [&](const void* data) { return const_cast<char*>(static_cast<const char*>(data)) + static_cast<std::size_t>(first) * bytes; };
-    // the compensation rows are of float rows only: a banded partial carries its own, in rows of another width
-    const void* residuals = comp != nullptr && element != CellElement::BandedSum
+    // the compensation rows are of float rows only: an emulated partial carries its own (aether::emulated::partial_compensated)
+    const void* residuals = comp != nullptr && element != CellElement::EmulatedSum
                                 ? static_cast<const char*>(comp->tensor->dl_tensor.data) + static_cast<std::size_t>(first) * bytes
                                 : nullptr;
     cell_fold(stream, element, at(rows.data), residuals, end - first, op == EG_REDUCE_SUM ? 0 : op == EG_REDUCE_MAX ? 1 : 2, out,
@@ -905,14 +907,14 @@ void launch_split(const eg_plan_s& plan) {
         if (!t.fill_promised || t.wide != EG_WIDE_NONE) continue;
         const DLTensor& tensor = plan.team[k]->tensor->dl_tensor;
         const std::size_t width = tensor.dtype.bits / 8;
-        std::uint32_t words[4] = { 0, 0, 0, 0 };    // the element's bits in 32-bit words, low first; a band partial's fill is zero
+        std::uint32_t words[4] = { 0, 0, 0, 0 };    // the element's bits in 32-bit words, low first; an emulated partial's fill is zero
         if (t.dtype == EG_DTYPE_INT32 || t.dtype == EG_DTYPE_UINT32 || t.dtype == EG_DTYPE_UINT64) {
             const std::uint64_t bits = static_cast<std::uint64_t>(t.fill);    // -1 is all ones at either width
             std::memcpy(words, &bits, width);
-        } else if (t.dtype == EG_DTYPE_REAL && u.scalar_type == EG_SCALAR_FLOAT32) {
+        } else if (t.dtype == EG_DTYPE_REAL && u.precision == EG_PRECISION_FLOAT32) {
             const float value = static_cast<float>(t.fill);
             std::memcpy(words, &value, sizeof(value));
-        } else if (t.dtype == EG_DTYPE_REAL && u.scalar_type == EG_SCALAR_FLOAT64) {
+        } else if (t.dtype == EG_DTYPE_REAL && u.precision == EG_PRECISION_FLOAT64) {
             const double value = static_cast<double>(t.fill);
             std::memcpy(words, &value, sizeof(value));
         }
@@ -2060,7 +2062,7 @@ void fast_runner_setup(
     if (mode != EG_MODE_PERSIST) return;
     runner.dev.fast = cells_new(ctx, kFastCells);
     runner.dev.slot_fill = (d.flags & EG_RUN_SLOT_FILL) != 0;
-    const bool fp64 = u.scalar_type != EG_SCALAR_FLOAT32;
+    const bool fp64 = u.precision != EG_PRECISION_FLOAT32;
     const double ops = static_cast<double>(u.finish.ops > 0 ? u.finish.ops : kAutoStepOps);
     const policy::LaunchDevice l = launch_device(dev);
     runner.dev.fill = policy::PERSIST_FIRST_FILL;
@@ -2151,7 +2153,7 @@ void paced_run(Context& ctx, eg_runner_s* runner, eg_run_report* report)
     const std::int64_t k_max = f.steps_max > 0 ? f.steps_max : cap;
     const std::uint64_t stream = ctx.dev.stream;
     const policy::LaunchDevice card = launch_device(ctx.dev);
-    const bool fp64 = u.scalar_type != EG_SCALAR_FLOAT32;
+    const bool fp64 = u.precision != EG_PRECISION_FLOAT32;
     const double ops = static_cast<double>(f.ops > 0 ? f.ops : kAutoStepOps);
     const DLTensor& t = first.bindings[static_cast<std::size_t>(f.mask_slot)].plane->tensor->dl_tensor;
     Current current(ctx.dev);
@@ -2662,16 +2664,16 @@ void identity_rows(const eg_plan_s& plan, std::uint64_t stream) {
             continue;
         }
         const double value = op == EG_REDUCE_MAX ? -std::numeric_limits<double>::infinity() : std::numeric_limits<double>::infinity();
-        std::uint32_t words[2] = { 0, 0 };
+        // the identity's bits in 32-bit words, low first, wide enough for a float64 or one emulated cell
+        constexpr std::size_t kWords = (std::max<std::size_t>(sizeof(double), aether::emulated::cell_bytes) + 3) / 4;
+        std::uint32_t words[kWords] = {};
         if (plan.row_elements[i] == CellElement::Float32) {
             const float value32 = static_cast<float>(value);
             std::memcpy(words, &value32, sizeof(value32));
         } else if (plan.row_elements[i] == CellElement::Float64) {
             std::memcpy(words, &value, sizeof(value));
         } else {
-            std::uint64_t cell = 0;
-            banded_pack_scalar(*plan.ctx, value, &cell);
-            std::memcpy(words, &cell, sizeof(cell));
+            emulated_cell(value, "unit '" + plan.unit->name + "': the identity of a cell", words);
         }
         for (std::size_t w = 0; w < width / 4; ++w)
             check(cuMemsetD2D32Async_(reinterpret_cast<CUdeviceptr>(rows.data) + 4 * w, width, words[w], 1, count, reinterpret_cast<CUstream>(stream)),

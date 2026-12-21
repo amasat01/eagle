@@ -75,8 +75,8 @@ void mask_count(std::uint64_t stream, const void* mask, std::int64_t n, unsigned
 std::int64_t cell_work_elems(CellElement element, std::int64_t rows);
 
 /** @brief Queue on @p stream: ``*out`` = the sum (@p op 0, with the compensation rows @p comp of float rows, or none when null), max (1)
- *  or min (2) of the @p rows rows of @p element at @p in, by a fixed reduction tree; @p wa and @p wb are the work buffers. A banded
- *  sum writes the rounded 8-byte cell, a banded maximum or minimum compares by the banded fmax and fmin. */
+ *  or min (2) of the @p rows rows of @p element at @p in, by a fixed reduction tree; @p wa and @p wb are the work buffers. An emulated
+ *  sum writes its cell rounded once; an emulated maximum or minimum compares by the precision's own fmax and fmin. */
 void cell_fold(std::uint64_t stream, CellElement element, const void* in, const void* comp, std::int64_t rows, int op, void* out,
                void* wa, void* wb);
 
