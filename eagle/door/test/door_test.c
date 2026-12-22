@@ -6661,7 +6661,7 @@ static void check_target_records(eg_ctx* ctx) {
         const size_t head = slash ? (size_t)(slash - library_path) + 1 : 0;
         snprintf(other_major, sizeof(other_major), "%.*slibfixture_other_major.so", (int)head, library_path);
         check(load_from(ctx, other_major, "axpb", 0xA1, &other) == EG_BAD_REQUEST && other == NULL
-                && reason_has(ctx, "unit meta of schema major 5: this eagle reads major 4"),
+                && reason_has(ctx, "unit meta of schema major 6: this eagle reads major 5"),
             "a unit meta of another major is refused BAD_REQUEST naming both majors");
     }
 }
@@ -6819,7 +6819,7 @@ static void check_retired_names(void) {
         check(dlsym(RTLD_DEFAULT, entries[i]) == NULL, what);
     }
     check(dlsym(RTLD_DEFAULT, "eg_emulated_layout") != NULL, "eg_emulated_layout is exported");
-    check(EG_DOOR_VERSION_MAJOR == 4u && EG_META_SCHEMA_MAJOR == 4u, "the run door is major 4; the unit meta is schema major 4");
+    check(EG_DOOR_VERSION_MAJOR == 4u && EG_META_SCHEMA_MAJOR == 5u, "the run door is major 4; the unit meta is schema major 5");
 }
 
 /* ---- typed uniforms: the conversion table, and the sentences around it ----

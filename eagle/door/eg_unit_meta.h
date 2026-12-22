@@ -3,7 +3,7 @@
 /**
  * @file eg_unit_meta.h
  * @brief The unit meta: the constant data every unit library carries and the
- *        runtime reads when it loads a unit (EG_META_SCHEMA_MAJOR 4). The
+ *        runtime reads when it loads a unit (EG_META_SCHEMA_MAJOR 5). The
  *        library tree, the unit, its stages, body, launch, finish, team,
  *        group, derived, gemm and target records, and every closed set they
  *        need. This header stands alone: a unit library's meta source includes
@@ -74,7 +74,7 @@ extern "C" {
 /* ---- version and the exported symbol --------------------------------------
  */
 
-#define EG_META_SCHEMA_MAJOR 4u
+#define EG_META_SCHEMA_MAJOR 5u
 #define EG_UNIT_LIBRARY_META_SYMBOL "eg_unit_library_meta"
 /** Bytes of a unit digest. The unit's builder defines what it hashes; the
  * runtime only compares. */
@@ -273,10 +273,10 @@ struct eg_unit_slot {
     eg_wire_dtype dtype;      /**< read by eg_bind (dtype check; a uniform's value width) and eg_launch (Real vs Int handles) */
     int32_t rank;             /**< the length of shape: the rank of the per-sample component; eg_bind and eg_launch */
     int32_t like_slot;        /**< an adjoint plane sized like this LOOKUP slot (eg_bind shape: the planes bound to the two slots have the same ndim and extents), -1: none */
-    int32_t n_gather;         /**< entries of ``gather``: the launch's n_lane_axes for a GATHER slot of a launch with lane axes, else 0 */
+    int32_t n_gather;         /**< entries of ``gather``: the launch's n_sample_axes for a GATHER slot of a launch with lane axes, else 0 */
     int32_t reserved0;
     const int64_t* shape;     /**< ``rank`` extents, NULL when rank is 0; the plane is (*shape, lanes) unless the role has a runtime length */
-    const uint8_t* gather;    /**< with EG_SLOT_GATHER: 1 for each lane axis the compact plane varies along (m, the count eg_bind checks); required, with ``n_gather`` equal to ``n_lane_axes``, on a unit whose launch has lane axes */
+    const uint8_t* gather;    /**< with EG_SLOT_GATHER: 1 for each lane axis the compact plane varies along (m, the count eg_bind checks); required, with ``n_gather`` equal to ``n_sample_axes``, on a unit whose launch has lane axes */
     const char* name;         /**< the declared name: the caller resolves names to slots; eagle's reasons quote it; joins a stage slot */
 };
 
@@ -454,7 +454,7 @@ struct eg_unit_box {
 /** The launch shape of a unit. */
 struct eg_unit_launch {
     uint32_t struct_size;
-    int32_t n_lane_axes;              /**< 0: one unlabelled runtime axis */
+    int32_t n_sample_axes;            /**< 0: one unlabelled runtime axis */
     int32_t block;                    /**< device threads per block a launch must use (emit-fixed tile or launch bounds), 0: eagle's choice */
     int32_t active_map_slot;          /**< the guard is an active set: the map eagle compacts (makes), -1: none */
     int32_t active_count_slot;        /**< its live-lane count (eagle-made), -1: none */
@@ -462,8 +462,8 @@ struct eg_unit_launch {
     int32_t index_count_slot;         /**< the caller's prefix count; set without a map slot: a prefix set, -1: none */
     int32_t n_plane_axes;
     int64_t group;                    /**< lanes per compaction group (eg_runner_new), >= 1 */
-    const char* const* lane_labels;   /**< n_lane_axes labels, an entry NULL: unlabelled; the caller maps label=extent to n_samples */
-    const int64_t* lane_extents;      /**< n_lane_axes extents, -1: runtime (the first axis only) */
+    const char* const* sample_labels; /**< n_sample_axes labels, an entry NULL: unlabelled; the caller maps label=extent to n_samples */
+    const int64_t* sample_extents;    /**< n_sample_axes extents, -1: runtime (the first axis only) */
     const struct eg_unit_plane_axes* const* plane_axes; /**< eg_bind's shape check of named-axis sinks */
 };
 
@@ -575,7 +575,7 @@ struct eg_unit_group_scratch {
  * group. The record says WHAT a group is and what one costs; how many threads
  * serve it and where its scratch lives are the backend's choice at launch and
  * are not stated. The lane axes ``axes`` indexes are the unit's launch lane
- * axes (``eg_unit_launch.lane_labels`` and ``lane_extents``). A unit that
+ * axes (``eg_unit_launch.sample_labels`` and ``sample_extents``). A unit that
  * states a group is a plain unit: it states no stages, derived role, gemm,
  * finish, dispatch group, active or index set or thread box. */
 struct eg_unit_group {

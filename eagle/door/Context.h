@@ -218,11 +218,11 @@ struct SlotFacts {
     std::vector<std::uint8_t> keep;           ///< gathered: 1 for each lane axis the matrix varies along (empty: m unchecked)
     bool shared = false;                      ///< a LOOKUP with no lane axis: one value for every lane, bound flat
     bool param_plane = false;                 ///< a LOOKUP read at index 0 only (a parameter in a one-cell plane); validated, not acted on
-    /** @brief One named axis of a zeroed PLANE_OUT plane: a static extent, or -1 and the lane axis whose extent it shares. */
+    /** @brief One named axis of a zeroed PLANE_OUT plane: a static extent, or -1 and the sample axis whose extent it shares. */
     struct Axis {
         std::string label;
         std::int64_t extent      = -1;
-        int lane                 = -1;
+        int sample_axis          = -1;
         std::int32_t extent_slot = -1;
     };
     std::vector<Axis> axes; ///< a plane with named axes: they follow its
@@ -552,7 +552,7 @@ struct eg_unit_s {
     std::int32_t active_map_slot = -1;        ///< the int32 LOOKUP of live sample slots a runner makes, -1: none
     std::int32_t active_count_slot = -1;      ///< the uint32 LOOKUP count of its live prefix
     std::int64_t group = 1;                   ///< lanes per group of the active set: the map holds group indices
-    std::vector<std::int64_t> lane_extents;   ///< one per lane axis, -1: runtime (the launch's n over the static ones)
+    std::vector<std::int64_t> sample_extents; ///< one per sample axis, -1: runtime (the launch's n over the static ones)
     std::int64_t box_t = 0, box_stride = 1;   ///< a host thread box: each thread serves box_t lanes box_stride apart; 0: none
     std::int32_t index_map_slot = -1;         ///< the caller's int32/int64 LOOKUP of lanes to run (an index set), -1: none
     std::int32_t index_count_slot = -1;       ///< the caller's uint32 LOOKUP count: lanes run (with no map: the prefix)
@@ -575,7 +575,7 @@ namespace door {
  *  axis (``n`` over the static extents of the other lane axes). */
 inline std::int64_t key_count(const eg_unit_s& unit, const KeyedFacts& k, std::int64_t n) {
     std::int64_t rest = 1;
-    for (std::size_t i = 1; i < unit.lane_extents.size(); ++i) rest *= std::max<std::int64_t>(1, unit.lane_extents[i]);
+    for (std::size_t i = 1; i < unit.sample_extents.size(); ++i) rest *= std::max<std::int64_t>(1, unit.sample_extents[i]);
     const std::int64_t runtime = n / rest;
     std::int64_t keys = 1;
     for (std::int64_t e : k.extents) keys *= e < 0 ? runtime : e;

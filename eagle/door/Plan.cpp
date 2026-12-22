@@ -113,13 +113,13 @@ std::int64_t group_count(const eg_unit_s& unit, std::int64_t n) {
     if (g.membership == EG_GROUP_KEY) return g.key_bound;
     if (g.membership == EG_GROUP_COUNT) return (n + g.count - 1) / g.count;
     std::int64_t fixed = 1;    // the lanes of the static axes: a run-time axis takes the launch's n over them
-    for (std::int64_t e : unit.lane_extents) fixed *= e > 0 ? e : 1;
+    for (std::int64_t e : unit.sample_extents) fixed *= e > 0 ? e : 1;
     if (n % fixed != 0)
         refuse(EG_BAD_REQUEST, "unit '" + unit.name + "': n_samples " + std::to_string(n) + " is not a whole number of the " +
                std::to_string(fixed) + " lanes its static lane axes hold");
     std::int64_t size = 1;
     for (std::int32_t axis : g.axes) {
-        const std::int64_t e = unit.lane_extents[static_cast<std::size_t>(axis)];
+        const std::int64_t e = unit.sample_extents[static_cast<std::size_t>(axis)];
         size *= e > 0 ? e : n / fixed;
     }
     return size > 0 ? n / size : 0;
@@ -413,13 +413,13 @@ std::vector<std::int64_t> axis_extents(const eg_plan_s& plan, const SlotFacts& s
     const std::size_t payload = s.shape.size(), named = s.axes.size();
     if (t.ndim < 1) refuse(EG_BAD_REQUEST, what + ": a plane of one dimension or more is expected");
     std::int64_t fixed = 1;
-    for (std::int64_t e : plan.unit->lane_extents) fixed *= e > 0 ? e : 1;
+    for (std::int64_t e : plan.unit->sample_extents) fixed *= e > 0 ? e : 1;
     std::vector<std::int64_t> want(named);    // the extent the unit states for each axis, -1 for a runtime one
     for (std::size_t i = 0; i < named; ++i) {
         const SlotFacts::Axis& a = s.axes[i];
-        want[i] = a.lane < 0 ? a.extent
-                  : plan.unit->lane_extents[static_cast<std::size_t>(a.lane)] > 0
-                      ? plan.unit->lane_extents[static_cast<std::size_t>(a.lane)] : plan.n_samples / fixed;
+        want[i] = a.sample_axis < 0 ? a.extent
+                  : plan.unit->sample_extents[static_cast<std::size_t>(a.sample_axis)] > 0
+                      ? plan.unit->sample_extents[static_cast<std::size_t>(a.sample_axis)] : plan.n_samples / fixed;
     }
     std::vector<std::int64_t> got(named);
     std::string exact;    // why the exact shape does not fit, empty when it does
@@ -478,9 +478,9 @@ void check_plane(const eg_plan_s& plan, int slot, const eg_plane_s& plane) {
                std::to_string(t.dtype.bits) + ") is not the slot's");
     if (s.gathered) {                    // compact along the kept lane axes: m = the product of their extents
         std::int64_t m = 1, fixed = 1;
-        for (std::int64_t e : plan.unit->lane_extents) fixed *= e > 0 ? e : 1;
+        for (std::int64_t e : plan.unit->sample_extents) fixed *= e > 0 ? e : 1;
         for (std::size_t i = 0; i < s.keep.size(); ++i)
-            if (s.keep[i]) m *= plan.unit->lane_extents[i] > 0 ? plan.unit->lane_extents[i] : plan.n_samples / fixed;
+            if (s.keep[i]) m *= plan.unit->sample_extents[i] > 0 ? plan.unit->sample_extents[i] : plan.n_samples / fixed;
         if (s.role == EG_ROLE_LOOKUP) {  // read flat by the kernel's index over the kept axes: (*shape) values per kept lane
             std::int64_t want = m;
             for (std::int64_t e : s.shape) want *= e;

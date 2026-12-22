@@ -975,7 +975,7 @@ static const struct eg_unit_body body = {
  * initializer leaves would name slot 0. */
 static const struct eg_unit_launch launch = {
     .struct_size = sizeof(struct eg_unit_launch),
-    .n_lane_axes = 0,
+    .n_sample_axes = 0,
     .block = 0,
     .active_map_slot = -1,
     .active_count_slot = -1,
@@ -1239,7 +1239,7 @@ static const struct eg_unit_body active_body = {
 };
 static const struct eg_unit_launch launch_active = {
     .struct_size = sizeof(struct eg_unit_launch),
-    .n_lane_axes = 0,
+    .n_sample_axes = 0,
     .block = 0,
     .active_map_slot = 4,
     .active_count_slot = 5,
@@ -1268,7 +1268,7 @@ static const struct eg_unit_body auto_body = {
 static const struct eg_unit_body auto_active_body = {
     .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 7, .slots = auto_active_slots };
 static const struct eg_unit_launch launch_auto_active = {
-    .struct_size = sizeof(struct eg_unit_launch), .n_lane_axes = 0, .block = 0, .active_map_slot = 5,
+    .struct_size = sizeof(struct eg_unit_launch), .n_sample_axes = 0, .block = 0, .active_map_slot = 5,
     .active_count_slot = 6, .index_map_slot = -1, .index_count_slot = -1, .n_plane_axes = 0, .group = 1 };
 static const struct eg_unit_finish finish_auto = {
     .struct_size = sizeof(struct eg_unit_finish), .flags = 0, .mask_slot = 2, .counter_slot = 3, .steps_slot = 4,
@@ -1364,10 +1364,10 @@ static const struct eg_unit_body lane_body
 static const struct eg_unit_body prefix_body = {
     .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 3, .slots = prefix_slots };
 static const struct eg_unit_launch launch_lanes = {
-    .struct_size = sizeof(struct eg_unit_launch), .n_lane_axes = 0, .block = 0, .active_map_slot = -1,
+    .struct_size = sizeof(struct eg_unit_launch), .n_sample_axes = 0, .block = 0, .active_map_slot = -1,
     .active_count_slot = -1, .index_map_slot = 2, .index_count_slot = 3, .n_plane_axes = 0, .group = 1 };
 static const struct eg_unit_launch launch_prefix = {
-    .struct_size = sizeof(struct eg_unit_launch), .n_lane_axes = 0, .block = 0, .active_map_slot = -1,
+    .struct_size = sizeof(struct eg_unit_launch), .n_sample_axes = 0, .block = 0, .active_map_slot = -1,
     .active_count_slot = -1, .index_map_slot = -1, .index_count_slot = 2, .n_plane_axes = 0, .group = 1 };
 static const struct eg_unit_meta unit_lanes
     = { .struct_size   = sizeof(struct eg_unit_meta),
@@ -1473,7 +1473,7 @@ static const struct eg_unit_body lane64_body
           .n_slots   = 4,
           .slots     = lane64_slots };
 static const struct eg_unit_launch launch_lanes64 = {
-    .struct_size = sizeof(struct eg_unit_launch), .n_lane_axes = 0, .block = 0, .active_map_slot = -1,
+    .struct_size = sizeof(struct eg_unit_launch), .n_sample_axes = 0, .block = 0, .active_map_slot = -1,
     .active_count_slot = -1, .index_map_slot = 1, .index_count_slot = 2, .n_plane_axes = 0, .group = 1 };
 static const struct eg_unit_meta unit_lanes64
     = { .struct_size   = sizeof(struct eg_unit_meta),
@@ -1489,7 +1489,7 @@ static const struct eg_unit_meta unit_lanes64
 
 /* count1 over groups of 5 lanes with an active set (map and count: LOOKUP slots 4 and 5) */
 static const struct eg_unit_launch launch_group = {
-    .struct_size = sizeof(struct eg_unit_launch), .n_lane_axes = 0, .block = 0, .active_map_slot = 4,
+    .struct_size = sizeof(struct eg_unit_launch), .n_sample_axes = 0, .block = 0, .active_map_slot = 4,
     .active_count_slot = 5, .index_map_slot = -1, .index_count_slot = -1, .n_plane_axes = 0, .group = GROUP };
 static const struct eg_unit_meta unit_count1g = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "count1g", .digest = DIGEST(0x84), .pattern = EG_PATTERN_PURE,
@@ -1535,9 +1535,9 @@ GATH_BODY(gb_body, gb_slots);
 GATH_BODY(ga_body, ga_slots);
 GATH_BODY(gn_body, gn_slots);
 static const struct eg_unit_launch launch_two_axes = {
-    .struct_size = sizeof(struct eg_unit_launch), .n_lane_axes = 2, .block = 0, .active_map_slot = -1,
+    .struct_size = sizeof(struct eg_unit_launch), .n_sample_axes = 2, .block = 0, .active_map_slot = -1,
     .active_count_slot = -1, .index_map_slot = -1, .index_count_slot = -1, .n_plane_axes = 0, .group = 1,
-    .lane_extents = gath_extents };
+    .sample_extents = gath_extents };
 #define GATH_UNIT(var, name_, byte, body_) static const struct eg_unit_meta var = {                            \
     .struct_size = sizeof(struct eg_unit_meta), .name = name_, .digest = DIGEST(byte), .pattern = EG_PATTERN_PURE, \
     .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "gath_host"),         \
@@ -1552,9 +1552,9 @@ GATH_SLOT(slot_g18, EG_SLOT_GATHER, 2, keep_both);
 static const struct eg_unit_slot* const g18_slots[] = { &slot_y, &slot_g18 };
 GATH_BODY(g18_body, g18_slots);
 static const struct eg_unit_launch launch_18 = {
-    .struct_size = sizeof(struct eg_unit_launch), .n_lane_axes = 2, .block = 0, .active_map_slot = -1,
+    .struct_size = sizeof(struct eg_unit_launch), .n_sample_axes = 2, .block = 0, .active_map_slot = -1,
     .active_count_slot = -1, .index_map_slot = -1, .index_count_slot = -1, .n_plane_axes = 0, .group = 1,
-    .lane_extents = gath_extents_18 };
+    .sample_extents = gath_extents_18 };
 static const struct eg_unit_meta unit_gath18 = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "gath18", .digest = DIGEST(0xEA), .pattern = EG_PATTERN_PURE,
     .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "gath_host"),
@@ -1585,7 +1585,7 @@ static const struct eg_unit_box box_bad = { .struct_size = sizeof(struct eg_unit
 static const struct eg_unit_slot* const xy_slots[] = { &slot_y, &slot_x };
 static const struct eg_unit_body xy_body = {
     .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 2, .slots = xy_slots };
-static const struct eg_unit_launch launch_plain = { .struct_size = sizeof(struct eg_unit_launch), .n_lane_axes = 0, .block = 0,
+static const struct eg_unit_launch launch_plain = { .struct_size = sizeof(struct eg_unit_launch), .n_sample_axes = 0, .block = 0,
     .active_map_slot = -1, .active_count_slot = -1, .index_map_slot = -1, .index_count_slot = -1, .n_plane_axes = 0, .group = 1 };
 #define BOX_UNIT(var, name_, byte, box_) static const struct eg_unit_meta var = {                            \
     .struct_size = sizeof(struct eg_unit_meta), .name = name_, .digest = DIGEST(byte), .pattern = EG_PATTERN_PURE, \
@@ -1660,7 +1660,7 @@ static const struct eg_unit_slot* const prefixsum_slots[] = { &slot_tot, &slot_t
 static const struct eg_unit_body prefixsum_body = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL,
     .n_slots = 4, .n_cells = 1, .cell_row = 4, .slots = prefixsum_slots, .cells = cell_prefix_list };
 static const struct eg_unit_launch launch_prefixsum = {
-    .struct_size = sizeof(struct eg_unit_launch), .n_lane_axes = 0, .block = 0, .active_map_slot = -1,
+    .struct_size = sizeof(struct eg_unit_launch), .n_sample_axes = 0, .block = 0, .active_map_slot = -1,
     .active_count_slot = -1, .index_map_slot = -1, .index_count_slot = 3, .n_plane_axes = 0, .group = 1 };
 static const struct eg_unit_meta unit_prefixsum = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "prefixsum", .digest = DIGEST(0xBC), .pattern = EG_PATTERN_PURE,
@@ -1675,17 +1675,17 @@ static const struct eg_unit_slot* const keyed_slots[] = { &slot_acc, &slot_acc_c
     .access = EG_ACCESS_CROSS_SAMPLE_WRITE, .n_slots = 3, .n_companions = 1, .slots = keyed_slots, .companions = list_ }
 KEYED_BODY(keyed_body, comp_list);
 KEYED_BODY(keyedbad_body, comp_none_list);
-static const char* const key_lane_labels[] = { "key", NULL };
-static const int64_t key_lane_extents[] = { -1, 4 };
+static const char* const key_sample_labels[] = { "key", NULL };
+static const int64_t key_sample_extents[] = { -1, 4 };
 static const char* const key_axis_labels[] = { "key" };
 static const int64_t key_axis_extents[] = { -1 };
 static const struct eg_unit_plane_axes key_axes = { .struct_size = sizeof(struct eg_unit_plane_axes), .slot = 0, .n_axes = 1,
                                                     .labels = key_axis_labels, .extents = key_axis_extents };
 static const struct eg_unit_plane_axes* const key_axes_list[] = { &key_axes };
 static const struct eg_unit_launch launch_keyed = {
-    .struct_size = sizeof(struct eg_unit_launch), .n_lane_axes = 2, .block = 0, .active_map_slot = -1, .active_count_slot = -1,
-    .index_map_slot = -1, .index_count_slot = -1, .n_plane_axes = 1, .group = 1, .lane_labels = key_lane_labels,
-    .lane_extents = key_lane_extents, .plane_axes = key_axes_list };
+    .struct_size = sizeof(struct eg_unit_launch), .n_sample_axes = 2, .block = 0, .active_map_slot = -1, .active_count_slot = -1,
+    .index_map_slot = -1, .index_count_slot = -1, .n_plane_axes = 1, .group = 1, .sample_labels = key_sample_labels,
+    .sample_extents = key_sample_extents, .plane_axes = key_axes_list };
 #define KEYED_UNIT(var, name_, byte, body_, fold_) static const struct eg_unit_meta var = {                         \
     .struct_size = sizeof(struct eg_unit_meta), .name = name_, .digest = DIGEST(byte), .pattern = EG_PATTERN_PURE,    \
     .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "keyed_host", .n_folds = 1, .folds = (const char* const[]){ fold_ }),   \
@@ -1757,7 +1757,7 @@ static const struct eg_unit_stage* const dgs_stages[] = { &dgs_self_stage };
 static const struct eg_unit_body dgs_sweep_body = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 7,
     .slots = dgs_sweep_slots, .n_team_planes = 1, .team_planes = scr_planes, .n_dispatches = 1, .dispatches = dgs_sweep_list };
 static const struct eg_unit_launch launch_sweep = {
-    .struct_size = sizeof(struct eg_unit_launch), .n_lane_axes = 0, .block = 0, .active_map_slot = 4, .active_count_slot = 5,
+    .struct_size = sizeof(struct eg_unit_launch), .n_sample_axes = 0, .block = 0, .active_map_slot = 4, .active_count_slot = 5,
     .index_map_slot = -1, .index_count_slot = -1, .n_plane_axes = 0, .group = 1 };
 
 #define SEG_UNIT(var, name_, byte, symbol_, body_, launch_, finish_)                                                    \
@@ -2245,7 +2245,7 @@ static const struct eg_unit_plane_axes* const ax_nolabels_list[] = { &ax_rec_nol
 static const struct eg_unit_plane_axes* const ax_noextents_list[] = { &ax_rec_noextents };
 static const struct eg_unit_plane_axes* const ax_twice_list[] = { &ax_rec0, &ax_rec0 };
 #define AX_UNIT(var, name_, byte, body_, list_, n_)                                                                    \
-    static const struct eg_unit_launch launch_##var = { .struct_size = sizeof(struct eg_unit_launch), .n_lane_axes = 0, \
+    static const struct eg_unit_launch launch_##var = { .struct_size = sizeof(struct eg_unit_launch), .n_sample_axes = 0, \
         .active_map_slot = -1, .active_count_slot = -1, .index_map_slot = -1, .index_count_slot = -1,                  \
         .n_plane_axes = n_, .group = 1, .plane_axes = list_ };                                                         \
     static const struct eg_unit_meta var = { .struct_size = sizeof(struct eg_unit_meta), .name = name_,                \
@@ -2267,12 +2267,12 @@ SLOT(slot_grp_y, EG_ROLE_PLANE_OUT, "y");
 SLOT(slot_grp_u, EG_ROLE_UNIFORM, "u");
 static const struct eg_unit_slot* const grp_slots[] = { &slot_grp_x, &slot_grp_key, &slot_grp_y, &slot_grp_u };
 static const struct eg_unit_body grp_body = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 4, .slots = grp_slots };
-static const char* const grp_lane_labels[] = { "row", "col" };
-static const int64_t grp_lane_extents[] = { -1, 4 };
-static const struct eg_unit_launch grp_launch_flat = { .struct_size = sizeof(struct eg_unit_launch), .n_lane_axes = 0, .active_map_slot = -1,
+static const char* const grp_sample_labels[] = { "row", "col" };
+static const int64_t grp_sample_extents[] = { -1, 4 };
+static const struct eg_unit_launch grp_launch_flat = { .struct_size = sizeof(struct eg_unit_launch), .n_sample_axes = 0, .active_map_slot = -1,
     .active_count_slot = -1, .index_map_slot = -1, .index_count_slot = -1, .group = 1 };
-static const struct eg_unit_launch grp_launch_grid = { .struct_size = sizeof(struct eg_unit_launch), .n_lane_axes = 2, .active_map_slot = -1,
-    .active_count_slot = -1, .index_map_slot = -1, .index_count_slot = -1, .group = 1, .lane_labels = grp_lane_labels, .lane_extents = grp_lane_extents };
+static const struct eg_unit_launch grp_launch_grid = { .struct_size = sizeof(struct eg_unit_launch), .n_sample_axes = 2, .active_map_slot = -1,
+    .active_count_slot = -1, .index_map_slot = -1, .index_count_slot = -1, .group = 1, .sample_labels = grp_sample_labels, .sample_extents = grp_sample_extents };
 static const struct eg_unit_box grp_box = { .struct_size = sizeof(struct eg_unit_box), .axis = 0, .t = 2, .stride = 1 };
 
 static const int64_t grp_shape3[] = { 3 };

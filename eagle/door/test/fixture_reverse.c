@@ -269,7 +269,7 @@ BODY(tw_lina_body, tw_lina_slots, 12);
 BODY(vjp_c_body, vjp_c_slots, 10);
 
 #define LAUNCH(var, map_, live_)                                                                               \
-    static const struct eg_unit_launch var = { .struct_size = sizeof(struct eg_unit_launch), .n_lane_axes = 0, \
+    static const struct eg_unit_launch var = { .struct_size = sizeof(struct eg_unit_launch), .n_sample_axes = 0, \
                                                .block = 0, .active_map_slot = map_, .active_count_slot = live_, \
                                                .index_map_slot = -1, .index_count_slot = -1, .n_plane_axes = 0, .group = 1 }
 LAUNCH(launch, -1, -1);

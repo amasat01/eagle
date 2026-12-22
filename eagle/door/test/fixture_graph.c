@@ -604,7 +604,7 @@ BODY(norm2_vjp_body, norm2_vjp_slots, 3);
 BODY(tick_body, tick_slots, 1);
 BODY(scale_scatter_vjp_body, scale_scatter_vjp_slots, 5);
 
-static const struct eg_unit_launch launch = { .struct_size = sizeof(struct eg_unit_launch), .n_lane_axes = 0, .block = 0,
+static const struct eg_unit_launch launch = { .struct_size = sizeof(struct eg_unit_launch), .n_sample_axes = 0, .block = 0,
                                               .active_map_slot = -1, .active_count_slot = -1, .index_map_slot = -1,
                                               .index_count_slot = -1, .n_plane_axes = 0, .group = 1 };
 
@@ -783,7 +783,7 @@ UNIT(u_kset, "kset", 0x2e, "kset_host", kset_body, NULL, "kset");
 UNIT(u_kset_vjp, "kset_vjp", 0x2f, "kset_vjp_host", kset_vjp_body, &d_kset_vjp, "kset_vjp");
 static const struct eg_unit_launch set_launch
     = { .struct_size         = sizeof(struct eg_unit_launch),
-          .n_lane_axes       = 0,
+          .n_sample_axes       = 0,
           .block             = 0,
           .active_map_slot   = -1,
           .active_count_slot = -1,
@@ -793,7 +793,7 @@ static const struct eg_unit_launch set_launch
           .group             = 1 };
 static const struct eg_unit_launch set_vjp_launch
     = { .struct_size         = sizeof(struct eg_unit_launch),
-          .n_lane_axes       = 0,
+          .n_sample_axes       = 0,
           .block             = 0,
           .active_map_slot   = -1,
           .active_count_slot = -1,

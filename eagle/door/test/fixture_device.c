@@ -149,17 +149,17 @@ static const struct eg_unit_slot* const keyed_slots[] = { &slot_acc, &slot_acc_c
 KEYED_BODY(keyed_ok_body, comp_ok_list);
 KEYED_BODY(keyed_nofn_body, comp_nofn_list);
 KEYED_BODY(keyed_host_body, comp_host_list);
-static const char* const key_lane_labels[] = { "key", NULL };
-static const int64_t key_lane_extents[] = { -1, 4 };
+static const char* const key_sample_labels[] = { "key", NULL };
+static const int64_t key_sample_extents[] = { -1, 4 };
 static const char* const key_axis_labels[] = { "key" };
 static const int64_t key_axis_extents[] = { -1 };
 static const struct eg_unit_plane_axes key_axes = { .struct_size = sizeof(struct eg_unit_plane_axes), .slot = 0, .n_axes = 1,
                                                     .labels = key_axis_labels, .extents = key_axis_extents };
 static const struct eg_unit_plane_axes* const key_axes_list[] = { &key_axes };
 static const struct eg_unit_launch launch_keyed = {
-    .struct_size = sizeof(struct eg_unit_launch), .n_lane_axes = 2, .active_map_slot = -1, .active_count_slot = -1,
-    .index_map_slot = -1, .index_count_slot = -1, .n_plane_axes = 1, .group = 1, .lane_labels = key_lane_labels,
-    .lane_extents = key_lane_extents, .plane_axes = key_axes_list };
+    .struct_size = sizeof(struct eg_unit_launch), .n_sample_axes = 2, .active_map_slot = -1, .active_count_slot = -1,
+    .index_map_slot = -1, .index_count_slot = -1, .n_plane_axes = 1, .group = 1, .sample_labels = key_sample_labels,
+    .sample_extents = key_sample_extents, .plane_axes = key_axes_list };
 #define MADE_UNIT_OF(var, name_, byte, targets_, body_, launch_)                                           \
     static const struct eg_unit_meta var = {                                                                \
         .struct_size = sizeof(struct eg_unit_meta), .name = name_, .digest = DIGEST(byte),                 \

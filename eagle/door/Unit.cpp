@@ -645,21 +645,21 @@ void read_body(const eg_unit_meta& m, eg_unit_s& unit) {
             if (slot.first == unit.fault_slot)
                 refuse(EG_BAD_REQUEST, "meta that contradicts itself: unit '" + unit.name + "' fault_slot " + std::to_string(unit.fault_slot) + " is also its " + slot.second + " slot");
     }
-    if (launch.n_lane_axes < 0 || (launch.n_lane_axes > 0 && launch.lane_extents == nullptr))
-        refuse(EG_BAD_REQUEST, "meta that contradicts itself: unit '" + unit.name + "' n_lane_axes " +
-               std::to_string(launch.n_lane_axes) + " without lane_extents");
-    for (int i = 0; i < launch.n_lane_axes; ++i)
-        unit.lane_extents.push_back(launch.lane_extents[i]);
+    if (launch.n_sample_axes < 0 || (launch.n_sample_axes > 0 && launch.sample_extents == nullptr))
+        refuse(EG_BAD_REQUEST, "meta that contradicts itself: unit '" + unit.name + "' n_sample_axes " +
+               std::to_string(launch.n_sample_axes) + " without sample_extents");
+    for (int i = 0; i < launch.n_sample_axes; ++i)
+        unit.sample_extents.push_back(launch.sample_extents[i]);
     for (std::size_t k = 0; k < unit.slots.size(); ++k) {
         const SlotFacts& f = unit.slots[k];
-        if (!f.gathered || launch.n_lane_axes == 0) continue;
+        if (!f.gathered || launch.n_sample_axes == 0) continue;
         if (f.keep.empty())
             refuse(EG_BAD_REQUEST, "meta that contradicts itself: unit '" + unit.name + "' slot " + std::to_string(k) + " ('" + f.name +
-                   "') is gathered without its lane mask: state which of the launch's " + std::to_string(launch.n_lane_axes) + " lane axes it varies along");
-        if (static_cast<std::int32_t>(f.keep.size()) != launch.n_lane_axes)
+                   "') is gathered without its lane mask: state which of the launch's " + std::to_string(launch.n_sample_axes) + " lane axes it varies along");
+        if (static_cast<std::int32_t>(f.keep.size()) != launch.n_sample_axes)
             refuse(EG_BAD_REQUEST, "meta that contradicts itself: unit '" + unit.name + "' slot '" + f.name +
                    "' has a gather pattern of " + std::to_string(f.keep.size()) + " axes, the launch has " +
-                   std::to_string(launch.n_lane_axes));
+                   std::to_string(launch.n_sample_axes));
     }
     if (launch.n_plane_axes < 0 || (launch.n_plane_axes > 0 && launch.plane_axes == nullptr))
         refuse(EG_BAD_REQUEST, "meta that contradicts itself: unit '" + unit.name + "' n_plane_axes " +
@@ -686,9 +686,9 @@ void read_body(const eg_unit_meta& m, eg_unit_s& unit) {
             SlotFacts::Axis axis;
             axis.extent = pa.extents[a];
             axis.label  = pa.labels[a] != nullptr ? pa.labels[a] : "";
-            // a runtime axis named like a lane axis is that lane axis's extent; an axis that states its own extent never is
-            for (int l = 0; axis.extent < 0 && pa.labels[a] != nullptr && launch.lane_labels != nullptr && l < launch.n_lane_axes; ++l)
-                if (launch.lane_labels[l] != nullptr && std::strcmp(launch.lane_labels[l], pa.labels[a]) == 0) axis.lane = l;
+            // a runtime axis named like a sample axis is that sample axis's extent; an axis that states its own extent never is
+            for (int l = 0; axis.extent < 0 && pa.labels[a] != nullptr && launch.sample_labels != nullptr && l < launch.n_sample_axes; ++l)
+                if (launch.sample_labels[l] != nullptr && std::strcmp(launch.sample_labels[l], pa.labels[a]) == 0) axis.sample_axis = l;
             if (pa.extent_slots != nullptr
                 && pa.extent_slots[a]
                     >= 0) { // the argument that carries a runtime extent
@@ -957,8 +957,8 @@ std::int64_t check_membership(
         return g.count;
     }
     if (g.membership == EG_GROUP_AXES) {
-        const std::int32_t n_lane_axes
-            = static_cast<std::int32_t>(unit.lane_extents.size());
+        const std::int32_t n_sample_axes
+            = static_cast<std::int32_t>(unit.sample_extents.size());
         if (g.n_axes < 1 || g.axes == nullptr)
             refuse(EG_BAD_REQUEST,
                 bad + "membership AXES names no lane axis (n_axes "
@@ -967,19 +967,19 @@ std::int64_t check_membership(
         bool runtime = false;
         for (std::int32_t i = 0; i < g.n_axes; ++i) {
             const std::int32_t axis = g.axes[i];
-            if (axis < 0 || axis >= n_lane_axes)
+            if (axis < 0 || axis >= n_sample_axes)
                 refuse(EG_BAD_REQUEST,
                     bad + "membership AXES names the lane axis "
                         + std::to_string(axis)
                         + ", which the launch does not have (it has "
-                        + std::to_string(n_lane_axes) + ")");
+                        + std::to_string(n_sample_axes) + ")");
             for (std::int32_t j = 0; j < i; ++j)
                 if (g.axes[j] == axis)
                     refuse(EG_BAD_REQUEST,
                         bad + "membership AXES names the lane axis "
                             + std::to_string(axis) + " twice");
             const std::int64_t extent
-                = unit.lane_extents[static_cast<std::size_t>(axis)];
+                = unit.sample_extents[static_cast<std::size_t>(axis)];
             if (extent < 0)
                 runtime = true;
             else
