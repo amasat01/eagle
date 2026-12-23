@@ -397,15 +397,19 @@ else()
       list(APPEND _EAGLE_FIXTURE_GENCODE -gencode arch=compute_${_a},code=sm_${_a})
     endif()
   endforeach()
+  # The plugin headers read the address type from the integers header aether installs.
+  set(_EAGLE_FIXTURE_INCLUDES -I${CMAKE_CURRENT_SOURCE_DIR}/..
+      "-I$<JOIN:$<TARGET_PROPERTY:aether::aether,INTERFACE_INCLUDE_DIRECTORIES>,$<SEMICOLON>-I>")
   set(_SD_FIXTURE_PTX ${CMAKE_CURRENT_BINARY_DIR}/device_plugin_banded.ptx)
   add_custom_command(
     OUTPUT ${_SD_FIXTURE_PTX}
     COMMAND ${_SD_FIXTURE_NVCC} --fatbin ${_EAGLE_FIXTURE_GENCODE}
-            -I${CMAKE_CURRENT_SOURCE_DIR}/..
+            ${_EAGLE_FIXTURE_INCLUDES}
             ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/device_plugin_banded.cu
             -o ${_SD_FIXTURE_PTX}
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/device_plugin_banded.cu
-    COMMENT "Compiling device_plugin_banded.cu -> fatbin (${_SD_FIXTURE_NVCC})")
+    COMMENT "Compiling device_plugin_banded.cu -> fatbin (${_SD_FIXTURE_NVCC})"
+    COMMAND_EXPAND_LISTS)
   add_custom_target(device_plugin_banded_ptx DEPENDS ${_SD_FIXTURE_PTX})
   add_dependencies(eagle_tests device_plugin_banded_ptx)
   target_compile_definitions(eagle_tests PRIVATE
@@ -421,11 +425,12 @@ else()
   add_custom_command(
     OUTPUT ${_IU_FIXTURE_PTX}
     COMMAND ${_SD_FIXTURE_NVCC} --fatbin ${_EAGLE_FIXTURE_GENCODE}
-            -I${CMAKE_CURRENT_SOURCE_DIR}/..
+            ${_EAGLE_FIXTURE_INCLUDES}
             ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/device_plugin_intuniform.cu
             -o ${_IU_FIXTURE_PTX}
     DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/device_plugin_intuniform.cu
-    COMMENT "Compiling device_plugin_intuniform.cu -> fatbin (${_SD_FIXTURE_NVCC})")
+    COMMENT "Compiling device_plugin_intuniform.cu -> fatbin (${_SD_FIXTURE_NVCC})"
+    COMMAND_EXPAND_LISTS)
   add_custom_target(device_plugin_intuniform_ptx DEPENDS ${_IU_FIXTURE_PTX})
   add_dependencies(eagle_tests device_plugin_intuniform_ptx)
   target_compile_definitions(eagle_tests PRIVATE
@@ -445,11 +450,12 @@ else()
     add_custom_command(
       OUTPUT ${_EC_PTX}
       COMMAND ${_SD_FIXTURE_NVCC} --fatbin ${_EAGLE_FIXTURE_GENCODE}
-              -I${CMAKE_CURRENT_SOURCE_DIR}/..
+              ${_EAGLE_FIXTURE_INCLUDES}
               ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/${_ec_fixture}.cu
               -o ${_EC_PTX}
       DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/${_ec_fixture}.cu
-      COMMENT "Compiling ${_ec_fixture}.cu -> fatbin (${_SD_FIXTURE_NVCC})")
+      COMMENT "Compiling ${_ec_fixture}.cu -> fatbin (${_SD_FIXTURE_NVCC})"
+      COMMAND_EXPAND_LISTS)
     add_custom_target(${_ec_fixture}_ptx DEPENDS ${_EC_PTX})
     add_dependencies(eagle_tests ${_ec_fixture}_ptx)
   endforeach()

@@ -149,20 +149,21 @@ asserts() {
   echo "#ifndef $guard"
   echo "#define $guard"
   echo
+  echo "#include <assert.h>    // static_assert, a keyword of C++ and a macro of C11"
   echo "#include <stddef.h>"
   echo
   echo "#include \"eagle/door/$2\""
   echo
   parse "$1" | awk '
-    $1 == "record" { printf "_Static_assert(sizeof(%s %s) == %s, \"%s %s: size\");\n", $2, $3, $5, $2, $3 }
+    $1 == "record" { printf "static_assert(sizeof(%s %s) == %s, \"%s %s: size\");\n", $2, $3, $5, $2, $3 }
     $1 == "member" { split($3, at, "."); tag = $2 " " at[1]; m = at[2]
       off = $(NF - 2); size = $NF
-      printf "_Static_assert(offsetof(%s, %s) == %s, \"%s.%s: offset\");\n", tag, m, off, tag, m
-      printf "_Static_assert(sizeof(((%s*)0)->%s) == %s, \"%s.%s: size\");\n", tag, m, size, tag, m }
+      printf "static_assert(offsetof(%s, %s) == %s, \"%s.%s: offset\");\n", tag, m, off, tag, m
+      printf "static_assert(sizeof(((%s*)0)->%s) == %s, \"%s.%s: size\");\n", tag, m, size, tag, m }
     $1 == "constant" && $2 ~ /^EG_[A-Z0-9_]+$/ && NF >= 3 {
       value = $3; for (i = 4; i <= NF; ++i) value = value " " $i
       if (value ~ /"/) next
-      printf "_Static_assert((%s) == (%s), \"%s: value\");\n", $2, value, $2 }'
+      printf "static_assert((%s) == (%s), \"%s: value\");\n", $2, value, $2 }'
   echo
   echo "#endif"
 }

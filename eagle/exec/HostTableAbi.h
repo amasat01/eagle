@@ -19,6 +19,7 @@ extern "C" {
 #define EAGLE_HOST_TABLE_BAD_RANGE                                             \
     4 /* run_range: not whole granules, or outside the samples */
 
+/* A table pointer is never NULL: the entries below do not check it. */
 typedef struct eagle_host_table {
     int (*run)(const struct eagle_host_table*);
     int (*run_range)(
@@ -26,7 +27,7 @@ typedef struct eagle_host_table {
     long long (*range_granule)(const struct eagle_host_table*);
 } eagle_host_table;
 
-/* 0 on success, else an EAGLE_HOST_TABLE_* code. Every thread of the caller's region calls it. */
+/* 0 on success, else an EAGLE_HOST_TABLE_* code. Runs the whole graph once on the calling thread: one thread calls it. */
 static inline int eagle_host_table_run(const eagle_host_table* table) { return table->run(table); }
 
 /* 0 on success, else an EAGLE_HOST_TABLE_* code. Runs every node of every stage

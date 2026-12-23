@@ -97,7 +97,7 @@ extern "C" {
 
 /* ---- version ------------------------------------------------------------- */
 
-#define EG_DOOR_VERSION_MAJOR 5u
+#define EG_DOOR_VERSION_MAJOR 6u
 
 /* ---- status: one value per refusal kind ---------------------------------- */
 
@@ -2122,8 +2122,9 @@ eg_status eg_graph_node_enable(eg_ctx* ctx, eg_graph* graph, int32_t node, int32
  * Hand a built graph to another runtime. ``eg_graph_host_table`` writes to
  * ``*table`` the ``eagle_host_table`` of a HOST graph (the type of
  * ``eagle/plugin/graph_handoff.h``: its first member is the entry
- * ``eagle_host_table_run``, called from EVERY thread of the caller's OpenMP
- * region, or from one thread outside any region). The table holds the graph's
+ * ``eagle_host_table_run``, which runs the whole graph once on the calling
+ * thread: one thread calls it, and a caller with a team of threads gives each
+ * its own sample range through ``eagle_host_table_run_range``). The table holds the graph's
  * launches in recording order, one barrier after each, over the tiles of their
  * plans. Only a graph of launches of HOST_TEAM plans of plain units (no stages,
  * segments, groups, class dispatch, cells, checks or live count) has one: any
@@ -2179,7 +2180,8 @@ eg_status eg_graph_free(eg_ctx* ctx, eg_graph* graph);
  * ``eg_stream_use`` is EG_BAD_REQUEST ("host-only context": it has no
  * stream), ``eg_stream_new``, ``eg_stream_free`` and ``eg_stream_sync`` are
  * EG_BAD_REQUEST ("host-only context: it has one queue") in either build,
- * ``eg_device_count`` and ``eg_device_props`` answer.
+ * ``eg_device_count`` and ``eg_device_props`` answer, and
+ * ``eg_stream_blocked`` answers 0 (in a door built without the device group too).
  */
 
 /** Number of devices the driver sees (seam ``device_count``): 0, with EG_OK, when the driver library cannot be
@@ -2234,6 +2236,15 @@ eg_status eg_stream_free(eg_ctx* ctx, uint64_t stream);
  *  handle the context does not know, a host-only context: "host-only context: it has one queue"); FAULT (the failure a
  *  host node of a device graph kept while the stream ran, as ``eg_sync``); NOT_WRITTEN (as ``eg_stream_new``). */
 eg_status eg_stream_sync(eg_ctx* ctx, uint64_t stream);
+
+/** Whether a CUDA stream capture keeps the calling thread's stream in scope from taking work: ``*blocked`` is 1 when the
+ *  driver's default stream is in scope while a capture of a blocking stream is open, by any thread, on the context's device
+ *  (see EG_STREAM_DRIVER_DEFAULT: a call that queues work or waits is then refused), else 0. A caller that is about to ask
+ *  another library to order its work with this stream asks first: that library's call would end the capture. Asking queues
+ *  nothing and leaves the capture whole. The answer is of this moment: a capture may open after it. It is 0 in a recording of
+ *  the door, whose work goes to a stream of its own, and beside a capture of a non-blocking stream, which the driver does not
+ *  show here. Status: OK; BAD_REQUEST (``blocked`` NULL). */
+eg_status eg_stream_blocked(eg_ctx* ctx, int32_t* blocked);
 
 /** Block until the context's stream is idle (seam ``stream_synchronize``). Status: OK; FAULT (also the failure a host
  *  node of a device graph kept while the stream ran, see ``eg_record_begin``). */

@@ -4,11 +4,11 @@
 /* Handing a CPU graph to another runtime: the host table.
  *
  * `Graph.host_table()` builds an immutable table of the graph's host stages;
- * its `.handle` is a `const eagle_host_table*`. A runtime that already has an
- * OpenMP parallel region calls `eagle_host_table_run` from EVERY thread of that
- * region: the stages' tiles are shared across those threads, with the barrier
- * of a worksharing loop after each node. Called from only some of the threads
- * it deadlocks. Called outside any region, it opens its own.
+ * its `.handle` is a `const eagle_host_table*`. `eagle_host_table_run` runs
+ * the whole graph once, every node in order over every sample, on the calling
+ * thread: ONE thread calls it. It shares no work with the threads of a region
+ * the caller is in, so a second call at the same time is a second whole run
+ * over the same arrays, a data race the table does not detect.
  *
  * A caller that already owns one sample range per thread calls
  * `eagle_host_table_run_range(table, base, count)` instead, from each thread on

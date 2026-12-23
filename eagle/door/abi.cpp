@@ -644,6 +644,12 @@ EG_EXPORT eg_status eg_stream_sync(eg_ctx* ctx, uint64_t stream) {
         door::device_stream_sync(c, stream);
     });
 }
+EG_EXPORT eg_status eg_stream_blocked(eg_ctx* ctx, int32_t* blocked) {
+    return door::call(ctx, [blocked](door::Context& c) {
+        if (blocked == nullptr) door::refuse(EG_BAD_REQUEST, "eg_stream_blocked: blocked is NULL");
+        *blocked = c.dev.ordinal >= 0 && door::device_stream_blocked(c) ? 1 : 0;
+    });
+}
 
 EG_EXPORT eg_status eg_event_new(eg_ctx* ctx, eg_event** out) {
     return door::call(ctx, [out](door::Context& c) {

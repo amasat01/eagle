@@ -5105,6 +5105,64 @@ static void open_capture_entries(eg_ctx* ctx, const char* dev_lib) {
     env_free(&v);
 }
 
+static void* ask_beside_capture(void* arg) {
+    struct capture_thread* t = (struct capture_thread*)arg;
+    int32_t blocked = -1;
+    t->status = eg_stream_blocked(t->v->ctx, &blocked);
+    t->named = blocked;
+    return NULL;
+}
+
+/* What eg_stream_blocked answers with a capture open or not, for the stream in scope; asking never ends the capture. */
+static void open_capture_question(eg_ctx* ctx) {
+    static const struct {
+        int scope; /* 0: the context's own stream; 1: a library stream; 2: the captured stream itself */
+        unsigned flags;
+        int32_t answer;
+        const char* what;
+    } rows[] = { { 0, cudaStreamDefault, 1, "the driver's default stream in scope, a blocking stream captured: 1" },
+                 { 0, cudaStreamNonBlocking, 0, "the driver's default stream in scope, a non-blocking stream captured: 0" },
+                 { 1, cudaStreamDefault, 0, "a library stream in scope, a blocking stream captured: 0" },
+                 { 2, cudaStreamDefault, 0, "the captured blocking stream in scope: 0, its work is recorded" } };
+    char what[240];
+    uint64_t library = 0;
+    int32_t before = -1, after = -1;
+    check(eg_stream_use(ctx, 0) == EG_OK && eg_stream_blocked(ctx, NULL) == EG_BAD_REQUEST && reason_has(ctx, "eg_stream_blocked: blocked is NULL"),
+          "eg_stream_blocked without a place for the answer: BAD_REQUEST by name");
+    const int made = eg_stream_new(ctx, NULL, &library) == EG_OK;
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i) {
+        struct caller_capture c;
+        int32_t blocked = -1;
+        int ok = made && capture_open(&c, rows[i].flags);
+        if (rows[i].scope == 1) ok = eg_stream_use(ctx, library) == EG_OK && ok;
+        if (rows[i].scope == 2) ok = eg_stream_use(ctx, (uint64_t)(uintptr_t)c.stream) == EG_OK && ok;
+        ok = eg_stream_blocked(ctx, &blocked) == EG_OK && ok;
+        ok = eg_stream_use(ctx, 0) == EG_OK && ok;
+        const int whole = capture_whole(&c);
+        if (!(ok && blocked == rows[i].answer && whole)) printf("      ok %d, answer %d, capture whole %d\n", ok, blocked, whole);
+        snprintf(what, sizeof(what), "eg_stream_blocked with %s, and the capture ends with what it recorded", rows[i].what);
+        check(ok && blocked == rows[i].answer && whole, what);
+    }
+    {
+        struct capture_env v = { .ctx = ctx };
+        struct capture_thread t = { &v, EG_FAULT, -1 };
+        struct caller_capture c;
+        pthread_t other;
+        int ok = eg_stream_blocked(ctx, &before) == EG_OK && capture_open(&c, cudaStreamDefault) && pthread_create(&other, NULL, ask_beside_capture, &t) == 0;
+        if (ok) pthread_join(other, NULL);
+        const int whole = capture_whole(&c);
+        ok = eg_stream_blocked(ctx, &after) == EG_OK && ok;
+        check(ok && whole && before == 0 && t.status == EG_OK && t.named == 1 && after == 0,
+              "eg_stream_blocked on another thread than the capture's: 1 while it is open, 0 before and after");
+    }
+    {
+        int32_t recording = -1;
+        const int ok = eg_record_begin(ctx) == EG_OK && eg_stream_blocked(ctx, &recording) == EG_OK && eg_record_abort(ctx) == EG_OK;
+        check(ok && recording == 0, "eg_stream_blocked in a recording of the door: 0");
+    }
+    check(eg_stream_free(ctx, library) == EG_OK, "the library stream of the eg_stream_blocked rows is freed");
+}
+
 /* What a caller may drop while its capture is open: nothing is refused, the capture lives, the memory comes back after it. */
 static void open_capture_frees(eg_ctx* ctx, const char* dev_lib) {
     enum { BIG = 32 << 20 };
@@ -7147,6 +7205,7 @@ int main(int argc, char** argv) {
     driver_default_stream_row(ctx, EG_STREAM_DRIVER_DEFAULT,
         "EG_STREAM_DRIVER_DEFAULT: a copy on the driver's default stream waits for the caller's work queued there, then reads and writes");
     driver_default_stream_row(ctx, 0, "no stream in scope: a copy stands in the driver's default stream, behind the caller's work queued there");
+    open_capture_question(ctx);
     open_capture_entries(ctx, dev_lib);
     open_capture_frees(ctx, dev_lib);
     held_frees_of_two_threads(ctx);

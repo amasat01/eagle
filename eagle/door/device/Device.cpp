@@ -3870,6 +3870,14 @@ void device_stream_sync(Context& ctx, std::uint64_t stream)
         if (g->failure) raise_step_failure(*g->failure);
 }
 
+/** @brief eg_stream_blocked: the question ``OnStream`` asks before a call queues, answered instead of refused. */
+bool device_stream_blocked(const Context& ctx)
+{
+    if (ctx.dev_rec != nullptr || ctx.dev.stream != EG_STREAM_DRIVER_DEFAULT) return false;
+    Current current(ctx.dev);
+    return default_stream_blocked();
+}
+
 /** @brief Refuse BAD_REQUEST naming @p call while a device recording is open: an event is a mark of the eager level. */
 void refuse_event_in_recording(const Context& ctx, const char* call)
 {

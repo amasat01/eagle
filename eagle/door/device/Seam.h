@@ -106,6 +106,8 @@ void device_stream_new(
 void device_stream_free(Context& ctx, std::uint64_t stream);
 /** @brief eg_stream_sync: wait until the queue @p stream (a handle of device_stream_new or a raw stream adopted by device_stream_use) is idle. */
 void device_stream_sync(Context& ctx, std::uint64_t stream);
+/** @brief eg_stream_blocked of a DEVICE context: whether a caller's capture keeps the stream in scope of the calling thread from taking work. */
+bool device_stream_blocked(const Context& ctx);
 /** @brief The five event calls of a DEVICE context (the caller has checked that it is one): the handle is the door's event
  *  handle (Context.cpp) and carries a driver event of the context's device; a record marks the stream in scope. */
 void device_event_new(Context& ctx, eg_event** out);

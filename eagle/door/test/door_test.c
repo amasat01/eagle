@@ -55,7 +55,7 @@
 /* The interface, checked when this file compiles: one counter per door, no
  * minor counter, and every struct that crosses the door starts with its
  * uint32_t size word. */
-_Static_assert(EG_DOOR_VERSION_MAJOR == 5u, "the run door is major 5");
+_Static_assert(EG_DOOR_VERSION_MAJOR == 6u, "the run door is major 6");
 #define STARTS_WITH_SIZE(T)                                                    \
     _Static_assert(offsetof(struct T, struct_size) == 0                        \
             && _Generic(((struct T*)0)->struct_size, uint32_t: 1, default: 0), \
@@ -6433,6 +6433,208 @@ static long long heap_in_use(void)
 #endif
 }
 
+/* A "vecs" plan of @p n samples over v (3, n), w (3, n), mm (2, 2, n), idx,
+ * table and o, with s = 0.75; NULL when refused. */
+static eg_plan* vecs_plan(
+    eg_ctx* ctx, eg_unit* vecs, int64_t n, eg_plane* const planes[6])
+{
+    const int32_t plane_slots[6]  = { 0, 1, 2, 3, 4, 6 };
+    const int32_t uslot           = 7;
+    const eg_value_kind ukinds[1] = { EG_VALUE_REAL };
+    const eg_value uvals[1]       = { { .r = 0.75 } };
+    struct eg_bind_desc bd;
+    memset(&bd, 0, sizeof(bd));
+    bd.struct_size    = sizeof(bd);
+    bd.n_planes       = 6;
+    bd.plane_slots    = plane_slots;
+    bd.planes         = (eg_plane**)planes;
+    bd.n_uniforms     = 1;
+    bd.uniform_slots  = &uslot;
+    bd.uniform_kinds  = ukinds;
+    bd.uniform_values = uvals;
+    eg_plan* p        = NULL;
+    for (int k = 0; k < 6; ++k)
+        if (planes[k] == NULL)
+            return NULL;
+    if (plan(ctx, vecs, EG_STRUCTURE_HOST_TEAM, n, 0, NULL, NULL, &p) != EG_OK)
+        return NULL;
+    if (eg_bind(ctx, p, &bd) != EG_OK) {
+        eg_plan_free(ctx, p);
+        return NULL;
+    }
+    return p;
+}
+
+/* What the rule refuses when the views of a written plane match in part, what
+ * it admits when no node writes a shared read, and what a refused or stale
+ * table still does. */
+static void check_table_range_views(eg_ctx* ctx, eg_unit* axpb)
+{
+    enum { K = 64, N = 40 };
+    static double v[3 * K], w[3 * K], mm[4 * K], o[K], buf[3 * K],
+        before[3 * K];
+    static int32_t idx[K];
+    for (int i = 0; i < K; ++i)
+        idx[i] = i % 5;
+    for (int i = 0; i < 3 * K; ++i)
+        v[i] = w[i] = buf[i] = 0.25 * i;
+    for (int i = 0; i < 4 * K; ++i)
+        mm[i] = 0.5;
+    struct tensor tv, tw, tmm, ti, to, tb, tw3;
+    eg_plane *pv      = wrap_nd(ctx, &tv, v, kDLFloat, 64, 2, 3, K, 0),
+             *pw      = wrap_nd(ctx, &tw, w, kDLFloat, 64, 2, 3, K, 0),
+             *pmm     = wrap_nd(ctx, &tmm, mm, kDLFloat, 64, 3, 2, 2, K),
+             *pi      = wrap_nd(ctx, &ti, idx, kDLInt, 32, 1, K, 0, 0),
+             *po      = wrap_nd(ctx, &to, o, kDLFloat, 64, 1, K, 0, 0);
+    eg_unit* vecs     = NULL;
+    eg_graph* g       = NULL;
+    eg_plan* plans[2] = { NULL, NULL };
+    if (load(ctx, "vecs", 0x71, &vecs) != EG_OK) {
+        check(0, "range views: the vecs unit loads");
+        return;
+    }
+    /* one launch whose LOOKUP table is the very plane it writes as its output
+     * o: the same view, read at a computed index */
+    eg_plane* same[6] = { pv, pw, pmm, pi, po, po };
+    plans[0]          = vecs_plan(ctx, vecs, K, same);
+    check(plans[0]
+            && first_granule(table_of_launches(ctx, plans, 1, &g))
+                == EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL,
+        "a table whose LOOKUP slot is bound to the same view its node writes "
+        "refuses a range NOT_SAMPLE_LOCAL");
+    eg_graph_free(ctx, g);
+    eg_plan_free(ctx, plans[0]);
+
+    /* the first node writes buf as (64,); the second reads buf from the same
+     * base as its (3, 64) per-sample input w */
+    eg_plane *pb         = wrap(ctx, &tb, buf, K, kDLFloat, 64),
+             *pw3        = wrap_nd(ctx, &tw3, buf, kDLFloat, 64, 2, 3, K, 0);
+    eg_plane* shifted[6] = { pv, pw3, pmm, pi, NULL, po };
+    struct tensor tt;
+    static double table[7];
+    shifted[4] = wrap_nd(ctx, &tt, table, kDLFloat, 64, 1, 7, 0, 0);
+    plans[0]   = axpb_in_place(ctx, axpb, pb, K);
+    plans[1]   = vecs_plan(ctx, vecs, K, shifted);
+    check(plans[0] && plans[1]
+            && first_granule(table_of_launches(ctx, plans, 2, &g))
+                == EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL,
+        "a table where one node writes a (64,) plane and another reads a (3, "
+        "64) plane from the same base refuses a range "
+        "NOT_SAMPLE_LOCAL");
+    eg_graph_free(ctx, g);
+    eg_plan_free(ctx, plans[1]);
+    eg_plane_free(ctx, shifted[4]);
+    eg_plane_free(ctx, pw3);
+
+    /* the table of the first row's refusal kind still runs whole: axpb in
+     * place, then widesum reading it at e * 3 + c */
+    eg_unit* widesum = NULL;
+    struct tensor ty;
+    static double y[K];
+    eg_plane* py             = wrap(ctx, &ty, y, K, kDLFloat, 64);
+    eg_plane* wide_planes[2] = { py, pb };
+    int ok = plans[0] && py && load(ctx, "widesum", 0xBB, &widesum) == EG_OK
+        && plan(ctx, widesum, EG_STRUCTURE_HOST_TEAM, K, 0, NULL, NULL,
+               &plans[1])
+            == EG_OK
+        && bind_planes(ctx, plans[1], wide_planes, 2) == EG_OK;
+    const eagle_host_table* refused
+        = ok ? table_of_launches(ctx, plans, 2, &g) : NULL;
+    ok = first_granule(refused) == EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL
+        && eagle_host_table_run(refused) == EAGLE_HOST_TABLE_OK;
+    for (int e = 0; ok && e < K; ++e) {
+        double want = 0.0, scale = 1.0;
+        for (int c = 0; c < 3; ++c, scale *= 10.0) {
+            const int at = 3 * e + c < K ? 3 * e + c : K - 1;
+            want += scale * (0.5 * (0.25 * at) + 1.0);
+        }
+        ok = y[e] == want && buf[e] == 0.5 * (0.25 * e) + 1.0;
+    }
+    check(ok,
+        "after a range is refused NOT_SAMPLE_LOCAL, the whole run of the same "
+        "table runs and gives the plain loop's values "
+        "(axpb, then widesum reading it, bitwise)");
+    eg_graph_free(ctx, g);
+    eg_plan_free(ctx, plans[1]);
+    eg_unit_free(ctx, widesum);
+
+    /* a stale table's range runs nothing */
+    const eagle_host_table* stale = table_of_launches(ctx, plans, 1, &g);
+    static const double a = 0.5, b = 1.0;
+    ok = stale != NULL && first_granule(stale) == EAGLE_HOST_TABLE_OK
+        && bind(ctx, plans[0], pb, pb, &a, &b) == EG_OK;
+    memcpy(before, buf, sizeof(buf));
+    check(ok
+            && eagle_host_table_run_range(stale, 0, K) == EAGLE_HOST_TABLE_STALE
+            && memcmp(before, buf, sizeof(buf)) == 0,
+        "a range of a stale table answers STALE and leaves its plane "
+        "unchanged");
+    eg_graph_free(ctx, g);
+    eg_plan_free(ctx, plans[0]);
+
+    /* (8, -8): base on a granule edge, a negative count whose end would be a
+     * granule edge */
+    plans[0] = axpb_in_place(ctx, axpb, pb, K);
+    const eagle_host_table* plain
+        = plans[0] ? table_of_launches(ctx, plans, 1, &g) : NULL;
+    memcpy(before, buf, sizeof(buf));
+    check(plain
+            && eagle_host_table_run_range(plain, 8, -8)
+                == EAGLE_HOST_TABLE_BAD_RANGE
+            && memcmp(before, buf, sizeof(buf)) == 0,
+        "a range (8, -8) is refused BAD_RANGE and runs nothing");
+    eg_graph_free(ctx, g);
+    eg_plan_free(ctx, plans[0]);
+    eg_plane_free(ctx, pb);
+    eg_plane_free(ctx, py);
+
+    /* two launches reading one GATHER matrix no node writes: the range runs and
+     * equals the whole run */
+    eg_unit* gathb = NULL;
+    static double ya[N], yr[N], m[16];
+    for (int i = 0; i < 16; ++i)
+        m[i] = 0.125 * i - 0.5;
+    struct tensor tya, tyr, tm;
+    eg_plane *pya             = wrap(ctx, &tya, ya, N, kDLFloat, 64),
+             *pyr             = wrap(ctx, &tyr, yr, N, kDLFloat, 64),
+             *pm              = wrap_nd(ctx, &tm, m, kDLFloat, 64, 3, 2, 2, 4);
+    eg_plane *whole_planes[2] = { pya, pm }, *ranged_planes[2] = { pyr, pm };
+    eg_plan *pa = NULL, *pr = NULL;
+    ok = pya && pyr && pm && load(ctx, "gathb", 0x61, &gathb) == EG_OK
+        && plan(ctx, gathb, EG_STRUCTURE_HOST_TEAM, N, 0, NULL, NULL, &pa)
+            == EG_OK
+        && plan(ctx, gathb, EG_STRUCTURE_HOST_TEAM, N, 0, NULL, NULL, &pr)
+            == EG_OK
+        && bind_planes(ctx, pa, whole_planes, 2) == EG_OK
+        && bind_planes(ctx, pr, ranged_planes, 2) == EG_OK;
+    eg_plan *twice_a[2] = { pa, pa }, *twice_r[2] = { pr, pr };
+    eg_graph *ga = NULL, *gr = NULL;
+    const eagle_host_table *ta
+        = ok ? table_of_launches(ctx, twice_a, 2, &ga) : NULL,
+        *tr = ok ? table_of_launches(ctx, twice_r, 2, &gr) : NULL;
+    ok      = ta && tr && eagle_host_table_run(ta) == EAGLE_HOST_TABLE_OK
+        && eagle_host_table_run_range(tr, 0, 8) == EAGLE_HOST_TABLE_OK
+        && eagle_host_table_run_range(tr, 8, N - 8) == EAGLE_HOST_TABLE_OK;
+    check(ok && memcmp(ya, yr, sizeof(ya)) == 0 && ya[1] != 0.0,
+        "a table of two launches reading one GATHER matrix that no node writes "
+        "runs the ranges [0, 8), [8, 40) and equals its "
+        "whole run (bitwise)");
+    eg_graph_free(ctx, ga);
+    eg_graph_free(ctx, gr);
+    eg_plan_free(ctx, pa);
+    eg_plan_free(ctx, pr);
+    eg_plane_free(ctx, pya);
+    eg_plane_free(ctx, pyr);
+    eg_plane_free(ctx, pm);
+    eg_unit_free(ctx, gathb);
+    eg_plane_free(ctx, pv);
+    eg_plane_free(ctx, pw);
+    eg_plane_free(ctx, pmm);
+    eg_plane_free(ctx, pi);
+    eg_plane_free(ctx, po);
+    eg_unit_free(ctx, vecs);
+}
+
 /* Whether heap_in_use sees an allocation (a sanitizer's own allocator may count
  * none). */
 static int heap_counts_allocations(void)
@@ -7422,7 +7624,7 @@ static void check_retired_names(void) {
         check(dlsym(RTLD_DEFAULT, entries[i]) == NULL, what);
     }
     check(dlsym(RTLD_DEFAULT, "eg_emulated_layout") != NULL, "eg_emulated_layout is exported");
-    check(EG_DOOR_VERSION_MAJOR == 5u && EG_META_SCHEMA_MAJOR == 6u, "the run door is major 5; the unit meta is schema major 6");
+    check(EG_DOOR_VERSION_MAJOR == 6u && EG_META_SCHEMA_MAJOR == 6u, "the run door is major 6; the unit meta is schema major 6");
 }
 
 /* ---- typed uniforms: the conversion table, and the sentences around it ----
@@ -8423,7 +8625,7 @@ static void check_device_count(eg_ctx* ctx) {
 }
 
 /* A host context is one queue: the three stream calls refuse it BAD_REQUEST by the same words, in either build of the door,
- * and a NULL stream pointer is refused after the context kind. */
+ * and a NULL stream pointer is refused after the context kind; no capture blocks that queue. */
 static void check_host_streams(eg_ctx* ctx) {
     uint64_t stream = 7;
     const char* why = "host-only context: it has one queue";
@@ -8436,6 +8638,9 @@ static void check_host_streams(eg_ctx* ctx) {
           "eg_stream_free on a host context: BAD_REQUEST (host-only context: it has one queue)");
     check(eg_stream_sync(ctx, 1) == EG_BAD_REQUEST && reason_has(ctx, "eg_stream_sync") && reason_has(ctx, why),
           "eg_stream_sync on a host context: BAD_REQUEST (host-only context: it has one queue)");
+    int32_t blocked = 7;
+    check(eg_stream_blocked(ctx, &blocked) == EG_OK && blocked == 0, "eg_stream_blocked on a host context: 0, no capture keeps its queue from taking work");
+    check(eg_stream_blocked(ctx, NULL) == EG_BAD_REQUEST && reason_has(ctx, "eg_stream_blocked: blocked is NULL"), "eg_stream_blocked without a place for the answer: BAD_REQUEST by name");
 }
 
 /* Events on a host context: record stamps a steady clock, elapsed is the difference of two stamps in milliseconds, an event
@@ -13685,6 +13890,7 @@ int main(int argc, char** argv) {
             check_table_range_refused(ctx, unit);
             check_table_range_threads(ctx, unit);
             check_table_stale_heads(ctx, unit);
+            check_table_range_views(ctx, unit);
             check_plan_reads(ctx, unit);
             check_host_node_eager(ctx);
             check_host_node_strided(ctx);
