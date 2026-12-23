@@ -53,8 +53,10 @@ jobs:
           set -euo pipefail
           DOXYGEN_VERSION=1.18.0
           DOXYGEN_SHA256=14fa81bdc34171edb5f1f02b1d60e74802f0439b77fa44e592565d517d72df90
-          curl -fsSL -o /tmp/doxygen.tar.gz \
-            "https://www.doxygen.nl/files/doxygen-${DOXYGEN_VERSION}.linux.bin.tar.gz"
+          # the project's own release page serves the same file as doxygen.nl, whose download a hosted runner does
+          # not always get whole; the checksum below decides either way
+          curl -fsSL --retry 3 -o /tmp/doxygen.tar.gz \
+            "https://github.com/doxygen/doxygen/releases/download/Release_${DOXYGEN_VERSION//./_}/doxygen-${DOXYGEN_VERSION}.linux.bin.tar.gz"
           echo "${DOXYGEN_SHA256}  /tmp/doxygen.tar.gz" | sha256sum -c -
           tar -xzf /tmp/doxygen.tar.gz -C /tmp
           echo "/tmp/doxygen-${DOXYGEN_VERSION}/bin" >> "$GITHUB_PATH"
