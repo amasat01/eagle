@@ -58,8 +58,10 @@ static inline const char* eagle_host_table_message(int status)
         ? "eagle host table: the graph was bound again or rebuilt since the "
           "table was made; call host_table() again"
         : status == EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL
-        ? "eagle host table: a node couples samples, so the table cannot run a "
-          "sample range; use eagle_host_table_run"
+        ? "eagle host table: the table cannot run a sample range, because a "
+          "node "
+          "couples samples or no unit states that it is sample local; use "
+          "eagle_host_table_run"
         : status == EAGLE_HOST_TABLE_BAD_RANGE
         ? "eagle host table: the range is not whole granules, or lies outside "
           "the "

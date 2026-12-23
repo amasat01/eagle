@@ -499,9 +499,13 @@ inline plugin::GRefMirror team_mirror(const DLTensor& d, const TeamPlaneFacts& t
     return m;
 }
 
-/** @brief True when @p t is one compact row-major range (no strides, or the compact ones). */
+/** @brief True when @p t is one compact row-major range (no strides, or the
+ * compact ones; an array holding nothing is compact). */
 inline bool compact(const DLTensor& t) {
     if (t.strides == nullptr) return true;
+    for (int i = 0; i < t.ndim; ++i)
+        if (t.shape[i] == 0)
+            return true;
     std::int64_t expect = 1;
     for (int i = t.ndim - 1; i >= 0; --i) {
         if (t.shape[i] > 1 && t.strides[i] != expect) return false;

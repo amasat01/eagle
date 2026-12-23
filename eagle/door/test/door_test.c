@@ -3343,6 +3343,17 @@ static void check_host_node_strided(eg_ctx* ctx) {
     eg_plane* pd = wrap(ctx, &td, dense, 4, kDLFloat, 64);
     check(pd && nsc && host_call1(ctx, nsc, pd, EG_ACCESS_READ | EG_ACCESS_WRITE) == EG_OK && scale.calls == 1 && dense[3] == 8.0,
           "eg_host_call: a contiguous array still runs and is written");
+    int64_t empty_strides[2] = { 6, 2 };
+    struct tensor te;
+    eg_plane* pe                 = wrap(ctx, &te, dense, 0, kDLFloat, 64);
+    te.managed.dl_tensor.ndim    = 2;
+    te.managed.dl_tensor.strides = empty_strides;
+    te.shape[0]                  = 0;
+    te.shape[1]                  = 3;
+    check(pe && nsc && host_call1(ctx, nsc, pe, EG_ACCESS_READ) == EG_OK,
+        "eg_host_call: a zero-size array with non-compact strides is accepted "
+        "(it holds nothing)");
+    eg_plane_free(ctx, pe);
     eg_host_node_free(ctx, nsc);
     eg_plane_free(ctx, ps);
     eg_plane_free(ctx, pd);
@@ -5255,6 +5266,17 @@ static void check_slot_kinds(eg_ctx* ctx, const char* path) {
     all = all && eg_launch(ctx, p, NULL) == EG_BAD_REQUEST && reason_has(ctx, "unbound");
     check(all, "vecs refusals: a plane of the wrong rank or shape, a wrong dtype, binding the sample count, an unbound "
                "slot, each BAD_REQUEST by name");
+    /* an array holding nothing is contiguous whatever its strides */
+    int64_t empty_strides[2] = { 6, 2 };
+    struct tensor tempty;
+    eg_plane* pempty = wrap_nd(ctx, &tempty, table, kDLFloat, 64, 2, 0, 3, 0);
+    tempty.managed.dl_tensor.strides = empty_strides;
+    b1.plane_slots                   = tab_slot;
+    b1.planes                        = &pempty;
+    check(pempty && eg_bind(ctx, p, &b1) == EG_OK,
+        "eg_bind: a zero-size table with non-compact strides is accepted (it "
+        "holds nothing)");
+    eg_plane_free(ctx, pempty);
     ok = eg_plan_free(ctx, p) == EG_OK && eg_unit_free(ctx, unit) == EG_OK;
     for (int i = 0; i < 6; ++i) ok = ok && eg_plane_free(ctx, planes[i]) == EG_OK;
     check(ok, "vecs plan, planes and unit freed");

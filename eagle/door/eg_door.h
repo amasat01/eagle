@@ -2125,7 +2125,8 @@ eg_status eg_graph_node_enable(eg_ctx* ctx, eg_graph* graph, int32_t node, int32
  * tiles of their plans. Only a graph of launches of HOST_TEAM plans of plain units (no stages, segments, groups, class dispatch, cells,
  * checks or live count) has one: any other node is refused NOT_WRITTEN by name, as is a graph ended with EG_RECORD_DIFF. The table
  * snapshots the plans' bindings: a ``eg_bind`` or ``eg_clear`` on one of them makes it stale, ``eagle_host_table_run`` then returns
- * EAGLE_HOST_TABLE_STALE and runs nothing, and the next ``eg_graph_host_table`` makes a new one. The table lives as long as the graph.
+ * EAGLE_HOST_TABLE_STALE and runs nothing, and the next ``eg_graph_host_table`` makes a new one. The table lives as long as the graph. A table of the door refuses a range run with
+ * EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL and runs nothing, because no unit states that it is sample local.
  * ``eg_graph_driver_graph`` writes to ``*handle`` the ``CUgraph`` of a DEVICE graph that is one capture (a run of a runner or a host call
  * splits a recording into steps: refused NOT_WRITTEN by name). The handle is borrowed: valid while the graph lives, to be added to another
  * CUDA graph as a child node (which copies it); the graph must outlive what runs the copy, whose host nodes hold the graph's references.
