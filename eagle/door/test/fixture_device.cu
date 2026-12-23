@@ -64,7 +64,7 @@ extern "C" __global__ void dcells(ScalarHandle tot, ScalarHandle mx, ScalarHandl
     }
 }
 
-// dprefixsum: the row of 4 samples a live lane leads sums the live lanes of the row (tot) and has no compensation (tot_comp).
+// dprefixsum: the row of 4 samples a live sample leads sums the live samples of the row (tot) and has no compensation (tot_comp).
 extern "C" __global__ void dprefixsum(ScalarHandle tot, ScalarHandle comp, ScalarHandle x, ScalarHandle cnt, long long base,
                                       long long count, long long nSamples) {
     const long long flat = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -79,7 +79,7 @@ extern "C" __global__ void dprefixsum(ScalarHandle tot, ScalarHandle comp, Scala
     static_cast<double*>(comp.data)[i / 4] = 0.0;
 }
 
-// dkeyed: acc[i / 4] += x[i] and comp[i / 4] += 0.5 for the 4 samples of the key the lane leads; the fold:
+// dkeyed: acc[i / 4] += x[i] and comp[i / 4] += 0.5 for the 4 samples of the key the sample leads; the fold:
 // acc += comp, comp = 0.125 over the target's slots.
 extern "C" __global__ void dkeyed(ScalarHandle acc, ScalarHandle comp, ScalarHandle x, long long base, long long count,
                                   long long nSamples) {
@@ -127,7 +127,7 @@ extern "C" __global__ void dcount(ScalarHandle k, ScalarHandle limit, ScalarHand
     }
 }
 
-// dprefix: the first *cnt lanes (the live prefix count, a uint32 cell) hold y = 2 x + 1.
+// dprefix: the first *cnt samples (the live prefix count, a uint32 cell) hold y = 2 x + 1.
 extern "C" __global__ void dprefix(ScalarHandle y, ScalarHandle x, ScalarHandle cnt, long long base, long long count,
                                    long long nSamples) {
     const long long flat = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -506,7 +506,7 @@ extern "C" __global__ void sga(ScalarHandle k, ScalarHandle limit, ScalarHandle 
 }
 
 // dscat / dscatp: acc[idx[i]] += val[i] * tbl[jdx[i]] with a data-indexed zeroed PLANE_OUT write (acc) and table read (tbl). dscat is the CHECKED build: an
-// index outside its slot's length skips the lane and claims the fault cell with one atomic compare-and-swap of cell 0 (the slot), the winner writing
+// index outside its slot's length skips the sample and claims the fault cell with one atomic compare-and-swap of cell 0 (the slot), the winner writing
 // cell 1 (the index), as the lowering will emit it; dscatp is the same unit built unchecked.
 __device__ inline void scat_claim(ScalarHandle fault, long long slot, long long index) {
     auto* cell = static_cast<unsigned long long*>(fault.data);
@@ -539,7 +539,7 @@ extern "C" __global__ void dscatp(ScalarHandle idx, ScalarHandle jdx, ScalarHand
     scat_body<false>(idx, jdx, val, acc, tbl, none, base, count);
 }
 
-// dpall, dpallf: the row of 4 samples a live lane leads holds the sum (tot, no compensation), min and max of the row's live lanes.
+// dpall, dpallf: the row of 4 samples a live sample leads holds the sum (tot, no compensation), min and max of the row's live samples.
 template <class T>
 __device__ void prefix_row(ScalarHandle tot, ScalarHandle comp, ScalarHandle mn, ScalarHandle mx, ScalarHandle x, ScalarHandle cnt,
                            long long base, long long count, long long nSamples) {
@@ -572,7 +572,7 @@ extern "C" __global__ void dpallf(ScalarHandle tot, ScalarHandle comp, ScalarHan
 }
 
 // dpallb: the banded twin. A sum row is a partial of four floats (hi, lo, tail, error) holding the sum of the small integers ik;
-// the min and max rows copy the 8-byte cells of the first and last live lane of the row (x rises along a row).
+// the min and max rows copy the 8-byte cells of the first and last live sample of the row (x rises along a row).
 extern "C" __global__ void dpallb(ScalarHandle tot, ScalarHandle comp, ScalarHandle mn, ScalarHandle mx, ScalarHandle x,
                                   ScalarHandle ik, ScalarHandle cnt, long long base, long long count, long long nSamples) {
     const long long flat = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -619,7 +619,7 @@ extern "C" __global__ void doncb(ScalarHandle t, long long base, long long count
     static_cast<double*>(t.data)[0] = static_cast<double>(nSamples) + 100.0;
 }
 
-// dsum: the row of 4 samples a lane leads holds the sum of cross over the row (tot, no compensation).
+// dsum: the row of 4 samples a sample leads holds the sum of cross over the row (tot, no compensation).
 extern "C" __global__ void dsum(ScalarHandle tot, ScalarHandle comp, ScalarHandle cross, long long base, long long count,
                                 long long nSamples) {
     const long long flat = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -658,7 +658,7 @@ extern "C" __global__ void dtread__fold(ScalarHandle acc, ScalarHandle comp, Sca
     static_cast<double*>(comp.data)[i] = 0.125;
 }
 
-// dord: an ordered scatter of one chunk per block: o[key] += v in lane order; key -1 is skipped, another key outside the cells of o
+// dord: an ordered scatter of one chunk per block: o[key] += v in sample order; key -1 is skipped, another key outside the cells of o
 // drops the add and sets flag 1.
 extern "C" __global__ void dord(ScalarHandle o, ScalarHandle key, ScalarHandle v, ScalarHandle status, long long base,
                                 long long chunks, long long nSamples) {
@@ -676,8 +676,8 @@ extern "C" __global__ void dord(ScalarHandle o, ScalarHandle key, ScalarHandle v
     }
 }
 
-// dwinw: the team stage of "dwin32" / "dwin64": each lane offers its sample number to the winner of its key (x read as an
-// integer, keys 0 to 3); the least number wins. A plane refilled with anything but all ones keeps that value where no lane won.
+// dwinw: the team stage of "dwin32" / "dwin64": each sample offers its number to the winner of its key (x read as an
+// integer, keys 0 to 3); the least number wins. A plane refilled with anything but all ones keeps that value where no sample won.
 template <typename WordT>
 __device__ void winScatter(ScalarHandle x, ScalarHandle win, long long nSamples) {
     const long long i = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -686,7 +686,7 @@ __device__ void winScatter(ScalarHandle x, ScalarHandle win, long long nSamples)
     if (key >= 0 && key < 4) atomicMin(static_cast<WordT*>(win.data) + key, static_cast<WordT>(i));
 }
 
-// dwinr: the sample stage: y[i] is the winner of key i % 4, -1 where the plane holds all ones (no lane won).
+// dwinr: the sample stage: y[i] is the winner of key i % 4, -1 where the plane holds all ones (no sample won).
 template <typename WordT>
 __device__ void winRead(ScalarHandle y, ScalarHandle win, long long base, long long count) {
     const long long flat = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;

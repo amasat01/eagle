@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # The sample words of this tree: one of the N independent inputs is a sample; lane names an execution slot, a group's
-# membership or a third thing only. Four searches over the tracked files of the repository (pages under docs/, the
-# release history and the device sources of the other machine's part excluded):
+# membership or a third thing only. Four searches over the tracked files of the repository (pages under docs/ and the
+# release history excluded):
 #   1. IDENTIFIERS: every token holding the word lane (any case, but not plane), other than the bare words lane and
 #      lanes themselves, is one row of test/slot_names.txt with its class and its meaning;
 #   2. PHRASES that can only mean a sample are found nowhere: ``lane axis/axes/space/set/order/index/indices/label/
@@ -58,9 +58,9 @@ while (my $path = <$lf>) {
 ' "$1" "$2" "$3" "$4"
 }
 
-# The tracked files the search reads: no pages, no history, no device sources (their part is the other machine's), no list.
+# The tracked files the search reads: no pages, no history, no list.
 tracked() {
-    (cd "$root" && git ls-files) | grep -v -E '^docs/|^CHANGELOG\.md$|\.(svg|png|cu|cuh)$|/door_device_test\.c$|/sample_words\.sh$|/slot_(names|files)\.txt$'
+    (cd "$root" && git ls-files) | grep -v -E '^docs/|^CHANGELOG\.md$|\.(svg|png)$|/sample_words\.sh$|/slot_(names|files)\.txt$'
 }
 
 check() {

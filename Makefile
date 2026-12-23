@@ -35,6 +35,10 @@ SITE_SRC    ?=
 CPU_FACTS_DIR  ?=
 CUDA_FACTS_DIR ?=
 CPU_FACTS      ?=
+# The IR contract's integer header (raptor_integers.h), a named input of every aether configure: its directory, by default the one
+# in the raptor checkout RAPTOR_SRC.
+RAPTOR_SRC     ?=
+INTEGERS_DIR   ?= $(if $(RAPTOR_SRC),$(RAPTOR_SRC)/rs/core/include)
 GPU_RUN     ?=
 # The CPU legs compile device code for one architecture and never execute it (CI: sm_70).
 CPU_CUDA_ARCH ?= 70
@@ -48,6 +52,7 @@ CONSTRAINTS := $(CURDIR)/ci/constraints.txt
 need = @command -v $(1) >/dev/null 2>&1 || { echo "gate: $(2) is not available ($(1)); set it in the environment" >&2; exit 2; }
 need_aether = @[ -n "$(AETHER_SRC)" ] && [ -d "$(AETHER_SRC)/aether" ] || { echo "gate: AETHER_SRC (the aether repository root) is required for the C++ legs" >&2; exit 2; }
 need_facts = @[ -d "$(CPU_FACTS_DIR)" ] && [ -f "$(CPU_FACTS)" ] || { echo "gate: CPU_FACTS_DIR (the directory of the facts header aether's configure reads) and CPU_FACTS (that header) are required" >&2; exit 2; }
+need_integers = @[ -f "$(INTEGERS_DIR)/raptor_integers.h" ] || { echo "gate: INTEGERS_DIR (the directory holding the IR contract's raptor_integers.h; RAPTOR_SRC names its checkout) is required" >&2; exit 2; }
 need_cxx = @[ "$(origin CXX)" != default ] || { echo "gate: CXX is not set in the environment (a g++ for the C++ legs)" >&2; exit 2; }
 NVCC = $(or $(CUDACXX),$(if $(CUDA_PATH),$(CUDA_PATH)/bin/nvcc))
 need_nvcc = @[ -n "$(NVCC)" ] && [ -x "$(NVCC)" ] || { echo "gate: no nvcc: set CUDACXX (or CUDA_PATH with bin/nvcc)" >&2; exit 2; }
@@ -101,8 +106,9 @@ gate-door-cmake:
 	$(call need_aether)
 	$(call need_cxx)
 	$(call need_facts)
+	$(call need_integers)
 	mkdir -p "$(GD)"
-	cmake -DAETHER_FACTS_DIR="$(CPU_FACTS_DIR)" -DAETHER_CPP_MODE=ON -DCMAKE_INSTALL_PREFIX="$(GD)/prefix_cpp" -B "$(GD)/aether_cpp" -S "$(AETHER_SRC)"
+	cmake -DAETHER_FACTS_DIR="$(CPU_FACTS_DIR)" -DAETHER_INTEGERS_DIR="$(INTEGERS_DIR)" -DAETHER_CPP_MODE=ON -DCMAKE_INSTALL_PREFIX="$(GD)/prefix_cpp" -B "$(GD)/aether_cpp" -S "$(AETHER_SRC)"
 	cmake --install "$(GD)/aether_cpp"
 	cmake -S . -B "$(GD)/door" -DEAGLE_BUILD_DOOR=ON -DEAGLE_CPP_MODE=ON -DEAGLE_BUILD_TESTS=OFF -DCMAKE_PREFIX_PATH="$(GD)/prefix_cpp" \
 	      -DEAGLE_DOOR_FACTS="$(CPU_FACTS)"
@@ -130,17 +136,18 @@ gate-lint:
 gate-cpp:
 	$(call need_aether)
 	$(call need_facts)
+	$(call need_integers)
 	$(call need_cxx)
 	@[ -n "$(CLANGXX)" ] && command -v "$(CLANGXX)" >/dev/null || { echo "gate: CLANGXX (the clang++ the header check runs) is not set in the environment" >&2; exit 2; }
 	mkdir -p "$(GD)"
-	cmake -DAETHER_FACTS_DIR="$(CPU_FACTS_DIR)" -DAETHER_CPP_MODE=ON -DCMAKE_INSTALL_PREFIX="$(GD)/prefix_cpp" -B "$(GD)/aether_cpp" -S "$(AETHER_SRC)"
+	cmake -DAETHER_FACTS_DIR="$(CPU_FACTS_DIR)" -DAETHER_INTEGERS_DIR="$(INTEGERS_DIR)" -DAETHER_CPP_MODE=ON -DCMAKE_INSTALL_PREFIX="$(GD)/prefix_cpp" -B "$(GD)/aether_cpp" -S "$(AETHER_SRC)"
 	cmake --install "$(GD)/aether_cpp"
 	cmake -B "$(GD)/cpp" -DCMAKE_PREFIX_PATH="$(GD)/prefix_cpp" -DFETCHCONTENT_QUIET=ON -DEAGLE_BUILD_TESTS=ON \
 	      -DEAGLE_TEST_REPORT=ON -DEAGLE_DEBUG_MODE=ON -DEAGLE_WARN_AS_ERR=ON -DEAGLE_CPP_MODE=ON .
 	cmake --build "$(GD)/cpp" -j$(GATE_JOBS)
 	tests/check_gate.sh cpp "$(GD)/cpp/tests/eagle_tests"
 	tests/check_headers.sh "$(CXX)" "$(GD)/prefix_cpp/include"
-	AETHER_SRC="$(AETHER_SRC)" AETHER_FACTS_DIR="$(CPU_FACTS_DIR)" tests/packaging/check_consumer_flags.sh
+	AETHER_SRC="$(AETHER_SRC)" AETHER_FACTS_DIR="$(CPU_FACTS_DIR)" AETHER_INTEGERS_DIR="$(INTEGERS_DIR)" tests/packaging/check_consumer_flags.sh
 	tests/check_headers.sh "$(CLANGXX)" "$(GD)/prefix_cpp/include"
 
 # -- the tool-script tests: the card, docs and profiling scripts under benchmarks/ and tools/, on raptor's conformance surface -----------------
@@ -176,16 +183,17 @@ gate-docs: gate-doxygen
 gate-cpp-cuda:
 	$(call need_aether)
 	$(call need_facts)
+	$(call need_integers)
 	$(call need_nvcc)
 	$(call need_cxx)
 	mkdir -p "$(GD)"
-	cmake -DAETHER_FACTS_DIR="$(CUDA_FACTS_DIR)" -DAETHER_CPP_MODE=OFF -DCMAKE_CUDA_COMPILER="$(NVCC)" -DCMAKE_CUDA_HOST_COMPILER="$(CXX)" -DCMAKE_INSTALL_PREFIX="$(GD)/prefix_cuda" -B "$(GD)/aether_cuda" -S "$(AETHER_SRC)"
+	cmake -DAETHER_FACTS_DIR="$(CUDA_FACTS_DIR)" -DAETHER_INTEGERS_DIR="$(INTEGERS_DIR)" -DAETHER_CPP_MODE=OFF -DCMAKE_CUDA_COMPILER="$(NVCC)" -DCMAKE_CUDA_HOST_COMPILER="$(CXX)" -DCMAKE_INSTALL_PREFIX="$(GD)/prefix_cuda" -B "$(GD)/aether_cuda" -S "$(AETHER_SRC)"
 	cmake --install "$(GD)/aether_cuda"
 	cmake -B "$(GD)/cuda" -DCMAKE_PREFIX_PATH="$(GD)/prefix_cuda" -DCMAKE_CUDA_COMPILER="$(NVCC)" -DCMAKE_CUDA_HOST_COMPILER="$(CXX)" -DFETCHCONTENT_QUIET=ON \
 	      -DEAGLE_BUILD_TESTS=ON -DEAGLE_TEST_REPORT=ON -DEAGLE_DEBUG_MODE=ON -DEAGLE_WARN_AS_ERR=ON -DEAGLE_CUDA_ARCHS=native .
 	cmake --build "$(GD)/cuda" -j$(GATE_JOBS)
 	$(GPU_RUN) tests/check_gate.sh cuda "$(GD)/cuda/tests/eagle_tests"
-	AETHER_SRC="$(AETHER_SRC)" AETHER_FACTS_DIR="$(CUDA_FACTS_DIR)" NVCC="$(NVCC)" CUDAHOSTCXX="$(CXX)" tests/packaging/check_consumer_flags_cuda.sh
+	AETHER_SRC="$(AETHER_SRC)" AETHER_FACTS_DIR="$(CUDA_FACTS_DIR)" AETHER_INTEGERS_DIR="$(INTEGERS_DIR)" NVCC="$(NVCC)" CUDAHOSTCXX="$(CXX)" tests/packaging/check_consumer_flags_cuda.sh
 
 # ======================================================================================================================
 # The CI-only jobs. CI calls these; they are not part of `gate`. The commands are the ones the workflow carried.
@@ -196,8 +204,9 @@ gate-cpp-cuda:
 sanitize-cpp:
 	$(call need_aether)
 	$(call need_facts)
+	$(call need_integers)
 	mkdir -p "$(GD)"
-	cmake -DAETHER_FACTS_DIR="$(CPU_FACTS_DIR)" -DAETHER_CPP_MODE=ON -DCMAKE_INSTALL_PREFIX="$(GD)/prefix_san" -B "$(GD)/aether_san" -S "$(AETHER_SRC)"
+	cmake -DAETHER_FACTS_DIR="$(CPU_FACTS_DIR)" -DAETHER_INTEGERS_DIR="$(INTEGERS_DIR)" -DAETHER_CPP_MODE=ON -DCMAKE_INSTALL_PREFIX="$(GD)/prefix_san" -B "$(GD)/aether_san" -S "$(AETHER_SRC)"
 	cmake --install "$(GD)/aether_san"
 	cmake -B "$(GD)/san" -DCMAKE_PREFIX_PATH="$(GD)/prefix_san" -DFETCHCONTENT_QUIET=ON -DEAGLE_BUILD_TESTS=ON \
 	      -DEAGLE_DEBUG_MODE=ON -DEAGLE_CPP_MODE=ON -DEAGLE_SANITIZERS=address,undefined .
@@ -225,8 +234,9 @@ TSAN_CXX  ?= $(or $(CLANGXX),$(CXX))
 tsan-cpp:
 	$(call need_aether)
 	$(call need_facts)
+	$(call need_integers)
 	mkdir -p "$(GD)"
-	cmake -DAETHER_FACTS_DIR="$(CPU_FACTS_DIR)" -DAETHER_CPP_MODE=ON -DCMAKE_INSTALL_PREFIX="$(GD)/prefix_cpp" -B "$(GD)/aether_cpp" -S "$(AETHER_SRC)"
+	cmake -DAETHER_FACTS_DIR="$(CPU_FACTS_DIR)" -DAETHER_INTEGERS_DIR="$(INTEGERS_DIR)" -DAETHER_CPP_MODE=ON -DCMAKE_INSTALL_PREFIX="$(GD)/prefix_cpp" -B "$(GD)/aether_cpp" -S "$(AETHER_SRC)"
 	cmake --install "$(GD)/aether_cpp"
 	cmake -B "$(GD)/tsan_cpp" -DCMAKE_CXX_COMPILER="$(TSAN_CXX)" -DCMAKE_PREFIX_PATH="$(GD)/prefix_cpp" -DFETCHCONTENT_QUIET=ON \
 	      -DEAGLE_BUILD_TESTS=ON -DEAGLE_CPP_MODE=ON -DEAGLE_SANITIZERS=thread .

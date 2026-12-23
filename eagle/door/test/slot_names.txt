@@ -27,3 +27,6 @@ test_the_ensemble_asks_for_the_lane_pipe_issue_occupancy_register_dram_and_stall
 MeasuredMixedGroupsReplaceTheIndependentLanesPrior slot a test name: groups of lanes of a warp that mix, against the independent prior
 HostBoxedWholeAndAlignedPartitionsOwnTheirLanes slot a test name of the thread box: the box's lanes
 DeviceBoxedWholeAndAlignedPartitionsOwnTheirLanes slot a test name of the thread box: the box's lanes
+kAccumTermsPerLane slot the terms each lane of a warp folds before the warp reduce
+long_lanes slot the lanes of a warp that hold a long stretch of keys, as ballot bits
+bad_lanes slot the lanes of a warp that read a key outside the bound, as ballot bits

@@ -123,7 +123,7 @@ Steps per sample at N = 10,000,000 (reference arm): accepted min 322 / median 37
 
 Each tool here solves the same 13-stage adaptive problem to the same tolerance and agrees with the analytic orbit; they differ in how the per-sample control flow is written and run. Numbers below are at N = 10,000,000; the fastest arm there is hawk + eagle persistent (475 ms).
 
-- **hawk + eagle persistent.** the plain (not active-set) attempt kernel, forced through hawk's persist entry: one launch, no graph, no map, no policy kernel -- a grid of SMs blocks of 256 samples steals the next unfinished sample off a counter when their own finishes: 475 ms; the eagle graph takes 2.17× as long.
+- **hawk + eagle persistent.** the plain (not active-set) attempt kernel, forced through hawk's persist entry: one launch, no graph, no map, no policy kernel -- a grid of SMs blocks of 256 lanes steals the next unfinished sample off a counter when their own finishes: 475 ms; the eagle graph takes 2.17× as long.
 - **eagle.simulate (eagle picks the launch mode).** the same kernel through eagle.simulate, its state and parameters by name (21 lines with the kernel): 477 ms; the eagle graph takes 2.16× as long.
 - **eagle graph.** the attempt is per-sample scalar code (22 lines with its launch; the kernel finishes its own samples), one kernel per attempt looped on the device: 1.03 s.
 - **Warp per-thread kernel.** an explicit per-thread loop in a Python-embedded kernel language (74 lines, its own stages): 1.11 s.

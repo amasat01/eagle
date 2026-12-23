@@ -134,7 +134,7 @@ inline int tiles_of(std::int64_t n) { return static_cast<int>((n + tile_values<T
 constexpr int kCompactItems = 16;
 constexpr long long kCompactTile = static_cast<long long>(kBlock) * kCompactItems;
 
-/** @brief The tiles of a compaction over ``n`` lanes. */
+/** @brief The tiles of a compaction over ``n`` samples. */
 inline int compact_tiles_of(std::int64_t n) { return static_cast<int>((n + kCompactTile - 1) / kCompactTile); }
 
 /** @brief The bytes of working memory for ``tiles`` tiles whose totals take ``cell_bytes`` each: the ticket and the finished-tile
@@ -149,7 +149,7 @@ inline std::size_t state_bytes_of(std::size_t tiles, std::size_t cell_bytes) {
 template <class T>
 inline std::size_t state_bytes(std::int64_t n) { return state_bytes_of(static_cast<std::size_t>(tiles_of<T>(n)), sizeof(T) == 8 ? 16 : 8); }
 
-/** @brief The working memory of a compaction over ``n`` lanes. */
+/** @brief The working memory of a compaction over ``n`` samples. */
 inline std::size_t compact_state_bytes(std::int64_t n) { return state_bytes_of(static_cast<std::size_t>(compact_tiles_of(n)), 8); }
 
 /** @brief The tile this block works on: tiles are drawn in the order blocks start, so a tile only waits for tiles drawn before it.
@@ -311,8 +311,8 @@ __global__ void __launch_bounds__(kBlock) scan_tiles(const T* in, T* out, long l
     finish_tile(state, tiles, Cell<T>::words, self_clean, &last_tile);
 }
 
-/** @brief One compaction: the index of every lane whose mask byte is non-zero goes to ``kept`` in lane order and their number to
- *  ``count``; the rest of ``kept`` is not written. The tile's kept lanes start at the number kept by the tiles before it, so no
+/** @brief One compaction: the index of every sample whose mask byte is non-zero goes to ``kept`` in sample order and their number to
+ *  ``count``; the rest of ``kept`` is not written. The tile's kept samples start at the number kept by the tiles before it, so no
  *  intermediate array is written. ``vector``: ``keep`` is 16-byte aligned. */
 inline __global__ void __launch_bounds__(kBlock) compact_tiles(const std::uint8_t* keep, std::uint32_t* kept, std::uint32_t* count, long long n, bool vector,
                                                         bool self_clean, void* state) {
