@@ -33,7 +33,7 @@ What just happened
 - The loop body is one line, written once; ``Host::launch`` is what changes
   between the CUDA build (a device kernel over the same body) and the pure-C++
   build (an OpenMP + SIMD host loop).
-- N=1024 lanes each wrote their own prefix sum; the host and device builds
+- N=1024 samples each wrote their own prefix sum; the host and device builds
   agree on every element, not just the final total.
 - Nothing in ``02_host_dispatch.cu``/``.cpp`` names ``CUDA`` or ``OpenMP``
   directly -- the backend is a build flag (``EAGLE_CPU_ONLY``), not a code

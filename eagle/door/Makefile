@@ -338,6 +338,11 @@ $(EMPTY_ROUTES_TEST): test/empty_routes_test.c $(EMPTY_ROUTES_CTX) $(filter-out 
 	$(CC) $(DEPFLAGS) $(CFLAGS_C) -c $< -o $@.o
 	$(CXX) -o $@ $@.o $(EMPTY_ROUTES_CTX) $(filter-out $(OUT)/Context.o,$(OBJ)) $(CUDART) -ldl -lm -pthread
 
+# The programs of the host half of the conformance suite and every library they open (ci/conformance.sh builds this one
+# target, so a library a test starts to open is built there too).
+.PHONY: conformance-programs
+conformance-programs: $(TEST) $(FIXTURE) $(FIXTURE_BAD) $(FIXTURE_ALT) $(FIXTURE_OTHER_MAJOR) $(FIXTURE_WIDE) $(FIXTURE_INDEX32) $(REV_TEST) $(REV_FIXTURE) $(GRAPH_TEST) $(GRAPH_FIXTURE) $(GEMM_TEST) $(GEMM_FIXTURE)
+
 test: symbols confined $(FIXTURE) $(FIXTURE_BAD) $(FIXTURE_ALT) $(FIXTURE_OTHER_MAJOR) $(FIXTURE_WIDE) $(FIXTURE_INDEX32) $(TEST) $(REV_FIXTURE) $(REV_FIXTURE_INDEX32) $(REV_TEST) $(GRAPH_FIXTURE) $(GRAPH_TEST) $(GEMM_FIXTURE) $(GEMM_TEST) $(WEIGHT_ROWS_TEST) $(EMPTY_ROUTES_TEST)
 	$(TEST) $(FIXTURE) $(FIXTURE_BAD)
 	$(REV_TEST) $(REV_FIXTURE)

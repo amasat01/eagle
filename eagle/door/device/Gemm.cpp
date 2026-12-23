@@ -109,11 +109,19 @@ void gemm_handle_drop(Context& ctx, std::uint64_t stream) noexcept
     ctx.dev.gemm_handles.erase(at);
 }
 
-void gemm_handles_free(Context& ctx) noexcept
+std::vector<void*> gemm_handles_take(Context& ctx)
 {
-    for (const auto& h : ctx.dev.gemm_handles) cublas().destroy(reinterpret_cast<void*>(h.second));
+    std::vector<void*> handles;
+    for (const auto& h : ctx.dev.gemm_handles) {
+        void* handle = reinterpret_cast<void*>(h.second);
+        cublas().set_stream(handle, reinterpret_cast<void*>(std::uint64_t{ EG_STREAM_DRIVER_DEFAULT }));    // its own stream may go before it
+        handles.push_back(handle);
+    }
     ctx.dev.gemm_handles.clear();
+    return handles;
 }
+
+void gemm_handle_destroy(void* handle) noexcept { cublas().destroy(handle); }
 
 void gemm_product(const Context& ctx, std::uint64_t stream, const GemmCall& c,
     bool f32, const void* a, int ld_a, const void* b, int ld_b, void* out,

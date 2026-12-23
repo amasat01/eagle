@@ -145,6 +145,9 @@ struct Made {
         else device_free(*device, managed.dl_tensor.data);
     }
 };
+
+/** @brief The deleter of a plane eagle made. */
+void made_release(DLManagedTensorVersioned* tensor) { delete static_cast<Made*>(tensor->manager_ctx); }
 }  // namespace
 
 /** @brief A plane of @p shape that eagle owns, zeroed when @p zero: in host memory, in page-locked host memory (@p pinned,
@@ -178,7 +181,7 @@ eg_plane_s* make_plane(Context& ctx, const DLDataType& dtype,
     m.version.major = DLPACK_MAJOR_VERSION;
     m.version.minor = DLPACK_MINOR_VERSION;
     m.manager_ctx = made.get();
-    m.deleter = [](DLManagedTensorVersioned* t) { delete static_cast<Made*>(t->manager_ctx); };
+    m.deleter = made_release;
     m.dl_tensor.ndim = static_cast<int>(made->shape.size());
     m.dl_tensor.dtype = dtype;
     m.dl_tensor.shape = made->shape.data();
@@ -344,9 +347,21 @@ bool planes_cross_sides(
     return on_host(src) != on_host(dst);
 }
 
-/** @brief Drop one reference to @p plane; the last one owes the tensor's
- * deleter, which runs when the call has released the context's lock
- * (``Context::lock``). */
+/** @brief End @p plane, which has left the context's set: the memory of a plane eagle made is freed here, under the context's
+ *  lock (its device frees read the state other threads' calls change) and while the context still has its device; a caller's
+ *  tensor owes its deleter, which runs when the call has released that lock (``Context::lock``). */
+void plane_end(Context& ctx, eg_plane_s* plane)
+{
+    DLManagedTensorVersioned* const tensor = plane->tensor;
+    if (tensor != nullptr && tensor->deleter != nullptr && tensor->deleter != made_release) {
+        ctx.owed.add(plane);
+        return;
+    }
+    if (tensor != nullptr && tensor->deleter != nullptr) tensor->deleter(tensor);
+    delete plane;
+}
+
+/** @brief Drop one reference to @p plane; the last one ends it (``plane_end``). */
 void plane_release(Context& ctx, eg_plane_s* plane)
 {
     if (--plane->refs > 0) return;
@@ -355,10 +370,8 @@ void plane_release(Context& ctx, eg_plane_s* plane)
     if (source != nullptr) {
         delete plane;
         plane_release(ctx, source);
-    } else if (plane->tensor->deleter != nullptr) {
-        ctx.owed.add(plane);
     } else {
-        delete plane;
+        plane_end(ctx, plane);
     }
 }
 

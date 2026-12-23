@@ -59,8 +59,10 @@
  *    ``eg_graph_host_table``).
  *  - PROCESS-WIDE STATE, all of it: the host worker pool, shared by all
  *    contexts (each context states its own thread count, passed per launch);
- *    and, per library copy, the table of open unit libraries, under its own
- *    lock. Everything else lives in a context.
+ *    and, per library copy, the table of open unit libraries and the list of
+ *    device frees a caller's stream capture holds back (see
+ *    EG_STREAM_DRIVER_DEFAULT), each under its own lock. Everything else
+ *    lives in a context.
  *  - Fork: a context belongs to the process that made it. In a forked child
  *    every call on it is refused except ``eg_error`` and ``eg_ctx_free``
  *    (which then frees host memory only: no device call, no thread join).
@@ -2201,10 +2203,17 @@ eg_status eg_device_props(eg_ctx* ctx, int32_t device, struct eg_device_props* o
  *  queue a caller means when its framework names none, and the context's own stream: what is launched with no stream in
  *  scope is ordered with the work CuPy and PyTorch queue there, with no host wait. Passed to ``eg_stream_use`` like any
  *  raw stream; 0 names the same queue.
- *  While a CUDA stream capture of a blocking stream is open anywhere in the process, the driver takes no work on this queue
+ *  While a CUDA stream capture of a blocking stream of the device is open, by any thread, the driver takes no work on this queue
  *  and gives the capture up when work is tried: with this queue in scope, every call that queues work or waits is refused
  *  BAD_REQUEST naming the capture, before the driver is asked, and the capture goes on. A free is never refused: it is held
- *  and done by the first later call of any context that queues work once the capture has ended. */
+ *  and done by the first later call of any context that queues work once the capture has ended.
+ *  Beside a capture of a non-blocking stream, or with another stream in scope, a call runs as it does with no capture open,
+ *  and the capture goes on. What the door cannot do for a capture:
+ *   - one that another thread opens between the door's question and the work it queues is ended by that work;
+ *   - in a context that planned a matrix product, ``eg_ctx_free``, and ``eg_stream_free`` of a stream that was in scope, end
+ *     a capture of a non-blocking stream: the vendor library waits for the whole device, and the driver does not show such a
+ *     capture here;
+ *   - a free held back does not wait for what a non-blocking stream ran before its own capture began. */
 #define EG_STREAM_DRIVER_DEFAULT 1
 
 /** Make ``stream`` (a raw stream of the context's device, 0: the context's
@@ -2233,8 +2242,9 @@ eg_status eg_stream_free(eg_ctx* ctx, uint64_t stream);
 
 /** Block until every node queued on ``stream`` (a handle of ``eg_stream_new``, or a raw stream adopted with
  *  ``eg_stream_use``) has run; other streams are not waited for (``eg_sync`` waits for all). Status: OK; BAD_REQUEST (a
- *  handle the context does not know, a host-only context: "host-only context: it has one queue"); FAULT (the failure a
- *  host node of a device graph kept while the stream ran, as ``eg_sync``); NOT_WRITTEN (as ``eg_stream_new``). */
+ *  handle the context does not know, the driver's default stream beside an open capture of a blocking stream, a host-only
+ *  context: "host-only context: it has one queue"); FAULT (the failure a host node of a device graph kept while the stream
+ *  ran, as ``eg_sync``); NOT_WRITTEN (as ``eg_stream_new``). */
 eg_status eg_stream_sync(eg_ctx* ctx, uint64_t stream);
 
 /** Whether a CUDA stream capture keeps the calling thread's stream in scope from taking work: ``*blocked`` is 1 when the
@@ -2246,7 +2256,9 @@ eg_status eg_stream_sync(eg_ctx* ctx, uint64_t stream);
  *  show here. Status: OK; BAD_REQUEST (``blocked`` NULL). */
 eg_status eg_stream_blocked(eg_ctx* ctx, int32_t* blocked);
 
-/** Block until the context's stream is idle (seam ``stream_synchronize``). Status: OK; FAULT (also the failure a host
+/** Block until every stream of the context is idle: the driver's default stream, each queue of ``eg_stream_new`` and the
+ *  caller's stream in scope (seam ``stream_synchronize``). Status: OK; BAD_REQUEST (an open capture of a blocking stream,
+ *  whatever stream is in scope: the wait covers the driver's default stream); FAULT (also the failure a host
  *  node of a device graph kept while the stream ran, see ``eg_record_begin``). */
 eg_status eg_sync(eg_ctx* ctx);
 

@@ -27,6 +27,7 @@ This section covers what changes from 0.7.3. eagle is no longer a Python package
 
 ### Added
 
+- **Door: a CUDA stream capture of yours survives the door's calls.** A call that would end a capture you have open is refused by name first, a free is held until the capture ends, and beside a capture of a non-blocking stream every call runs. `eg_door.h` states what the door cannot do for a capture. A graph with host steps freed while its replay is queued keeps what the steps use until they have run, a context closed with planes still live gives their memory back, and planes may be freed on one thread while another makes or frees streams.
 - **Door: ask whether a capture is in the way.** `eg_stream_blocked` answers whether a CUDA stream capture keeps the stream in scope from taking work, so a caller can ask before it hands that stream to another library, whose call would end the capture.
 - **Door: planes are in sample order after a run.** The door states that after a run every plane is in sample order whatever compaction or reordering ran, and a row pins it: a run that compacts and reorders leaves the planes of a run that never reorders, bitwise.
 - **Door: read a launch before it runs, and shape it.** `eg_plan_partitions`, `eg_plan_tiles` and `eg_plan_device_capacity` read a plan's partitions, the tiles of its host launch and the lanes its unit keeps resident on the card; `eg_launch_block` launches a device plan with another block for that launch (also recorded); `eg_runner_graph` records one run of a runner as a graph.

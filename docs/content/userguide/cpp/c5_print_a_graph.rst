@@ -2,7 +2,7 @@ C5 Print a graph
 ================
 
     Turn any eagle graph into a picture: the same layout and renderers draw
-    a C++ ``cpu::Graph`` and a Python ``eagle.Graph``.
+    a C++ ``cpu::Graph`` and a CUDA graph.
 
 **Time:** ~2 min · **Runs on:** CPU (pure C++, no CUDA) · **You need:** C2
 

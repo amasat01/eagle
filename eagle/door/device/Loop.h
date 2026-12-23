@@ -60,8 +60,8 @@ void* alloc_async(std::uint64_t stream, std::size_t bytes, bool zero);
  *  @p current before this call has run (0-safe); no host wait. */
 void free_async(std::uint64_t alloc_stream, std::uint64_t current, void* data) noexcept;
 
-/** @brief While it lives, the calling thread may free memory beside a CUDA stream capture of its own: in the driver's
- *  stricter capture modes a free ends the capture. */
+/** @brief While it lives, the calling thread may allocate, free and wait beside an open CUDA stream capture, its own or another
+ *  thread's: in the driver's stricter capture modes any of the three ends the capture. */
 class RelaxedCapture {
 public:
     RelaxedCapture() noexcept;
@@ -85,6 +85,13 @@ bool free_or_hold(std::uint64_t alloc_stream, std::uint64_t current, void* data,
 
 /** @brief Queue a held free on the driver's default stream, which must take work again. */
 void free_held(const HeldFree& held) noexcept;
+
+/** @brief Mark on @p stream, in the event @p mark (made when null), that the work queued so far has run; nothing on a stream under
+ *  capture, whose work does not run now. */
+void queue_mark(std::uint64_t stream, void*& mark);
+
+/** @brief Wait for the work @p mark was queued behind, whatever stream it is on, and destroy the mark (NULL-safe). */
+void wait_mark(void* mark) noexcept;
 
 /** @brief Write @p count host values into device @p cells, stream-ordered on @p stream. */
 void cells_write(std::uint64_t stream, std::uint64_t cells, const unsigned* values, unsigned count);
@@ -163,9 +170,9 @@ enum class ScanElement { kInt32, kInt64, kUint32, kUint64, kFloat32, kFloat64 };
 
 /** @brief The bytes of working memory a device scan of @p n values of the width @p bits (32 or 64) needs; a scan clears it itself. */
 std::size_t scan_state_bytes(unsigned bits, std::int64_t n);
-/** @brief Zeroed device memory of @p bytes for the working memory of scans (NOT stream-ordered: never inside a capture); a scan leaves
- *  it zero. */
-void* scan_state_make(std::size_t bytes);
+/** @brief Device memory of @p bytes for the working memory of scans (NOT stream-ordered: never inside a capture), its zeroing
+ *  queued on @p stream; a scan leaves it zero. */
+void* scan_state_make(std::uint64_t stream, std::size_t bytes);
 /** @brief Free scan working memory (NULL-safe): waits for the device. */
 void scan_state_free(void* state) noexcept;
 

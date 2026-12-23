@@ -27,14 +27,12 @@ What a launch is and what runs under it.
 
 foundations
 parallel_execution
-under_the_hood
 threading
 why_infrastructure
 ```
 
 - [Foundations](foundations): the words the documentation uses, with an example each.
 - [Parallel execution](parallel_execution): one body of code run across many items, on a GPU or a CPU.
-- [How eagle runs a graph](under_the_hood): from the decorator to a replay.
 - [Threading](threading): what is safe, and how it is checked. The contract is [raptor's threading page](https://amasat01.github.io/raptor/content/threading.html).
 - [Why scheduling is infrastructure](why_infrastructure): what eagle owns so applications do not.
 

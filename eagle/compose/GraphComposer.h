@@ -402,7 +402,8 @@ private:
  * dispatch automatically.
  *
  * @note A caller sequencing device work against a composer's replay does so with its own explicit
- *       stream/event wait before calling @ref launch: raw CUDA C++ has no ambient current stream.
+ *       stream/event wait before calling @ref launch, because raw CUDA C++ has no ambient current
+ *       stream.
  * @note A raw callable member has no ambient "current stream"
  *       to issue kernels onto -- its signature takes the
  *       target stream explicitly (as a ``uintptr_t`` at the type-erasure

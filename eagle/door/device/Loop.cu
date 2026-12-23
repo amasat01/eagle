@@ -152,7 +152,6 @@ RelaxedCapture::~RelaxedCapture() {
 }
 
 bool free_or_hold(std::uint64_t alloc_stream, std::uint64_t current, void* data, HeldFree& held) noexcept {
-    const RelaxedCapture relaxed;
     const auto blocked = [](std::uint64_t stream) {
         const auto s = reinterpret_cast<cudaStream_t>(stream);
         if (s == cudaStreamLegacy) return default_stream_blocked();
@@ -176,13 +175,28 @@ bool free_or_hold(std::uint64_t alloc_stream, std::uint64_t current, void* data,
 }
 
 void free_held(const HeldFree& held) noexcept {
-    const RelaxedCapture relaxed;
     for (void* mark : held.after) {
         if (mark == nullptr) continue;
         (void)cudaStreamWaitEvent(cudaStreamLegacy, static_cast<cudaEvent_t>(mark), 0);
         (void)cudaEventDestroy(static_cast<cudaEvent_t>(mark));
     }
     (void)cudaFreeAsync(held.data, cudaStreamLegacy);
+}
+
+void queue_mark(std::uint64_t stream, void*& mark) {
+    cudaStreamCaptureStatus capturing = cudaStreamCaptureStatusNone;
+    EAGLE_CHECK_ALWAYS(cudaStreamIsCapturing(reinterpret_cast<cudaStream_t>(stream), &capturing));
+    if (capturing != cudaStreamCaptureStatusNone) return;
+    auto event = static_cast<cudaEvent_t>(mark);
+    if (event == nullptr) EAGLE_CHECK_ALWAYS(cudaEventCreateWithFlags(&event, cudaEventDisableTiming));
+    mark = event;
+    EAGLE_CHECK_ALWAYS(cudaEventRecord(event, reinterpret_cast<cudaStream_t>(stream)));
+}
+
+void wait_mark(void* mark) noexcept {
+    if (mark == nullptr) return;
+    (void)cudaEventSynchronize(static_cast<cudaEvent_t>(mark));
+    (void)cudaEventDestroy(static_cast<cudaEvent_t>(mark));
 }
 
 void cells_write(std::uint64_t stream, std::uint64_t cells, const unsigned* values, unsigned count) {
@@ -361,10 +375,10 @@ std::size_t scan_state_bytes(unsigned bits, std::int64_t n) {
     return bits == 64 ? cuda::scan::state_bytes<double>(n) : cuda::scan::state_bytes<float>(n);
 }
 
-void* scan_state_make(std::size_t bytes) {
+void* scan_state_make(std::uint64_t stream, std::size_t bytes) {
     void* state = nullptr;
     EAGLE_CHECK_ALWAYS(cudaMalloc(&state, bytes));
-    const cudaError_t cleared = cudaMemset(state, 0, bytes);    // a scan needs it zero and leaves it zero
+    const cudaError_t cleared = cudaMemsetAsync(state, 0, bytes, reinterpret_cast<cudaStream_t>(stream));    // a scan needs it zero and leaves it zero
     if (cleared != cudaSuccess) {
         (void)cudaFree(state);
         EAGLE_CHECK_ALWAYS(cleared);

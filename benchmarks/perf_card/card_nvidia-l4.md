@@ -6,7 +6,7 @@
 
 | arm | loop structure | lines of code |
 |---|---|---:|
-| hawk + eagle persistent | ONE launch, no graph, no map, no policy kernel: a grid sized from the SM count and the kernel's occupancy, each sample fetching base + atomicAdd(counter, 1) whenever its sample is done | 22 |
+| hawk + eagle persistent | ONE launch, no graph, no map, no policy kernel: a grid sized from the SM count and the kernel's occupancy, each lane fetching base + atomicAdd(counter, 1) whenever its sample is done | 22 |
 | eagle.simulate (eagle picks the launch mode) | eagle.simulate takes the kernel, its state and its parameters by name; eagle's automatic policy picks the launch mode from the batch (one launch for a small batch, the persistent launch above it); the row records the mode taken | 21 |
 | eagle graph | one CUDA graph: device WHILE loop of the attempt kernel, which marks and counts its finished samples and runs the attempts per launch eagle's policy picks; finished samples skipped by the Terminated guard | 22 |
 | Warp per-thread kernel | one launch: each thread loops over its own sample's attempts to the final time | 74 |

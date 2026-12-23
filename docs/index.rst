@@ -9,14 +9,14 @@
 eagle
 =====
 
-**One loop, recorded once, replayed until every sample is done.** eagle
-runs a kernel over any number of samples without a launch per sample: write
-the step once, and eagle captures it into a single replayable launch, a CUDA
-graph on the GPU or an OpenMP + SIMD host loop on the CPU. A header-only C++
-core with a pure C door.
+**One loop, recorded once, replayed until every sample is done.** eagle runs a kernel over any number
+of samples without a launch per sample. You write the step once. On a GPU, eagle captures it into a
+CUDA graph and replays it. On the CPU, it runs the same step through OpenMP and SIMD. The core is
+header-only C++23, and a plain C door lets other languages use the same engine.
 
-Python users: the Python interface is `hawk <https://amasat01.github.io/hawk/>`__; its
-documentation holds the user guide, the tutorials and the how-to pages.
+If you use Python, you do not need this site for that: the Python interface is
+`hawk <https://amasat01.github.io/hawk/>`__, and its documentation holds the user guide, the tutorials
+and the how-to pages. This site is for people who write C++ against eagle.
 
 .. raw:: html
    :file: _static/ecosystem/ecosystem_cards_eagle.html
@@ -28,8 +28,8 @@ documentation holds the user guide, the tutorials and the how-to pages.
    :alt: Which tool has a documented way to do each block of work, on the CPU and the GPU
    :width: 100%
 
-Squares are filled where a tool's own documentation shows a designed way to do the work. How the tools compare on speed and
-fit is on the `family site <https://amasat01.github.io/where_raptor_fits.html>`__.
+Squares are filled where a tool's own documentation shows a designed way to do the work. How the tools
+compare on speed and fit is on the `family site <https://amasat01.github.io/where_raptor_fits.html>`__.
 
 .. grid:: 1
    :gutter: 2
@@ -38,28 +38,23 @@ fit is on the `family site <https://amasat01.github.io/where_raptor_fits.html>`_
       :link: content/userguide/foundations
       :link-type: doc
 
-      eagle is a header-only C++23 library first: capture a CUDA graph,
-      dispatch dual-mode CPU/GPU work, and more, with no Python runtime at
-      all. :doc:`Foundations <content/userguide/foundations>` defines the
-      vocabulary (``Stream``, ``Graph``, ``Launcher``); the
+      eagle is a header-only C++23 library: capture a CUDA graph, dispatch the same work on the CPU
+      or the GPU, reduce, scan and compact, with no Python runtime at all.
+      :doc:`Concepts <content/concepts-and-reference/graphs-host-dispatch-threads>` explains the model
+      (``Stream``, ``Graph``, ``Launcher``, ``cpu::Host``, threads). The
       :doc:`C++ quickstart <content/userguide/quickstart>` and
-      :doc:`tutorials <content/userguide/tutorials>` build up from there —
-      record a launch once, assemble it into a CUDA graph, and replay it,
-      the pattern hawk builds on.
+      :doc:`tutorials <content/userguide/tutorials>` build up from there.
 
 Where eagle sits
------------------
+----------------
 
-eagle is the execution layer of the RAPTOR family — it launches what
-`aether <https://amasat01.github.io/aether/>`__ lays out in memory, and what
-`raptor <https://amasat01.github.io/raptor/>`__'s manifest schema describes:
+eagle is the run layer of the RAPTOR family. It builds on `aether <https://amasat01.github.io/aether/>`__,
+which lays out the arrays eagle launches over. Python users reach eagle through
+`hawk <https://amasat01.github.io/hawk/>`__: the backend libraries hawk loads carry eagle's C door.
 
 .. code-block:: text
 
-   aether (array layout)  --->  eagle (THIS: launch, graphs, host dispatch)  <---  raptor (manifest / interop contracts)
-                                          ^
-                                          |
-                                        hawk (kernel compiler, consumes eagle to run what it compiles)
+   aether (array layout)  --->  eagle (THIS: launch, graphs, host dispatch)  --- C door --->  backend libraries  --->  hawk (Python)
 
 .. grid:: 2
    :gutter: 2
@@ -83,10 +78,10 @@ eagle is the execution layer of the RAPTOR family — it launches what
       Build up eagle's core patterns step by step in C++.
 
    .. grid-item-card:: :octicon:`code-square` API reference
-      :link: content/api/api_reference
+      :link: content/concepts-and-reference/cpp-api-reference
       :link-type: doc
 
-      Complete C++ (Doxygen/breathe) API reference.
+      Every public C++ class and function.
 
 .. toctree::
    :maxdepth: 1
@@ -116,6 +111,7 @@ eagle is the execution layer of the RAPTOR family — it launches what
    :hidden:
 
    content/userguide/concepts
+   content/concepts-and-reference/graphs-host-dispatch-threads
 
 .. toctree::
    :maxdepth: 1
@@ -129,7 +125,7 @@ eagle is the execution layer of the RAPTOR family — it launches what
    :caption: Reference
    :hidden:
 
-   content/api/api_reference
+   content/concepts-and-reference/cpp-api-reference
    content/userguide/build_options
    content/devguide/plugin_schema
    content/glossary
@@ -139,7 +135,7 @@ eagle is the execution layer of the RAPTOR family — it launches what
    :caption: Contributing
    :hidden:
 
-   content/contributing
+   content/contributing/contributing
 
 The RAPTOR family
 ------------------
@@ -151,13 +147,11 @@ The RAPTOR family
    * - Repository
      - Role
    * - `raptor <https://github.com/amasat01/raptor>`__
-     - The shared contracts: manifest schema, engine/launcher/provider
-       contracts, the interop certification matrix. No hard dependencies.
+     - The shared contracts, and the rules every repository of the family follows.
    * - `aether <https://github.com/amasat01/aether>`__
      - Zero-cost array layout and GPU memory management (SoA containers).
    * - **eagle** (this repository)
-     - GPU execution layer: kernel launch, graph capture, plugin registry,
-       host/device dual mode.
+     - Run layer: CUDA graph capture and replay, host dispatch with OpenMP and SIMD,
+       reductions and scans, a C door.
    * - `hawk <https://github.com/amasat01/hawk>`__
-     - Symbolic/numeric DSL and kernel compiler: hawk compiles kernels
-       eagle runs; neither imports the other.
+     - The Python front end. Its backend libraries carry eagle's C door.

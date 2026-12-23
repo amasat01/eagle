@@ -7,6 +7,8 @@
 #                   its own with two compilers, the CMake door, the tool-script tests and the docs (strict Sphinx, freshness)
 #   make gate-gpu   the leg that needs a GPU: the C++ gate (cuda mode, -Werror)
 #   make gate-all   both
+#   make gate-wall  the wall-time rows alone, on the binary gate-cpp built: judged only on an idle machine with at least
+#                   eight cores, so no other target and no CI job runs them
 #
 # Stages, for the inner loop and for CI jobs that run one leg: gate-lint gate-cpp gate-door-cmake gate-tools gate-docs gate-cpp-cuda
 # (gate-door-cmake builds the CMake door in CPU mode with the door's own test rows; it needs AETHER_SRC and the facts of CPU_FACTS)
@@ -57,11 +59,11 @@ need_cxx = @[ "$(origin CXX)" != default ] || { echo "gate: CXX is not set in th
 NVCC = $(or $(CUDACXX),$(if $(CUDA_PATH),$(CUDA_PATH)/bin/nvcc))
 need_nvcc = @[ -n "$(NVCC)" ] && [ -x "$(NVCC)" ] || { echo "gate: no nvcc: set CUDACXX (or CUDA_PATH with bin/nvcc)" >&2; exit 2; }
 
-.PHONY: help gate gate-gpu gate-all gate-all-cpu gate-fresh gate-lint gate-cpp gate-door-cmake gate-tools gate-docs gate-cpp-cuda \
+.PHONY: help gate gate-gpu gate-all gate-all-cpu gate-fresh gate-lint gate-cpp gate-door-cmake gate-tools gate-docs gate-cpp-cuda gate-wall \
         gate-clean gate-doxygen sanitize-cpp tsan-cpp release-gate
 
 help:
-	@sed -n '4,17p' Makefile
+	@sed -n '4,20p' Makefile
 
 # -- a fresh start ------------------------------------------------------------------------------------------------
 gate-clean:
@@ -149,6 +151,11 @@ gate-cpp:
 	tests/check_headers.sh "$(CXX)" "$(GD)/prefix_cpp/include"
 	AETHER_SRC="$(AETHER_SRC)" AETHER_FACTS_DIR="$(CPU_FACTS_DIR)" AETHER_INTEGERS_DIR="$(INTEGERS_DIR)" tests/packaging/check_consumer_flags.sh
 	tests/check_headers.sh "$(CLANGXX)" "$(GD)/prefix_cpp/include"
+
+gate-wall:
+	@echo "gate-wall: these rows compare wall times; judge them only on an idle machine with at least eight cores"
+	@[ -x "$(GD)/cpp/tests/eagle_tests" ] || { echo "gate-wall: no $(GD)/cpp/tests/eagle_tests: run make gate-cpp first" >&2; exit 2; }
+	tests/check_gate.sh cpp "$(GD)/cpp/tests/eagle_tests" --wall
 
 # -- the tool-script tests: the card, docs and profiling scripts under benchmarks/ and tools/, on raptor's conformance surface -----------------
 gate-tools:

@@ -99,7 +99,7 @@ Find the edges yourself
 -----------------------
 
 If you can tell eagle which arrays each node touches, ``eagle::graph::deriveEdges``
-works the dependencies out the way ``eagle.Graph`` does: from the bytes.
+works the dependencies out the way the graph does when it is built: from the bytes.
 
 .. code-block:: cpp
 
@@ -121,7 +121,7 @@ the races a graph must refuse.
 The busy guard
 --------------
 
-``eagle/util/Busy.h`` is the small guard behind Python's :class:`eagle.Busy`,
+``eagle/util/Busy.h`` is the small guard behind the threading rule of every eagle object,
 and it is yours to use for any object that must not be entered twice at once:
 
 .. code-block:: cpp
@@ -137,5 +137,5 @@ and it is yours to use for any object that must not be entered twice at once:
 It never blocks and never queues: the second caller is told, at once, which
 method holds the object.
 
-See also :doc:`../api/api_graph_view` for the reference, and
+See also :doc:`API reference </content/concepts-and-reference/cpp-api-reference>` for the reference, and
 

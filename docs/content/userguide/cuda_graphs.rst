@@ -150,5 +150,4 @@ nesting and single-launcher limits inline.
 
 .. seealso::
 
-   :doc:`API reference </content/api/api_reference>` — full ``cuda`` module description.
-   :doc:`../api/api_graph` — ``Graph``, ``Launcher``, ``StreamCapturer`` API.
+   :doc:`API reference </content/concepts-and-reference/cpp-api-reference>` — full ``cuda`` module description.

@@ -1507,6 +1507,7 @@ void unit_slot_names(Context& ctx, const eg_unit_s* unit, std::int32_t cap,
 void close_library(void* library);
 void plane_wrap(Context& ctx, DLManagedTensorVersioned* tensor, eg_plane** out);
 void plane_release(Context& ctx, eg_plane_s* plane);
+void plane_end(Context& ctx, eg_plane_s* plane);
 eg_plane_s* make_plane(Context& ctx, const DLDataType& dtype,
     std::vector<std::int64_t> shape, bool device = false, bool pinned = false,
     bool zero = true);
