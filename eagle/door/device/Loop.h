@@ -143,30 +143,30 @@ void* scan_state_make(std::size_t bytes);
 /** @brief Free scan working memory (NULL-safe): waits for the device. */
 void scan_state_free(void* state) noexcept;
 
-/** @brief The bytes of working memory a device compaction over @p n lanes needs (zeroed, like a scan's, and left zero). */
+/** @brief The bytes of working memory a device compaction over @p n samples needs (zeroed, like a scan's, and left zero). */
 std::size_t compact_state_bytes(std::int64_t n);
 
-/** @brief The bytes of temporary memory (any state) a device sort by key of @p n lanes with the key bound @p bound needs. */
+/** @brief The bytes of temporary memory (any state) a device sort by key of @p n samples with the key bound @p bound needs. */
 std::size_t order_temp_bytes(std::int64_t n, std::int64_t bound);
 
-/** @brief Queue on @p stream the stable sort by key of the @p n (above 0) lanes whose integer keys are @p keys (@p bits wide, signed or
- *  not): ``order[j]`` (32-bit) is the lane that lands at place j and ``starts[k]`` (32-bit, ``bound + 1`` of them) the first place of
+/** @brief Queue on @p stream the stable sort by key of the @p n (above 0) samples whose integer keys are @p keys (@p bits wide, signed or
+ *  not): ``order[j]`` (32-bit) is the sample that lands at place j and ``starts[k]`` (32-bit, ``bound + 1`` of them) the first place of
  *  key k. @p temp is ``order_temp_bytes``; the 32-bit word at @p temp is left holding the number
  *  of keys outside [0, @p bound), and ``order`` and ``starts`` are then unspecified. Nothing waits. */
 void order_step(std::uint64_t stream, unsigned bits, bool is_signed, const void* keys, std::int64_t n, std::int64_t bound, void* order, void* starts,
                 void* temp);
 
-/** @brief The bytes of temporary memory (any state) ``permute_step`` needs for @p n lanes of planes whose widest element is @p widest bytes:
+/** @brief The bytes of temporary memory (any state) ``permute_step`` needs for @p n samples of planes whose widest element is @p widest bytes:
  *  a 32-bit count of out-of-range entries, then the staging of one plane. */
 std::size_t permute_temp_bytes(std::int64_t n, unsigned widest);
 
-/** @brief Queue on @p stream the reorder of the lanes of @p planes (rows already split, each ``n`` lanes) by the 32-bit @p order: afterwards
+/** @brief Queue on @p stream the reorder of the samples of @p planes (rows already split, each ``n`` samples) by the 32-bit @p order: afterwards
  *  ``p[j]`` holds what ``p[order[j]]`` held. The entries of @p order outside [0, n) are counted into the 32-bit word at @p temp, and while it is
  *  not 0 no plane changes. @p temp is ``permute_temp_bytes``. Nothing waits. */
 void permute_step(std::uint64_t stream, const std::vector<DevicePlane>& planes, const void* order, std::int64_t n, void* temp);
 
 /** @brief Queue on @p stream the compaction of the @p n (above 0) mask bytes of @p keep: ``kept[j]`` (32-bit) is the index of the
- *  j-th lane whose byte is non-zero, for j below ``*count`` (32-bit), which receives their number; the rest of @p kept is not
+ *  j-th sample whose byte is non-zero, for j below ``*count`` (32-bit), which receives their number; the rest of @p kept is not
  *  written. @p state is ``compact_state_bytes`` of zeroed working memory, left zero. Nothing waits. */
 void compact_step(std::uint64_t stream, const void* keep, void* kept, void* count, std::int64_t n, void* state);
 

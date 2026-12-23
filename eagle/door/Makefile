@@ -406,8 +406,9 @@ layout-pin:
 	CLANG=$(CLANG) sh test/layout_pin.sh --plant
 test: layout-pin
 
-# The sample words: the retired lane names of the door and the unit record stay gone, and the word lane appears as a
-# quoted value only on the allowed lines (test/sample_words.sh); --plant proves the search finds each retired name.
+# The sample words: every name that holds the execution-slot word is on test/slot_names.txt, no phrase can mean a sample, the
+# bare word stands in the files of test/slot_files.txt only, and no retired name is back (test/sample_words.sh); --plant
+# proves each search finds its own stale line.
 .PHONY: sample-words
 sample-words:
 	sh test/sample_words.sh

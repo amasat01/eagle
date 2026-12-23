@@ -17,23 +17,23 @@ namespace filtering {
 
 /**
  * @file KeyedSort.h
- * @brief Host stable sort of the lanes of an integer key plane: the
+ * @brief Host stable sort of the samples of an integer key plane: the
  *        permutation and the first place of every key.
  *
  * A chunked LSD radix sort, 8 bits of the key per pass and only the passes
- * the key bound needs. Every pass cuts the lanes, in their current order,
+ * the key bound needs. Every pass cuts the samples, in their current order,
  * into contiguous chunks; each chunk counts its digits, the counters are
- * prefixed digit-major then chunk (which keeps equal digits in lane order),
- * and each chunk places its own lanes. No atomics. The stable permutation is
+ * prefixed digit-major then chunk (which keeps equal digits in sample order),
+ * and each chunk places its own samples. No atomics. The stable permutation is
  * one value, so it is the same for every chunk count and thread count.
  * Host only: nothing here needs the launch machinery.
  */
 
 namespace detail {
 
-/** @brief The fewest lanes a chunk of a pass takes: below it a chunk costs more
- * in counters than it saves. */
-inline constexpr std::int64_t kKeyedSortChunkLanes = 1 << 14;
+/** @brief The fewest samples a chunk of a pass takes: below it a chunk costs
+ * more in counters than it saves. */
+inline constexpr std::int64_t kKeyedSortChunkSamples = 1 << 14;
 /** @brief Bits of the key one pass sorts. */
 inline constexpr unsigned kKeyedSortDigitBits = 8;
 /** @brief The buckets of one pass. */
@@ -74,11 +74,11 @@ inline std::size_t keyedSortDigit(Key key, unsigned shift)
 
 /**
  * @brief One stable pass over the keys ``keyIn[0, n)``, which are in the order
- *        the previous pass left them; ``orderIn[r]`` is the lane of the r-th
- *        (the lanes themselves in order when @p orderIn is null).
+ *        the previous pass left them; ``orderIn[r]`` is the sample of the r-th
+ *        (the samples themselves in order when @p orderIn is null).
  *
- * The lanes are placed into @p orderOut by the digit at @p shift, and the keys
- * into @p keyOut too when it is not null, so the next pass reads both in
+ * The samples are placed into @p orderOut by the digit at @p shift, and the
+ * keys into @p keyOut too when it is not null, so the next pass reads both in
  * sequence. @p count holds ``chunks * 256`` counters. The first pass also
  * counts the keys outside ``[0, bound)`` (@p checkBound) and returns their
  * number, leaving the outputs untouched; when @p starts is not null (a pass
@@ -108,7 +108,7 @@ inline std::int64_t keyedSortPass(const Key* keyIn, const std::int32_t* orderIn,
         outside += b;
     if (outside != 0)
         return outside;
-    // Digit-major, then chunk: equal digits land in lane order.
+    // Digit-major, then chunk: equal digits land in sample order.
     std::uint32_t start = 0;
     for (std::size_t digit = 0; digit < kKeyedSortBuckets; ++digit) {
         for (std::int64_t c = 0; c < chunks; ++c) {
@@ -121,7 +121,7 @@ inline std::int64_t keyedSortPass(const Key* keyIn, const std::int32_t* orderIn,
     }
     if (starts != nullptr) {
         // The first chunk's start of a digit is the digit's first place; a
-        // digit no key reaches starts where the sorted lanes end.
+        // digit no key reaches starts where the sorted samples end.
         for (std::int64_t k = 0; k <= bound; ++k)
             starts[k] = k < std::int64_t(kKeyedSortBuckets)
                 ? count[std::size_t(k)]
@@ -143,16 +143,16 @@ inline std::int64_t keyedSortPass(const Key* keyIn, const std::int32_t* orderIn,
 } // namespace detail
 
 /**
- * @brief Stable sort of ``n`` lanes by ``keys``, every key in ``[0, bound)``,
+ * @brief Stable sort of ``n`` samples by ``keys``, every key in ``[0, bound)``,
  *        on at most @p team host threads.
  *
- * ``order[j]`` is the lane that lands at sorted place j (equal keys keep lane
- * order); ``starts[k]`` is the first sorted place of key k for k in
+ * ``order[j]`` is the sample that lands at sorted place j (equal keys keep
+ * sample order); ``starts[k]`` is the first sorted place of key k for k in
  * ``[0, bound]``, so ``starts[bound] == n``. Needs ``bound`` of 1 or more and
  * ``n``, ``bound`` of at most 2^31 - 1. Returns 0, or the number of keys
  * outside ``[0, bound)``, in which case ``order`` and ``starts`` are left
  * unspecified. Working memory is 256 counters per chunk, and when more than
- * one pass is needed one lane-index buffer and two key buffers.
+ * one pass is needed one sample-index buffer and two key buffers.
  */
 template<typename Key>
 inline std::int64_t orderByKeyHost(const Key* keys, std::int64_t n,
@@ -165,12 +165,12 @@ inline std::int64_t orderByKeyHost(const Key* keys, std::int64_t n,
         return 0;
     }
     const std::int64_t chunks = std::clamp<std::int64_t>(
-        n / detail::kKeyedSortChunkLanes, 1, std::max(team, 1));
+        n / detail::kKeyedSortChunkSamples, 1, std::max(team, 1));
     const unsigned passes = detail::keyedSortPasses<Key>(bound);
     std::vector<std::uint32_t> count(
         std::size_t(chunks) * detail::kKeyedSortBuckets);
     // One pass covers all of ``bound`` and gives ``starts`` from its counts.
-    // More passes carry the keys with the lanes, so that every pass and the
+    // More passes carry the keys with the samples, so that every pass and the
     // walk for ``starts`` read them in sequence instead of gathering.
     std::vector<std::int32_t> spare(passes > 1 ? std::size_t(n) : 0);
     std::vector<Key> keyBuffer[2];
@@ -196,7 +196,7 @@ inline std::int64_t orderByKeyHost(const Key* keys, std::int64_t n,
     if (passes == 1)
         return 0;
     // ``keyIn`` now holds the keys in sorted order. Each key k below the last
-    // gets its place from the one lane where the sorted keys step past k.
+    // gets its place from the one sample where the sorted keys step past k.
     exec::hostFor(chunks, team, [&](std::int64_t c) {
         const std::int64_t first = n * c / chunks, end = n * (c + 1) / chunks;
         std::int64_t previous

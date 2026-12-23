@@ -35,7 +35,7 @@
  "ops_per_attempt": 1106,
  "ops_per_attempt_source": "hand count; A100 dynamic count pending",
  "eff_sol_over_one": [],
- "fma_probe": "gcc -O3 -march=native -fopenmp register-only FMA chains, 8 threads (cores), 8 lanes",
+ "fma_probe": "gcc -O3 -march=native -fopenmp register-only FMA chains, 8 threads (cores), 8 samples",
  "arms_not_run": {},
  "arms": {
   "eagle_cpu8": "eagle CPU, 8 threads",

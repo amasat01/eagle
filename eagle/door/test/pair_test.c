@@ -13,10 +13,10 @@
  *              (9, n) plane; the door binds the same memory as (3, 3, n)).
  *   _wide_math y = real(idx * 3e9 // 3e9): an int32 PLANE_IN index plane reaching +-1e9, so a plane bound at
  *              another width reads other bits.
- *   _flat      y = x * 3 + lane.item over a caller-built index set: x, the uint32 index count and the int32
- *              index map (LOOKUP); the listed lanes are written, every other element stays 0.
- *   rotate     y = A @ x with a SHARED parameter plane A (a LOOKUP slot, one 2 x 2 matrix for every lane).
- *   mv         out = sum(M @ v) with M a GATHER matrix compact over the lane axes a and c of Grid[a, b:4, c:6]
+ *   _flat      y = x * 3 + sample.item over a caller-built index set: x, the uint32 index count and the int32
+ *              index map (LOOKUP); the listed samples are written, every other element stays 0.
+ *   rotate     y = A @ x with a SHARED parameter plane A (a LOOKUP slot, one 2 x 2 matrix for every sample).
+ *   mv         out = sum(M @ v) with M a GATHER matrix compact over the sample axes a and c of Grid[a, b:4, c:6]
  *              (the unit's meta carries the gather pattern by hand).
  *   ksum_c     out[key] = a compensated sum of x over 8192 samples: a keyed accumulate; eagle makes the companion
  *              (slot 1, zeroed) and folds it into out after the launch.
@@ -216,7 +216,7 @@ static int sanity_flat(const struct data* d, const char** msg) {
     int listed = 0, zero = 0;
     for (int i = 0; i < 40; ++i) zero += d->want[0][i] == 0.0;
     for (int t = 0; t < 5; ++t) listed += d->want[0][map[t]] != 0.0;
-    *msg = "old path wrote exactly the 5 listed lanes";
+    *msg = "old path wrote exactly the 5 listed samples";
     return listed == 5 && zero == 40 - 5;
 }
 

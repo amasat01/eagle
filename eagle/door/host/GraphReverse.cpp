@@ -433,7 +433,7 @@ void other_leaf(const Node& n, DiffNode& dn, std::size_t ordinal,
             write(n.reduce.out, "out");
             if (n.reduce.op != EG_REDUCE_SUM)
                 dn.valued = dn.reads; // a minimum or maximum pulls back to the
-                                      // lane it chose over the values it read
+                                      // sample index it chose over the values it read
             if (n.reduce.index != nullptr && kept.count(n.reduce.index) != 0)
                 dn.overwrites.push_back(
                     track(n.reduce.index, true, at + " index", at + " index"));
@@ -1337,20 +1337,20 @@ void graph_reverse(Context& ctx, eg_graph_s* graph,
                 if (node.reduce.op != EG_REDUCE_SUM) {
                     // The winner is found again by the forward's own reduce
                     // over the values it read, asked for its position: one
-                    // lane, the lowest among equals, none (the lane n) for a
+                    // sample index, the lowest among equals, none (the sample count n) for a
                     // column of NaN.
                     Bytes chosen(byte_count(plane_of(out))),
-                        lane(byte_count(plane_of(out)));
+                        winner_bytes(byte_count(plane_of(out)));
                     View x(plane_of(in), value_of(in, i)),
                         y(plane_of(out), chosen.data()),
-                        w(plane_of(out), lane.data());
+                        w(plane_of(out), winner_bytes.data());
                     host::ReduceOp r = node.reduce;
                     r.in             = x.get();
                     r.out            = y.get();
                     r.index          = w.get();
                     host::reduce_exec(r, threads);
                     const std::int32_t winner
-                        = *reinterpret_cast<const std::int32_t*>(lane.data());
+                        = *reinterpret_cast<const std::int32_t*>(winner_bytes.data());
                     Bytes bar(byte_count(plane_of(in)));
                     if (winner >= 0 && winner < r.n) {
                         const std::size_t es = element_bytes(plane_of(in));

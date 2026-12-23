@@ -9,11 +9,11 @@ features (``ROWS``), every arm on the kernel the feature is about:
 ``wide_forms``     hawk's wide-value kernels in the thread, team and staged forms, against an opaque NumPy mask and torch
 ``steps_fused``    a fused ``steps=K`` body (K = 1, 8, 32), its jvp, and its vjp fused and as the auto table picks it
 ``control_flow``   a runtime trip count with a 4000 cap: guard, no guard, a ``jump=`` switch, segmented units, against Warp
-``linalg_lane``    per-lane solve + eigh at n = 8 and 32, against cuSOLVER (CuPy) and torch.linalg
+``linalg_sample``    per-sample solve + eigh at n = 8 and 32, against cuSOLVER (CuPy) and torch.linalg
 ``linalg_team``    a team solve at n = 512
 ``contraction``    64 x 64 tables, a shared-axis sum (the thread box shape): box, no box, the GEMM route, against einsum
 ``fft``            batched c2c (1e5 x 1024) against cuFFT
-``lane_set``       10 % active lanes: dense, map, prefix
+``sample_set``       10 % active samples: dense, map, prefix
 ``scatter``        keyed, ordered and OR scatter against ``cupyx.scatter_add`` and ``np.add.at``
 ``sample_sum``     a sum over samples, keyed and as a cell (``hawk.sum(x)``): compensated, ordered, auto, against ``cupy.sum``
 ``mpi_partition``  the C1 ensemble through ``RankPartition`` on 2 GPUs (N = 2e6) against one rank (N = 1e6)
@@ -382,7 +382,7 @@ def setup_control_flow(ctx):
     v = rng.uniform(-1.0, 1.0, n)
     head = min(n, 1024)
     want = fk.loop_want(v[:head], steps[:head], k[:head], jump=ctx.arm == "jump")
-    what = "y equals the NumPy loop on the first 1024 lanes"
+    what = "y equals the NumPy loop on the first 1024 samples"
     if ctx.arm in ("guard", "no_guard", "jump"):
         kernel = {"guard": fk.loop_guard, "no_guard": fk.loop_noguard, "jump": fk.loop_jump}[ctx.arm]
         run, planes = _launcher(kernel, {"k": k, "n": steps, "v": v}, {"y": ((n,), None)}, ctx)
@@ -478,7 +478,7 @@ def _linalg(ctx, n, solve_eigh):
     return _discard(run), (lambda: (_close(run()[:, :, 0].T, want_x, ctx.dtype, 50.0), "x matches NumPy"))
 
 
-def setup_linalg_lane(ctx):
+def setup_linalg_sample(ctx):
     return _linalg(ctx, int(ctx.case[1:]), True)
 
 
@@ -496,7 +496,7 @@ def setup_contraction(ctx):
         run, planes = _launcher(fk.contract, planes_in, {"y": ((fk.ROWS * fk.SAMPLES,), None)}, ctx)
         return run, (lambda: (run() or _close(_get(planes["y"]), want, ctx.dtype), "y equals the NumPy matrix product"))
     if ctx.arm == "gemm":
-        # the opt-in route: one GEMM into the lane plane
+        # the opt-in route: one GEMM into the sample plane
         run, planes = _launcher(fk.contract, planes_in, {"y": ((fk.ROWS * fk.SAMPLES,), None)}, ctx, contraction="gemm")
         return run, (lambda: (run() or _close(_get(planes["y"]), want, ctx.dtype), "y equals the NumPy matrix product"))
     if ctx.target != "cuda":
@@ -542,7 +542,7 @@ def setup_fft(ctx):
     return run, (lambda: (run() or bool(np.abs(out["y"][:8].get() - want).max() < 1e-9 * n), "cupy.fft equals numpy.fft on 8 rows"))
 
 
-def setup_lane_set(ctx):
+def setup_sample_set(ctx):
     np, fk = _np(), _kernels()
     n = ctx.n
     live = max(1, n // 10)
@@ -563,7 +563,7 @@ def setup_lane_set(ctx):
         run()
         y, rest = _get(planes["y"]), np.ones(n, bool)
         rest[ids] = False
-        return bool(np.allclose(y[ids], want[ids], rtol=1e-12, atol=1e-12) and not y[rest].any()), "live lanes equal the NumPy body; the rest are untouched"
+        return bool(np.allclose(y[ids], want[ids], rtol=1e-12, atol=1e-12) and not y[rest].any()), "live samples equal the NumPy body; the rest are untouched"
     return run, check
 
 
@@ -687,7 +687,7 @@ ROWS = {
     "control_flow": dict(setup=setup_control_flow, cases={"all": (1_000_000, 4096)}, dtypes=(F64,), ref="guard",
                          arms=("guard", "no_guard", "jump", "segmented", "warp"), host=("guard", "no_guard", "jump"),
                          baseline="Warp per-thread loop"),
-    "linalg_lane": dict(setup=setup_linalg_lane, cases={"n8": (131072, 250), "n32": (8192, 250)}, dtypes=(F64, F32), ref="hawk",
+    "linalg_sample": dict(setup=setup_linalg_sample, cases={"n8": (131072, 250), "n32": (8192, 250)}, dtypes=(F64, F32), ref="hawk",
                         arms=("hawk", "cupy", "torch"), host=("hawk", "torch"), baseline="cuSOLVER batched (CuPy); torch.linalg"),
     "linalg_team": dict(setup=setup_linalg_team, cases={"n512": (16, 2)}, dtypes=(F64,), ref="team",
                         arms=("team", "cupy", "torch"), host=(), baseline="CuPy; torch.linalg"),
@@ -695,7 +695,7 @@ ROWS = {
                         arms=("box", "no_box", "gemm", "einsum"), host=("box", "no_box", "gemm"), baseline="cupy.einsum"),
     "fft": dict(setup=setup_fft, cases={"all": (100_000, 64)}, dtypes=(F64,), ref="fft", arms=("fft", "cupy_fft"), host=(),
                 baseline="cupy.fft (cuFFT)"),
-    "lane_set": dict(setup=setup_lane_set, cases={"all": (1 << 22, 4096)}, dtypes=(F64,), ref="dense", arms=("dense", "map", "prefix"),
+    "sample_set": dict(setup=setup_sample_set, cases={"all": (1 << 22, 4096)}, dtypes=(F64,), ref="dense", arms=("dense", "map", "prefix"),
                      host=(), baseline="none: ratio to dense"),
     "scatter": dict(setup=setup_scatter, cases={"all": (1 << 22, 4096)}, dtypes=(F64,), ref="keyed",
                     arms=("keyed", "ordered", "or", "cupyx_scatter_add", "np_add_at"), host=("keyed", "ordered", "or", "np_add_at"),

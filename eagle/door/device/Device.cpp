@@ -708,7 +708,7 @@ void fold_cell(const eg_plan_s& plan, std::size_t i, const DLTensor& rows, const
             write_bytes(stream, out, &value, sizeof(value));
         } else {
             unsigned char cell[aether::emulated::cell_bytes] = {};
-            emulated_cell(value, "unit '" + plan.unit->name + "': the cell of no lanes", cell);
+            emulated_cell(value, "unit '" + plan.unit->name + "': the cell of no samples", cell);
             write_bytes(stream, out, cell, sizeof(cell));
         }
         return;
@@ -722,11 +722,11 @@ void fold_cell(const eg_plan_s& plan, std::size_t i, const DLTensor& rows, const
               plan.work[2 * i]->tensor->dl_tensor.data, plan.work[2 * i + 1]->tensor->dl_tensor.data);
 }
 
-/** @brief Queue on the context's stream, ahead of the bodies of @p plan, whose unit groups by key, the sort of its lanes into
+/** @brief Queue on the context's stream, ahead of the bodies of @p plan, whose unit groups by key, the sort of its samples into
  *  runs and the check that no run is longer than the group states. */
 void queue_key_runs(const eg_plan_s& plan);
 
-/** @brief The kernels of a plain launch of @p plan that take its arguments: one per partition with lanes, then one per companion fold. */
+/** @brief The kernels of a plain launch of @p plan that take its arguments: one per partition with samples, then one per companion fold. */
 unsigned parameter_kernels(const eg_plan_s& plan) {
     const auto parts = std::count_if(plan.parts.begin(), plan.parts.end(), [](const exec::Partition& p) { return p.count > 0; });
     return static_cast<unsigned>(parts) + static_cast<unsigned>(plan.unit->companions.size());
@@ -1246,7 +1246,7 @@ void device_launch(eg_plan_s& plan) {
     Current current(plan.ctx->dev);
     if (plan.unit->seg.present) { launch_segmented(plan); return; }
     if (!plan.unit->stages.empty()) { launch_split(plan); return; }
-    if (set_count_slot(plan) >= 0) {    // an index set or a caller's active set: its live count is checked against the entries held (a device read), the kernel maps the lanes itself
+    if (set_count_slot(plan) >= 0) {    // an index set or a caller's active set: its live count is checked against the entries held (a device read), the kernel maps the samples itself
         const DLTensor& c = plan.bindings[static_cast<std::size_t>(set_count_slot(plan))].plane->tensor->dl_tensor;
         unsigned live = 0;
         device_read(*plan.ctx, static_cast<char*>(c.data) + c.byte_offset, &live, sizeof(live));
@@ -1395,11 +1395,11 @@ void device_columns(Context& ctx, int op, void* dst, std::int64_t dst_ld,
 void device_launch_prefix(eg_plan_s& plan, std::int64_t count, std::int64_t of) {
     if (count <= 0) return;
     if (plan.unit->group_record.present)
-        refuse(EG_NOT_WRITTEN, "unit '" + plan.unit->name + "': a launch over a prefix of the lanes is not written for a unit with a group");
+        refuse(EG_NOT_WRITTEN, "unit '" + plan.unit->name + "': a launch over a prefix of the samples is not written for a unit with a group");
     const DeviceState& d = plan.ctx->dev;
     const eg_unit_s& u = *plan.unit;
     Current current(d);
-    if (!u.stages.empty()) { launch_split(plan); return; }    // a split unit's launches, in order, over all its lanes
+    if (!u.stages.empty()) { launch_split(plan); return; }    // a split unit's launches, in order, over all its samples
     run_kernel(u, reinterpret_cast<CUfunction>(u.function), plan.params, exec::Partition{ 0, count, of },
                             reinterpret_cast<CUstream>(static_cast<std::uint64_t>(d.stream)), u.block > 0 ? static_cast<unsigned>(u.block) : resolved_block(d, u, of));
     for (const CompanionFacts& c : u.companions) {    // a plan with a companion folds it into its target after the launch, as eg_launch does
@@ -2645,7 +2645,7 @@ void diff_checkpoints(Context& ctx, const DeviceRecording& rec, int node)
 }
 
 /** @brief Queue on @p stream the op's identity into every cell row of @p plan (and zero into its compensation rows): a replay over a
- *  prefix set writes only the rows with a live lane, and the capture folds them all. */
+ *  prefix set writes only the rows with a live sample, and the capture folds them all. */
 void identity_rows(const eg_plan_s& plan, std::uint64_t stream) {
     EG_DRIVER(cuMemsetD2D32Async);
     for (std::size_t i = 0; i < plan.unit->cells.size(); ++i) {
@@ -2709,7 +2709,7 @@ void device_record_launch(Context& ctx, eg_plan_s& plan)
     if (u.seg.present) refuse(EG_NOT_WRITTEN, who + "a SEGMENTED group reads its classes back to the host at each launch and is not recorded");
     if (!u.cells.empty() && set_map_slot(plan) >= 0)
         refuse(EG_NOT_WRITTEN, who + "cells over an index set or an active set with a map are not recorded (a row is 32 consecutive samples)");
-    if (!u.cells.empty() && plan.n_samples == 0) refuse(EG_NOT_WRITTEN, who + "a cell over no lanes is not recorded");
+    if (!u.cells.empty() && plan.n_samples == 0) refuse(EG_NOT_WRITTEN, who + "a cell over no samples is not recorded");
     DeviceRecording& rec = *ctx.dev_rec;
     const bool in_conditional = std::any_of(rec.frames.begin(), rec.frames.end(), [](const Frame& f) { return f.weave != nullptr; });
     if (in_conditional && std::any_of(u.stages.begin(), u.stages.end(), [](const StageFacts& st) { return st.grid == EG_GRID_CHUNKS && st.status_plane >= 0; }))

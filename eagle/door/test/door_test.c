@@ -550,7 +550,7 @@ static void check_stage_vector(eg_ctx* ctx) {
             if (s == EG_OK) s = eg_bind(ctx, p, &b);
             if (s == EG_OK) s = eg_launch(ctx, p, &tiles);
             char what[160];
-            snprintf(what, sizeof(what), "stage vector: %s n=%lld: every lane of the passed vector, bitwise",
+            snprintf(what, sizeof(what), "stage vector: %s n=%lld: every sample of the passed vector, bitwise",
                      structures[si] == EG_STRUCTURE_HOST_SERIAL ? "HOST_SERIAL" : "HOST_TEAM", (long long)n);
             check(s == EG_OK && memcmp(y, want, sizeof(double) * (size_t)n) == 0, what);
             eg_plane_free(ctx, px);
@@ -802,7 +802,7 @@ static void check_stage_once(eg_ctx* ctx) {
             int doubled = 1;
             for (int64_t i = 0; i < n; ++i) doubled = doubled && y[i] == 2.0 * x[i];
             char what[160];
-            snprintf(what, sizeof(what), "stage once: %s n=%lld: the sample stage ran over the lanes and the once stage stored once",
+            snprintf(what, sizeof(what), "stage once: %s n=%lld: the sample stage ran over the samples and the once stage stored once",
                      structures[si] == EG_STRUCTURE_HOST_SERIAL ? "HOST_SERIAL" : "HOST_TEAM", (long long)n);
             check(s == EG_OK && doubled && t[0] == (double)n + 100.0, what);
             eg_plane_free(ctx, px);
@@ -881,7 +881,7 @@ static void check_stage_keys(eg_ctx* ctx) {
             int doubled = 1;
             for (int64_t i = 0; i < n; ++i) doubled = doubled && y[i] == 2.0 * x[i];
             char what[160];
-            snprintf(what, sizeof(what), "stage keys: %s n=%lld: the sample stage ran over the lanes and the stage over keys stored each key",
+            snprintf(what, sizeof(what), "stage keys: %s n=%lld: the sample stage ran over the samples and the stage over keys stored each key",
                      structures[si] == EG_STRUCTURE_HOST_SERIAL ? "HOST_SERIAL" : "HOST_TEAM", (long long)n);
             check(s == EG_OK && doubled && t[0] == 4.0 && t[1] == 14.0 && t[2] == 24.0 && t[3] == 34.0, what);
             eg_plane_free(ctx, px);
@@ -2592,9 +2592,9 @@ static void check_fork_join(eg_ctx* ctx) {
     check(ok && eg_graph_free(ctx, g) == EG_OK, "a uint32 cell tests like an int32 one; a cell index outside the plane is refused by name");
 
     /* D8: the test reads cell[cell_index] against baseline[baseline_index]; oracle: the comparison written out by hand */
-    int32_t lanes[4] = { 0, 0, 0, 0 }, count[1] = { 3 }, base[2] = { 0, 3 };
+    int32_t samples[4] = { 0, 0, 0, 0 }, count[1] = { 3 }, base[2] = { 0, 3 };
     struct tensor tl, tn, tbs;
-    eg_plane *pl = wrap(ctx, &tl, lanes, 4, kDLInt, 32), *pn = wrap(ctx, &tn, count, 1, kDLInt, 32), *pbs = wrap(ctx, &tbs, base, 2, kDLInt, 32);
+    eg_plane *pl = wrap(ctx, &tl, samples, 4, kDLInt, 32), *pn = wrap(ctx, &tn, count, 1, kDLInt, 32), *pbs = wrap(ctx, &tbs, base, 2, kDLInt, 32);
     memset(&d, 0, sizeof(d));
     d.struct_size = sizeof(d);
     d.kind = EG_COND_IF;
@@ -2603,11 +2603,11 @@ static void check_fork_join(eg_ctx* ctx) {
     ok = pl && pn && pbs && eg_record_begin(ctx) == EG_OK && eg_record_cond_begin(ctx, &d) == EG_OK && eg_copy(ctx, s1, d1) == EG_OK &&
          eg_record_cond_end(ctx) == EG_OK && eg_record_end(ctx, NULL, &g) == EG_OK;
     v[2] = 0;
-    lanes[0] = lanes[1] = lanes[3] = 9;
+    samples[0] = samples[1] = samples[3] = 9;
     ok = ok && eg_graph_launch(ctx, g) == EG_OK && v[2] == 0;
-    lanes[2] = 1;
+    samples[2] = 1;
     ok = ok && eg_graph_launch(ctx, g) == EG_OK && v[2] == 11;
-    check(ok && eg_graph_free(ctx, g) == EG_OK, "an IF on lane 2 of a 4-lane flag array reads that lane at each replay, whatever the other lanes hold");
+    check(ok && eg_graph_free(ctx, g) == EG_OK, "an IF on sample 2 of a 4-sample flag array reads that sample at each replay, whatever the other samples hold");
     for (int negate = 0; negate < 2; ++negate) {
         d.cell = pn;
         d.cell_index = 0;
@@ -2873,9 +2873,9 @@ static void check_graph_describe(eg_ctx* ctx) {
     ok = eg_record_begin(ctx) == EG_OK && eg_record_end(ctx, NULL, &g) == EG_OK && eg_graph_describe(ctx, g, &d) == EG_OK && d.n_nodes == 0 && d.n_levels == 0;
     check(ok && eg_graph_free(ctx, g) == EG_OK, "an empty graph describes with no nodes and no levels");
     /* a COND node reports what its test was opened with */
-    int32_t lanes[4] = { 0, 0, 3, 0 }, base[1] = { 3 };
+    int32_t samples[4] = { 0, 0, 3, 0 }, base[1] = { 3 };
     struct tensor tl, tb;
-    eg_plane *pl = wrap(ctx, &tl, lanes, 4, kDLInt, 32), *pb = wrap(ctx, &tb, base, 1, kDLInt, 32);
+    eg_plane *pl = wrap(ctx, &tl, samples, 4, kDLInt, 32), *pb = wrap(ctx, &tb, base, 1, kDLInt, 32);
     cd.kind = EG_COND_WHILE;
     cd.flags = EG_COND_NEGATE;
     cd.max_iters = 3;
@@ -2894,7 +2894,7 @@ static void check_graph_describe(eg_ctx* ctx) {
          d.nodes[0].has_baseline == 0 && d.nodes[0].cell_index == 0 && d.nodes[3].kind == EG_GNODE_COND && d.nodes[3].cond_flags == 0 &&
          d.nodes[3].max_iters == 0 && d.nodes[3].has_baseline == 1 && d.nodes[3].cell_index == 2 && d.nodes[3].n_planes == 2 &&
          d.nodes[3].planes[0] == pl && d.nodes[3].planes[1] == pb;
-    check(ok && eg_graph_free(ctx, g) == EG_OK, "COND nodes report their flags, cap, cell index and baseline: a negated WHILE capped at 3, an IF on lane 2 against a baseline");
+    check(ok && eg_graph_free(ctx, g) == EG_OK, "COND nodes report their flags, cap, cell index and baseline: a negated WHILE capped at 3, an IF on sample 2 against a baseline");
     eg_plane_free(ctx, pl);
     eg_plane_free(ctx, pb);
     for (int i = 0; i < 5; ++i) eg_plane_free(ctx, p[i]);
@@ -2948,6 +2948,10 @@ static void check_host_table(eg_ctx* ctx, eg_unit* axpb) {
          eg_graph_host_table(ctx, g, &table) == EG_OK && table != NULL;
     ok = ok && eagle_host_table_run((const eagle_host_table*)table) == EAGLE_HOST_TABLE_OK && y[0] == 2.5 && y[K - 1] == 2.5;
     check(ok, "the host table of two launches of a HOST_TEAM plan, run through eagle_host_table_run outside a region, applies a*y + b twice (4 -> 2.5)");
+    check(eagle_host_table_run_range((const eagle_host_table*)table, 0, eagle_host_table_range_granule((const eagle_host_table*)table))
+              == EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL
+              && eagle_host_table_range_granule((const eagle_host_table*)table) > 0 && y[0] == 2.5,
+          "a door table refuses a sample range (no unit states it is sample local), reports a positive granule and writes nothing");
     const void* again = NULL;
     ok = ok && eg_graph_host_table(ctx, g, &again) == EG_OK && again == table;
     check(ok, "a second eg_graph_host_table of an unchanged graph gives the same table");
@@ -3312,6 +3316,36 @@ static void check_host_node_eager(eg_ctx* ctx) {
           "eg_host_node_free: the release function of each node ran exactly once; NULL is accepted");
     eg_plane_free(ctx, px);
     eg_plane_free(ctx, py);
+}
+
+/* A strided array is refused by a host step, read-only or writable, eager or in a recording (the reverse replays only what a recording holds);
+ * a contiguous array of the same values still runs. */
+static void check_host_node_strided(eg_ctx* ctx) {
+    double x[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+    int64_t stride[1] = { 2 };
+    struct tensor ts;
+    tensor_init(&ts, x, 4, 64);
+    ts.managed.dl_tensor.strides = stride;
+    eg_plane* ps = NULL;
+    struct host_log scale = { 0 };
+    scale.factor          = 2.0;
+    eg_host_node* nsc     = host_node_make(ctx, "scale", host_scale, &scale);
+    const char* sentence  = "eg_host_call: planes[0]: the array must be contiguous (a host step refuses a strided array; pass a contiguous copy)";
+    int ok                = nsc && eg_plane_wrap(ctx, &ts.managed, &ps) == EG_OK;
+    ok = ok && host_call1(ctx, nsc, ps, EG_ACCESS_READ) == EG_BAD_REQUEST && reason_has(ctx, sentence);
+    ok = ok && host_call1(ctx, nsc, ps, EG_ACCESS_READ | EG_ACCESS_WRITE) == EG_BAD_REQUEST && reason_has(ctx, sentence);
+    ok = ok && eg_record_begin(ctx) == EG_OK && host_call1(ctx, nsc, ps, EG_ACCESS_WRITE) == EG_BAD_REQUEST && reason_has(ctx, sentence)
+         && eg_record_abort(ctx) == EG_OK;
+    check(ok && scale.calls == 0 && x[0] == 1.0 && x[2] == 3.0,
+          "eg_host_call: a strided array, read-only or writable, eager or in a recording, is refused BAD_REQUEST by name with a copy as the remedy; the callback never runs");
+    double dense[4] = { 1, 2, 3, 4 };
+    struct tensor td;
+    eg_plane* pd = wrap(ctx, &td, dense, 4, kDLFloat, 64);
+    check(pd && nsc && host_call1(ctx, nsc, pd, EG_ACCESS_READ | EG_ACCESS_WRITE) == EG_OK && scale.calls == 1 && dense[3] == 8.0,
+          "eg_host_call: a contiguous array still runs and is written");
+    eg_host_node_free(ctx, nsc);
+    eg_plane_free(ctx, ps);
+    eg_plane_free(ctx, pd);
 }
 
 /* launch (y = a y + b) -> host node (y *= 3) -> launch, recorded and replayed twice, against the same work done eagerly (bitwise); the description
@@ -3716,7 +3750,7 @@ static void check_checked_units(eg_ctx* ctx) {
           "in range: the checked unit's plane is bitwise the unchecked unit's");
 
     int64_t* seen = (int64_t*)dlsym(dlopen(library_path, RTLD_NOW | RTLD_NOLOAD), "fixture_acc_samples");
-    check(seen != NULL && *seen == SC_LEN && SC_LEN != SC_N, "an unchecked zeroed PLANE_OUT unit whose plane (8 elements) is shorter than the lane count (16) sees the plane length in its handle");
+    check(seen != NULL && *seen == SC_LEN && SC_LEN != SC_N, "an unchecked zeroed PLANE_OUT unit whose plane (8 elements) is shorter than the sample count (16) sees the plane length in its handle");
     long long slot = -1, index = -1;
     scat_reset(&c, SC_N);
     c.idx[7] = 100;
@@ -3779,7 +3813,7 @@ static void check_checked_units(eg_ctx* ctx) {
     scat_free(ctx, &run_rig);
     eg_unit_free(ctx, c1);
 
-    /* many lanes violate at once: the reported slot and index belong to one violation (even lanes break acc, odd lanes break tbl) */
+    /* many samples violate at once: the reported slot and index belong to one violation (even samples break acc, odd samples break tbl) */
     struct scat_rig m;
     eg_host_threads(ctx, 4);
     ok = scat_make(ctx, &m, checked, EG_STRUCTURE_HOST_TEAM, 64);
@@ -3795,7 +3829,7 @@ static void check_checked_units(eg_ctx* ctx) {
         consistent = consistent && faulted && ((slot == 3 && index >= 1000 && index < 1064 && index % 2 == 0) || (slot == 4 && index >= 4000 && index < 4064 && index % 2 == 1)) &&
                      scat_guards_hold(&m);
     }
-    check(consistent, "40 launches where every lane violates (even lanes the write, odd lanes the table): the reported slot and index are always of one violation");
+    check(consistent, "40 launches where every sample violates (even samples the write, odd samples the table): the reported slot and index are always of one violation");
     eg_host_threads(ctx, 1);
     scat_free(ctx, &m);
 
@@ -3946,14 +3980,14 @@ static void check_wrap_limits(eg_ctx* ctx)
 
 static eg_unit* seg_group(eg_ctx* ctx, int dynamic);
 
-/* Plan @p unit (lanes64: an index set with a 64-bit map) over @p n lanes on a host structure and run the four lanes @p lane_of of its
- * map; 1 when each result is 2 * lane + 1 (the plane out holds one result per map entry, so no plane of n lanes is made). */
-static int run_lanes64(eg_ctx* ctx, eg_unit* unit, int64_t n, const int64_t lane_of[4]) {
+/* Plan @p unit (samples64: an index set with a 64-bit map) over @p n samples on a host structure and run the four samples @p sample_of of its
+ * map; 1 when each result is 2 * sample + 1 (the plane out holds one result per map entry, so no plane of n samples is made). */
+static int run_samples64(eg_ctx* ctx, eg_unit* unit, int64_t n, const int64_t sample_of[4]) {
     static double out[4];
     static int64_t map[4];
     static uint32_t count = 4;
     struct tensor tout, tm, tc;
-    memcpy(map, lane_of, sizeof(map));
+    memcpy(map, sample_of, sizeof(map));
     eg_plane *pout = wrap(ctx, &tout, out, 4, kDLFloat, 64), *pm = wrap(ctx, &tm, map, 4, kDLInt, 64), *pc = wrap(ctx, &tc, &count, 1, kDLUInt, 32);
     eg_plane* planes[3] = { pout, pm, pc };
     const int32_t slots[3] = { 0, 1, 2 };
@@ -3966,45 +4000,45 @@ static int run_lanes64(eg_ctx* ctx, eg_unit* unit, int64_t n, const int64_t lane
     eg_plan* p = NULL;
     int ok = unit && pout && pm && pc && plan(ctx, unit, EG_STRUCTURE_HOST_TEAM, n, 0, NULL, NULL, &p) == EG_OK && eg_bind(ctx, p, &bd) == EG_OK &&
              eg_launch(ctx, p, NULL) == EG_OK;
-    for (int i = 0; ok && i < 4; ++i) ok = out[i] == 2.0 * (double)lane_of[i] + 1.0;
+    for (int i = 0; ok && i < 4; ++i) ok = out[i] == 2.0 * (double)sample_of[i] + 1.0;
     eg_plan_free(ctx, p);
     eg_plane_free(ctx, pout), eg_plane_free(ctx, pm), eg_plane_free(ctx, pc);
     return ok;
 }
 
 /* A plan counts what the structures it will use hold, by the facts of its unit: a unit with a 64-bit index map runs over more than
- * 2^31 - 1 lanes; a 32-bit holder (index map, active map, segment permutation, a cell's position, the finished counter, the NSAMPLES
+ * 2^31 - 1 samples; a 32-bit holder (index map, active map, segment permutation, a cell's position, the finished counter, the NSAMPLES
  * uniform) refuses a count above it by name, and accepts the count at it. The refusals come before any allocation. */
 static void check_sample_limits(eg_ctx* ctx) {
     const int64_t wide_n = ((int64_t)1 << 31) + 8, most32 = INT32_MAX, most_u32 = UINT32_MAX;
-    eg_unit *lanes64 = NULL, *lanes = NULL, *active = NULL, *finish = NULL, *vecs = NULL, *cellpos = NULL;
-    check(load(ctx, "lanes64", 0x93, &lanes64) == EG_OK && load(ctx, "lanes", 0x91, &lanes) == EG_OK && load(ctx, "count1a", 0xE1, &active) == EG_OK &&
+    eg_unit *samples64 = NULL, *samples = NULL, *active = NULL, *finish = NULL, *vecs = NULL, *cellpos = NULL;
+    check(load(ctx, "samples64", 0x93, &samples64) == EG_OK && load(ctx, "samples", 0x91, &samples) == EG_OK && load(ctx, "count1a", 0xE1, &active) == EG_OK &&
               load(ctx, "count1i", 0x81, &finish) == EG_OK && load(ctx, "vecs", 0x71, &vecs) == EG_OK && load(ctx, "cellpos", 0xF1, &cellpos) == EG_OK,
-          "sample limits: eg_unit_load lanes64, lanes, count1a, count1i, vecs and cellpos");
-    if (!lanes64 || !lanes || !active || !finish || !vecs || !cellpos) return;
-    /* a 64-bit index map: a plan over 2^31 + 8 lanes runs the four lanes of its map, some past 2^31 - 1, each result 2 * lane + 1 */
-    const int64_t lane_of[4] = { 3, ((int64_t)1 << 31) + 1, most32, wide_n - 1 };
-    check(run_lanes64(ctx, lanes64, wide_n, lane_of),
-          "eg_plan_new: a unit with a 64-bit index map plans 2^31 + 8 lanes on a host structure and runs a four-entry map over lanes past 2^31 - 1, each result 2 * lane + 1");
+          "sample limits: eg_unit_load samples64, samples, count1a, count1i, vecs and cellpos");
+    if (!samples64 || !samples || !active || !finish || !vecs || !cellpos) return;
+    /* a 64-bit index map: a plan over 2^31 + 8 samples runs the four samples of its map, some past 2^31 - 1, each result 2 * sample + 1 */
+    const int64_t sample_of[4] = { 3, ((int64_t)1 << 31) + 1, most32, wide_n - 1 };
+    check(run_samples64(ctx, samples64, wide_n, sample_of),
+          "eg_plan_new: a unit with a 64-bit index map plans 2^31 + 8 samples on a host structure and runs a four-entry map over samples past 2^31 - 1, each result 2 * sample + 1");
     eg_plan* p = NULL;
     /* the unit's own address type: a unit of 4-byte addresses counts at most 2^32 - 1 samples with no other holder, the same unit built
-     * at 8 bytes plans past it and runs its map over lanes past 2^32 - 1 */
+     * at 8 bytes plans past it and runs its map over samples past 2^32 - 1 */
     const int64_t past_u32 = most_u32 + 1;
     for (int si = 0; si < 2; ++si) {
         const eg_structure st = si ? EG_STRUCTURE_HOST_SERIAL : EG_STRUCTURE_HOST_TEAM;
-        check(plan(ctx, lanes64, st, past_u32, 0, NULL, NULL, &p) == EG_BAD_REQUEST && p == NULL && reason_has(ctx, "the most its 32-bit address counts"),
+        check(plan(ctx, samples64, st, past_u32, 0, NULL, NULL, &p) == EG_BAD_REQUEST && p == NULL && reason_has(ctx, "the most its 32-bit address counts"),
               "eg_plan_new: n_samples of 2^32 on a unit of 4-byte addresses with no sample-count slot and no 32-bit holder is refused BAD_REQUEST naming its 32-bit address");
     }
-    check(plan(ctx, lanes64, EG_STRUCTURE_HOST_TEAM, most_u32, 0, NULL, NULL, &p) == EG_OK && eg_plan_free(ctx, p) == EG_OK,
+    check(plan(ctx, samples64, EG_STRUCTURE_HOST_TEAM, most_u32, 0, NULL, NULL, &p) == EG_OK && eg_plan_free(ctx, p) == EG_OK,
           "eg_plan_new: n_samples of 2^32 - 1 on a unit of 4-byte addresses is accepted");
     eg_unit* wide64 = NULL;
-    const int64_t wide_lane_of[4] = { 3, past_u32 + 1, most_u32, past_u32 + 7 };
-    check(load_from(ctx, wide_library(), "lanes64", 0x93, &wide64) == EG_OK && run_lanes64(ctx, wide64, past_u32 + 8, wide_lane_of),
-          "eg_plan_new: the same unit built at 8-byte addresses plans 2^32 + 8 lanes and runs a four-entry map over lanes past 2^32 - 1, each result 2 * lane + 1");
+    const int64_t wide_sample_of[4] = { 3, past_u32 + 1, most_u32, past_u32 + 7 };
+    check(load_from(ctx, wide_library(), "samples64", 0x93, &wide64) == EG_OK && run_samples64(ctx, wide64, past_u32 + 8, wide_sample_of),
+          "eg_plan_new: the same unit built at 8-byte addresses plans 2^32 + 8 samples and runs a four-entry map over samples past 2^32 - 1, each result 2 * sample + 1");
     eg_unit_free(ctx, wide64);
     /* each narrow holder: refused above its limit by name on either host structure, accepted at it */
     const struct { eg_unit* unit; int64_t most; const char* holder; } narrow[5] = {
-        { lanes, most32, "32-bit index map" }, { active, most32, "32-bit active map" }, { cellpos, most32, "32-bit lane of a cell's position" },
+        { samples, most32, "32-bit index map" }, { active, most32, "32-bit active map" }, { cellpos, most32, "32-bit sample of a cell's position" },
         { finish, most_u32, "32-bit finished counter" }, { vecs, most_u32, "32-bit NSAMPLES uniform" } };
     for (int i = 0; i < 5; ++i)
         for (int si = 0; si < 2; ++si) {
@@ -4014,7 +4048,7 @@ static void check_sample_limits(eg_ctx* ctx) {
             check(plan(ctx, narrow[i].unit, st, INT64_MAX, 0, NULL, NULL, &p) == EG_BAD_REQUEST && p == NULL && reason_has(ctx, narrow[i].holder),
                   "eg_plan_new: n_samples INT64_MAX is refused naming the same holder");
         }
-    check(plan(ctx, lanes, EG_STRUCTURE_HOST_TEAM, most32, 0, NULL, NULL, &p) == EG_OK && eg_plan_free(ctx, p) == EG_OK,
+    check(plan(ctx, samples, EG_STRUCTURE_HOST_TEAM, most32, 0, NULL, NULL, &p) == EG_OK && eg_plan_free(ctx, p) == EG_OK,
           "eg_plan_new: n_samples of 2^31 - 1 on a 32-bit index map is accepted");
     check(plan(ctx, vecs, EG_STRUCTURE_HOST_TEAM, most_u32, 0, NULL, NULL, &p) == EG_OK && eg_plan_free(ctx, p) == EG_OK,
           "eg_plan_new: n_samples of 2^32 - 1 on a unit with an NSAMPLES uniform is accepted");
@@ -4022,7 +4056,7 @@ static void check_sample_limits(eg_ctx* ctx) {
     check(group != NULL && plan(ctx, group, EG_STRUCTURE_HOST_TEAM, most32 + 1, 0, NULL, NULL, &p) == EG_BAD_REQUEST && p == NULL &&
               reason_has(ctx, "32-bit segment permutation"),
           "eg_plan_new: n_samples above 2^31 - 1 on a segmented group is refused naming its 32-bit segment permutation");
-    eg_unit_free(ctx, lanes64), eg_unit_free(ctx, lanes), eg_unit_free(ctx, active), eg_unit_free(ctx, finish), eg_unit_free(ctx, vecs),
+    eg_unit_free(ctx, samples64), eg_unit_free(ctx, samples), eg_unit_free(ctx, active), eg_unit_free(ctx, finish), eg_unit_free(ctx, vecs),
         eg_unit_free(ctx, cellpos);
 }
 
@@ -5319,12 +5353,12 @@ static void check_index_sets(eg_ctx* ctx) {
     static int64_t map64[CAP];
     uint32_t count = 0;
     eg_unit *ul = NULL, *up = NULL;
-    check(load(ctx, "lanes", 0x91, &ul) == EG_OK && load(ctx, "prefix", 0x92, &up) == EG_OK,
-          "eg_unit_load lanes (an index map and count) and prefix (a count only)");
+    check(load(ctx, "samples", 0x91, &ul) == EG_OK && load(ctx, "prefix", 0x92, &up) == EG_OK,
+          "eg_unit_load samples (an index map and count) and prefix (a count only)");
     if (ul == NULL || up == NULL) return;
     for (int i = 0; i < M; ++i) x[i] = (double)i * 0.25 - 7.0;
     for (int i = 0; i < CAP; ++i) map[i] = (int32_t)((i * 7919 + 13) % M), map64[i] = map[i];
-    /* 7919 is prime to 1000: the first 400 lanes are distinct */
+    /* 7919 is prime to 1000: the first 400 samples are distinct */
     struct tensor ty, tx, tm, tc, tm64;
     eg_plane *py = wrap(ctx, &ty, y, M, kDLFloat, 64), *px = wrap(ctx, &tx, x, M, kDLFloat, 64),
              *pm = wrap(ctx, &tm, map, CAP, kDLInt, 32), *pm64 = wrap(ctx, &tm64, map64, CAP, kDLInt, 64),
@@ -5361,9 +5395,9 @@ static void check_index_sets(eg_ctx* ctx) {
             eg_plan_free(ctx, p);
         }
     check(all,
-        "an index set runs exactly the lanes map[0..count) (count 0, 1, 137, "
+        "an index set runs exactly the samples map[0..count) (count 0, 1, 137, "
         "400; read at each launch) and leaves "
-        "every other lane alone, equal to the plain loop on SERIAL and TEAM, 1 "
+        "every other sample alone, equal to the plain loop on SERIAL and TEAM, 1 "
         "and 3 threads");
     {
         eg_plan* p             = NULL;
@@ -5393,7 +5427,7 @@ static void check_index_sets(eg_ctx* ctx) {
                           bind */
         check(eg_launch(ctx, p, NULL) == EG_FAULT
                 && reason_has(ctx,
-                    "unit 'lanes': slot 2 ('index_map'): index map entry 5000 "
+                    "unit 'samples': slot 2 ('index_map'): index map entry 5000 "
                     "names no sample of the plan's 1000"),
             "an index map entry past the plan's samples is a FAULT naming the "
             "unit, the map slot and the entry");
@@ -5401,14 +5435,14 @@ static void check_index_sets(eg_ctx* ctx) {
         eg_unit* stray        = NULL;
         eg_plan* ps           = NULL;
         count                 = 3;
-        const int stray_bound = load(ctx, "lanes_stray", 0x95, &stray) == EG_OK
+        const int stray_bound = load(ctx, "samples_stray", 0x95, &stray) == EG_OK
             && plan(ctx, stray, EG_STRUCTURE_HOST_TEAM, M, 0, NULL, NULL, &ps)
                 == EG_OK
             && eg_bind(ctx, ps, &bd) == EG_OK;
         map[1] = 5000;
         check(stray_bound && eg_launch(ctx, ps, NULL) == EG_FAULT
                 && reason_has(ctx,
-                    "unit 'lanes_stray': the fault cell names slot 7, which "
+                    "unit 'samples_stray': the fault cell names slot 7, which "
                     "the unit does not have"),
             "a fault cell that names a slot the unit does not have is a FAULT "
             "naming the unit and the slot");
@@ -5417,8 +5451,8 @@ static void check_index_sets(eg_ctx* ctx) {
         map[1] = kept;
         eg_plan_free(ctx, p);
     }
-    check(all, "an index set runs exactly the lanes map[0..count) (count 0, 1, 137, 400; read at each launch) and leaves "
-               "every other lane alone, equal to the plain loop on SERIAL and TEAM, 1 and 3 threads");
+    check(all, "an index set runs exactly the samples map[0..count) (count 0, 1, 137, 400; read at each launch) and leaves "
+               "every other sample alone, equal to the plain loop on SERIAL and TEAM, 1 and 3 threads");
     /* one partition is a range of POSITIONS of the set, cut at the live count: it runs map[base .. min(base + count, live)) and equals the whole run restricted to them */
     {
         const struct { int64_t base, count; } ranges[4] = { { 0, 60 }, { 50, 150 }, { 137, 50 }, { 300, 100 } };
@@ -5453,7 +5487,7 @@ static void check_index_sets(eg_ctx* ctx) {
               "an index set partition leaving [0, n) refused BAD_REQUEST");
     }
 
-    /* a prefix set: lanes [0, count) */
+    /* a prefix set: samples [0, count) */
     all = 1;
     for (int si = 0; si < 2; ++si) {
         eg_plan* p = NULL;
@@ -5476,7 +5510,7 @@ static void check_index_sets(eg_ctx* ctx) {
         all &= eg_launch(ctx, p, NULL) == EG_BAD_REQUEST && reason_has(ctx, "above the sample count's");
         eg_plan_free(ctx, p);
     }
-    check(all, "a prefix set runs lanes [0, count) equal to the plain loop, and a count above the sample count is "
+    check(all, "a prefix set runs samples [0, count) equal to the plain loop, and a count above the sample count is "
                "refused BAD_REQUEST at launch");
 
     /* refusals at bind and launch */
@@ -5498,7 +5532,7 @@ static void check_index_sets(eg_ctx* ctx) {
     one[0] = pm;
     all = all && eg_bind(ctx, p, &b1) == EG_BAD_REQUEST && reason_has(ctx, "repeats an earlier entry");
     map[1] = M;
-    all = all && eg_bind(ctx, p, &b1) == EG_BAD_REQUEST && reason_has(ctx, "is outside the dense lanes");
+    all = all && eg_bind(ctx, p, &b1) == EG_BAD_REQUEST && reason_has(ctx, "is outside the dense samples");
     map[1] = 5;
     count = CAP + 1;
     all = all && eg_bind(ctx, p, &b1) == EG_BAD_REQUEST && reason_has(ctx, "the index map holds");
@@ -5512,7 +5546,7 @@ static void check_index_sets(eg_ctx* ctx) {
     eg_plan* pp = NULL;
     all = all && plan(ctx, ul, EG_STRUCTURE_HOST_TEAM, M, 2, part_base, part_count, &pp) == EG_BAD_REQUEST &&
           reason_has(ctx, "one partition (positions of the set)");
-    check(all, "index set refusals by name: a map of the wrong width, a repeated lane, a lane outside the dense lanes, a "
+    check(all, "index set refusals by name: a map of the wrong width, a repeated sample, a sample outside the dense samples, a "
                "count above the map (at bind and at launch), a wrong plane in the count slot, two partitions");
     eg_plan_free(ctx, p);
     ok = eg_plane_free(ctx, py) == EG_OK && eg_plane_free(ctx, px) == EG_OK && eg_plane_free(ctx, pm) == EG_OK &&
@@ -5522,7 +5556,7 @@ static void check_index_sets(eg_ctx* ctx) {
     eg_host_threads(ctx, 1);
 }
 
-/* ---- an active set over groups of lanes, and the wide roles -------------------- */
+/* ---- an active set over groups of samples, and the wide roles -------------------- */
 
 /* The old group rule on a plain model: a launch lowers `left` by one for each live lane of a live group; a
  * compaction (when the finished count moved) keeps a group while any lane of it is live and launches
@@ -5734,8 +5768,8 @@ static void check_gather(eg_ctx* ctx) {
     static const struct { const char* name; uint8_t byte; int64_t cols; } units[2] = {
         { "gathb", 0x61, 4 }, { "gatha", 0x62, 10 } };   /* m: b (4), a (n / 4) */
     eg_unit* unmasked = NULL;
-    check(load(ctx, "gathn", 0x63, &unmasked) == EG_BAD_REQUEST && reason_has(ctx, "gathered without its lane mask") && reason_has(ctx, "slot 1 ('M')"),
-          "gather: a GATHER slot of a launch with lane axes that states no mask is refused at load, naming the unit and the slot");
+    check(load(ctx, "gathn", 0x63, &unmasked) == EG_BAD_REQUEST && reason_has(ctx, "gathered without its sample mask") && reason_has(ctx, "slot 1 ('M')"),
+          "gather: a GATHER slot of a launch with sample axes that states no mask is refused at load, naming the unit and the slot");
     for (int ui = 0; ui < 2; ++ui) {
         eg_unit* unit = NULL;
         const int64_t cols = units[ui].cols;
@@ -5760,7 +5794,7 @@ static void check_gather(eg_ctx* ctx) {
         int ok = py && pm && load(ctx, units[ui].name, units[ui].byte, &unit) == EG_OK &&
                  plan(ctx, unit, EG_STRUCTURE_HOST_TEAM, N, 0, NULL, NULL, &p) == EG_OK && eg_bind(ctx, p, &bd) == EG_OK &&
                  eg_launch(ctx, p, NULL) == EG_OK && memcmp(y, want, sizeof(y)) == 0;
-        check(ok, "gather: a compact (2, 2, m) matrix is read at column lane % m, m the columns of the lane axes it varies along "
+        check(ok, "gather: a compact (2, 2, m) matrix is read at column sample % m, m the columns of the sample axes it varies along "
                   "(static axis or runtime axis), equal the plain loop (bitwise)");
         {   /* a column count other than the pattern's */
             eg_plane* pbad = wrap_nd(ctx, &tbad, m, kDLFloat, 64, 3, 2, 2, cols + 1);
@@ -5770,7 +5804,7 @@ static void check_gather(eg_ctx* ctx) {
             bd.plane_slots = one;
             bd.planes = bad;
             check(pbad && eg_bind(ctx, p, &bd) == EG_BAD_REQUEST && reason_has(ctx, "is expected (m: the columns"),
-                  "gather: a column count other than the lane axes' product refused BAD_REQUEST by name");
+                  "gather: a column count other than the sample axes' product refused BAD_REQUEST by name");
             eg_plane_free(ctx, pbad);
         }
         eg_plan_free(ctx, p);
@@ -5780,7 +5814,7 @@ static void check_gather(eg_ctx* ctx) {
     }
 }
 
-/* A broadcast vector read flat over both kept lane axes (3 x 6) is a table of 18 values: 6 are refused at bind and at the rebind of
+/* A broadcast vector read flat over both kept sample axes (3 x 6) is a table of 18 values: 6 are refused at bind and at the rebind of
    a bound plan, naming the count; a GATHER table that is also SHARED is refused at load. */
 static void check_gather_table(eg_ctx* ctx) {
     enum { N = 36 };
@@ -5815,7 +5849,7 @@ static void check_gather_table(eg_ctx* ctx) {
     eg_plane_free(ctx, p6);
     eg_unit_free(ctx, unit);
     unit = NULL;
-    check(load(ctx, "gathls", 0xEC, &unit) == EG_BAD_REQUEST && reason_has(ctx, "is GATHER (it varies along lane axes) and SHARED"),
+    check(load(ctx, "gathls", 0xEC, &unit) == EG_BAD_REQUEST && reason_has(ctx, "is GATHER (it varies along sample axes) and SHARED"),
           "gather: a GATHER table that is also SHARED contradicts itself and is refused at load");
     eg_unit_free(ctx, unit);
 }
@@ -5877,7 +5911,7 @@ static void check_shared(eg_ctx* ctx) {
              plan(ctx, unit, EG_STRUCTURE_HOST_TEAM, N, 0, NULL, NULL, &p) == EG_OK && eg_bind(ctx, p, &bd) == EG_OK &&
              eg_launch(ctx, p, NULL) == EG_OK;
     for (int i = 0; ok && i < N; ++i) ok = y[i] == x[i] * a[0] + a[3];
-    check(ok, "shared: a (2, 2) parameter plane with no lane axis is read flat by every lane (bitwise, N != its extent)");
+    check(ok, "shared: a (2, 2) parameter plane with no sample axis is read flat by every sample (bitwise, N != its extent)");
     struct tensor tb;
     const int32_t two[1] = { 2 };
     int all = 1;
@@ -6087,22 +6121,22 @@ static void check_box(eg_ctx* ctx) {
     eg_unit_free(ctx, unit);
 }
 
-/* the sequential loop: the first lane of the smallest non-NaN value; lane n and NaN when none */
-static void pos_oracle(const double* x, int64_t n, double* value, int64_t* lane) {
+/* the sequential loop: the first sample of the smallest non-NaN value; sample n and NaN when none */
+static void pos_oracle(const double* x, int64_t n, double* value, int64_t* sample) {
     *value = 0.0 / 0.0;
-    *lane = n;
+    *sample = n;
     for (int64_t i = 0; i < n; ++i)
-        if (x[i] == x[i] && (*lane == n || x[i] < *value)) *value = x[i], *lane = i;
+        if (x[i] == x[i] && (*sample == n || x[i] < *value)) *value = x[i], *sample = i;
 }
 
-/* a minimum cell and the cell of its position, folded from rows of 4 samples that carry (value, lane): equal to the sequential loop */
+/* a minimum cell and the cell of its position, folded from rows of 4 samples that carry (value, sample): equal to the sequential loop */
 static void check_cell_position(eg_ctx* ctx) {
     static double x[20000];
     eg_unit* unit = NULL;
     check(load(ctx, "cellpos", 0xF1, &unit) == EG_OK, "eg_unit_load a unit with a minimum cell and its position cell");
     if (unit == NULL) return;
     static const int64_t sizes[] = { 1, 4, 5, 10, 1000, 16384, 20000 };
-    static const char* const words[] = { "ties", "a NaN in every third lane", "all NaN" };
+    static const char* const words[] = { "ties", "a NaN in every third sample", "all NaN" };
     const int threads[3] = { 1, 4, 0 };
     for (int kind = 0; kind < 3; ++kind) {
         int ok = 1;
@@ -6111,8 +6145,8 @@ static void check_cell_position(eg_ctx* ctx) {
             for (int64_t i = 0; i < n; ++i)
                 x[i] = kind == 2 ? 0.0 / 0.0 : (kind == 1 && i % 3 == 0 ? 0.0 / 0.0 : (double)((i * 37) % 11) + 2.0);
             double want;
-            int64_t lane;
-            pos_oracle(x, n, &want, &lane);
+            int64_t sample;
+            pos_oracle(x, n, &want, &sample);
             for (int t = 0; t < 3; ++t) {
                 double lo = -1.0, at = -1.0;
                 struct tensor tx, tl, ta;
@@ -6127,7 +6161,7 @@ static void check_cell_position(eg_ctx* ctx) {
                 eg_plan* p = NULL;
                 eg_host_threads(ctx, threads[t]);
                 ok = ok && planes[0] && planes[1] && planes[2] && plan(ctx, unit, EG_STRUCTURE_HOST_TEAM, n, 0, NULL, NULL, &p) == EG_OK &&
-                     eg_bind(ctx, p, &bd) == EG_OK && eg_launch(ctx, p, NULL) == EG_OK && at == (double)lane &&
+                     eg_bind(ctx, p, &bd) == EG_OK && eg_launch(ctx, p, NULL) == EG_OK && at == (double)sample &&
                      (want != want ? lo != lo : lo == want);
                 eg_host_threads(ctx, 0);
                 eg_plan_free(ctx, p);
@@ -6314,7 +6348,7 @@ static void check_made(eg_ctx* ctx) {
         eg_plan* p = NULL;
         check(px && pa && plan(ctx, keyed, EG_STRUCTURE_HOST_TEAM, 12, 0, NULL, NULL, &p) == EG_OK && eg_bind(ctx, p, &bd) == EG_BAD_REQUEST &&
                   reason_has(ctx, "the unit's named axis has 3"),
-              "companion: a plane whose key axis is not the lane axis's extent (4, not 12 / 4) refused BAD_REQUEST by name");
+              "companion: a plane whose key axis is not the sample axis's extent (4, not 12 / 4) refused BAD_REQUEST by name");
         eg_plan_free(ctx, p);
         eg_plane_free(ctx, px);
         eg_plane_free(ctx, pa);
@@ -6392,7 +6426,7 @@ static void check_clear(eg_ctx* ctx, eg_unit* axpb) {
     eg_unit_free(ctx, keyed);
 }
 
-/* eg_set_count: a prefix set and a lookup set; the lanes below the count take the new values, the others keep theirs. */
+/* eg_set_count: a prefix set and a lookup set; the samples below the count take the new values, the others keep theirs. */
 static void check_set_count(eg_ctx* ctx, eg_unit* axpb) {
     enum { SM = 64, SCAP = 16 };
     static double y[SM], x[SM], want[SM];
@@ -6400,7 +6434,7 @@ static void check_set_count(eg_ctx* ctx, eg_unit* axpb) {
     static uint32_t count;
     struct tensor ty, tx, tm, tc;
     eg_unit *up = NULL, *ul = NULL;
-    check(load(ctx, "prefix", 0x92, &up) == EG_OK && load(ctx, "lanes", 0x91, &ul) == EG_OK, "eg_unit_load prefix and lanes for eg_set_count");
+    check(load(ctx, "prefix", 0x92, &up) == EG_OK && load(ctx, "samples", 0x91, &ul) == EG_OK, "eg_unit_load prefix and samples for eg_set_count");
     if (up == NULL || ul == NULL) return;
     for (int i = 0; i < SM; ++i) x[i] = (double)i * 0.5 - 3.0;
     for (int i = 0; i < SCAP; ++i) map[i] = (i * 5 + 3) % SM;
@@ -6429,7 +6463,7 @@ static void check_set_count(eg_ctx* ctx, eg_unit* axpb) {
         all &= memcmp(y, want, sizeof(y)) == 0;
         for (int i = 0; i < SM; ++i) x[i] = -x[i] - 7.0;
         all &= eg_set_count(ctx, p, 21) == EG_OK && count == 21 && eg_launch(ctx, p, NULL) == EG_OK;
-        for (int i = 0; i < 21; ++i) want[i] = 2.0 * x[i] + 1.0;    /* the lanes from 21 keep the first launch's values */
+        for (int i = 0; i < 21; ++i) want[i] = 2.0 * x[i] + 1.0;    /* the samples from 21 keep the first launch's values */
         all &= memcmp(y, want, sizeof(y)) == 0;
         for (int i = 0; i < SM; ++i) x[i] += 100.0;
         all &= eg_set_count(ctx, p, 0) == EG_OK && count == 0 && eg_launch(ctx, p, NULL) == EG_OK && memcmp(y, want, sizeof(y)) == 0;
@@ -6437,7 +6471,7 @@ static void check_set_count(eg_ctx* ctx, eg_unit* axpb) {
         eg_plan_free(ctx, p);
         for (int i = 0; i < SM; ++i) x[i] = (double)i * 0.5 - 3.0;
     }
-    check(all, "eg_set_count on a prefix set: lanes below the count take the new values, the others keep theirs bitwise, 0 runs nothing, "
+    check(all, "eg_set_count on a prefix set: samples below the count take the new values, the others keep theirs bitwise, 0 runs nothing, "
                "a count above the sample count is refused BAD_REQUEST and leaves the cell (SERIAL and TEAM)");
     all = 1;
     for (int si = 0; si < 2; ++si) {    /* a list recorded at one count replays at each later count: the kernel reads the count plane at replay */
@@ -6468,9 +6502,9 @@ static void check_set_count(eg_ctx* ctx, eg_unit* axpb) {
                "with no new recording, bitwise == the plain-C values (SERIAL and TEAM)");
     {
         eg_plan *p = NULL, *q = NULL, *r = NULL, *l = NULL;
-        const int32_t s_part[3] = { 0, 1, 3 }, s_lane[4] = { 0, 1, 2, 3 };
+        const int32_t s_part[3] = { 0, 1, 3 }, s_whole[4] = { 0, 1, 2, 3 };
         eg_plane* part[3] = { py, px, pc };
-        eg_plane* lane[4] = { py, px, pm, pc };
+        eg_plane* whole[4] = { py, px, pm, pc };
         struct eg_bind_desc bd;
         memset(&bd, 0, sizeof(bd));
         bd.struct_size = sizeof(bd);
@@ -6481,8 +6515,8 @@ static void check_set_count(eg_ctx* ctx, eg_unit* axpb) {
         int ok = plan(ctx, ul, EG_STRUCTURE_HOST_TEAM, SM, 0, NULL, NULL, &q) == EG_OK;
         ok = ok && eg_set_count(ctx, q, 1) == EG_BAD_REQUEST && reason_has(ctx, "is a lookup set");
         bd.n_planes = 4;
-        bd.plane_slots = s_lane;
-        bd.planes = lane;
+        bd.plane_slots = s_whole;
+        bd.planes = whole;
         ok = ok && plan(ctx, ul, EG_STRUCTURE_HOST_TEAM, SM, 0, NULL, NULL, &l) == EG_OK && eg_bind(ctx, l, &bd) == EG_OK;
         ok = ok && eg_set_count(ctx, l, 1) == EG_BAD_REQUEST && reason_has(ctx, "is a lookup set: its count is the caller's plane, bind it again") && count == 5;
         const int32_t s_p[3] = { 0, 1, 2 };
@@ -6535,7 +6569,7 @@ static void check_both_widths(eg_ctx* ctx) {
 }
 
 /* A uint64 plane holds a sample number of a unit of 8-byte addresses: a winner plane the caller fills with all ones, folded by an
- * unsigned minimum of lane numbers, ends with each element's lowest lane that reached its finished value; a per-sample uint64 plane
+ * unsigned minimum of sample numbers, ends with each element's lowest sample that reached its finished value; a per-sample uint64 plane
  * carries values above 2^32 whole. */
 static void check_uint64_planes(eg_ctx* ctx) {
     enum { WN = 40, WK = 6 };
@@ -6544,11 +6578,11 @@ static void check_uint64_planes(eg_ctx* ctx) {
     double val[WN], best[WK];
     int32_t key[WN];
     uint64_t win[WK], tag[WN], want_win[WK], want_tag[WN];
-    for (int i = 0; i < WN; ++i) key[i] = (7 * i + 3) % (WK - 1), val[i] = (double)((5 * i) % 9);    /* element WK - 1: no lane */
+    for (int i = 0; i < WN; ++i) key[i] = (7 * i + 3) % (WK - 1), val[i] = (double)((5 * i) % 9);    /* element WK - 1: no sample */
     for (int k = 0; k < WK; ++k) best[k] = -1.0, win[k] = UINT64_MAX, want_win[k] = UINT64_MAX;
     for (int i = 0; i < WN; ++i)
-        if (val[i] > best[key[i]]) best[key[i]] = val[i];    /* each element's finished value: the maximum of its lanes */
-    for (int i = WN - 1; i >= 0; --i)    /* the reference: walking lanes down, the last match is the lowest lane */
+        if (val[i] > best[key[i]]) best[key[i]] = val[i];    /* each element's finished value: the maximum of its samples */
+    for (int i = WN - 1; i >= 0; --i)    /* the reference: walking samples down, the last match is the lowest sample */
         if (val[i] == best[key[i]]) want_win[key[i]] = (uint64_t)i;
     for (int i = 0; i < WN; ++i) tag[i] = ((uint64_t)1 << 33) + (uint64_t)i * 0x100000001ull, want_tag[i] = tag[i] + ((uint64_t)1 << 32);
     struct tensor tv, tk, tb, tw, tt;
@@ -6565,8 +6599,8 @@ static void check_uint64_planes(eg_ctx* ctx) {
     const int ran = loaded == EG_OK && p[0] && p[1] && p[2] && p[3] && p[4] && plan(ctx, wide, EG_STRUCTURE_HOST_TEAM, WN, 0, NULL, NULL, &pl) == EG_OK
                     && eg_bind(ctx, pl, &d) == EG_OK && eg_launch(ctx, pl, NULL) == EG_OK;
     check(ran && memcmp(win, want_win, sizeof(win)) == 0,
-        "a uint64 winner plane filled with all ones and folded by an unsigned minimum of lane numbers holds each element's lowest "
-        "winning lane, and all ones where no lane reached it");
+        "a uint64 winner plane filled with all ones and folded by an unsigned minimum of sample numbers holds each element's lowest "
+        "winning sample, and all ones where no sample reached it");
     check(ran && memcmp(tag, want_tag, sizeof(tag)) == 0, "values above 2^32 survive a round trip through a per-sample uint64 plane");
     eg_plan_free(ctx, pl);
     for (int i = 0; i < 5; ++i) eg_plane_free(ctx, p[i]);
@@ -7266,13 +7300,13 @@ static void check_unbind(eg_ctx* ctx, eg_unit* axpb)
 static void check_lookup_set_checked(eg_ctx* ctx)
 {
     eg_unit *checked = NULL, *unchecked = NULL;
-    const eg_status s_checked = load(ctx, "lanes", 0x91, &checked);
+    const eg_status s_checked = load(ctx, "samples", 0x91, &checked);
     const eg_status s_unchecked
-        = load(ctx, "lanes_unchecked", 0x94, &unchecked);
+        = load(ctx, "samples_unchecked", 0x94, &unchecked);
     check(s_checked == EG_OK && checked != NULL,
         "a unit with an index map built checked loads");
     check(s_unchecked == EG_BAD_REQUEST && unchecked == NULL
-            && reason_has(ctx, "unit 'lanes_unchecked' reads a lookup set")
+            && reason_has(ctx, "unit 'samples_unchecked' reads a lookup set")
             && reason_has(ctx, "EG_UNIT_CHECKED"),
         "a unit with an index map and no range-checked map read is refused at "
         "load by name");
@@ -8087,7 +8121,7 @@ static eg_status scan_winner_do(eg_ctx* ctx, eg_plane* in, eg_plane* out,
     return eg_scan(ctx, &d);
 }
 
-/* The value of lane @p i as a double: exact for the integers used (below 2^31)
+/* The value of sample @p i as a double: exact for the integers used (below 2^31)
  * and for the reals. */
 static double winner_value(const void* buf, int i, uint8_t code, uint8_t bits)
 {
@@ -8096,7 +8130,7 @@ static double winner_value(const void* buf, int i, uint8_t code, uint8_t bits)
 }
 
 /* The oracle: the running winner of every prefix by the loop that keeps the
- * first of equals, a NaN never a candidate, the lane count n for no lane. */
+ * first of equals, a NaN never a candidate, the sample count n for no sample. */
 static void winner_want(const void* in, int32_t* want, int n, uint8_t code,
     uint8_t bits, eg_scan_op op, int exclusive)
 {
@@ -8116,8 +8150,8 @@ static void winner_want(const void* in, int32_t* want, int n, uint8_t code,
     }
 }
 
-/* One scan with a winner over n lanes of one type, ties everywhere and, on a
- * real type, NaN lanes (a leading run included): the index equals the loop, the
+/* One scan with a winner over n samples of one type, ties everywhere and, on a
+ * real type, NaN samples (a leading run included): the index equals the loop, the
  * values equal the scan without an index, byte for byte at 1, 4 and the default
  * threads. */
 static int scan_winner_case(eg_ctx* ctx, uint8_t code, uint8_t bits, int n,
@@ -8125,7 +8159,7 @@ static int scan_winner_case(eg_ctx* ctx, uint8_t code, uint8_t bits, int n,
 {
     static unsigned char in[SCAN_MAX_N * 8], plain[SCAN_MAX_N * 8],
         out[SCAN_MAX_N * 8];
-    static int32_t lanes[SCAN_MAX_N], first[SCAN_MAX_N], want[SCAN_MAX_N];
+    static int32_t samples[SCAN_MAX_N], first[SCAN_MAX_N], want[SCAN_MAX_N];
     for (int i = 0; i < n; ++i) {
         const int nan = code == kDLFloat && (i < 3 || i % 13 == 5);
         if (nan) {
@@ -8143,24 +8177,24 @@ static int scan_winner_case(eg_ctx* ctx, uint8_t code, uint8_t bits, int n,
     eg_plane* pi               = wrap(ctx, &ti, in, n, code, bits);
     eg_plane* pp               = wrap(ctx, &tp, plain, n, code, bits);
     eg_plane* po               = wrap(ctx, &to, out, n, code, bits);
-    eg_plane* pl               = wrap(ctx, &tl, lanes, n, kDLInt, 32);
+    eg_plane* pl               = wrap(ctx, &tl, samples, n, kDLInt, 32);
     int ok                     = pi && pp && po && pl;
     static const int threads[] = { 1, 4, 0 };
     for (size_t t = 0; ok && t < 3; ++t) {
         eg_host_threads(ctx, threads[t]);
         memset(out, 0x55, (size_t)n * (bits / 8));
-        memset(lanes, 0x55, (size_t)n * sizeof(int32_t));
+        memset(samples, 0x55, (size_t)n * sizeof(int32_t));
         ok = scan_do(ctx, pi, pp, op, exclusive ? EG_SCAN_EXCLUSIVE : 0)
                 == EG_OK
             && scan_winner_do(
                    ctx, pi, po, pl, op, exclusive ? EG_SCAN_EXCLUSIVE : 0)
                 == EG_OK
-            && memcmp(lanes, want, (size_t)n * sizeof(int32_t)) == 0
+            && memcmp(samples, want, (size_t)n * sizeof(int32_t)) == 0
             && memcmp(out, plain, (size_t)n * (bits / 8)) == 0;
         if (t == 0)
-            memcpy(first, lanes, (size_t)n * sizeof(int32_t));
+            memcpy(first, samples, (size_t)n * sizeof(int32_t));
         else
-            ok = ok && memcmp(first, lanes, (size_t)n * sizeof(int32_t)) == 0;
+            ok = ok && memcmp(first, samples, (size_t)n * sizeof(int32_t)) == 0;
     }
     eg_host_threads(ctx, 0);
     eg_plane_free(ctx, pi);
@@ -8188,9 +8222,9 @@ static void check_scan_winner(eg_ctx* ctx)
         char what[320];
         snprintf(what, sizeof(what),
             "eg_scan %s with a winner: min and max, inclusive and exclusive, "
-            "over 0, 1, 255, 256, 257, 1025 and 100000 lanes with ties and NaN "
-            "lanes, "
-            "the index equals the loop (lowest lane among equals, the lane "
+            "over 0, 1, 255, 256, 257, 1025 and 100000 samples with ties and NaN "
+            "samples, "
+            "the index equals the loop (lowest sample among equals, the sample "
             "count for none), the values equal the scan without one, same "
             "bytes at 1, 4 and the default threads",
             types[t].name);
@@ -8198,12 +8232,12 @@ static void check_scan_winner(eg_ctx* ctx)
     }
 
     static double x[16], y[16], z[16];
-    static int32_t lanes[16];
+    static int32_t samples[16];
     struct tensor tx, ty, tz, tl;
     eg_plane* px = wrap(ctx, &tx, x, 16, kDLFloat, 64);
     eg_plane* py = wrap(ctx, &ty, y, 16, kDLFloat, 64);
     eg_plane* pz = wrap(ctx, &tz, z, 16, kDLFloat, 64);
-    eg_plane* pl = wrap(ctx, &tl, lanes, 16, kDLInt, 32);
+    eg_plane* pl = wrap(ctx, &tl, samples, 16, kDLInt, 32);
     int ok       = px && py && pz && pl;
     ok = ok && scan_winner_do(ctx, px, py, pl, EG_SCAN_SUM, 0) == EG_BAD_REQUEST
         && reason_has(ctx, "takes op MIN or MAX only");
@@ -8226,7 +8260,7 @@ static void check_scan_winner(eg_ctx* ctx)
 
     for (int i = 0; i < 16; ++i)
         x[i] = (double)(5 - i % 3);
-    memset(lanes, 0x55, sizeof(lanes));
+    memset(samples, 0x55, sizeof(samples));
     struct eg_scan_desc old;
     memset(&old, 0, sizeof(old));
     old.struct_size = (uint32_t)offsetof(struct eg_scan_desc, index);
@@ -8239,7 +8273,7 @@ static void check_scan_winner(eg_ctx* ctx)
     ok = eg_scan(ctx, &old) == EG_BAD_REQUEST
         && refused_size(ctx, "eg_scan_desc",
             (uint32_t)offsetof(struct eg_scan_desc, index), sizeof(old))
-        && memcmp(lanes, untouched, sizeof(lanes)) == 0;
+        && memcmp(samples, untouched, sizeof(samples)) == 0;
     check(ok,
         "eg_scan with a struct_size that stops before index: refused naming "
         "both sizes, nothing written");
@@ -8259,16 +8293,16 @@ static void check_scan_winner(eg_ctx* ctx)
         && d.nodes[0].planes[0] == px && d.nodes[0].access[0] == 1
         && d.nodes[0].planes[1] == py && d.nodes[0].access[1] == 2
         && d.nodes[0].planes[2] == pl && d.nodes[0].access[2] == 2;
-    memset(lanes, 0x55, sizeof(lanes));
+    memset(samples, 0x55, sizeof(samples));
     x[0] = 1.0;
     x[1] = 9.0;
     x[2] = 9.0;
     x[3] = 2.0;
-    ok   = ok && eg_graph_launch(ctx, g) == EG_OK && lanes[0] == 16
-        && lanes[1] == 0 && lanes[2] == 1 && lanes[3] == 1 && lanes[4] == 1;
+    ok   = ok && eg_graph_launch(ctx, g) == EG_OK && samples[0] == 16
+        && samples[1] == 0 && samples[2] == 1 && samples[3] == 1 && samples[4] == 1;
     x[0] = 10.0;
-    ok   = ok && eg_graph_launch(ctx, g) == EG_OK && lanes[1] == 0
-        && lanes[2] == 0 && lanes[4] == 0;
+    ok   = ok && eg_graph_launch(ctx, g) == EG_OK && samples[1] == 0
+        && samples[2] == 0 && samples[4] == 0;
     check(ok,
         "eg_scan with a winner recorded: one EG_GNODE_SCAN reading in and "
         "writing out and index; a replay writes the winners of the plane as it "
@@ -8298,7 +8332,7 @@ static eg_status compact_do(eg_ctx* ctx, eg_plane* keep, eg_plane* kept, eg_plan
 
 enum { COMPACT_MAX_N = 1000000 };
 
-/* One mask over n lanes: kept[:count] is the ascending list of the set lanes (the oracle is the plain loop), count their
+/* One mask over n samples: kept[:count] is the ascending list of the set samples (the oracle is the plain loop), count their
  * number, and the entries from count on are what the marker left there. */
 static int compact_case_ok(eg_ctx* ctx, const uint8_t* mask, int n, int32_t* kept, uint32_t* count) {
     struct tensor tk, tc, tm;
@@ -8334,7 +8368,7 @@ static void check_compact(eg_ctx* ctx) {
             ok = compact_case_ok(ctx, mask, n, kept, &count);
         }
     }
-    check(ok, "eg_compact: all kept, none kept, alternating and scattered masks over sizes 0 to 1000000 give the ascending lanes, the count and an untouched tail");
+    check(ok, "eg_compact: all kept, none kept, alternating and scattered masks over sizes 0 to 1000000 give the ascending samples, the count and an untouched tail");
 
     /* the same result with one thread (one pass) and with four (above the size where the threads pay: the scan) */
     static int32_t one[100000], many[100000];
@@ -8450,7 +8484,7 @@ static uint32_t order_starts_want[ORDER_MAX_K + 1],
     order_starts_got[ORDER_MAX_K + 1];
 
 /* The oracle: a sequential stable counting sort over the plain key values
- * (counts, their exclusive scan, lanes placed in lane order). It shares no code
+ * (counts, their exclusive scan, samples placed in sample order). It shares no code
  * with the runtime's radix passes. */
 static void order_oracle(const int64_t* key, int n, int64_t bound)
 {
@@ -8511,7 +8545,7 @@ static int order_case_ok(eg_ctx* ctx, const int64_t* key, int n, int64_t bound,
     return ok;
 }
 
-/* n keys in [0, bound): uniform, or (skew) half of the lanes in key 0. */
+/* n keys in [0, bound): uniform, or (skew) half of the samples in key 0. */
 static void order_keys(
     int64_t* key, int n, int64_t bound, int skew, uint64_t seed)
 {
@@ -8528,7 +8562,7 @@ static void check_order(eg_ctx* ctx)
     static int64_t key[ORDER_MAX_N];
     int ok = 1;
     /* the prototype's eight cases at a size a test can afford: keys 16, 4096,
-     * 2^20 and one per lane; uniform and half in key 0 */
+     * 2^20 and one per sample; uniform and half in key 0 */
     static const int64_t bounds[] = { 16, 4096, ORDER_MAX_K, ORDER_MAX_N };
     for (size_t b = 0; ok && b < sizeof(bounds) / sizeof(bounds[0]); ++b) {
         for (int skew = 0; ok && skew < 2; ++skew) {
@@ -8539,7 +8573,7 @@ static void check_order(eg_ctx* ctx)
     }
     check(ok,
         "eg_order_by_key: the eight cases (16, 4096, 2^20 and n keys; uniform "
-        "and half in key 0) over 100000 lanes equal a sequential stable sort, "
+        "and half in key 0) over 100000 samples equal a sequential stable sort, "
         "order and starts, with 1, 4 and the default number of threads");
 
     ok                       = 1;
@@ -8577,7 +8611,7 @@ static void check_order(eg_ctx* ctx)
         "eg_order_by_key: int8, int32, uint32 and int64 keys, bounds inside "
         "and beyond the type, equal a sequential stable sort");
 
-    /* a bound of one: every lane in key 0, the identity order and starts {0, n}
+    /* a bound of one: every sample in key 0, the identity order and starts {0, n}
      */
     for (int i = 0; i < 1000; ++i)
         key[i] = 0;
@@ -8644,7 +8678,7 @@ static void check_order(eg_ctx* ctx)
         "descriptor: BAD_REQUEST");
 
     /* a key outside [0, K) is found in the first pass and counted: here the
-     * bound is 3 and four lanes hold key 3 */
+     * bound is 3 and four samples hold key 3 */
     eg_plane_free(ctx, ps);
     ps = wrap(ctx, &ts, sbuf, 4, kDLInt, 32);
     check(ps && order_do(ctx, pk, po, ps, 3, 0) == EG_BAD_REQUEST
@@ -8746,7 +8780,7 @@ static const reorder_type reorder_types[]
           { kDLInt, 64, 1 }, { kDLFloat, 32, 1 }, { kDLFloat, 64, 1 },
           { kDLFloat, 64, 3 }, { kDLInt, 8, 4 } };
 
-/* A plane over `data`: n lanes, or (rows, n) when the value is a vector. */
+/* A plane over `data`: n samples, or (rows, n) when the value is a vector. */
 static eg_plane* wrap_rows(eg_ctx* ctx, struct tensor* t, void* data, int64_t n,
     uint8_t code, uint8_t bits, int rows)
 {
@@ -8761,7 +8795,7 @@ static eg_plane* wrap_rows(eg_ctx* ctx, struct tensor* t, void* data, int64_t n,
 enum { ORDER_IDENTITY, ORDER_REVERSE, ORDER_SORTED, ORDER_KINDS };
 
 /* The order: the identity, the reverse, or the output of a sort by key (so a
- * real permutation with ties kept in lane order), written into `order`. */
+ * real permutation with ties kept in sample order), written into `order`. */
 static int reorder_fill_order(
     eg_ctx* ctx, int32_t* order, int n, int kind, uint64_t seed)
 {
@@ -8860,7 +8894,7 @@ static void check_reorder(eg_ctx* ctx)
     check(ok,
         "eg_reorder: 1 and 3 planes of int8, int32, uint32, int64, float32, "
         "float64, a vector of three float64 and a vector of four int8 over "
-        "0, 1, 255, 256, 257 and 100000 lanes, by the identity, the reverse "
+        "0, 1, 255, 256, 257 and 100000 samples, by the identity, the reverse "
         "and a sort's output, equal out[j] = in[order[j]] with 1, 4 and the "
         "default number of threads (an int32 and a uint32 order)");
 
@@ -8877,7 +8911,7 @@ static void check_reorder(eg_ctx* ctx)
         && reorder_case_ok(ctx, 65, reorder_types[5], 1000, ORDER_REVERSE, 4);
     check(ok,
         "eg_reorder: 64 planes of every type over 0, 1, 255, 256 and 257 "
-        "lanes and of int32 over 100000, and 65 planes of float64: the same "
+        "samples and of int32 over 100000, and 65 planes of float64: the same "
         "result (the runtime's group of 64 planes is not a limit of the call)");
 
     /* the refusals by name; after each the planes are byte-identical */
@@ -8914,7 +8948,7 @@ static void check_reorder(eg_ctx* ctx)
     ok = pa && pb && po && pshort && pf && pcell && pover && p2d;
     check(ok && reorder_do(ctx, one, 1, po, 0) == EG_OK && src[0] == 115
             && src[15] == 100,
-        "eg_reorder: the reverse order of 16 lanes, one plane");
+        "eg_reorder: the reverse order of 16 samples, one plane");
     memcpy(src, keep0, sizeof(src));
 
     check(reorder_do(ctx, one, 0, po, 0) == EG_BAD_REQUEST
@@ -8936,20 +8970,20 @@ static void check_reorder(eg_ctx* ctx)
         "eg_reorder with an order that is not an Index plane: BAD_REQUEST by "
         "name");
     check(reorder_do(ctx, one, 1, pshort, 0) == EG_BAD_REQUEST
-            && reason_has(ctx, "plane 0 has 16 lanes, order has 8")
+            && reason_has(ctx, "plane 0 has 16 samples, order has 8")
             && UNTOUCHED,
         "eg_reorder with an order of another extent than the planes: "
         "BAD_REQUEST by name");
     eg_plane* mixed[2] = { pa, pshort };
     check(reorder_do(ctx, mixed, 2, po, 0) == EG_BAD_REQUEST
-            && reason_has(ctx, "plane 1 has 8 lanes, order has 16")
+            && reason_has(ctx, "plane 1 has 8 samples, order has 16")
             && UNTOUCHED,
-        "eg_reorder with planes of differing lane extents: BAD_REQUEST by "
+        "eg_reorder with planes of differing sample extents: BAD_REQUEST by "
         "name");
     eg_plane* cell_one[1] = { pcell };
     check(pcell && reorder_do(ctx, cell_one, 1, po, 0) == EG_BAD_REQUEST
             && reason_has(ctx, "plane 0 is a cell") && UNTOUCHED,
-        "eg_reorder with a plane that has no lane axis: BAD_REQUEST by name");
+        "eg_reorder with a plane that has no sample axis: BAD_REQUEST by name");
     eg_plane* same[2] = { pa, pa };
     check(reorder_do(ctx, same, 2, po, 0) == EG_BAD_REQUEST
             && reason_has(ctx, "overlap; the planes must be distinct")
@@ -8965,10 +8999,10 @@ static void check_reorder(eg_ctx* ctx)
     eg_plane_free(ctx, inside_order);
     eg_plane* flat[1] = { p2d };
     check(reorder_do(ctx, flat, 1, po, 0) == EG_BAD_REQUEST
-            && reason_has(ctx, "plane 0 has 4 lanes, order has 16")
+            && reason_has(ctx, "plane 0 has 4 samples, order has 16")
             && UNTOUCHED,
         "eg_reorder with a (4, 4) plane against an order of 16: BAD_REQUEST "
-        "naming the lane extent");
+        "naming the sample extent");
 
     /* an entry outside [0, n) is counted in one pass and nothing moves */
     obuf[3] = 16;
@@ -9186,7 +9220,7 @@ static void check_reverse_reorder(eg_ctx* ctx)
     check(ok,
         "eg_reorder reverse: the seeds of 1 and 3 planes, and of 2 planes of "
         "three rows, scatter through the order (the inverse permutation) "
-        "equal a loop, float32 and float64, over 0, 1, 257 and 100000 lanes "
+        "equal a loop, float32 and float64, over 0, 1, 257 and 100000 samples "
         "by the identity, the reverse and a sort's output, with 1, 4 and the "
         "default number of threads; an int32 plane moved beside them carries "
         "none");
@@ -9242,8 +9276,8 @@ static int record_scan(eg_ctx* ctx, void* arg)
 
 /* The loop the transpose of a scan is checked against: a sum gives in[i] the
  * sum of dy over the outputs that fold it; a minimum or maximum gives the dy of
- * out[k] to the running winner of k (the lowest lane among equals), summed in
- * lane order. */
+ * out[k] to the running winner of k (the lowest sample among equals), summed in
+ * sample order. */
 static void scan_want(const void* x, const void* dy, void* want, size_t n,
     uint8_t bits, eg_scan_op op, int exclusive)
 {
@@ -9286,11 +9320,11 @@ static int scan_reverse_case(eg_ctx* ctx, uint8_t bits, int n, eg_scan_op op,
     void* dy        = malloc((size_t)n * es + 1);
     void* grad      = malloc((size_t)n * es + 1);
     void* want      = malloc((size_t)n * es + 1);
-    int32_t* lanes  = malloc((size_t)n * sizeof(int32_t) + 1);
+    int32_t* samples  = malloc((size_t)n * sizeof(int32_t) + 1);
     struct tensor tx, ty, td, tg, tl;
     fill_small(x, (size_t)n, bits, op == EG_SCAN_SUM ? 64 : 8, seed);
     fill_small(dy, (size_t)n, bits, 64, seed + 7);
-    /* NaN lanes, a leading run included: a prefix of nothing but NaN has no
+    /* NaN samples, a leading run included: a prefix of nothing but NaN has no
      * winner */
     for (int i = 0; with_nan && i < n; ++i)
         if (i < 3 || i % 13 == 5)
@@ -9300,7 +9334,7 @@ static int scan_reverse_case(eg_ctx* ctx, uint8_t bits, int n, eg_scan_op op,
     eg_plane* py    = wrap(ctx, &ty, y, n, kDLFloat, bits);
     eg_plane* pd    = wrap(ctx, &td, dy, n, kDLFloat, bits);
     eg_plane* pg    = wrap(ctx, &tg, grad, n, kDLFloat, bits);
-    eg_plane* pl = with_winners ? wrap(ctx, &tl, lanes, n, kDLInt, 32) : NULL;
+    eg_plane* pl = with_winners ? wrap(ctx, &tl, samples, n, kDLInt, 32) : NULL;
     scan_record rec = { px, py, op, exclusive ? EG_SCAN_EXCLUSIVE : 0, pl };
     eg_graph* g     = px && py && pd && pg && (pl || !with_winners)
         ? diff_graph(ctx, record_scan, &rec)
@@ -9326,7 +9360,7 @@ static int scan_reverse_case(eg_ctx* ctx, uint8_t bits, int n, eg_scan_op op,
     free(dy);
     free(grad);
     free(want);
-    free(lanes);
+    free(samples);
     return ok;
 }
 
@@ -9341,9 +9375,9 @@ static void check_reverse_scan(eg_ctx* ctx)
                     EG_SCAN_SUM, ex, 21 + s, 0, 0);
     check(ok,
         "eg_scan sum reverse: the suffix scan of the adjoint of out "
-        "(cumsum(dy[::-1])[::-1] inclusive, the same shifted by one lane "
+        "(cumsum(dy[::-1])[::-1] inclusive, the same shifted by one sample "
         "exclusive) equals a loop, float32 and float64, over 0, 1, 257 and "
-        "100000 lanes, byte-identical at 1, 4 and the default threads");
+        "100000 samples, byte-identical at 1, 4 and the default threads");
     ok = 1;
     for (size_t s = 0; ok && s < 4; ++s)
         for (int bits = 32; ok && bits <= 64; bits += 32)
@@ -9353,9 +9387,9 @@ static void check_reverse_scan(eg_ctx* ctx)
                         (eg_scan_op)op, ex, 41 + s, 0, 0);
     check(ok,
         "eg_scan min and max reverse: the adjoint of each output goes to its "
-        "running winner (the lowest lane among equals), each winner "
-        "receiving one run summed in lane order, inclusive and exclusive, "
-        "float32 and float64, over 0, 1, 257 and 100000 lanes, "
+        "running winner (the lowest sample among equals), each winner "
+        "receiving one run summed in sample order, inclusive and exclusive, "
+        "float32 and float64, over 0, 1, 257 and 100000 samples, "
         "byte-identical at 1, 4 and the default threads");
     ok = 1;
     for (size_t s = 0; ok && s < 4; ++s)
@@ -9367,7 +9401,7 @@ static void check_reverse_scan(eg_ctx* ctx)
     check(ok,
         "eg_scan min and max with a recorded winner plane: the reverse gives "
         "the bytes of the loop, the same as the reverse that finds the "
-        "winners again, over 0, 1, 257 and 100000 lanes at 1, 4 and the "
+        "winners again, over 0, 1, 257 and 100000 samples at 1, 4 and the "
         "default threads");
     ok = 1;
     for (size_t s = 0; ok && s < 4; ++s)
@@ -9378,10 +9412,10 @@ static void check_reverse_scan(eg_ctx* ctx)
                         ok = scan_reverse_case(ctx, (uint8_t)bits, sizes[s],
                             (eg_scan_op)op, ex, 61 + s, winners, 1);
     check(ok,
-        "eg_scan min and max reverse over lanes with NaN, with and without a "
+        "eg_scan min and max reverse over samples with NaN, with and without a "
         "recorded winner plane: the cotangent of a prefix with no winner goes "
         "nowhere and that of the others to their winner, equal to a loop, "
-        "float32 and float64, over 0, 1, 257 and 100000 lanes at 1, 4 and the "
+        "float32 and float64, over 0, 1, 257 and 100000 samples at 1, 4 and the "
         "default threads");
 }
 
@@ -9470,7 +9504,7 @@ static void check_reverse_intermediate(eg_ctx* ctx)
 }
 
 /* ---- the reverse of a scan and of a reorder inside a WHILE body -------------
- * Three bodies over eight lanes, run three times: (0) a sum scan of x into y,
+ * Three bodies over eight samples, run three times: (0) a sum scan of x into y,
  * then a min or max scan of y back into x; (1) x reordered in place; (2) a sum
  * scan of x into y, y reordered, y copied into x. The reverse rebuilds each
  * window by running the body again, so the cotangent of x at entry and the
@@ -9532,7 +9566,7 @@ static void while_step(
 
 /* The adjoint of one iteration at the state x: bar becomes the cotangent of
  * x. A min or max scan gives each prefix's cotangent to its winner, the lowest
- * lane among equals. */
+ * sample among equals. */
 static void while_back(
     int kind, eg_scan_op op, const int32_t* order, const double* x, double* bar)
 {
@@ -9737,22 +9771,22 @@ static eg_status rank_do(eg_ctx* ctx, eg_plane* in, eg_plane* out, eg_plane* ind
     return eg_reduce(ctx, &d);
 }
 
-/* The oracle: the plain loop over the non-NaN samples, the first occurrence of the extreme; no sample: lane n and a NaN. */
-static void rank_oracle(const void* data, rank_type t, int64_t n, int is_max, double* value, int64_t* lane) {
+/* The oracle: the plain loop over the non-NaN samples, the first occurrence of the extreme; no sample: sample n and a NaN. */
+static void rank_oracle(const void* data, rank_type t, int64_t n, int is_max, double* value, int64_t* sample) {
     *value = NAN_D;
-    *lane = n;
+    *sample = n;
     for (int64_t i = 0; i < n; ++i) {
         const double v = rank_get(data, t, i);
         if (v != v) continue;
-        if (*lane == n || (is_max ? v > *value : v < *value)) {
+        if (*sample == n || (is_max ? v > *value : v < *value)) {
             *value = v;
-            *lane = i;
+            *sample = i;
         }
     }
 }
 
 /* Fill n values of type t. 0: many ties; 1: constant; 2: the extremes repeated at both ends; 3: the extremes repeated across the
- * lanes 255/256 (a slot of a leaf) and 4095/4096 (a leaf); 4: ties with a NaN in every fifth lane; 5: all NaN. */
+ * samples 255/256 (a slot of a leaf) and 4095/4096 (a leaf); 4: ties with a NaN in every fifth sample; 5: all NaN. */
 static void rank_fill(void* data, rank_type t, int64_t n, int kind) {
     for (int64_t i = 0; i < n; ++i) {
         double v = (double)((i * 37) % 101) + 10.0;
@@ -9777,10 +9811,10 @@ static void rank_fill(void* data, rank_type t, int64_t n, int kind) {
     }
 }
 
-/* One column plane of n samples of type t, folded with op: value and lane against the oracle (a NaN equals a NaN). */
+/* One column plane of n samples of type t, folded with op: value and sample against the oracle (a NaN equals a NaN). */
 static int rank_case_ok(eg_ctx* ctx, rank_type t, int64_t cols, int64_t n, int is_max, const void* data) {
     static double values[8];
-    int32_t lanes[8];
+    int32_t samples[8];
     struct tensor tin, tout, tidx;
     eg_plane* pin = NULL;
     tensor_init(&tin, (void*)data, cols * n, t.bits);
@@ -9788,17 +9822,17 @@ static int rank_case_ok(eg_ctx* ctx, rank_type t, int64_t cols, int64_t n, int i
     if (cols > 1) tensor_2d(&tin, cols, n);
     if (eg_plane_wrap(ctx, &tin.managed, &pin) != EG_OK) return 0;
     eg_plane* pout = wrap(ctx, &tout, values, cols, t.code, t.bits);
-    eg_plane* pidx = wrap(ctx, &tidx, lanes, cols, kDLInt, 32);
+    eg_plane* pidx = wrap(ctx, &tidx, samples, cols, kDLInt, 32);
     if (!pout || !pidx) return 0;
     memset(values, 0, sizeof(values));
     const eg_status st = rank_do(ctx, pin, pout, pidx, is_max ? EG_REDUCE_MAX : EG_REDUCE_MIN);
     int ok = st == EG_OK;
     for (int64_t j = 0; ok && j < cols; ++j) {
         double want;
-        int64_t lane;
-        rank_oracle((const char*)data + j * n * (t.bits / 8), t, n, is_max, &want, &lane);
+        int64_t sample;
+        rank_oracle((const char*)data + j * n * (t.bits / 8), t, n, is_max, &want, &sample);
         const double got = rank_get(values, t, j);
-        ok = lanes[j] == lane && (want != want ? got != got : got == want);
+        ok = samples[j] == sample && (want != want ? got != got : got == want);
     }
     eg_plane_free(ctx, pin);
     eg_plane_free(ctx, pout);
@@ -9999,7 +10033,7 @@ static void check_integer_plane_reorder(eg_ctx* ctx)
         eg_plane_free(ctx, po);
         char what[120];
         snprintf(what, sizeof(what),
-            "eg_reorder of a plane of type %s by a permutation moves each lane to the "
+            "eg_reorder of a plane of type %s by a permutation moves each sample to the "
             "place the order names",
             t->name);
         check(ok, what);
@@ -10052,7 +10086,7 @@ static void check_integer_plane_refusals(eg_ctx* ctx)
 static void check_reduce_position(eg_ctx* ctx) {
     static const int64_t sizes[] = { 1, 2, 255, 256, 257, 4095, 4096, 4097, 8191, 8193, 50000, RANK_MAX_N };
     static const char* const words[] = { "many ties", "a constant plane", "the extremes repeated at both ends",
-                                         "the extremes repeated across a slot and a leaf", "a NaN in every fifth lane", "all NaN" };
+                                         "the extremes repeated across a slot and a leaf", "a NaN in every fifth sample", "all NaN" };
     static double data[RANK_MAX_N];
     for (int kind = 0; kind < 6; ++kind) {
         int ok = 1;
@@ -10065,7 +10099,7 @@ static void check_reduce_position(eg_ctx* ctx) {
         }
         char what[200];
         snprintf(what, sizeof(what),
-                 "eg_reduce min and max with index over float64, float32, int32 and uint32 (the floats only for NaN) over sizes 1 to 1000000, %s: value and lane equal the plain loop (first occurrence; all NaN: lane n)",
+                 "eg_reduce min and max with index over float64, float32, int32 and uint32 (the floats only for NaN) over sizes 1 to 1000000, %s: value and sample equal the plain loop (first occurrence; all NaN: sample n)",
                  words[kind]);
         check(ok, what);
     }
@@ -10094,10 +10128,10 @@ static void check_reduce_position(eg_ctx* ctx) {
             rank_put(cols, rank_types[ti], 5000 + 4097, 1.0);
             ok = ok && rank_case_ok(ctx, rank_types[ti], 3, 5000, 0, cols) && rank_case_ok(ctx, rank_types[ti], 3, 5000, 1, cols);
         }
-        check(ok, "eg_reduce min and max with index over three columns give each column its own value and lane");
+        check(ok, "eg_reduce min and max with index over three columns give each column its own value and sample");
     }
 
-    /* the same value and lane at one thread, four and the default */
+    /* the same value and sample at one thread, four and the default */
     {
         double v1 = 0, v4 = 0, v0 = 0;
         int32_t l1 = -1, l4 = -1, l0 = -1;
@@ -10127,17 +10161,17 @@ static void check_reduce_position(eg_ctx* ctx) {
             eg_plane_free(ctx, pv);
             eg_plane_free(ctx, pl);
         }
-        check(ok, "eg_reduce min and max with index over 1000000 float64 values: the same value and lane at 1 thread, 4 threads and the default");
+        check(ok, "eg_reduce min and max with index over 1000000 float64 values: the same value and sample at 1 thread, 4 threads and the default");
     }
 
     /* an older, shorter descriptor: it ends before index, so no position is asked for and the plane is untouched */
     {
         double xs[4] = { 5.0, 2.0, 2.0, 9.0 }, got = 0.0;
-        int32_t lane = -77;
+        int32_t sample = -77;
         struct tensor tx, tg, tl;
         eg_plane* px = wrap(ctx, &tx, xs, 4, kDLFloat, 64);
         eg_plane* pg = wrap(ctx, &tg, &got, 1, kDLFloat, 64);
-        eg_plane* pl = wrap(ctx, &tl, &lane, 1, kDLInt, 32);
+        eg_plane* pl = wrap(ctx, &tl, &sample, 1, kDLInt, 32);
         struct eg_reduce_desc d;
         memset(&d, 0, sizeof(d));
         d.struct_size = (uint32_t)offsetof(struct eg_reduce_desc, index);
@@ -10146,7 +10180,7 @@ static void check_reduce_position(eg_ctx* ctx) {
         d.index = pl;
         d.op = EG_REDUCE_MIN;
         check(px && pg && pl && eg_reduce(ctx, &d) == EG_BAD_REQUEST
-                && got == 0.0 && lane == -77
+                && got == 0.0 && sample == -77
                 && refused_size(ctx, "eg_reduce_desc",
                     (uint32_t)offsetof(struct eg_reduce_desc, index),
                     sizeof(d)),
@@ -10175,7 +10209,7 @@ static void check_reduce_position(eg_ctx* ctx) {
             ok = pm && pb && pc && pa && rank_do(ctx, pm, pb, NULL, EG_REDUCE_ANY) == EG_OK && as_bool == 0 &&
                  rank_do(ctx, pm, pc, NULL, EG_REDUCE_ANY) == EG_OK && as_cell == 0 &&
                  rank_do(ctx, pm, pa, NULL, EG_REDUCE_ALL) == EG_OK && all_cell == 0;
-            mask[n - 1] = 1;   /* a single true at the last lane */
+            mask[n - 1] = 1;   /* a single true at the last sample */
             ok = ok && rank_do(ctx, pm, pb, NULL, EG_REDUCE_ANY) == EG_OK && as_bool == 1 &&
                  rank_do(ctx, pm, pc, NULL, EG_REDUCE_ANY) == EG_OK && as_cell == 1 &&
                  rank_do(ctx, pm, pa, NULL, EG_REDUCE_ALL) == EG_OK && all_cell == (n == 1 ? 1u : 0u);
@@ -10187,21 +10221,21 @@ static void check_reduce_position(eg_ctx* ctx) {
             eg_plane_free(ctx, pc);
             eg_plane_free(ctx, pa);
         }
-        check(ok, "eg_reduce ANY over a bool mask of 1 to 1000000 lanes (all false, one true at the last lane, all true) equals the plain or, as a bool or a uint32 result; ALL into a uint32 result");
+        check(ok, "eg_reduce ANY over a bool mask of 1 to 1000000 samples (all false, one true at the last sample, all true) equals the plain or, as a bool or a uint32 result; ALL into a uint32 result");
     }
 
     /* the refusals by name */
     {
         double xs[4] = { 1, 2, 3, 4 }, one = 0.0, two[2] = { 0, 0 };
-        int32_t lane = 0, lane2[2] = { 0, 0 };
+        int32_t sample = 0, sample2[2] = { 0, 0 };
         float lf = 0.0f;
         uint8_t m[4] = { 0, 1, 0, 0 }, mo = 0;
         struct tensor tx, t1, t2, tl, tl2, tf, tm, tmo;
         eg_plane* px = wrap(ctx, &tx, xs, 4, kDLFloat, 64);
         eg_plane* p1 = wrap(ctx, &t1, &one, 1, kDLFloat, 64);
         eg_plane* p2 = wrap(ctx, &t2, two, 2, kDLFloat, 64);
-        eg_plane* pl = wrap(ctx, &tl, &lane, 1, kDLInt, 32);
-        eg_plane* pl2 = wrap(ctx, &tl2, lane2, 2, kDLInt, 32);
+        eg_plane* pl = wrap(ctx, &tl, &sample, 1, kDLInt, 32);
+        eg_plane* pl2 = wrap(ctx, &tl2, sample2, 2, kDLInt, 32);
         eg_plane* pf = wrap(ctx, &tf, &lf, 1, kDLFloat, 32);
         eg_plane* pm = wrap(ctx, &tm, m, 4, kDLBool, 8);
         eg_plane* pmo = wrap(ctx, &tmo, &mo, 1, kDLBool, 8);
@@ -10226,17 +10260,17 @@ static void check_reduce_position(eg_ctx* ctx) {
         eg_plane_free(ctx, pmo);
     }
 
-    /* recorded: a positioned minimum is one node naming index as written; a replay over a changed plane gives the new lane;
+    /* recorded: a positioned minimum is one node naming index as written; a replay over a changed plane gives the new sample;
      * a conditional on a uint32 ANY cell takes its arm only while something is set */
     {
         double xs[6] = { 4, 3, 9, 3, 8, 7 }, low = 0.0, src = 11.0, out = -5.0;
-        int32_t lane = -1;
+        int32_t sample = -1;
         uint8_t mask[6] = { 0 };
         uint32_t found = 7;
         struct tensor tx, tv, tl, tm, tf, ts, to;
         eg_plane* px = wrap(ctx, &tx, xs, 6, kDLFloat, 64);
         eg_plane* pv = wrap(ctx, &tv, &low, 1, kDLFloat, 64);
-        eg_plane* pl = wrap(ctx, &tl, &lane, 1, kDLInt, 32);
+        eg_plane* pl = wrap(ctx, &tl, &sample, 1, kDLInt, 32);
         eg_plane* pm = wrap(ctx, &tm, mask, 6, kDLBool, 8);
         eg_plane* pf = wrap(ctx, &tf, &found, 1, kDLUInt, 32);
         eg_plane* psrc = wrap(ctx, &ts, &src, 1, kDLFloat, 64);
@@ -10246,15 +10280,15 @@ static void check_reduce_position(eg_ctx* ctx) {
         memset(&d, 0, sizeof(d));
         d.struct_size = sizeof(d);
         int ok = px && pv && pl && pm && pf && psrc && pout && eg_record_begin(ctx) == EG_OK && rank_do(ctx, px, pv, pl, EG_REDUCE_MIN) == EG_OK &&
-                 eg_record_end(ctx, NULL, &g) == EG_OK && lane == -1 && eg_graph_describe(ctx, g, &d) == EG_OK && d.n_nodes == 1 &&
+                 eg_record_end(ctx, NULL, &g) == EG_OK && sample == -1 && eg_graph_describe(ctx, g, &d) == EG_OK && d.n_nodes == 1 &&
                  d.nodes[0].kind == EG_GNODE_REDUCE;
         int index_written = 0;
         for (int32_t k = 0; ok && k < d.nodes[0].n_planes; ++k)
             if (d.nodes[0].planes[k] == pl && d.nodes[0].access[k] == 2) index_written = 1;
-        ok = ok && index_written && eg_graph_launch(ctx, g) == EG_OK && low == 3.0 && lane == 1;
+        ok = ok && index_written && eg_graph_launch(ctx, g) == EG_OK && low == 3.0 && sample == 1;
         xs[5] = -1.0;   /* a changed plane */
-        ok = ok && eg_graph_launch(ctx, g) == EG_OK && low == -1.0 && lane == 5;
-        check(ok, "eg_reduce min with index recorded: one reduce node that writes index, a replay over a changed plane gives the new value and lane");
+        ok = ok && eg_graph_launch(ctx, g) == EG_OK && low == -1.0 && sample == 5;
+        check(ok, "eg_reduce min with index recorded: one reduce node that writes index, a replay over a changed plane gives the new value and sample");
         eg_graph_free(ctx, g);
 
         struct eg_cond_desc cd;
@@ -10268,7 +10302,7 @@ static void check_reduce_position(eg_ctx* ctx) {
         ok = ok && eg_graph_launch(ctx, g) == EG_OK && found == 0 && out == -5.0;
         mask[5] = 1;
         ok = ok && eg_graph_launch(ctx, g) == EG_OK && found == 1 && out == 11.0;
-        check(ok, "eg_reduce ANY into a uint32 cell recorded with a conditional on it: a replay with nothing set skips the arm, a set lane takes it");
+        check(ok, "eg_reduce ANY into a uint32 cell recorded with a conditional on it: a replay with nothing set skips the arm, a set sample takes it");
         eg_graph_free(ctx, g);
 
         /* the reverse of a minimum with a position is accepted: its values are
@@ -10308,7 +10342,7 @@ static int record_reduce(eg_ctx* ctx, void* arg)
     return rank_do(ctx, r->x, r->v, r->index, r->op) == EG_OK;
 }
 
-/* Samples with ties (eight distinct values), NaN on every seventh lane (nan 1)
+/* Samples with ties (eight distinct values), NaN on every seventh sample (nan 1)
  * or on all of them (nan 2); the reverse of a minimum or maximum, with the
  * position asked for or not, is the cotangent at the first winner and zero
  * elsewhere, a loop written here; a column of nothing but NaN has no winner and
@@ -10322,7 +10356,7 @@ static int reduce_reverse_case(eg_ctx* ctx, uint8_t bits, int n,
     void* want      = malloc((size_t)n * es + 1);
     double v[2], dy[2];
     float vf, dyf;
-    int32_t lane = -1;
+    int32_t sample = -1;
     struct tensor tx, tv, ti, td, tg;
     fill_small(x, (size_t)n, bits, 8, seed);
     for (int i = 0; i < n; ++i)
@@ -10346,7 +10380,7 @@ static int reduce_reverse_case(eg_ctx* ctx, uint8_t bits, int n,
         real_put(want, (size_t)win, bits, 2.5);
     eg_plane* px               = wrap(ctx, &tx, x, n, kDLFloat, bits);
     eg_plane* pv               = wrap(ctx, &tv, vbuf, 1, kDLFloat, bits);
-    eg_plane* pi               = wrap(ctx, &ti, &lane, 1, kDLInt, 32);
+    eg_plane* pi               = wrap(ctx, &ti, &sample, 1, kDLInt, 32);
     eg_plane* pd               = wrap(ctx, &td, dybuf, 1, kDLFloat, bits);
     eg_plane* pg               = wrap(ctx, &tg, grad, n, kDLFloat, bits);
     reduce_record rec          = { px, pv, with_index ? pi : NULL, op };
@@ -10388,9 +10422,9 @@ static void check_reverse_reduce(eg_ctx* ctx)
                             (eg_reduce_op)op, wi, nan, 31 + s);
     check(ok,
         "eg_reduce min and max reverse: the cotangent goes to the first winner "
-        "of the column (ties to the lowest lane, a NaN never "
+        "of the column (ties to the lowest sample, a NaN never "
         "wins) and nowhere else, a column of nothing but NaN gives zeros, "
-        "float32 and float64, over 1, 2, 257 and 100000 lanes, with "
+        "float32 and float64, over 1, 2, 257 and 100000 samples, with "
         "the position asked for and not, byte-identical at 1, 4 and the "
         "default threads");
 }
@@ -10417,7 +10451,7 @@ static int record_chain(eg_ctx* ctx, void* arg)
 /* keys -> (sort) order -> (reorder) p' = p[order] -> (scan) q = cumsum(p') ->
  * (reduce max) r = max(q), plus a compaction of a mask beside them. The seeds
  * on q and on r pull back to p by the loop composition: the one-hot of r at the
- * first lane that holds the maximum of q is added to the seed on q, the suffix
+ * first sample that holds the maximum of q is added to the seed on q, the suffix
  * sums of that give p', and p[order[j]] gets p'[j]. */
 static int chain_case(eg_ctx* ctx, int n, uint64_t seed)
 {
@@ -12211,8 +12245,8 @@ static void check_counters(eg_ctx* ctx) {
     check_counters_mix(ctx);
 }
 
-/* A launch writes each cell as the reduction over the lanes it RAN: a prefix set of live count 8, then 3, 0 and 5, over a SUM cell of
- * rows of 4, gives the sum of the first count lanes each time (the identity 0 for none), never the cell's old value or a stale row. */
+/* A launch writes each cell as the reduction over the samples it RAN: a prefix set of live count 8, then 3, 0 and 5, over a SUM cell of
+ * rows of 4, gives the sum of the first count samples each time (the identity 0 for none), never the cell's old value or a stale row. */
 static void check_cell_rows(eg_ctx* ctx) {
     enum { N = 8 };
     eg_unit* unit = NULL;
@@ -12244,8 +12278,8 @@ static void check_cell_rows(eg_ctx* ctx) {
             ok = eg_launch(ctx, p, NULL) == EG_OK && tot == want;
             if (!ok) printf("      count %u: cell %.17g, want %.17g\n", count, tot, want);
         }
-        check(ok, si == 0 ? "a SUM cell over a prefix set of live count 8, 3, 0, 5, 0 (SERIAL): the sum of the lanes that ran, 0 for none"
-                          : "a SUM cell over a prefix set of live count 8, 3, 0, 5, 0 (TEAM): the sum of the lanes that ran, 0 for none");
+        check(ok, si == 0 ? "a SUM cell over a prefix set of live count 8, 3, 0, 5, 0 (SERIAL): the sum of the samples that ran, 0 for none"
+                          : "a SUM cell over a prefix set of live count 8, 3, 0, 5, 0 (TEAM): the sum of the samples that ran, 0 for none");
         eg_plan_free(ctx, p);
     }
     eg_plane_free(ctx, pt), eg_plane_free(ctx, px), eg_plane_free(ctx, pc);
@@ -12313,15 +12347,15 @@ static void check_plane_axes_refusals(eg_ctx* ctx) {
 
 /* ---- groups ----------------------------------------------------------------------- */
 
-/* A unit that states a group loads once per membership kind (COUNT with two scratch planes, AXES over a lane axis of static and of run-time
+/* A unit that states a group loads once per membership kind (COUNT with two scratch planes, AXES over a sample axis of static and of run-time
    extent, KEY with and without a stated bound). A COUNT, AXES or KEY unit launches on the host: its entry is called over a range of GROUPS and
    every lane is written by its own group (see check_group_launch and check_group_key_launch); a KEY unit is refused on the device,
    NOT_WRITTEN, naming the unit. */
 static void check_group_accepted(eg_ctx* ctx) {
     static const struct { const char* name; uint8_t byte; const char* what; int keyed; } rows[] = {
         { "grp_count", 0x41, "COUNT of 8 lanes with two scratch planes", 0 },
-        { "grp_axes", 0x42, "AXES over a lane axis of extent 4 with a scratch plane", 0 },
-        { "grp_axes_rt", 0x43, "AXES over a run-time lane axis, no scratch", 0 },
+        { "grp_axes", 0x42, "AXES over a sample axis of extent 4 with a scratch plane", 0 },
+        { "grp_axes_rt", 0x43, "AXES over a run-time sample axis, no scratch", 0 },
         { "grp_key", 0x44, "KEY with a stated bound of 16 and a scratch plane", 1 },
         { "grp_key_open", 0x45, "KEY with no stated bound, no scratch", 1 },
     };
@@ -12342,7 +12376,7 @@ static void check_group_accepted(eg_ctx* ctx) {
     }
 }
 
-/* Launch a group unit over n lanes on `structure`, the groups in `n_parts` partitions (0: the whole range), into y (the plane the fixture
+/* Launch a group unit over n samples on `structure`, the groups in `n_parts` partitions (0: the whole range), into y (the plane the fixture
    entries write); returns the launch status. */
 static eg_status group_run(eg_ctx* ctx, eg_unit* unit, eg_structure structure, int64_t n, int64_t n_parts, const int64_t* base,
                            const int64_t* count, double* x, int32_t* key, double* y) {
@@ -12379,9 +12413,9 @@ static eg_status group_run(eg_ctx* ctx, eg_unit* unit, eg_structure structure, i
     return s;
 }
 
-/* The accepted group units RUN: the entry is called over groups, the runtime computes the groups from the launch's lanes (a partial last
+/* The accepted group units RUN: the entry is called over groups, the runtime computes the groups from the launch's samples (a partial last
    group of a COUNT unit, a leading or a trailing spanned axis) and every lane holds the value of its own group. Oracle: the value each
-   lane must hold, computed here from the lane's position (1000 * its group + its group's lanes); a launch whose lanes the static axes do
+   lane must hold, computed here from the lane's position (1000 * its group + its group's lanes); a launch whose samples the static axes do
    not divide, and a partition past the groups, are refused BAD_REQUEST by name. */
 static void check_group_launch(eg_ctx* ctx) {
     static const struct { const char* name; uint8_t byte; int64_t n; int kind; } rows[] = {
@@ -12406,12 +12440,12 @@ static void check_group_launch(eg_ctx* ctx) {
                 ok = y[l] == want;
             }
             char what[160];
-            snprintf(what, sizeof(what), "group: %s over %lld lanes on structure %d writes every lane from its own group", rows[i].name,
+            snprintf(what, sizeof(what), "group: %s over %lld samples on structure %d writes every lane from its own group", rows[i].name,
                      (long long)n, s);
             check(ok, what);
         }
         if (loaded && rows[i].kind == 0 && n == 24) {
-            /* the groups in two partitions: the range the partitions share is the 3 groups, not the 24 lanes */
+            /* the groups in two partitions: the range the partitions share is the 3 groups, not the 24 samples */
             double x[32] = { 0 }, y[32];
             int32_t key[32] = { 0 };
             const int64_t base[2] = { 0, 1 }, count[2] = { 1, 2 }, past[1] = { 3 }, one[1] = { 1 };
@@ -12426,14 +12460,14 @@ static void check_group_launch(eg_ctx* ctx) {
             double x[32] = { 0 }, y[32] = { 0 };
             int32_t key[32] = { 0 };
             check(group_run(ctx, unit, EG_STRUCTURE_HOST_SERIAL, 18, 0, NULL, NULL, x, key, y) == EG_BAD_REQUEST &&
-                      reason_has(ctx, "is not a whole number of the 4 lanes its static lane axes hold"),
-                  "group: a launch of lanes the static lane axes do not divide is refused BAD_REQUEST by name");
+                      reason_has(ctx, "is not a whole number of the 4 lanes its static sample axes hold"),
+                  "group: a launch of samples the static sample axes do not divide is refused BAD_REQUEST by name");
         }
         eg_unit_free(ctx, unit);
     }
 }
 
-/* A KEY unit runs a group per key over the lanes of that key in lane order. Oracle (computed here from the keys alone, one pass per key in lane
+/* A KEY unit runs a group per key over the lanes of that key in sample order. Oracle (computed here from the keys alone, one pass per key in lane
    order): lane l of a key's run gets 1000 * (the fold f = 3 * f + x over the run up to l) + the run's sum of x. A key no lane holds is an empty
    group. A key outside [0, key_bound) is refused with the sort's message, and a run longer than max_size by name, before any body runs. */
 static int key_group_matches(const double* x, const int32_t* key, int64_t n, const double* y) {
@@ -12464,7 +12498,7 @@ static void check_group_key_launch(eg_ctx* ctx) {
         for (int64_t l = 0; l < n; ++l) y[l] = -1.0;
         const int ok = group_run(ctx, unit, structures[s], n, 0, NULL, NULL, x, key, y) == EG_OK && key_group_matches(x, key, n, y);
         char what[160];
-        snprintf(what, sizeof(what), "group by key: %lld lanes on structure %d: every lane holds the fold and the sum of its key's run in lane order", (long long)n, s);
+        snprintf(what, sizeof(what), "group by key: %lld samples on structure %d: every lane holds the fold and the sum of its key's run in sample order", (long long)n, s);
         check(ok, what);
     }
     const int64_t base[2] = { 0, 5 }, count[2] = { 5, 3 };
@@ -12593,8 +12627,8 @@ static void check_group_refusals(eg_ctx* ctx) {
     static const struct { const char* name; uint8_t byte; eg_status status; const char* stem; const char* what; } rows[] = {
         { "grp_unknown", 0x46, EG_NOT_WRITTEN, "unknown membership 7", "an unknown membership" },
         { "grp_count0", 0x47, EG_BAD_REQUEST, "membership COUNT takes count >= 1", "a COUNT of no lanes" },
-        { "grp_no_axis", 0x48, EG_BAD_REQUEST, "membership AXES names no lane axis", "AXES naming no axis" },
-        { "grp_axis_out", 0x49, EG_BAD_REQUEST, "the lane axis 2, which the launch does not have", "AXES naming an axis outside the launch" },
+        { "grp_no_axis", 0x48, EG_BAD_REQUEST, "membership AXES names no sample axis", "AXES naming no axis" },
+        { "grp_axis_out", 0x49, EG_BAD_REQUEST, "the sample axis 2, which the launch does not have", "AXES naming an axis outside the launch" },
         { "grp_bound", 0x55, EG_BAD_REQUEST, "max_size 5 is not the 4 lanes", "a bound that is not the spanned lanes" },
         { "grp_key_range", 0x4a, EG_BAD_REQUEST, "key_slot 9, outside the 4 slots", "a KEY slot the unit does not have" },
         { "grp_key_uniform", 0x4b, EG_BAD_REQUEST, "key_slot 3 ('u'), which is not a rank-0 integer PLANE_IN", "a KEY slot that is a UNIFORM" },
@@ -12641,10 +12675,10 @@ static void check_group_scratch_plane(eg_ctx* ctx) {
     check(load(ctx, "grp_planed", 0x5b, &unit) == EG_OK, "group scratch plane: eg_unit_load of a unit whose scratch is a plane");
     if (unit == NULL) return;
     const eg_structure structures[2] = { EG_STRUCTURE_HOST_SERIAL, EG_STRUCTURE_HOST_TEAM };
-    const int64_t lanes[3] = { 24, 19, 5 };
+    const int64_t counts[3] = { 24, 19, 5 };
     for (int s = 0; s < 2; ++s)
         for (int i = 0; i < 3; ++i) {
-            const int64_t n = lanes[i], groups = (n + 7) / 8;
+            const int64_t n = counts[i], groups = (n + 7) / 8;
             double x[32] = { 0 }, y[32];
             int32_t key[32] = { 0 };
             for (int l = 0; l < 32; ++l) y[l] = -1.0;
@@ -12654,7 +12688,7 @@ static void check_group_scratch_plane(eg_ctx* ctx) {
                 ok = y[l] == want;
             }
             char what[160];
-            snprintf(what, sizeof(what), "group scratch plane: %lld lanes on structure %d: every lane reads its own group's slice of a plane of %lld values",
+            snprintf(what, sizeof(what), "group scratch plane: %lld samples on structure %d: every lane reads its own group's slice of a plane of %lld values",
                      (long long)n, s, (long long)(groups * 8));
             check(ok, what);
         }
@@ -12706,10 +12740,10 @@ static void check_group_work_plane(eg_ctx* ctx) {
     eg_unit_free(ctx, local);
     if (unit == NULL) return;
     const eg_structure structures[2] = { EG_STRUCTURE_HOST_SERIAL, EG_STRUCTURE_HOST_TEAM };
-    const int64_t lanes[3] = { 24, 19, 5 };
+    const int64_t counts[3] = { 24, 19, 5 };
     for (int s = 0; s < 2; ++s)
         for (int i = 0; i < 3; ++i) {
-            const int64_t n = lanes[i], groups = (n + 7) / 8;
+            const int64_t n = counts[i], groups = (n + 7) / 8;
             double x[32] = { 0 }, y[32];
             int32_t key[32] = { 0 };
             for (int l = 0; l < 32; ++l) y[l] = -1.0;
@@ -12720,7 +12754,7 @@ static void check_group_work_plane(eg_ctx* ctx) {
                 ok = y[l] == want;
             }
             char what[160];
-            snprintf(what, sizeof(what), "group work array: %lld lanes on structure %d: every lane reads its group's slices of the planes of %lld values",
+            snprintf(what, sizeof(what), "group work array: %lld samples on structure %d: every lane reads its group's slices of the planes of %lld values",
                      (long long)n, s, (long long)(groups * 8));
             check(ok, what);
         }
@@ -13080,6 +13114,7 @@ int main(int argc, char** argv) {
             check_host_table(ctx, unit);
             check_plan_reads(ctx, unit);
             check_host_node_eager(ctx);
+            check_host_node_strided(ctx);
             check_host_node_recorded(ctx, unit);
             check_host_node_structure(ctx, unit);
             check_host_node_context_free();

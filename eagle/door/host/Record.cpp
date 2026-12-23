@@ -822,7 +822,7 @@ namespace {
 
 /** @brief The launches of a host graph as plain data, for another runtime to run from its own OpenMP region (``eagle_host_table``). */
 struct GraphTable {
-    eagle_host_table head{ &GraphTable::run };    // first member: the handle is the table's address
+    eagle_host_table head{ &GraphTable::run, &GraphTable::run_range, &GraphTable::range_granule };    // first member: the handle is the table's address
     std::vector<exec::HostBranch> stage;           // one branch of every launch in recording order: a barrier after each
     std::vector<std::pair<const eg_plan_s*, std::uint64_t>> bound;    // each plan and its count of binds when the table was made
     TableGate* gate = nullptr; // the context's: keeps eg_bind and eg_clear off
@@ -834,6 +834,11 @@ struct GraphTable {
             if (plan->binds != binds) return true;
         return false;
     }
+    /** @brief A range is refused: a unit does not state that it reads and writes only rows of its own samples, and without that
+     *  statement the safe side of the table's contract is the whole run. Nothing runs. */
+    static int run_range(const eagle_host_table*, long long, long long) noexcept { return EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL; }
+    /** @brief The granule a range aligns to, in samples: the pool's packet, the same for every table. */
+    static long long range_granule(const eagle_host_table*) noexcept { return exec::detail::LANE_PACKET; }
     static int run(const eagle_host_table* table) noexcept {
         const auto* self = reinterpret_cast<const GraphTable*>(table);
         if (!self->gate->enter())

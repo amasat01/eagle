@@ -74,13 +74,13 @@ bool takes_nsamples(const eg_unit_s& unit) {
 }
 
 /** @brief The most samples a plan of @p unit counts, on any structure, and the 32-bit holder that sets it (nullptr: nothing
- *  narrow, any count). A lane is kept in 64 bits except where a unit states a narrower holder:
+ *  narrow, any count). A sample is kept in 64 bits except where a unit states a narrower holder:
  *  - the NSAMPLES uniform of a unit of 4-byte addresses (UINT32) and a uint32 finished counter, whatever the address width: 2^32 - 1;
  *    a runner's counters and the segmented group's member calls share them;
  *  - the address type of a unit of 4-byte addresses (it, a stage or a member), with no other holder: uint32, 2^32 - 1;
- *  - the active map (Context.h ActiveState, Runner.cpp compact), a 32-bit index map, the key-order plane of a KEY group, the lane a
+ *  - the active map (Context.h ActiveState, Runner.cpp compact), a 32-bit index map, the key-order plane of a KEY group, the sample a
  *    cell that takes a position stores (Ops.cpp ScanWinner), a segmented group's permutation and stale map (Context.h SegState):
- *    int32 lanes, 2^31 - 1.
+ *    int32 samples, 2^31 - 1.
  *  A unit of 8-byte addresses with a 64-bit index map and none of these runs over any count. A holder named first keeps the name
  *  when the address type sets the same limit. */
 std::int64_t most_samples(const eg_unit_s& unit, const char*& holder) {
@@ -96,7 +96,7 @@ std::int64_t most_samples(const eg_unit_s& unit, const char*& holder) {
     if (unit.seg.present) narrow(most32, "32-bit segment permutation");
     if (std::any_of(unit.cells.begin(), unit.cells.end(), [](const CellFacts& c) { return c.position; }) ||
         std::any_of(unit.split_cells.begin(), unit.split_cells.end(), [](const SplitCell& c) { return c.position; }))
-        narrow(most32, "32-bit lane of a cell's position");
+        narrow(most32, "32-bit sample of a cell's position");
     if (unit.finish.present && unit.slots[static_cast<std::size_t>(unit.finish.counter_slot)].dtype == EG_DTYPE_UINT32)
         narrow(most_u32, "32-bit finished counter");
     if (takes_nsamples(unit)) narrow(most_u32, "32-bit NSAMPLES uniform");
@@ -104,9 +104,9 @@ std::int64_t most_samples(const eg_unit_s& unit, const char*& holder) {
     return most;
 }
 
-/** @brief The groups of a launch over @p n lanes of a unit with a group: the unit's entry runs a range of GROUPS, a group wholly in one
+/** @brief The groups of a launch over @p n samples of a unit with a group: the unit's entry runs a range of GROUPS, a group wholly in one
  *  call. A COUNT group takes @p count consecutive lanes (the last may be partial); an AXES group takes the lanes along the spanned
- *  lane axes, the other axes tell the groups apart, so the launch must hold a whole number of them; a KEY group is the lanes of one
+ *  sample axes, the other axes tell the groups apart, so the launch must hold a whole number of them; a KEY group is the lanes of one
  *  key, so there is one group per key of [0, key_bound), empty for a key no lane holds. */
 std::int64_t group_count(const eg_unit_s& unit, std::int64_t n) {
     const GroupFacts& g = unit.group_record;
@@ -116,7 +116,7 @@ std::int64_t group_count(const eg_unit_s& unit, std::int64_t n) {
     for (std::int64_t e : unit.sample_extents) fixed *= e > 0 ? e : 1;
     if (n % fixed != 0)
         refuse(EG_BAD_REQUEST, "unit '" + unit.name + "': n_samples " + std::to_string(n) + " is not a whole number of the " +
-               std::to_string(fixed) + " lanes its static lane axes hold");
+               std::to_string(fixed) + " lanes its static sample axes hold");
     std::int64_t size = 1;
     for (std::int32_t axis : g.axes) {
         const std::int64_t e = unit.sample_extents[static_cast<std::size_t>(axis)];
@@ -406,7 +406,7 @@ bool dtype_ok(const DLDataType& t, const SlotFacts& s, std::int32_t precision) {
 
 /** @brief The extent of each named axis of the plane @p t bound at slot @p s, and the refusal of a shape that does not fit.
  *  The rule, for every plane with axes: (i) an array of the exact shape (*payload, *axes) is accepted (a runtime axis takes the
- *  array's extent; a lane axis's label shares that axis's extent); (ii) any other array is a compact plane, accepted when its
+ *  array's extent; a sample axis's label shares that axis's extent); (ii) any other array is a compact plane, accepted when its
  *  element count is the payload times the stated axes times at most one runtime axis, whose extent is the quotient; a count that
  *  does not divide is refused, and with two or more runtime axes only (i) is accepted. */
 std::vector<std::int64_t> axis_extents(const eg_plan_s& plan, const SlotFacts& s, const DLTensor& t, const std::string& what) {
@@ -476,20 +476,20 @@ void check_plane(const eg_plan_s& plan, int slot, const eg_plane_s& plane) {
     if (!dtype_ok(t.dtype, s, plan.unit->precision))
         refuse(EG_BAD_REQUEST, what + ": dtype (code " + std::to_string(t.dtype.code) + ", bits " +
                std::to_string(t.dtype.bits) + ") is not the slot's");
-    if (s.gathered) {                    // compact along the kept lane axes: m = the product of their extents
+    if (s.gathered) {                    // compact along the kept sample axes: m = the product of their extents
         std::int64_t m = 1, fixed = 1;
         for (std::int64_t e : plan.unit->sample_extents) fixed *= e > 0 ? e : 1;
         for (std::size_t i = 0; i < s.keep.size(); ++i)
             if (s.keep[i]) m *= plan.unit->sample_extents[i] > 0 ? plan.unit->sample_extents[i] : plan.n_samples / fixed;
-        if (s.role == EG_ROLE_LOOKUP) {  // read flat by the kernel's index over the kept axes: (*shape) values per kept lane
+        if (s.role == EG_ROLE_LOOKUP) {  // read flat by the kernel's index over the kept axes: (*shape) values per kept sample
             std::int64_t want = m;
             for (std::int64_t e : s.shape) want *= e;
             if (t.ndim < 1 || elements(t) != want)
                 refuse(EG_BAD_REQUEST, what + ": a table of " + std::to_string(want) + " elements is expected (" + std::to_string(m) +
-                       " for the lane axes it varies along)");
+                       " for the sample axes it varies along)");
         } else if (t.ndim != 3 || t.shape[0] != s.shape[0] || t.shape[1] != s.shape[1] || t.shape[2] != m) {    // (rows, cols, m)
             refuse(EG_BAD_REQUEST, what + ": a plane of shape (" + std::to_string(s.shape[0]) + ", " + std::to_string(s.shape[1]) +
-                   ", " + std::to_string(m) + ") is expected (m: the columns of the lane axes it varies along)");
+                   ", " + std::to_string(m) + ") is expected (m: the columns of the sample axes it varies along)");
         }
     } else if (s.keys_of >= 0) {                // a block sum's output: width entries per key, the keys' count along the last axis
         const KeyedFacts& k = plan.unit->keyed[static_cast<std::size_t>(s.keys_of)];
@@ -544,8 +544,8 @@ void check_plane(const eg_plan_s& plan, int slot, const eg_plane_s& plane) {
         refuse(EG_BAD_REQUEST, what + ": a read-only plane in a written slot");
 }
 
-/** @brief The planes an index set will have after @p d: refuse a count above the map, a lane outside
- *  [0, n) and a lane listed twice (``_index_set.check_index_set``). */
+/** @brief The planes an index set will have after @p d: refuse a count above the map, a sample outside
+ *  [0, n) and a sample listed twice (``_index_set.check_index_set``). */
 void check_index_set(const eg_plan_s& plan, const eg_bind_desc& d) {
     const auto prospect = [&](int slot) -> const eg_plane_s* {
         for (int i = 0; i < d.n_planes; ++i)
@@ -572,19 +572,19 @@ void check_index_set(const eg_plan_s& plan, const eg_bind_desc& d) {
     const char* data = words.data();
     std::vector<bool> seen(static_cast<std::size_t>(plan.n_samples), false);
     for (std::uint64_t i = 0; i < held; ++i) {
-        const std::int64_t lane = mt.dtype.bits == 64 ? reinterpret_cast<const std::int64_t*>(data)[i]
+        const std::int64_t sample = mt.dtype.bits == 64 ? reinterpret_cast<const std::int64_t*>(data)[i]
                                              : reinterpret_cast<const std::int32_t*>(data)[i];
-        if (lane < 0 || lane >= plan.n_samples)
-            refuse(EG_BAD_REQUEST, "the index set: map[" + std::to_string(i) + "] = " + std::to_string(lane) +
-                   " is outside the dense lanes [0, " + std::to_string(plan.n_samples) + ")");
-        if (seen[static_cast<std::size_t>(lane)])
-            refuse(EG_BAD_REQUEST, "the index set: map[" + std::to_string(i) + "] = " + std::to_string(lane) +
-                   " repeats an earlier entry; each lane may be listed once");
-        seen[static_cast<std::size_t>(lane)] = true;
+        if (sample < 0 || sample >= plan.n_samples)
+            refuse(EG_BAD_REQUEST, "the index set: map[" + std::to_string(i) + "] = " + std::to_string(sample) +
+                   " is outside the dense samples [0, " + std::to_string(plan.n_samples) + ")");
+        if (seen[static_cast<std::size_t>(sample)])
+            refuse(EG_BAD_REQUEST, "the index set: map[" + std::to_string(i) + "] = " + std::to_string(sample) +
+                   " repeats an earlier entry; each sample may be listed once");
+        seen[static_cast<std::size_t>(sample)] = true;
     }
 }
 
-/** @brief The unit's gemm calls with the extents of a plan over @p n_samples lanes resolved and m, n, k set; refuses a record the
+/** @brief The unit's gemm calls with the extents of a plan over @p n_samples samples resolved and m, n, k set; refuses a record the
  *  shapes contradict (the contracted extents, C's stored shape, an extent that is empty or too large for cuBLAS). */
 std::vector<GemmCall> resolve_gemm(const eg_unit_s& unit, std::int64_t n_samples) {
     const GemmFacts& g = unit.gemm;
@@ -808,7 +808,7 @@ static eg_plane_s* make_team_plane(Context& ctx, const eg_unit_s& unit,
 }
 
 /** @brief Refuse a plan over part of the range of a split unit one of whose stages reads values of every sample: a team stage
- *  runs over every lane, a stage over the run or the keys and a cell fold read every sample's rows, and a scratch plane shared
+ *  runs over every sample, a stage over the run or the keys and a cell fold read every sample's rows, and a scratch plane shared
  *  across samples gathers them (run_split, launch_split), so a sample's result would depend on samples outside the range. */
 static void refuse_partial_stages(const eg_unit_s& unit, std::int64_t n)
 {
@@ -817,7 +817,7 @@ static void refuse_partial_stages(const eg_unit_s& unit, std::int64_t n)
                std::to_string(n) + ")");
     };
     for (const StageFacts& st : unit.stages) {
-        if (st.team) refuse_stage(st.ref_name, "runs a team over every lane");
+        if (st.team) refuse_stage(st.ref_name, "runs a team over every sample");
         if (st.space == EG_STAGE_RUN) refuse_stage(st.ref_name, "runs once over the run");
         if (st.space == EG_STAGE_KEYS) refuse_stage(st.ref_name, "ranges over the keys");
         if (!st.cells_in.empty() || !st.cells_out.empty()) refuse_stage(st.ref_name, "folds or reads a cell over every sample");
@@ -850,8 +850,8 @@ void plan_new(Context& ctx, const eg_plan_desc* desc, eg_plan** out)
     if (d.policy != EG_REDUCE_COMPENSATED && d.policy != EG_REDUCE_FIXED)
         refuse(EG_BAD_REQUEST, "unknown reduce policy " + std::to_string(d.policy));
     if (d.n_samples < 0) refuse(EG_BAD_REQUEST, "n_samples " + std::to_string(d.n_samples) + " < 0");
-    // A plan keeps lanes in 64 bits on every structure; only a unit's stated 32-bit holders and its own address type (see
-    // most_samples) limit it, so a unit of 8-byte addresses with a 64-bit index map runs over more than 2^32 - 1 lanes.
+    // A plan keeps samples in 64 bits on every structure; only a unit's stated 32-bit holders and its own address type (see
+    // most_samples) limit it, so a unit of 8-byte addresses with a 64-bit index map runs over more than 2^32 - 1 samples.
     const char* holder = nullptr;
     const std::int64_t most = most_samples(*d.unit, holder);
     if (d.n_samples > most)
@@ -898,10 +898,10 @@ void plan_new(Context& ctx, const eg_plan_desc* desc, eg_plan** out)
     std::int64_t covered = 0;
     for (const exec::Partition& p : parts) covered += p.count;
     if (covered != d.n_samples) refuse_partial_stages(*d.unit, d.n_samples);
-    if (d.structure == EG_STRUCTURE_DEVICE)    // the device fold of a min or max does not carry the lane of the winner
+    if (d.structure == EG_STRUCTURE_DEVICE)    // the device fold of a min or max does not carry the index of the winner
         for (const CellFacts& c : d.unit->cells)
             if (c.op != EG_REDUCE_SUM && c.comp >= 0)
-                refuse(EG_NOT_WRITTEN, "unit '" + d.unit->name + "': the cell '" + c.name + "' folds a minimum or maximum with the lane that won (a position); not written for a device plan");
+                refuse(EG_NOT_WRITTEN, "unit '" + d.unit->name + "': the cell '" + c.name + "' folds a minimum or maximum with the index of the winner (a position); not written for a device plan");
     for (const exec::Partition& p : parts)    // a row of a cell has one writer: a partition that runs samples starts on a row
         if (d.unit->cell_row > 0 && p.count > 0 && p.base % d.unit->cell_row != 0)
             refuse(EG_BAD_REQUEST, "unit '" + d.unit->name + "' reduces over samples in rows of " + std::to_string(d.unit->cell_row) +
@@ -966,11 +966,11 @@ void plan_new(Context& ctx, const eg_plan_desc* desc, eg_plan** out)
             }
             std::int64_t cells = 0;
             if (__builtin_mul_overflow(group_count(*d.unit, d.n_samples), sc.elements, &cells))
-                refuse(EG_BAD_REQUEST, "unit '" + d.unit->name + "': the scratch plane '" + sc.name + "' of " + std::to_string(d.n_samples) + " lanes does not fit 64 bits");
+                refuse(EG_BAD_REQUEST, "unit '" + d.unit->name + "': the scratch plane '" + sc.name + "' of " + std::to_string(d.n_samples) + " samples does not fit 64 bits");
             plan->group_scratch.push_back(make_plane(ctx, scratch_dtype(sc.dtype, d.unit->precision), { std::max<std::int64_t>(cells, 1) }, device, false, false));
             bind_handle(*plan, sc.slot, plan->group_scratch.back()->tensor->dl_tensor.data, static_cast<std::uint64_t>(cells));
         }
-        if (d.unit->group_record.membership == EG_GROUP_KEY) {    // the lanes in the stable order of their keys, and where each key's run starts: derived at every launch
+        if (d.unit->group_record.membership == EG_GROUP_KEY) {    // the samples in the stable order of their keys, and where each key's run starts: derived at every launch
             const GroupFacts& g = d.unit->group_record;
             const DLDataType i32{ kDLInt, 32, 1 };
             plan->key_order = make_plane(ctx, i32, { std::max<std::int64_t>(d.n_samples, 1) }, device);
@@ -1025,7 +1025,7 @@ void plan_new(Context& ctx, const eg_plan_desc* desc, eg_plan** out)
                     if (need > most) { most = need; stage = st.ref_name; }
                 }
                 refuse(EG_BAD_REQUEST, "unit '" + d.unit->name + "' needs " + group(total) + " bytes of team scratch (" + list + ") at " +
-                       group(d.n_samples) + " lanes, but the device has " + group(free_bytes) + " bytes free; stage '" + stage +
+                       group(d.n_samples) + " samples, but the device has " + group(free_bytes) + " bytes free; stage '" + stage +
                        "' alone needs " + group(most));
             }
         }
@@ -1450,7 +1450,7 @@ std::uint64_t bound_count(const eg_plan_s& plan, int slot, const DLTensor& t) {
     const SlotFacts& sf = plan.unit->slots[static_cast<std::size_t>(slot)];
     if (sf.mirror) return static_cast<std::uint64_t>(sf.gathered ? t.shape[t.ndim - 1] : plan.n_samples);
     if (sf.role == EG_ROLE_LOOKUP) return static_cast<std::uint64_t>(elements(t));
-    if (zeroed_out(sf)) return static_cast<std::uint64_t>(elements(t));    // an accumulate target is a flat plane of its own length, not of the lane count
+    if (zeroed_out(sf)) return static_cast<std::uint64_t>(elements(t));    // an accumulate target is a flat plane of its own length, not of the sample count
     if (sf.keys_of >= 0) return static_cast<std::uint64_t>(key_count(*plan.unit, plan.unit->keyed[static_cast<std::size_t>(sf.keys_of)], plan.n_samples));
     return static_cast<std::uint64_t>(wide(sf) ? t.shape[t.ndim - 1] : plan.n_samples);
 }

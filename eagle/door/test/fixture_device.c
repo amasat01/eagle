@@ -121,7 +121,7 @@ static const struct eg_unit_meta unit_dsplit = {
     .precision = EG_PRECISION_FLOAT64, CUDA_TARGET(.entry = "axpy", IMAGE_FACTS("fixture__image", "fixture__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)), .n_stages = 1, .stages = split_stages, .body = &body, .launch = &launch_any,
     };
 
-/* cells and a companion: zeroed PLANE_OUT slots, cell rows of 4 samples, a keyed accumulate over the lane axis "key" */
+/* cells and a companion: zeroed PLANE_OUT slots, cell rows of 4 samples, a keyed accumulate over the sample axis "key" */
 #define ACC(var, name_) ZSLOT(var, EG_DTYPE_REAL, 0, NULL, name_)
 ACC(slot_tot, "tot");
 ACC(slot_mx, "mx");
@@ -656,7 +656,7 @@ static const struct eg_unit_meta unit_donce = {
     .precision = EG_PRECISION_FLOAT64, .n_stages = 2, .stages = donce_stages, .body = &donce_body,
     .launch = &launch_any };
 
-/* dsco: an ordered scatter, a team stage "dord" over chunks of the lanes; its drop flags are the team plane "status". */
+/* dsco: an ordered scatter, a team stage "dord" over chunks of the samples; its drop flags are the team plane "status". */
 SLOT(slot_o, EG_ROLE_MUTABLE, EG_DTYPE_REAL, 0, NULL, "o");
 SLOT(slot_key, EG_ROLE_PLANE_IN, EG_DTYPE_INT32, 0, NULL, "key");
 SLOT(slot_w, EG_ROLE_PLANE_IN, EG_DTYPE_REAL, 0, NULL, "w");
@@ -684,7 +684,7 @@ static const struct eg_unit_meta unit_dsco = {
 
 /* dwin32 / dwin64: the device twins of the host "winsplit": a team stage "dwinw.." offers each sample number to the winner of its key
  * through the ONCE team plane "win" of 4 sample numbers (uint32 in a unit of 4-byte addresses, uint64 in one of 8), promised all ones at
- * the start of every run; the sample stage "dwinr.." reads key i % 4 back as y[i], -1 where no lane won. */
+ * the start of every run; the sample stage "dwinr.." reads key i % 4 back as y[i], -1 where no sample won. */
 SLOT(slot_win32, EG_ROLE_LOOKUP, EG_DTYPE_UINT32, 0, NULL, "win");
 SLOT(slot_win64, EG_ROLE_LOOKUP, EG_DTYPE_UINT64, 0, NULL, "win");
 static const struct eg_unit_slot* const dwinw32_slots[] = { &slot_x, &slot_win32 };

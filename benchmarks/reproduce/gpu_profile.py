@@ -56,7 +56,7 @@ TIE = 0.10                                    # within this fraction of the best
 #: the closed NVIDIA library kernels behind the feature rows eagle loses: (row, case, dtype, arm)
 NVLIB_CELLS = (("contraction", "all", "float64", "einsum"), ("contraction", "all", "float32", "einsum"),
                ("linalg_team", "n512", "float64", "cupy"), ("linalg_team", "n512", "float64", "torch"),
-               *(("linalg_lane", "n32", d, a) for d in ("float64", "float32") for a in ("cupy", "torch")),
+               *(("linalg_sample", "n32", d, a) for d in ("float64", "float32") for a in ("cupy", "torch")),
                ("fft", "all", "float64", "cupy_fft"), ("sample_sum", "all", "float64", "cupy_sum"),
                ("scatter", "all", "float64", "cupyx_scatter_add"))
 #: counters sections of those captures: none carries instruction text (no SourceCounters, no InstructionStats)
@@ -85,8 +85,8 @@ FEATURE_EXPECT = {
     ("wide_forms", "all", "float32", "team_k8"): "k-warps A/B (8 warps): expect warps_active >= 70 %",
     ("steps_fused", "all", "float64", "vjp_K8_auto"): "expect the same kernels as vjp_K8_fused",
     ("steps_fused", "all", "float64", "jvp_K8"): "the hoist: expect fewer DP instructions than K8",
-    ("linalg_lane", "n32", "float32", "hawk"): "warp form (auto)",
-    ("linalg_lane", "n32", "float64", "hawk"): "thread form",
+    ("linalg_sample", "n32", "float32", "hawk"): "warp form (auto)",
+    ("linalg_sample", "n32", "float64", "hawk"): "thread form",
     ("linalg_team", "n512", "float64", "team"): "copy stage",
     ("sample_sum", "all", "float64", "cell_auto"): "cell form",
     ("sample_sum", "all", "float64", "cell_compensated"): "cell form",

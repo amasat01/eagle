@@ -328,7 +328,7 @@ std::vector<Owned> owned_planes(const eg_runner_s& runner) {
     for (const eg_plan_s* p : runner.plans)
         for (std::size_t s = 0; s < p->bindings.size(); ++s) {
             const std::int32_t role = p->unit->slots[s].role;
-            if (p->bindings[s].plane != nullptr && !p->unit->slots[s].gathered &&    // a gathered matrix's columns are not lanes
+            if (p->bindings[s].plane != nullptr && !p->unit->slots[s].gathered &&    // a gathered matrix's columns are not samples
                 (role == EG_ROLE_MUTABLE || role == EG_ROLE_PLANE_IN || role == EG_ROLE_TERMINATED || role == EG_ROLE_OUT ||
                  role == EG_ROLE_WIDE_IN || kept_out(p->unit->slots[s])))
                 add(p->bindings[s].plane);

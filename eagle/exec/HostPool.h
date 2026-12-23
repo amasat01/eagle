@@ -251,7 +251,7 @@ public:
     }
 
     /** @brief Run @p job on at most @p team threads, the caller included. In place, in
-     *  lane order, when the team is one, the pool is busy, or the caller is a worker,
+     *  job order, when the team is one, the pool is busy, or the caller is a worker,
      *  or inside a lane. Lane bodies must not throw. */
     void run(const Job& job, int team) {
         team = static_cast<int>(std::min<std::int64_t>(team, job.lanes));

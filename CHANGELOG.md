@@ -38,7 +38,83 @@ This section covers what changes from 0.7.3. eagle is no longer a Python package
 
 ### Fixed
 
+- A host step refuses a strided array by name, in the forward pass and in a recording that gets a reverse, and says a contiguous copy is the way; `eg_host_call` and `eg_bind` list the refusal in their Status.
 - A lookup table carries its own element count on every launch path, so a read clamps to the table and not to the run's sample count.
+
+## 0.7.11 (2026-12-03)
+
+### Added
+
+**A host table runs a sample range on the calling thread.** `eagle_host_table_run_range(table, base, count)` runs every node of the table over `[base, base + count)` on the calling thread, with no OpenMP construct, so several threads can each run their own range of one table at the same moment. A range that is not whole granules of 8 samples returns `EAGLE_HOST_TABLE_BAD_RANGE`; a table with a node that couples samples (a `wide_out` or `accum_out` plane, or a `lookup` or `wide_in` plane that a node of the table writes) returns `EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL`. `eagle_host_table_run` is unchanged. The `eagle_host_table` struct gains the `run_range` and `range_granule` members after `run`; `eagle_host_table_range_granule(table)` reads the granule a range must align to.
+
+### Fixed
+
+**A scan or slice called inside a region of one thread opens no team.** `cpu::Scan` and `util::slice::OMPscatter` asked for their own parallel region unconditionally, and inside a region of one thread (where `omp_in_parallel()` is false) that ran a nested full team on every call; they now open one only when the caller is in no region at all.
+
+## 0.7.10 (2026-12-01)
+
+### Fixed
+
+**A refused kernel image is named.** When the driver refused to load a built image, the error was a bare driver code. It now also names the image file and the CUDA device, and says what to do.
+
+## 0.7.9 (2026-11-18)
+
+### Fixed
+
+**A host node whose function reaches back to its graph is freed when the graph is dropped.** The object that holds a host node's Python function was invisible to Python's garbage collector, so a function that referred back to the object owning the node (directly or through its closure) formed a cycle nothing collected: the graph and its arrays stayed alive until the interpreter exited, and an exit hook only hid that from nanobind's leak report. The garbage collector now sees that function (and the callables a `GraphComposer` keeps), so such a cycle is collected while the program runs, and the exit hook is gone. Graphs built through eagle's own API did not form this cycle.
+
+**A host function enqueued outside a graph can no longer crash the process.** `eagle._core.HostFunc.enqueue` outside a capture handed the backend a borrowed reference to its function: dropping the `HostFunc` before the call ran freed the function under it (a segmentation fault), and an interpreter that exited first ran the call after finalization (an abort). The call now holds its own reference until it has run, and interpreter exit waits for pending calls. eagle's public calls already waited for their host functions before returning, so only code driving the binding directly was exposed.
+
+**A shared parameter given as an eagle array binds in a graph.** A `Param[Vector[n]]` or `Param[Matrix[r, c]]` value passed as an `eagle.Array` failed with a `TypeError` when the graph was built, because it was flattened with NumPy's `reshape(-1)`. Shared values are now flattened with `ravel()`, which NumPy, CuPy, torch and eagle arrays all provide; a non-contiguous value, such as a transposed view, is copied first.
+
+**A subclass of hawk's kernel type deploys.** `eagle.deploy`, `eagle.plan.auto` and `eagle.simulate` recognised a hawk kernel by the module its type was defined in, so a `Kernel` subclass defined in another package was taken for a built plugin and failed. They now check for an instance of hawk's `Kernel` (still without importing hawk); an object that is not a kernel is refused as before.
+
+### Tests
+
+**A shared shaped value through a built graph.** New rows pass a `Param[Matrix[r, c]]` and a `Param[Vector[n]]` through an `eagle.Graph` on the CPU and on the GPU backend, against NumPy within the rounding bound of each dot product.
+
+**The Python gate runs on Python 3.9.** `make gate-py` installed nanobind 3, which needs Python 3.10; it now installs the nanobind the package's build selects for the interpreter (nanobind 2 on 3.9).
+
+## 0.7.8 (2026-11-17)
+
+### Fixed
+
+**A prebuilt kernel built in stages runs every stage.** A plugin from `hawk.artifact.plugins(bundle)` whose kernel is built in stages (a wide value in the warp form, a reduction over samples that a later part reads, a long chain cut in parts) ran its first stage alone through `eagle.plan.auto` and `eagle.plan.plan`, and returned wrong values with no error: on a GPU, a wide value in the warp form wrote 16 of 2048 samples. The plan now attaches the stages, as `eagle.deploy` does; a plugin whose sidecar lists stages but that does not carry the plugin of each is refused by name. It needs hawk 0.7.8, whose plugins carry what the plan reads; the `torch` and `jax` extras now require it.
+
+**Code that includes eagle's host thread pool compiles with nvcc 12.9 again.** Since 0.7.5, a `.cu` file that includes `eagle/exec/HostPool.h` (directly, or through `eagle/exec/HostTeam.h` or `eagle/array/host.h`) stopped nvcc 12.9 with an internal compiler error when built as C++20 against GCC 14's standard library. The pool now keeps its per-core CPU sets in a named type that nvcc compiles.
+
+### Added
+
+**CI compiles the CUDA test suite.** A new job builds the C++ tests in CUDA mode for one architecture with GCC 14 (`make gate-cpp-cuda-build`, the build half of `make gate-cpp-cuda`), so a suite that no longer compiles is caught on every pull request. The tests themselves still run in the local GPU gate.
+
+## 0.7.5 (2026-11-10)
+
+This section covers what changes from 0.7.3. Host launches get their own thread pool, so small stages stop paying for threads they cannot use; banded arrays (double precision on GPUs with weak or no FP64) get pack and unpack calls.
+
+### Changed
+
+**Host launches no longer ask the OpenMP runtime anything.** A launch issued from inside your own OpenMP parallel region is no longer run in place: the thread that takes the pool fans out and the others run in place; values are unchanged. Launching from a forked child no longer touches the OpenMP runtime.
+
+- **Host stages run on an eagle-owned thread pool.** Each stage is sized from its own first launch, one thread per 40 microseconds of serial time up to the budget, so a cheap stage stays on the calling thread and wakes nothing. Workers are pinned one per physical core, a launch wakes only the workers of its team, and a graph runs its host stages in one native call. `g.host_lanes` reports the threads per stage; rebinding measures again. The budget is still `eagle.exec.set_host_threads(N)`, else `OMP_NUM_THREADS`, else the physical cores the process may use.
+- **A cheap kernel no longer runs slower on several threads than on one.** The host team learns what a tile costs from the first tiles it runs, finishes small launches on the calling thread, and hands the rest out a few tiles per claim, so the shared counters are paid once per few microseconds of work and not once per tile. The tiles are unchanged, so values are unchanged. On a Xeon W-2125 with 6 threads, `y = a*x + b` over 10,000 samples went from 0.23x to 0.91x of one thread, and over 1,000,000 samples from 1.66x to 2.68x.
+- `eagle._core.omp_threads` and `eagle._core.omp_set_threads` are deprecated and warn; eagle's host launches no longer use OpenMP. Migration: use `eagle.exec.set_host_threads` and `eagle.exec.host_threads`.
+- The sidecar `scalar_type` `softdouble` is now `banded` (dtype code 13). Migration: nothing in the family produced `softdouble`; write `banded` in a hand-made sidecar.
+- A banded deploy or host plan is refused up front, naming the float64 path: banded is a device feature.
+- CI runs the ThreadSanitizer rows with clang, and takes the release version from the top heading of `CHANGELOG.md`.
+
+### Added
+
+- **Banded arrays.** `eagle.banded_pack` and `eagle.banded_unpack` convert between float64 and 8-byte banded cells; the device path carries banded planes and warp shuffles, and `eagle.dtypes.scratch_dtype("band_partial")` names the 16-byte partial of a banded block reduction.
+- A team plane whose spec says `plane_major` is made `(per_lane, lanes)` and bound like a caller's plane, so a value can pass from one stage of a fused kernel sequence to the next.
+- A Best practices page: build once then launch, leave thread counts to eagle, choose the device explicitly.
+- The CPU performance card runs on macOS, naming the CPU from `sysctl` and counting cores without an affinity mask.
+
+### Fixed
+
+- A rebind on the CPU lowers the host stages again, so a swapped table or view is read.
+- A lookup table carries its own element count on every launch path, so a read clamps to the table and not to the run's sample count.
+- A deploy's cache folder is keyed by the kernel's lane group; two groups of one kernel no longer share a folder.
+- The slow coercion path reads the bool dtype by name and accepts a NumPy scalar type as the target dtype.
 
 ## 0.7.3 (2026-11-05)
 

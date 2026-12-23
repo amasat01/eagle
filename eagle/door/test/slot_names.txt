@@ -1,0 +1,29 @@
+# One identifier per line: its class (slot, group or third) and what it means. A line starting with # is a comment.
+# slot: a position or count inside the hardware or the launch's sizing; group: a group's membership, size or rank;
+# third: a different thing that carries the word. The bare words lane and lanes are governed by slot_files.txt.
+samples_per_lane slot how many samples one execution lane of a launch serves (a report row of the benchmark cards)
+samples_per_lane_threads_per_sm slot the resident threads per SM that figure divides by (a report row)
+laneRate slot 64-bit operations per second of the lanes of a device or host (cost-model weight and its function)
+laneRatePerCore slot the per-core figure of that rate in a weights row
+lane_rate slot the rate column of a weights row (comment)
+lane_rate_per_core slot the per-core rate column of a weights row
+lane_efficiency slot threads per issued instruction of a warp, a profiler metric
+LANE_PACKET slot the samples one pool lane covers at least (one cache line of doubles)
+HOST_LANE_US slot the microseconds of work one pool lane takes before a tile is cut
+WARP_LANES slot the lanes of a warp that run in lockstep
+RESIDENCY_WARP_LANES slot the lanes of a warp, as the residency arithmetic counts them
+EG_GRID_LANES slot the team grid whose blocks hold lanes times warps samples
+team_lanes32 slot a fixture team of 32 lanes on the lane grid
+team_of_lanes slot a fixture team that is a lane grid
+fmaLanesPerSM slot the FMA-capable lanes of one SM
+laneMask slot the lane mask of a warp shuffle
+runLane slot runs one pool lane of a host job
+endLane slot closes one pool lane of a host plan
+FewResidentWarpsSlowTheDeviceLanes slot a test name: few resident warps slow the device lanes
+ALaunchFromInsideALaneRunsInPlace slot a test name: a launch from inside a pool lane runs in place
+FmaLanesFallsBackTo64ForAnUnknownComputeCapability slot a test name: the FMA lanes per SM of an unknown capability
+TheMultiBlockCumsumIsExactWithNoLaneCeiling slot a test name: a look-back scan has no lane ceiling
+test_the_ensemble_asks_for_the_lane_pipe_issue_occupancy_register_dram_and_stall_metrics slot a test name: the lane pipe metric of a profile
+MeasuredMixedGroupsReplaceTheIndependentLanesPrior slot a test name: groups of lanes of a warp that mix, against the independent prior
+HostBoxedWholeAndAlignedPartitionsOwnTheirLanes slot a test name of the thread box: the box's lanes
+DeviceBoxedWholeAndAlignedPartitionsOwnTheirLanes slot a test name of the thread box: the box's lanes

@@ -35,12 +35,12 @@
  * 32 retire  for a sample whose mask is clear: left -= 1, and the mask is set
  * once left <= 0
  * 33 kset_split_vjp  kset_vjp as a split unit: stage ksw 34 ksw  claims each
- * element for the lowest lane whose value has the bits of the element as kset
+ * element for the lowest sample whose value has the bits of the element as kset
  * left it (FINISHED), into eagle's winner plane "win" 35 ksb  bar_x[i] = 2
- * bar_y[key[i]] for the lane that won its element, else 0; kept zeroed at the
+ * bar_y[key[i]] for the sample that won its element, else 0; kept zeroed at the
  * keys 36 sset  y[map[t]] = 2 x[map[t]] for the first count positions t of an
  * index set (map, count: lookups of its own) 37 sset_vjp  bar_x[map[t]] = 2
- * bar_y[map[t]], kept zeroed at the listed lanes; its set slots are the
+ * bar_y[map[t]], kept zeroed at the listed samples; its set slots are the
  * launch's own 38 sset_plain_vjp  sset_vjp that reads no set
  *
  * Slots of scale: x, w, y. vjp of scale: x, w, bar_y, bar_x, bar_w.
@@ -254,16 +254,16 @@ static void claim(void* cells, int64_t slot, int64_t index)
             &cell[0], &unclaimed, slot, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
         __atomic_store_n(&cell[1], index, __ATOMIC_RELEASE);
 }
-#define LANE(i) ((int64_t)((const struct handle*)params[i])->samples)
+#define SAMPLE(i) ((int64_t)((const struct handle*)params[i])->samples)
 /* slots: x, y, map, count, fault; the entry maps the positions of the set to
- * lanes itself, and a lane outside the plane it names skips and is claimed in
+ * samples itself, and a sample outside the plane it names skips and is claimed in
  * the fault cell */
 void sset_host(void* const* params, int64_t base, int64_t count, int64_t n)
 {
     (void)n;
     for (int64_t t = base; t < base + count; ++t) {
         const int64_t i = I32(2)[t];
-        if (i < 0 || i >= LANE(0)) {
+        if (i < 0 || i >= SAMPLE(0)) {
             claim(((const struct handle*)params[4])->data, 0, i);
             continue;
         }
@@ -276,7 +276,7 @@ void sset_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n)
     (void)n;
     for (int64_t t = base; t < base + count; ++t) {
         const int64_t i = I32(3)[t];
-        if (i < 0 || i >= LANE(0)) {
+        if (i < 0 || i >= SAMPLE(0)) {
             claim(((const struct handle*)params[5])->data, 0, i);
             continue;
         }
@@ -316,7 +316,7 @@ void retire_host(void* const* params, int64_t base, int64_t count, int64_t n) {
         if (!MASK(1)[i] && (H(0)[i] -= 1.0) <= 0.0) MASK(1)[i] = 1;
 }
 static int same_bits(double a, double b) { return memcmp(&a, &b, sizeof(a)) == 0; }
-/* stage ksw, slots: key, x, y (as kset left it), win; win holds the lowest lane that claimed the element, unsigned, all ones before */
+/* stage ksw, slots: key, x, y (as kset left it), win; win holds the lowest sample that claimed the element, unsigned, all ones before */
 void ksw_host(void* const* params, int64_t base, int64_t count, int64_t n) {
     (void)n;
     for (int64_t i = base; i < base + count; ++i) {

@@ -1,8 +1,8 @@
 /*
  * What a DEVICE plan takes beyond a plain unit, each against the old device path on the same inputs, BITWISE: an index
- * set (a lane set: the live count and the map the caller binds; the kernel maps the lanes), a thread box (the launch
+ * set (a sample set: the live count and the map the caller binds; the kernel maps the samples), a thread box (the launch
  * counts threads, ceil(n / (t * stride)) * stride of them), and a BANDED unit (an ordinary launch over planes of 8-byte
- * band cells). Beside the oracle: the closed form of the lane set, and what stays refused by name (a live count above
+ * band cells). Beside the oracle: the closed form of the sample set, and what stays refused by name (a live count above
  * the map, explicit partitions of a boxed unit, each of the three inside a runner loop).
  *
  * usage: device_features_test <_plain lib> <digest> <kg_fwd lib> <digest> <kq lib> <digest> <oracle dir>
@@ -108,14 +108,14 @@ static void runner_refused(eg_ctx* ctx, eg_plan* plan, const char* part, const c
 }
 
 /* ---- an index set: slots y, x, active_count, active_map -------------------------------------------------------- */
-#define LANES 40
+#define SAMPLES 40
 static void index_set(eg_ctx* ctx, const char* lib, const char* hex, const char* dir) {
     eg_unit* unit = load_unit(ctx, lib, "_plain", hex);
-    double x[LANES], want[LANES], got[LANES], seven[LANES];
+    double x[SAMPLES], want[SAMPLES], got[SAMPLES], seven[SAMPLES];
     int32_t map[5];
     char file[64];
     if (unit == NULL || !read_file(dir, "is_x.f64", x, sizeof(x))) return;
-    for (int i = 0; i < LANES; ++i) seven[i] = -7.0;
+    for (int i = 0; i < SAMPLES; ++i) seven[i] = -7.0;
     const struct { const char* tag; int live; } cases[2] = { { "map", 5 }, { "none", 0 } };
     for (int c = 0; c < 2; ++c) {
         const int live = cases[c].live, entries = live ? 5 : 1;
@@ -125,43 +125,43 @@ static void index_set(eg_ctx* ctx, const char* lib, const char* hex, const char*
         ok = ok && read_file(dir, file, want, sizeof(want));
         const uint32_t count = (uint32_t)live;
         struct dplane y = { 0 }, px = { 0 }, pc = { 0 }, pm = { 0 };
-        eg_plan* plan = plan_of(ctx, unit, LANES);
+        eg_plan* plan = plan_of(ctx, unit, SAMPLES);
         const int32_t slots[4] = { 0, 1, 2, 3 };
         struct dplane* planes[4] = { &y, &px, &pc, &pm };
-        ok = ok && plan && dplane_new(ctx, &y, LANES, kDLFloat, 64, seven) && dplane_new(ctx, &px, LANES, kDLFloat, 64, x) &&
+        ok = ok && plan && dplane_new(ctx, &y, SAMPLES, kDLFloat, 64, seven) && dplane_new(ctx, &px, SAMPLES, kDLFloat, 64, x) &&
              dplane_new(ctx, &pc, 1, kDLUInt, 32, &count) && dplane_new(ctx, &pm, entries, kDLInt, 32, map) &&
              bind(ctx, plan, 4, slots, planes) == EG_OK && launch_read(ctx, plan, &y, got, sizeof(got));
         char what[200];
-        snprintf(what, sizeof(what), "index set (%d live lanes of %d): DEVICE launch OK, y bitwise vs the old device path", live, LANES);
+        snprintf(what, sizeof(what), "index set (%d live samples of %d): DEVICE launch OK, y bitwise vs the old device path", live, SAMPLES);
         check(ok && memcmp(got, want, sizeof(got)) == 0, what);
         int closed = ok;
-        for (int i = 0; closed && i < LANES; ++i) {
+        for (int i = 0; closed && i < SAMPLES; ++i) {
             int listed = 0;
             for (int k = 0; k < live; ++k) listed |= map[k] == i;
             closed = listed ? fabs(got[i] - (x[i] * x[i] + 1.0)) <= 1e-13 : got[i] == -7.0;
         }
-        snprintf(what, sizeof(what), "index set (%d live lanes): closed form, listed lanes x*x+1, the rest untouched", live);
+        snprintf(what, sizeof(what), "index set (%d live samples): closed form, listed samples x*x+1, the rest untouched", live);
         check(closed, what);
-        if (c == 0) {    /* positions [1, 3) of the set: map[1] and map[2] equal the whole run, every other lane is as it was */
+        if (c == 0) {    /* positions [1, 3) of the set: map[1] and map[2] equal the whole run, every other sample is as it was */
             const int64_t base = 1, count_pos = 2;
             struct eg_plan_desc pd;
             memset(&pd, 0, sizeof(pd));
             pd.struct_size = sizeof(pd);
             pd.unit = unit;
             pd.structure = EG_STRUCTURE_DEVICE;
-            pd.n_samples = LANES;
+            pd.n_samples = SAMPLES;
             pd.n_partitions = 1;
             pd.part_base = &base;
             pd.part_count = &count_pos;
-            double ranged_y[LANES];
+            double ranged_y[SAMPLES];
             eg_plan* part = NULL;
             int ranged = ok && eg_plan_new(ctx, &pd, &part) == EG_OK && bind(ctx, part, 4, slots, planes) == EG_OK &&
                          cudaMemcpy(y.d, seven, sizeof(seven), cudaMemcpyHostToDevice) == cudaSuccess && launch_read(ctx, part, &y, ranged_y, sizeof(ranged_y));
-            for (int i = 0; ranged && i < LANES; ++i) {
+            for (int i = 0; ranged && i < SAMPLES; ++i) {
                 const int listed = i == map[1] || i == map[2];
                 ranged = listed ? ranged_y[i] == got[i] : ranged_y[i] == -7.0;
             }
-            check(ranged, "index set: one partition of positions [1, 3) runs map[1] and map[2] as the whole run does and leaves every other lane alone");
+            check(ranged, "index set: one partition of positions [1, 3) runs map[1] and map[2] as the whole run does and leaves every other sample alone");
             eg_plan_free(ctx, part);
         }
         if (c == 0) {    /* a live count above the map's entries */
@@ -177,7 +177,7 @@ static void index_set(eg_ctx* ctx, const char* lib, const char* hex, const char*
     eg_unit_free(ctx, unit);
 }
 
-/* ---- a thread box: slots y, lane, feat, th ---------------------------------------------------------------------- */
+/* ---- a thread box: slots y, sample, feat, th ---------------------------------------------------------------------- */
 #define FEAT 16384
 static void thread_box(eg_ctx* ctx, const char* lib, const char* hex, const char* dir) {
     eg_unit* unit = load_unit(ctx, lib, "kg_fwd", hex);
@@ -194,18 +194,18 @@ static void thread_box(eg_ctx* ctx, const char* lib, const char* hex, const char
         double* want = read_all(dir, file, n * sizeof(double));
         double* got = malloc(n * sizeof(double));
         double* got_part = malloc(n * sizeof(double));
-        int32_t* lane = malloc(n * sizeof(int32_t));
+        int32_t* sample = malloc(n * sizeof(int32_t));
         double* nans = malloc(n * sizeof(double));
-        int ok = feat_r && th && want && got && lane && nans;
+        int ok = feat_r && th && want && got && sample && nans;
         for (int64_t i = 0; ok && i < n; ++i) {
-            lane[i] = (int32_t)i;
+            sample[i] = (int32_t)i;
             nans[i] = NAN;
         }
         struct dplane y, pl, pf, pt;
         eg_plan* plan = ok ? plan_of(ctx, unit, n) : NULL;
         const int32_t slots[4] = { 0, 1, 2, 3 };
         struct dplane* planes[4] = { &y, &pl, &pf, &pt };
-        ok = ok && plan && dplane_new(ctx, &y, n, kDLFloat, 64, nans) && dplane_new(ctx, &pl, n, kDLInt, 32, lane) &&
+        ok = ok && plan && dplane_new(ctx, &y, n, kDLFloat, 64, nans) && dplane_new(ctx, &pl, n, kDLInt, 32, sample) &&
              dplane_new(ctx, &pf, FEAT, kDLFloat, 64, feat_r) && dplane_new(ctx, &pt, th_n, kDLFloat, 64, th) &&
              bind(ctx, plan, 4, slots, planes) == EG_OK && launch_read(ctx, plan, &y, got, n * sizeof(double));
         snprintf(what, sizeof(what), "thread box (%lld lanes, t 16 stride 256): DEVICE launch OK, y bitwise vs the old device path", (long long)n);
@@ -239,7 +239,7 @@ static void thread_box(eg_ctx* ctx, const char* lib, const char* hex, const char
         }
         if (plan) eg_plan_free(ctx, plan);
         if (ok) for (int i = 0; i < 4; ++i) dplane_free(ctx, planes[i]);
-        free(feat_r); free(th); free(want); free(got); free(got_part); free(lane); free(nans);
+        free(feat_r); free(th); free(want); free(got); free(got_part); free(sample); free(nans);
     }
     free(feat);
     eg_unit_free(ctx, unit);

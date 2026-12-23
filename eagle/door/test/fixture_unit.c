@@ -12,14 +12,14 @@
  *    once the test sets y[0] (or after a few seconds): it holds a context for a call to queue behind.
  *  - "scat", "scatp": acc[idx[i]] += val[i] * tbl[jdx[i]] with a data-indexed zeroed PLANE_OUT write (acc) and table read (tbl of 8 cells); "scat" is the CHECKED build
  *    (fault_slot 5, the checks written as the lowering emits them: an index outside its slot's length claims the cell with one atomic CAS and skips the
- *    lane), "scatp" the same unit built unchecked; "scat_badshape", "scat_badrole", "scat_badslot" state a fault_slot that is no 2-cell int64 LOOKUP.
+ *    sample), "scatp" the same unit built unchecked; "scat_badshape", "scat_badrole", "scat_badslot" state a fault_slot that is no 2-cell int64 LOOKUP.
  *  - "tick": adds 1 to its one LOOKUP cell (a plain, non-atomic increment): exact only when launches never overlap.
  *  - "spans": logs the (base, count) of each non-empty serial call into fixture_spans, counted by fixture_span_n.
  *  - "mix2": count1 over two AUTO dispatch groups (k 2 and 3) whose mix counters the entry fills: group a counts the live samples
  *    with limit >= 6 (cell 1) or below (cell 0), group b the live samples by limit mod 3.
  *  - "widesum": y[e] = theta[3e] + 10 theta[3e + 1] + 100 theta[3e + 2], each read clamped to the WIDE_IN handle's extent.
  *  - "prefixsum": a prefix set (the live count is its last slot) with a SUM cell of rows of 4 samples: row r holds the sum of the
- *    lanes 4r .. 4r + 3 it ran.
+ *    samples 4r .. 4r + 3 it ran.
  *  - "axpb_split": the "axpb" body named as a one-stage split unit.
  *  - "count1a", "count3a": the same finishing units reading an active set: the
  *    two LOOKUP slots after the counter hold the live sample slots (int32)
@@ -30,12 +30,12 @@
  *    MAT_IN, an int32 PLANE_IN, a LOOKUP table, the NSAMPLES count, a rank-0 OUT and a uniform.
  *  - "vecs_nn_other": "vecs" with its sample count's slot in the other address width's type, refused at load; "vecs_idx64":
  *    "vecs" with an unsigned 64-bit int plane, refused at load in the library of 4-byte addresses.
- *  - "winners": each lane whose value equals its element's finished value (best[key]) takes an unsigned minimum of its lane number
- *    into the uint64 winner plane (a zeroed PLANE_OUT the caller fills with all ones: an element no lane reaches keeps that), and
+ *  - "winners": each sample whose value equals its element's finished value (best[key]) takes an unsigned minimum of its sample number
+ *    into the uint64 winner plane (a zeroed PLANE_OUT the caller fills with all ones: an element no sample reaches keeps that), and
  *    adds 2^32 to its element of the per-sample uint64 MUTABLE plane "tag"; "count1_counter_other": "count1" whose finished counter
  *    is of the other address width's type (a uint32 counter loads at 8 bytes, a uint64 one is refused at 4), "count1_mask64" whose
  *    mask is uint64 and "count1_limit64" whose limit is a uint64 uniform, each refused at load. Every other finishing unit's finished counter is of its address type (uint32 at 4 bytes, uint64 at 8).
- *  - "lanes64": an index set with a 64-bit map (slots out, map, count): thread t writes out[t] = 2 * map[t] + 1.
+ *  - "samples64": an index set with a 64-bit map (slots out, map, count): thread t writes out[t] = 2 * map[t] + 1.
  *  - "count1g": count1 with an active set over groups of 5 lanes (the map holds group indices).
  *  - "widemul": a kept PLANE_OUT and a WIDE_IN plane of three rows each beside a MUTABLE plane.
  *  - "cells": two cells of rows of 4 samples (a MIN and a MAX); "cellsum": a SUM cell, which the meta cannot complete; "keyed": a keyed
@@ -141,14 +141,14 @@ EG_FIXTURE_EXPORT void countA_host(void* const* params, int64_t base, int64_t co
 EG_FIXTURE_EXPORT void countAa_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void count1i_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void count1ia_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void lanes_host(void* const* params, int64_t base, int64_t count, int64_t n);
+EG_FIXTURE_EXPORT void samples_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void unif_host(
     void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void unif32_host(
     void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void prefix_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void lanes64_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void lanes_stray_host(
+EG_FIXTURE_EXPORT void samples64_host(void* const* params, int64_t base, int64_t count, int64_t n);
+EG_FIXTURE_EXPORT void samples_stray_host(
     void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void vecs_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void count1g_host(void* const* params, int64_t base, int64_t count, int64_t n);
@@ -257,9 +257,9 @@ void grp_work_host(void* const* params, int64_t base, int64_t count, int64_t n) 
     }
 }
 
-/* One group per key: the lanes of key g are order[starts[g]] up to order[starts[g + 1]] (the LOOKUP slots 4 and 5 eagle makes), in lane order. Lane r
+/* One group per key: the lanes of key g are order[starts[g]] up to order[starts[g + 1]] (the LOOKUP slots 4 and 5 eagle makes), in sample order. Lane r
  * of the run gets 1000 * (the fold of x over the run's lanes up to and including it, f = 3 * f + x) + the sum of x over the whole run, so a test
- * reads from the plane both a group-wide result and the lane order inside a key. */
+ * reads from the plane both a group-wide result and the sample order inside a key. */
 void grp_key_host(void* const* params, int64_t base, int64_t count, int64_t n) {
     double* y = grp_out(params);
     const double* x = (const double*)((const struct fixture_handle*)params[0])->data;
@@ -391,7 +391,7 @@ static void scat_claim(int64_t* cell, int64_t slot, int64_t index) {
     if (__atomic_compare_exchange_n(&cell[0], &unclaimed, slot, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) __atomic_store_n(&cell[1], index, __ATOMIC_RELEASE);
 }
 
-/* acc[idx[i]] += val[i] * tbl[jdx[i]]; with CHECKED, an index outside the slot's plane skips the lane and is recorded as the lowering will emit it. */
+/* acc[idx[i]] += val[i] * tbl[jdx[i]]; with CHECKED, an index outside the slot's plane skips the sample and is recorded as the lowering will emit it. */
 #define SCAT_BODY(CHECKED)                                                                                                      \
     const struct fixture_handle *idx = params[0], *jdx = params[1], *val = params[2], *acc = params[3], *tbl = params[4];       \
     (void)n;                                                                                                                    \
@@ -404,7 +404,7 @@ static void scat_claim(int64_t* cell, int64_t slot, int64_t index) {
 
 void scat_host(void* const* params, int64_t base, int64_t count, int64_t n) { SCAT_BODY(1) }
 
-/* The winner pass of a minimum in lane order: an unsigned minimum of lane numbers, exact in any arrival order. */
+/* The winner pass of a minimum in sample order: an unsigned minimum of sample numbers, exact in any arrival order. */
 void winners_host(void* const* params, int64_t base, int64_t count, int64_t n) {
     const struct fixture_handle *val = params[0], *key = params[1], *best = params[2], *win = params[3], *tag = params[4];
     (void)n;
@@ -611,8 +611,8 @@ void boxed_host(void* const* params, int64_t base, int64_t count, int64_t n) {
     __atomic_fetch_add(&fixture_box_threads, count, __ATOMIC_RELAXED);
     for (int64_t th = base; th < base + count; ++th)
         for (int64_t j = 0; j < 4; ++j) {
-            const int64_t lane = (th / 3) * 12 + th % 3 + 3 * j;
-            if (lane < n) y[lane] = 2.0 * x[lane] + 1.0;
+            const int64_t sample = (th / 3) * 12 + th % 3 + 3 * j;
+            if (sample < n) y[sample] = 2.0 * x[sample] + 1.0;
         }
 }
 
@@ -625,8 +625,8 @@ void shr_host(void* const* params, int64_t base, int64_t count, int64_t n) {
     for (int64_t i = base; i < base + count; ++i) y[i] = x[i] * a[0] + a[3];
 }
 
-/* Index sets: thread t serves lane map[t] (lanes) or lane t (prefix): y[lane] = 2 * x[lane] + 1. */
-/* thread t serves lane t: tot[t / 4] sums the lanes of its row that ran; params tot, tot_c, x, count */
+/* Index sets: thread t serves sample map[t] (samples) or sample t (prefix): y[sample] = 2 * x[sample] + 1. */
+/* thread t serves sample t: tot[t / 4] sums the samples of its row that ran; params tot, tot_c, x, count */
 void prefixsum_host(void* const* params, int64_t base, int64_t count, int64_t n) {
     double* tot = (double*)((const struct fixture_handle*)params[0])->data;
     double* comp = (double*)((const struct fixture_handle*)params[1])->data;
@@ -652,22 +652,22 @@ void cells_host(void* const* params, int64_t base, int64_t count, int64_t n) {
     }
 }
 
-/* rows of 4 samples of a minimum with its position: lo[r] and at[r] hold the smallest non-NaN x of the row, lo_comp[r] and at_comp[r] the lane
+/* rows of 4 samples of a minimum with its position: lo[r] and at[r] hold the smallest non-NaN x of the row, lo_comp[r] and at_comp[r] the sample
  * that has it (the first of equals; n when every x of the row is NaN); params lo, at, x, lo_comp, at_comp */
 void cellpos_host(void* const* params, int64_t base, int64_t count, int64_t n) {
     double* lo = (double*)((const struct fixture_handle*)params[0])->data;
     double* at = (double*)((const struct fixture_handle*)params[1])->data;
     const double* x = (const double*)((const struct fixture_handle*)params[2])->data;
-    double* lo_lane = (double*)((const struct fixture_handle*)params[3])->data;
-    double* at_lane = (double*)((const struct fixture_handle*)params[4])->data;
+    double* lo_sample = (double*)((const struct fixture_handle*)params[3])->data;
+    double* at_sample = (double*)((const struct fixture_handle*)params[4])->data;
     for (int64_t i = base; i < base + count; i += 4) {
         const int64_t r = i / 4;
         double best = 0.0 / 0.0;
-        int64_t lane = n;
+        int64_t sample = n;
         for (int64_t j = i; j < i + 4 && j < base + count; ++j)
-            if (x[j] == x[j] && (lane == n || x[j] < best)) best = x[j], lane = j;
+            if (x[j] == x[j] && (sample == n || x[j] < best)) best = x[j], sample = j;
         lo[r] = at[r] = best;
-        lo_lane[r] = at_lane[r] = (double)lane;
+        lo_sample[r] = at_sample[r] = (double)sample;
     }
 }
 
@@ -687,16 +687,16 @@ void keyed__fold_acc_host(void* const* params, int64_t base, int64_t count, int6
     for (int64_t i = base; i < base + count; ++i) acc[i] += comp[i], comp[i] = 0.125;
 }
 
-void lanes_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+void samples_host(void* const* params, int64_t base, int64_t count, int64_t n) {
     double* y = (double*)((const struct fixture_handle*)params[0])->data;
     const double* x = (const double*)((const struct fixture_handle*)params[1])->data;
     const int32_t* map = (const int32_t*)((const struct fixture_handle*)params[2])->data;
-    const int64_t lanes
+    const int64_t samples
         = (int64_t)((const struct fixture_handle*)params[1])->samples;
     (void)n;
     for (int64_t t = base; t < base + count; ++t) {
         if (map[t] < 0
-            || map[t] >= lanes) { /* a checked unit: an entry that names no lane
+            || map[t] >= samples) { /* a checked unit: an entry that names no sample
                                      skips and is claimed (slot 2, the map) */
             scat_claim(
                 (int64_t*)((const struct fixture_handle*)params[4])->data, 2,
@@ -707,28 +707,28 @@ void lanes_host(void* const* params, int64_t base, int64_t count, int64_t n) {
     }
 }
 
-/* lanes whose check names a slot the unit does not have (it has 5): a lane
+/* samples whose check names a slot the unit does not have (it has 5): a sample
  * outside the plane claims slot 7. */
-void lanes_stray_host(
+void samples_stray_host(
     void* const* params, int64_t base, int64_t count, int64_t n)
 {
     const int32_t* map
         = (const int32_t*)((const struct fixture_handle*)params[2])->data;
-    const int64_t lanes
+    const int64_t samples
         = (int64_t)((const struct fixture_handle*)params[1])->samples;
     (void)n;
     for (int64_t t = base; t < base + count; ++t)
-        if (map[t] < 0 || map[t] >= lanes)
+        if (map[t] < 0 || map[t] >= samples)
             scat_claim(
                 (int64_t*)((const struct fixture_handle*)params[4])->data, 7,
                 map[t]);
 }
 
-/* An index set with a 64-bit map over lanes that need not exist in memory:
+/* An index set with a 64-bit map over samples that need not exist in memory:
  * thread t writes out[t] = 2 * map[t] + 1. The map is read as a number, never
  * as a place in a plane, so no read of it can leave a plane (the unit is
  * checked all the same, as every index set's is). */
-void lanes64_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+void samples64_host(void* const* params, int64_t base, int64_t count, int64_t n) {
     double* out = (double*)((const struct fixture_handle*)params[0])->data;
     const int64_t* map = (const int64_t*)((const struct fixture_handle*)params[1])->data;
     (void)n;
@@ -1353,55 +1353,55 @@ static const struct eg_unit_meta unit_count1e = {
 SLOT_OF(slot_imap, EG_ROLE_LOOKUP, EG_DTYPE_INT32, "index_map");
 SLOT_OF(slot_icount, EG_ROLE_LOOKUP, EG_DTYPE_UINT32, "index_count");
 SLOT_FAULT(slot_lfault);
-static const struct eg_unit_slot* const lane_slots[]
+static const struct eg_unit_slot* const sample_slots[]
     = { &slot_y, &slot_x, &slot_imap, &slot_icount, &slot_lfault };
 static const struct eg_unit_slot* const prefix_slots[] = { &slot_y, &slot_x, &slot_icount };
-static const struct eg_unit_body lane_body
+static const struct eg_unit_body sample_body
     = { .struct_size = sizeof(struct eg_unit_body),
           .access    = EG_ACCESS_SAMPLE_LOCAL,
           .n_slots   = 5,
-          .slots     = lane_slots };
+          .slots     = sample_slots };
 static const struct eg_unit_body prefix_body = {
     .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 3, .slots = prefix_slots };
-static const struct eg_unit_launch launch_lanes = {
+static const struct eg_unit_launch launch_samples = {
     .struct_size = sizeof(struct eg_unit_launch), .n_sample_axes = 0, .block = 0, .active_map_slot = -1,
     .active_count_slot = -1, .index_map_slot = 2, .index_count_slot = 3, .n_plane_axes = 0, .group = 1 };
 static const struct eg_unit_launch launch_prefix = {
     .struct_size = sizeof(struct eg_unit_launch), .n_sample_axes = 0, .block = 0, .active_map_slot = -1,
     .active_count_slot = -1, .index_map_slot = -1, .index_count_slot = 2, .n_plane_axes = 0, .group = 1 };
-static const struct eg_unit_meta unit_lanes
+static const struct eg_unit_meta unit_samples
     = { .struct_size   = sizeof(struct eg_unit_meta),
-          .name        = "lanes",
+          .name        = "samples",
           .digest      = DIGEST(0x91),
           .pattern     = EG_PATTERN_PURE,
           .precision = EG_PRECISION_FLOAT64,
-          HOST_TARGET(.entry = "lanes_host"),
-          .body       = &lane_body,
-          .launch     = &launch_lanes,
+          HOST_TARGET(.entry = "samples_host"),
+          .body       = &sample_body,
+          .launch     = &launch_samples,
           .flags      = EG_UNIT_CHECKED,
           .fault_slot = 4 };
 /* the same index set built without the checks of its generated code: its map
  * read is not range-checked, so the door refuses to load it */
-static const struct eg_unit_meta unit_lanes_unchecked
+static const struct eg_unit_meta unit_samples_unchecked
     = { .struct_size   = sizeof(struct eg_unit_meta),
-          .name        = "lanes_unchecked",
+          .name        = "samples_unchecked",
           .digest      = DIGEST(0x94),
           .pattern     = EG_PATTERN_PURE,
           .precision = EG_PRECISION_FLOAT64,
-          HOST_TARGET(.entry = "lanes_host"),
-          .body   = &lane_body,
-          .launch = &launch_lanes };
+          HOST_TARGET(.entry = "samples_host"),
+          .body   = &sample_body,
+          .launch = &launch_samples };
 /* the same checked index set whose entry claims a slot the unit does not have
  */
-static const struct eg_unit_meta unit_lanes_stray
+static const struct eg_unit_meta unit_samples_stray
     = { .struct_size   = sizeof(struct eg_unit_meta),
-          .name        = "lanes_stray",
+          .name        = "samples_stray",
           .digest      = DIGEST(0x95),
           .pattern     = EG_PATTERN_PURE,
           .precision = EG_PRECISION_FLOAT64,
-          HOST_TARGET(.entry = "lanes_stray_host"),
-          .body       = &lane_body,
-          .launch     = &launch_lanes,
+          HOST_TARGET(.entry = "samples_stray_host"),
+          .body       = &sample_body,
+          .launch     = &launch_samples,
           .flags      = EG_UNIT_CHECKED,
           .fault_slot = 4 };
 static const struct eg_unit_meta unit_prefix = {
@@ -1462,28 +1462,28 @@ static const struct eg_unit_meta unit_unif32
           .body   = &unif1_body,
           .launch = &launch };
 
-/* an index set with a 64-bit map (slots out, map, count): its lanes may pass 2^31 - 1 */
+/* an index set with a 64-bit map (slots out, map, count): its samples may pass 2^31 - 1 */
 SLOT_OF(slot_imap64, EG_ROLE_LOOKUP, EG_DTYPE_INT64, "index_map");
-SLOT_OF(slot_lout, EG_ROLE_LOOKUP, EG_DTYPE_REAL, "out");    /* one result per map entry, not per lane: a dense plane would not fit the lanes */
-static const struct eg_unit_slot* const lane64_slots[]
+SLOT_OF(slot_lout, EG_ROLE_LOOKUP, EG_DTYPE_REAL, "out");    /* one result per map entry, not per sample: a dense plane would not fit the samples */
+static const struct eg_unit_slot* const sample64_slots[]
     = { &slot_lout, &slot_imap64, &slot_icount, &slot_lfault };
-static const struct eg_unit_body lane64_body
+static const struct eg_unit_body sample64_body
     = { .struct_size = sizeof(struct eg_unit_body),
           .access    = EG_ACCESS_SAMPLE_LOCAL,
           .n_slots   = 4,
-          .slots     = lane64_slots };
-static const struct eg_unit_launch launch_lanes64 = {
+          .slots     = sample64_slots };
+static const struct eg_unit_launch launch_samples64 = {
     .struct_size = sizeof(struct eg_unit_launch), .n_sample_axes = 0, .block = 0, .active_map_slot = -1,
     .active_count_slot = -1, .index_map_slot = 1, .index_count_slot = 2, .n_plane_axes = 0, .group = 1 };
-static const struct eg_unit_meta unit_lanes64
+static const struct eg_unit_meta unit_samples64
     = { .struct_size   = sizeof(struct eg_unit_meta),
-          .name        = "lanes64",
+          .name        = "samples64",
           .digest      = DIGEST(0x93),
           .pattern     = EG_PATTERN_PURE,
           .precision = EG_PRECISION_FLOAT64,
-          HOST_TARGET(.entry = "lanes64_host"),
-          .body       = &lane64_body,
-          .launch     = &launch_lanes64,
+          HOST_TARGET(.entry = "samples64_host"),
+          .body       = &sample64_body,
+          .launch     = &launch_samples64,
           .flags      = EG_UNIT_CHECKED,
           .fault_slot = 3 };
 
@@ -1545,7 +1545,7 @@ static const struct eg_unit_launch launch_two_axes = {
 GATH_UNIT(unit_gathb, "gathb", 0x61, gb_body);
 GATH_UNIT(unit_gatha, "gatha", 0x62, ga_body);
 GATH_UNIT(unit_gathn, "gathn", 0x63, gn_body);
-/* both lane axes kept: static extents 3 and 6, so 18 columns */
+/* both sample axes kept: static extents 3 and 6, so 18 columns */
 static const uint8_t keep_both[2] = { 1, 1 };
 static const int64_t gath_extents_18[2] = { 3, 6 };
 GATH_SLOT(slot_g18, EG_SLOT_GATHER, 2, keep_both);
@@ -1559,7 +1559,7 @@ static const struct eg_unit_meta unit_gath18 = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "gath18", .digest = DIGEST(0xEA), .pattern = EG_PATTERN_PURE,
     .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "gath_host"),
     .body = &g18_body, .launch = &launch_18 };
-/* a broadcast vector read flat over both kept lane axes (a LOOKUP): 3 x 6 = 18 values; and a GATHER LOOKUP that also
+/* a broadcast vector read flat over both kept sample axes (a LOOKUP): 3 x 6 = 18 values; and a GATHER LOOKUP that also
    claims to be SHARED, which contradicts itself */
 #define GATH_LOOKUP(var, flags_) static const struct eg_unit_slot var = {                                        \
     .struct_size = sizeof(struct eg_unit_slot), .flags = flags_, .role = EG_ROLE_LOOKUP, .dtype = EG_DTYPE_REAL, \
@@ -1604,7 +1604,7 @@ static const struct eg_unit_meta unit_shr = {
     .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "shr_host"),
     .body = &shr_body, .launch = &launch };
 
-/* cells and companions: zeroed PLANE_OUT slots, cell rows of 4 samples, a keyed accumulate over a lane-axis plane axis */
+/* cells and companions: zeroed PLANE_OUT slots, cell rows of 4 samples, a keyed accumulate over a sample-axis plane axis */
 ZSLOT_OF(slot_tot, EG_DTYPE_REAL, "tot");
 ZSLOT_OF(slot_tot_c, EG_DTYPE_REAL, "tot_comp");
 ZSLOT_OF(slot_mx, EG_DTYPE_REAL, "mx");
@@ -2089,7 +2089,7 @@ WIN_SPLIT(unit_winsplit, "winsplit", 0xDA, win_plane);
 WIN_SPLIT(unit_winfill, "winfill", 0xDB, win_plane_fill);
 WIN_SPLIT(unit_win64, "win64", 0xDC, win_plane_64);
 
-/* Members of one stage of themselves that is not over the lanes: a classify
+/* Members of one stage of themselves that is not over the samples: a classify
  * unit whose stage runs once per run ("badrun__cls") and one whose stage runs
  * once per key of a keyed record ("badkeys__cls"). Each "..__k0" is the head
  * that names its bad member. */
@@ -2573,8 +2573,8 @@ static const struct eg_unit_meta* const units[] = { &unit_axpb, &unit_wait,
     &unit_tick, &unit_spans, &unit_prefixsum, &unit_widesum, &unit_mix2,
     &unit_split, &unit_count1, &unit_count3, &unit_count1a, &unit_count3a,
     &unit_countA, &unit_countAa, &unit_vecs, &unit_count1i, &unit_count1ia,
-    &unit_count1e, &unit_lanes, &unit_lanes_unchecked, &unit_lanes_stray,
-    &unit_lanes64, &unit_unif, &unit_unif32, &unit_prefix, &unit_count1g,
+    &unit_count1e, &unit_samples, &unit_samples_unchecked, &unit_samples_stray,
+    &unit_samples64, &unit_unif, &unit_unif32, &unit_prefix, &unit_count1g,
     &unit_widemul, &unit_gathb, &unit_gatha, &unit_gathn, &unit_gath18,
     &unit_boxed, &unit_boxbad, &unit_shr, &unit_cells, &unit_keyed,
     &unit_cellpos, &unit_keyedbad, &unit_cellsum, &unit_axpb_cards,

@@ -180,7 +180,7 @@ inline std::uint64_t run_split(const eg_plan_s& plan, int threads) {
     return tiles;
 }
 
-/** @brief The pre-phase of a launch of a unit with a group by key: the lanes put in the stable order of their keys (``order``) with
+/** @brief The pre-phase of a launch of a unit with a group by key: the samples put in the stable order of their keys (``order``) with
  *  the first place of each key's run (``starts``), by the runtime's own sort, so a key outside [0, key_bound) is refused with the
  *  sort's message. The groups are the runs, so a run longer than the bound the group states is refused here, before any body runs. */
 inline void order_groups(const eg_plan_s& plan, int threads) {
@@ -218,7 +218,7 @@ inline std::uint64_t run_plan(const eg_plan_s& plan, int threads) {
         const exec::Partition& range = plan.parts[0];
         const std::int64_t end = std::min<std::int64_t>(range.base + range.count, static_cast<std::int64_t>(live));
         if (end > range.base) run_prefix(plan, threads, end, range.base);
-        else fold_plan(plan, threads, 0, 0);    // no position ran: a cell is the reduction over no lane
+        else fold_plan(plan, threads, 0, 0);    // no position ran: a cell is the reduction over no sample
         return end > range.base ? 1 : 0;
     }
     for (const exec::Partition& part : plan.parts) {

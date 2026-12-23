@@ -13,21 +13,58 @@ extern "C" {
 #define EAGLE_HOST_TABLE_OK 0
 #define EAGLE_HOST_TABLE_STALE 1    /* the graph was bound again or rebuilt since the table was made */
 #define EAGLE_HOST_TABLE_FAILED 2   /* a node threw; the planes are partly written */
+#define EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL                                      \
+    3 /* run_range: some node couples samples; use run */
+#define EAGLE_HOST_TABLE_BAD_RANGE                                             \
+    4 /* run_range: not whole granules, or outside the samples */
 
 typedef struct eagle_host_table {
     int (*run)(const struct eagle_host_table*);
+    int (*run_range)(
+        const struct eagle_host_table*, long long base, long long count);
+    long long (*range_granule)(const struct eagle_host_table*);
 } eagle_host_table;
 
 /* 0 on success, else an EAGLE_HOST_TABLE_* code. Every thread of the caller's region calls it. */
 static inline int eagle_host_table_run(const eagle_host_table* table) { return table->run(table); }
 
+/* 0 on success, else an EAGLE_HOST_TABLE_* code. Runs every node of every stage
+ * on the CALLING thread over the samples [base, base + count) only, with no
+ * OpenMP construct: several threads may call it at once on disjoint ranges.
+ * `base` must be a multiple of the range granule and the range must end on a
+ * granule boundary or at the last sample, else EAGLE_HOST_TABLE_BAD_RANGE and
+ * nothing runs. A table whose nodes couple samples refuses with
+ * EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL. */
+static inline int eagle_host_table_run_range(
+    const eagle_host_table* table, long long base, long long count)
+{
+    return table->run_range(table, base, count);
+}
+
+/* The range granule in samples (one cache line of doubles): `base` of a range
+ * must be a multiple of it. Positive, and the same for the whole life of the
+ * table. */
+static inline long long eagle_host_table_range_granule(
+    const eagle_host_table* table)
+{
+    return table->range_granule(table);
+}
+
 /* The words for a nonzero status. */
 static inline const char* eagle_host_table_message(int status)
 {
     return status == EAGLE_HOST_TABLE_OK ? "ok"
-         : status == EAGLE_HOST_TABLE_STALE
-             ? "eagle host table: the graph was bound again or rebuilt since the table was made; call host_table() again"
-             : "eagle host table: a node failed";
+        : status == EAGLE_HOST_TABLE_STALE
+        ? "eagle host table: the graph was bound again or rebuilt since the "
+          "table was made; call host_table() again"
+        : status == EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL
+        ? "eagle host table: a node couples samples, so the table cannot run a "
+          "sample range; use eagle_host_table_run"
+        : status == EAGLE_HOST_TABLE_BAD_RANGE
+        ? "eagle host table: the range is not whole granules, or lies outside "
+          "the "
+          "samples"
+        : "eagle host table: a node failed";
 }
 
 #ifdef __cplusplus

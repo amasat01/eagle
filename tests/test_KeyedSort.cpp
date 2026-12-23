@@ -6,7 +6,7 @@
  * @brief ``eagle::filtering::orderByKeyHost``: the stable permutation by an
  *        integer key and the first place of every key.
  *
- * The reference is ``std::stable_sort`` of the lanes by key, with the starts
+ * The reference is ``std::stable_sort`` of the samples by key, with the starts
  * from a count of the keys. Every integer key type of 8 to 64 bits is covered
  * (the door's planes carry only some of them), across thread counts, and a key
  * outside the bound is counted.
@@ -27,7 +27,7 @@ namespace KeyedSortTest {
 
 using eagle::filtering::orderByKeyHost;
 
-/** @brief Check one sort of @p n lanes with keys in ``[0, usable)`` and bound
+/** @brief Check one sort of @p n samples with keys in ``[0, usable)`` and bound
  * @p bound against the reference. */
 template<typename Key>
 void expectReference(

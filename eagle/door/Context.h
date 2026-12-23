@@ -214,9 +214,9 @@ struct SlotFacts {
     std::int32_t rank = 0;
     std::vector<std::int64_t> shape;          ///< ``rank`` extents; the plane is (*shape, n)
     bool mirror = false;                      ///< passed as the 40-byte GRefMirror, else the 32-byte handle
-    bool gathered = false;                    ///< a compact (rows, cols, m) matrix read at lane indices: m is not the lane count
-    std::vector<std::uint8_t> keep;           ///< gathered: 1 for each lane axis the matrix varies along (empty: m unchecked)
-    bool shared = false;                      ///< a LOOKUP with no lane axis: one value for every lane, bound flat
+    bool gathered = false;                    ///< a compact (rows, cols, m) matrix read at sample indices: m is not the sample count
+    std::vector<std::uint8_t> keep;           ///< gathered: 1 for each sample axis the matrix varies along (empty: m unchecked)
+    bool shared = false;                      ///< a LOOKUP with no sample axis: one value for every sample, bound flat
     bool param_plane = false;                 ///< a LOOKUP read at index 0 only (a parameter in a one-cell plane); validated, not acted on
     /** @brief One named axis of a zeroed PLANE_OUT plane: a static extent, or -1 and the sample axis whose extent it shares. */
     struct Axis {
@@ -296,15 +296,15 @@ DLDataType cell_row_dtype(CellElement element);
 struct CellFacts {
     std::int32_t slot = -1;
     eg_reduce_op op = EG_REDUCE_SUM;
-    std::int32_t comp = -1;                   ///< SUM: the row slot of its compensation; MAX, MIN: of the winners' lanes; else -1
-    bool position = false;                    ///< MAX, MIN: the cell takes the lane of the winner, not its value
+    std::int32_t comp = -1;                   ///< SUM: the row slot of its compensation; MAX, MIN: of the winners' indices; else -1
+    bool position = false;                    ///< MAX, MIN: the cell takes the index of the winner, not its value
     std::string name;                         ///< the cell's name (a column's slot is named <cell>_<k> when the cell has several)
 };
 
 /** @brief One cell column of a split unit's stages: the rows its stage writes and where they fold (a source slot of the caller's, or a
  *  cell plane eagle makes and later stages read by this name). */
 struct SplitCell {
-    bool position = false;                    ///< MAX, MIN: the cell takes the lane of the winner, not its value (see CellFacts)
+    bool position = false;                    ///< MAX, MIN: the cell takes the index of the winner, not its value (see CellFacts)
     std::int32_t stage = 0, row_slot = -1, comp_slot = -1, source = -1;
     eg_reduce_op op = EG_REDUCE_SUM;
     std::string name;
@@ -384,7 +384,7 @@ struct GroupFacts {
     bool present            = false;
     std::int32_t membership = 0; ///< EG_GROUP_*
     std::int32_t phases     = 0;
-    std::int32_t key_slot = -1; ///< KEY: the slot of the per-lane key, else -1
+    std::int32_t key_slot = -1; ///< KEY: the slot of the per-sample key, else -1
     std::int64_t count    = 0;  ///< COUNT: the lanes of a group, else 0
     std::int64_t max_size
         = -1; ///< the size bound of a group in lanes, -1: not stated
@@ -394,7 +394,7 @@ struct GroupFacts {
     std::int32_t starts_slot = -1; ///< KEY: the slot of the made starts plane, else -1
     std::int64_t scratch_bytes
         = 0; ///< the bytes of all scratch entries of one group
-    std::vector<std::int32_t> axes; ///< AXES: the lane axes that span a group
+    std::vector<std::int32_t> axes; ///< AXES: the sample axes that span a group
     std::vector<GroupScratchFacts> scratch;
     std::vector<std::int32_t>
         distinct; ///< the slots the unit assumes are distinct memory, ascending
@@ -410,7 +410,7 @@ struct TeamPlaneFacts {
     std::int32_t target = -1;                 ///< unit TARGET: the source slot whose cells the slices stand for, else -1
 };
 
-/** @brief A record of the keyed table (eg_unit_keyed): ``width`` payload entries over the kept lane axes. */
+/** @brief A record of the keyed table (eg_unit_keyed): ``width`` payload entries over the kept sample axes. */
 struct KeyedFacts {
     std::int64_t width = 1;
     std::vector<std::int64_t> extents;        ///< per kept axis, -1: runtime
@@ -554,8 +554,8 @@ struct eg_unit_s {
     std::int64_t group = 1;                   ///< lanes per group of the active set: the map holds group indices
     std::vector<std::int64_t> sample_extents; ///< one per sample axis, -1: runtime (the launch's n over the static ones)
     std::int64_t box_t = 0, box_stride = 1;   ///< a host thread box: each thread serves box_t lanes box_stride apart; 0: none
-    std::int32_t index_map_slot = -1;         ///< the caller's int32/int64 LOOKUP of lanes to run (an index set), -1: none
-    std::int32_t index_count_slot = -1;       ///< the caller's uint32 LOOKUP count: lanes run (with no map: the prefix)
+    std::int32_t index_map_slot = -1;         ///< the caller's int32/int64 LOOKUP of samples to run (an index set), -1: none
+    std::int32_t index_count_slot = -1;       ///< the caller's uint32 LOOKUP count: samples run (with no map: the prefix)
     std::int32_t block = 0;                   ///< device threads per block the meta states, 0: eagle's choice
     std::int64_t dev_box_t = 0, dev_box_stride = 1;   ///< a device thread box: each thread serves dev_box_t lanes dev_box_stride apart; 0: none
     std::uint64_t module = 0;                 ///< the loaded device image (a CUmodule), 0: none
@@ -571,8 +571,8 @@ struct eg_unit_s {
 namespace eagle {
 namespace door {
 
-/** @brief The keys of keyed record @p k over @p n lanes: the product of the kept axes' extents, a runtime axis as long as the first lane
- *  axis (``n`` over the static extents of the other lane axes). */
+/** @brief The keys of keyed record @p k over @p n samples: the product of the kept axes' extents, a runtime axis as long as the first sample
+ *  axis (``n`` over the static extents of the other sample axes). */
 inline std::int64_t key_count(const eg_unit_s& unit, const KeyedFacts& k, std::int64_t n) {
     std::int64_t rest = 1;
     for (std::size_t i = 1; i < unit.sample_extents.size(); ++i) rest *= std::max<std::int64_t>(1, unit.sample_extents[i]);
@@ -582,7 +582,7 @@ inline std::int64_t key_count(const eg_unit_s& unit, const KeyedFacts& k, std::i
     return keys;
 }
 
-/** @brief The chunks an ordered scatter of @p n lanes into @p cells cells adds in: ``clamp(n / cells, 1, cap)``. */
+/** @brief The chunks an ordered scatter of @p n samples into @p cells cells adds in: ``clamp(n / cells, 1, cap)``. */
 inline std::int64_t chunks_of(std::int64_t n, std::int64_t cells, std::int64_t cap) {
     return std::min(cap, std::max<std::int64_t>(1, n / std::max<std::int64_t>(cells, 1)));
 }
@@ -726,7 +726,7 @@ struct eg_plan_s {
     std::vector<eg_plane_s*> outs;            ///< a split unit: the cell plane eagle makes for each internal cell column (nullptr: the caller's)
     std::vector<eg_plane_s*> team;            ///< one eagle-made scratch plane per team plane of a split unit, one reference each
     std::vector<eg_plane_s*> group_scratch;   ///< one eagle-made plane per group scratch plane realised as a plane (``unit->group_record.scratch``, in order, the others skipped), one reference each
-    eg_plane_s* key_order = nullptr;          ///< a KEY group: the made int32 plane of the lanes in the stable order of their keys, one reference
+    eg_plane_s* key_order = nullptr;          ///< a KEY group: the made int32 plane of the samples in the stable order of their keys, one reference
     eg_plane_s* key_starts = nullptr;         ///< a KEY group: the made int32 plane of the first place of each key in ``key_order``, one reference
     eg_plane_s* fault = nullptr;              ///< a checked unit: the two int64 cells (slot ordinal, index) of the generated checks, one reference
     std::vector<eg_plane_s*> work;            ///< DEVICE: the two reduction work buffers of each cell component, one reference each
@@ -766,7 +766,7 @@ inline std::int64_t scatter_cells(const eg_plan_s& plan, const StageFacts& st) {
 }
 
 /** @brief The blocks team stage @p st of the split plan @p plan is launched over, on the host and the device: one per group of
- *  each key, one per cell or per chunk of an ordered scatter, else as many as hold the lanes. */
+ *  each key, one per cell or per chunk of an ordered scatter, else as many as hold the samples. */
 inline std::int64_t team_blocks(const eg_plan_s& plan, const StageFacts& st) {
     if (st.grid == EG_GRID_KEYS) return key_count(*plan.unit, plan.unit->keyed[static_cast<std::size_t>(st.keyed)], plan.n_samples) * st.groups;
     if (st.grid == EG_GRID_TARGETS) return scatter_cells(plan, st);
@@ -813,8 +813,8 @@ struct ActiveState {
     bool fire = false;                        ///< the last compaction found a reorder worth running
     std::int64_t compactions = 0, reorders = 0, restored_at = 0;
     int threads = 0;                          ///< the host threads a compaction uses, set by the run; 0: the default budget
-    std::vector<std::uint64_t> scratch;       ///< the compaction's working memory, kept between compactions and grown with the lane count
-    std::vector<std::uint8_t> narrowed;       ///< a mask wider than a byte, one byte per lane, kept between compactions
+    std::vector<std::uint64_t> scratch;       ///< the compaction's working memory, kept between compactions and grown with the sample count
+    std::vector<std::uint8_t> narrowed;       ///< a mask wider than a byte, one byte per sample, kept between compactions
 };
 
 }  // namespace door
@@ -1327,7 +1327,7 @@ eg_status call(eg_ctx* head, F&& body, bool in_child = false,
 }
 
 /** @brief The rows of a unit's cells that a launch over the samples [@p base, @p end) wrote: [first, end) in rows of
- *  ``cell_row`` samples; empty when the launch ran no lane. A cell is the reduction over the rows written. */
+ *  ``cell_row`` samples; empty when the launch ran no sample. A cell is the reduction over the rows written. */
 inline std::pair<std::int64_t, std::int64_t> rows_written(const eg_plan_s& plan, std::int64_t base, std::int64_t end) {
     const std::int64_t row = plan.unit->cell_row;
     if (end <= base || row < 1) return { 0, 0 };

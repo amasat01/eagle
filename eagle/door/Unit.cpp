@@ -141,7 +141,7 @@ SlotFacts read_slot(const eg_unit_slot* in, const std::string& unit, int index, 
     if ((s.flags & EG_SLOT_GATHER) && !((s.role == EG_ROLE_PLANE_IN && s.rank == 2) || s.role == EG_ROLE_LOOKUP))
         refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + named + " is GATHER but neither a rank-2 PLANE_IN nor a LOOKUP");
     if ((s.flags & EG_SLOT_GATHER) && (s.flags & (EG_SLOT_SHARED | EG_SLOT_PARAM_PLANE)))
-        refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + named + " is GATHER (it varies along lane axes) and SHARED or PARAM_PLANE (it has none)");
+        refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + named + " is GATHER (it varies along sample axes) and SHARED or PARAM_PLANE (it has none)");
     if ((s.flags & EG_SLOT_SHARED) && s.role != EG_ROLE_LOOKUP)
         refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + named + " is SHARED but not a LOOKUP");
     if ((s.flags & EG_SLOT_PARAM_PLANE) && s.role != EG_ROLE_LOOKUP)
@@ -320,7 +320,7 @@ void read_made(const eg_unit_body& body, eg_unit_s& unit) {
         if (cell.op == EG_REDUCE_SUM && cell.comp_slots == nullptr)
             refuse(EG_NOT_WRITTEN, "unit '" + unit.name + "': the cell '" + name + "' sums, and the cell's compensation slot is not stated in the unit meta (comp_slots is NULL)");
         if (cell.position != 0 && (cell.op == EG_REDUCE_SUM || cell.comp_slots == nullptr))
-            refuse(EG_BAD_REQUEST, who + "cell '" + name + "' takes a position, which needs a MAX or MIN fold and the rows of the winners' lanes (comp_slots)");
+            refuse(EG_BAD_REQUEST, who + "cell '" + name + "' takes a position, which needs a MAX or MIN fold and the rows of the winners' indices (comp_slots)");
         for (int c = 0; c < cell.columns; ++c) {
             SlotFacts& row = accum(cell.slots[c], "cell");
             if (row.made || row.cell) refuse(EG_BAD_REQUEST, who + "cell slot " + std::to_string(cell.slots[c]) + " is listed twice");
@@ -655,7 +655,7 @@ void read_body(const eg_unit_meta& m, eg_unit_s& unit) {
         if (!f.gathered || launch.n_sample_axes == 0) continue;
         if (f.keep.empty())
             refuse(EG_BAD_REQUEST, "meta that contradicts itself: unit '" + unit.name + "' slot " + std::to_string(k) + " ('" + f.name +
-                   "') is gathered without its lane mask: state which of the launch's " + std::to_string(launch.n_sample_axes) + " lane axes it varies along");
+                   "') is gathered without its sample mask: state which of the launch's " + std::to_string(launch.n_sample_axes) + " sample axes it varies along");
         if (static_cast<std::int32_t>(f.keep.size()) != launch.n_sample_axes)
             refuse(EG_BAD_REQUEST, "meta that contradicts itself: unit '" + unit.name + "' slot '" + f.name +
                    "' has a gather pattern of " + std::to_string(f.keep.size()) + " axes, the launch has " +
@@ -961,7 +961,7 @@ std::int64_t check_membership(
             = static_cast<std::int32_t>(unit.sample_extents.size());
         if (g.n_axes < 1 || g.axes == nullptr)
             refuse(EG_BAD_REQUEST,
-                bad + "membership AXES names no lane axis (n_axes "
+                bad + "membership AXES names no sample axis (n_axes "
                     + std::to_string(g.n_axes) + ")");
         std::vector<std::int64_t> spanned;
         bool runtime = false;
@@ -969,14 +969,14 @@ std::int64_t check_membership(
             const std::int32_t axis = g.axes[i];
             if (axis < 0 || axis >= n_sample_axes)
                 refuse(EG_BAD_REQUEST,
-                    bad + "membership AXES names the lane axis "
+                    bad + "membership AXES names the sample axis "
                         + std::to_string(axis)
                         + ", which the launch does not have (it has "
                         + std::to_string(n_sample_axes) + ")");
             for (std::int32_t j = 0; j < i; ++j)
                 if (g.axes[j] == axis)
                     refuse(EG_BAD_REQUEST,
-                        bad + "membership AXES names the lane axis "
+                        bad + "membership AXES names the sample axis "
                             + std::to_string(axis) + " twice");
             const std::int64_t extent
                 = unit.sample_extents[static_cast<std::size_t>(axis)];
@@ -1453,7 +1453,7 @@ void resolve_stages(
                 st.held = true;
             }
             const eg_unit_s& su = *st.unit;
-            if (st.team && !su.cells.empty())    // a cell's rows are lanes: a team's grid (keys, chunks, targets) defines none
+            if (st.team && !su.cells.empty())    // a cell's rows are samples: a team's grid (keys, chunks, targets) defines none
                 refuse(EG_NOT_WRITTEN, at + ": the cell '" + su.slots[static_cast<std::size_t>(su.cells[0].slot)].name + "' is on a team stage, which is not written");
             st.cell_row = su.cell_row;
             for (const CellFacts& c : su.cells) {    // the cell columns this stage writes: where each folds is joined below
@@ -1720,7 +1720,7 @@ void resolve_segmented(
                         + "' of dispatch group '" + group->name
                         + "' runs once per "
                         + (m->stages[0].space == EG_STAGE_RUN ? "run" : "key")
-                        + ": a member of a SEGMENTED group runs over the lanes "
+                        + ": a member of a SEGMENTED group runs over the samples "
                           "of its launch");
             for (const TeamPlaneFacts& t : m->team_planes)
                 if (t.unit == EG_UNIT_KEY || t.fill_promised)

@@ -9,12 +9,12 @@
  *     (the stages load, the source's load must be refused with that status and a reason holding that text)
  *
  * <oracle dir>/<row>.spec lists the source slots in order, one per line:
- *   n <lanes>
- *   in  <name> <f64|f32|i32|u32|b8> <ndim> <extents...>      (file <row>.<name>.in: the old path's input, extents without the lane axis)
+ *   n <samples>
+ *   in  <name> <f64|f32|i32|u32|b8> <ndim> <extents...>      (file <row>.<name>.in: the old path's input, extents without the sample axis)
  *   out <name> <f64|f32|i32> <ndim> <extents...>      (starts zeroed; file <row>.<name>.out: the old path's result)
- *   ink  <name> <f64|f32|i32> <count>                 (a plane of <count> elements with no lane axis: a table; file <row>.<name>.in)
+ *   ink  <name> <f64|f32|i32> <count>                 (a plane of <count> elements with no sample axis: a table; file <row>.<name>.in)
  *   outk <name> <f64|f32|i32> <count>                 (the same, an output: a block sum's keys; file <row>.<name>.out)
- *   outp <name> <f64|f32|i32> <ndim> <extents...>     (an output plane of exactly these extents, no lane axis added: a sink's (*payload, *named axes); file <row>.<name>.out)
+ *   outp <name> <f64|f32|i32> <ndim> <extents...>     (an output plane of exactly these extents, no sample axis added: a sink's (*payload, *named axes); file <row>.<name>.out)
  *   uni <name> <value>                            (a float64 uniform)
  *   cell <name>                                   (a cell the caller receives: one float64, the fold of the stages' rows; file <row>.<name>.out)
  *   skip <name>                                   (a slot eagle makes: the stage's own scratch; takes a slot index)
@@ -25,10 +25,10 @@
  *                                                  of a compensation plane eagle made beside a target the caller zeroed)
  *   badbind <text>                               (every eg_bind is refused BAD_REQUEST with a reason holding <text>; nothing is launched)
  *   failrun <text>                                (host: every launch is refused FAULT with a reason holding <text>; no outputs are compared)
- * Every plane is (extents..., lanes).
+ * Every plane is (extents..., samples).
  *
  * Built with -DEG_PAIR_DEVICE (split_device_test, run under the GPU pool) the units are device units on a device context: the planes are
- * copied to the device, the plan is DEVICE, and the outputs are copied back. -refuse:<STATUS>:<text>|<N> then also plans N lanes and
+ * copied to the device, the plan is DEVICE, and the outputs are copied back. -refuse:<STATUS>:<text>|<N> then also plans N samples and
  * expects that refusal (the scratch byte sum).
  */
 #define _POSIX_C_SOURCE 200809L
@@ -58,7 +58,7 @@ struct pl {
 static int ty_of(const char* ty) { return strcmp(ty, "i32") == 0 ? 1 : strcmp(ty, "u32") == 0 ? 2 : strcmp(ty, "b8") == 0 ? 3 : strcmp(ty, "i64") == 0 ? 4 : 0; }
 static size_t esz(const struct pl* q) { return q->is_f32 ? 4 : q->is_int == 0 || q->is_int == 4 ? 8 : q->is_int == 3 ? 1 : 4; }
 static int is_out(const struct pl* q) { return strcmp(q->kind, "out") == 0 || strcmp(q->kind, "outk") == 0 || strcmp(q->kind, "outp") == 0 || strcmp(q->kind, "cell") == 0; }
-static int is_exact(const struct pl* q) { return strcmp(q->kind, "outp") == 0; }    /* the extents are the plane's, no lane axis follows */
+static int is_exact(const struct pl* q) { return strcmp(q->kind, "outp") == 0; }    /* the extents are the plane's, no sample axis follows */
 static int is_flat(const struct pl* q) { return strcmp(q->kind, "ink") == 0 || strcmp(q->kind, "outk") == 0; }
 
 struct pt {
@@ -170,7 +170,7 @@ static int refused(int argc, char** argv) {
     const char* colon = strchr(spec, ':');
     if (colon == NULL) return 2;
     const eg_status want = strncmp(spec, "NOT_WRITTEN", (size_t)(colon - spec)) == 0 ? EG_NOT_WRITTEN : EG_BAD_REQUEST;
-    const char* bar = strchr(colon, '|');   /* text|N: the source loads and the PLAN of N lanes is refused */
+    const char* bar = strchr(colon, '|');   /* text|N: the source loads and the PLAN of N samples is refused */
     struct eg_ctx_settings st;
     memset(&st, 0, sizeof(st));
     st.struct_size = sizeof(st);

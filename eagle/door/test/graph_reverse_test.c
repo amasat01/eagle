@@ -732,7 +732,7 @@ static void fork_reverse_row(struct rig* r, const struct units* u) {
     release(r);
 }
 
-/* y = w1 x always, then under a test on lane 2 of a flag array y = w2 x2 (IF), or either one (IF_ELSE): the gradient follows the arm
+/* y = w1 x always, then under a test on sample 2 of a flag array y = w2 x2 (IF), or either one (IF_ELSE): the gradient follows the arm
  * that ran, whatever the flag is when the reverse starts. */
 static void if_row(struct rig* r, const struct units* u, eg_cond_kind kind, int negate, int rewrite_before_reverse) {
     eg_ctx* ctx = r->ctx;
@@ -769,18 +769,18 @@ static void if_row(struct rig* r, const struct units* u, eg_cond_kind kind, int 
     ok = ok && eg_record_cond_end(ctx) == EG_OK && end_diff(ctx, 2, vjps, &g) == EG_OK;
     eg_plane* in[] = { px, px2 };
     eg_plane* gr[] = { pgx, pgx2 };
-    for (int lane = 1; ok && lane >= 0; --lane) {
-        flags[2] = lane;
+    for (int sample = 1; ok && sample >= 0; --sample) {
+        flags[2] = sample;
         up(r);
         ok = eg_graph_launch(ctx, g) == EG_OK && eg_sync(ctx) == EG_OK;
         if (rewrite_before_reverse) {
-            flags[2] = lane ? 0 : 1;
+            flags[2] = sample ? 0 : 1;
             up(r);
             eg_sync(ctx);
         }
         ok = ok && reverse(ctx, g, py, p1, 2, in, gr) == EG_OK;
         down(r);
-        const int truth = (lane != 0) != (negate != 0);
+        const int truth = (sample != 0) != (negate != 0);
         const int second = kind == EG_COND_IF ? truth : !truth;     /* the arm of f2 ran */
         const int first = kind == EG_COND_IF ? 1 : !second;          /* f1 ran: always for IF, else the other arm */
         const int overwritten = kind == EG_COND_IF && second;        /* f2 replaced what f1 wrote */
@@ -791,7 +791,7 @@ static void if_row(struct rig* r, const struct units* u, eg_cond_kind kind, int 
         ok = ok && close_to(gx, want, N) && close_to(gx2, want2, N);
     }
     char what[200];
-    snprintf(what, sizeof(what), "%s%s, flag lane 2 %s: the gradient follows the arm that ran, lane 1 and 0",
+    snprintf(what, sizeof(what), "%s%s, flag sample 2 %s: the gradient follows the arm that ran, sample 1 and 0",
              kind == EG_COND_IF ? "an IF" : "an IF_ELSE", negate ? " negated" : "", rewrite_before_reverse ? "rewritten after the replay" : "set for the replay");
     verdict(r, ok, what);
     eg_graph_free(ctx, g);
@@ -804,8 +804,8 @@ static eg_status reverse_with(eg_ctx* ctx, eg_graph* g, eg_plane* out, eg_plane*
                               uint32_t flags, uint8_t* bitwise, int32_t* passes);
 
 /* x <- a x per pass (t = a x, x = 1 t), a counter plane ticking down: the loop stops at zero or at its cap. With @p guarded the two
- * launches sit in an IF on lane 2 of a flag array, inside the loop. */
-static void while_row(struct rig* r, const struct units* u, int32_t start, int guarded, int lane, int cap, eg_unit* vjp0) {
+ * launches sit in an IF on sample 2 of a flag array, inside the loop. */
+static void while_row(struct rig* r, const struct units* u, int32_t start, int guarded, int sample, int cap, eg_unit* vjp0) {
     eg_ctx* ctx = r->ctx;
     double x[N], x0[N], t[N], a[1] = { 0.9 }, one1[1] = { 1.0 }, seed[N], gx[N], ga[1], want[N], want_a = 0.0;
     int32_t c[N], flags[4] = { 7, 7, 7, 7 };
@@ -830,11 +830,11 @@ static void while_row(struct rig* r, const struct units* u, int32_t start, int g
     if (guarded) ok = ok && eg_record_cond_end(ctx) == EG_OK;
     ok = ok && eg_launch(ctx, tk, NULL) == EG_OK && eg_record_cond_end(ctx) == EG_OK && end_diff(ctx, 2, vjps, &g) == EG_OK;
     for (int i = 0; i < N; ++i) c[i] = start;
-    flags[2] = lane;
+    flags[2] = sample;
     up(r);
     ok = ok && eg_graph_launch(ctx, g) == EG_OK;
     const int passes = start > cap ? cap : start;
-    const int ran = guarded && lane == 0 ? 0 : passes;     /* passes that multiplied */
+    const int ran = guarded && sample == 0 ? 0 : passes;     /* passes that multiplied */
     eg_plane* in[] = { px, pa };
     eg_plane* gr[] = { pgx, pga };
     uint8_t bitwise[2] = { 9, 9 };
@@ -848,7 +848,7 @@ static void while_row(struct rig* r, const struct units* u, int32_t start, int g
     char what[200];
     snprintf(what, sizeof(what), "a WHILE with cap %d whose counter starts at %d%s%s%s: %d pass(es), dJ/dx0 = a^%d, dJ/da the closed form", cap, (int)start,
              vjp0 == u->scale_vjp ? "" : ", a scatter-add vjp (bitwise 0)",
-             guarded ? ", an IF around the body, lane " : "", guarded ? (lane ? "set" : "clear") : "", ran, ran);
+             guarded ? ", an IF around the body, sample " : "", guarded ? (sample ? "set" : "clear") : "", ran, ran);
     verdict(r, ok, what);
     eg_graph_free(ctx, g);
     eg_plan_free(ctx, f1);
@@ -969,7 +969,7 @@ static void window_reader_row(struct rig* r, const struct units* u) {
     release(r);
 }
 
-/* Under a test on lane 2, a fork of y1 = w1 x and y2 = w2 x, then z = y1 y2 (y1, y2 preset): the fork's gradient flows when the arm ran. */
+/* Under a test on sample 2, a fork of y1 = w1 x and y2 = w2 x, then z = y1 y2 (y1, y2 preset): the fork's gradient flows when the arm ran. */
 static void fork_in_arm_row(struct rig* r, const struct units* u) {
     eg_ctx* ctx = r->ctx;
     double x[N], y1[N], y2[N], z[N], w1[1] = { 1.7 }, w2[1] = { -0.6 }, one[N], gx[N], want[N];
@@ -997,12 +997,12 @@ static void fork_in_arm_row(struct rig* r, const struct units* u) {
              eg_launch(ctx, m, NULL) == EG_OK && end_diff(ctx, 3, vjps, &g) == EG_OK;
     eg_plane* in[] = { px };
     eg_plane* gr[] = { pgx };
-    for (int lane = 1; ok && lane >= 0; --lane) {
-        flags[2] = lane;
+    for (int sample = 1; ok && sample >= 0; --sample) {
+        flags[2] = sample;
         up(r);
         ok = eg_graph_launch(ctx, g) == EG_OK && reverse(ctx, g, pz, p1, 1, in, gr) == EG_OK;
         down(r);
-        for (int i = 0; i < N; ++i) want[i] = lane ? 2.0 * w1[0] * w2[0] * x[i] : 0.0;
+        for (int i = 0; i < N; ++i) want[i] = sample ? 2.0 * w1[0] * w2[0] * x[i] : 0.0;
         ok = ok && close_to(gx, want, N);
     }
     verdict(r, ok, "a fork inside an IF arm: dJ/dx = 2 w1 w2 x when the arm ran, 0 when it did not (y1, y2 keep their preset values)");
@@ -1250,11 +1250,11 @@ static void scatter_if_row(struct rig* r, const struct units* u) {
              eg_launch(ctx, f2, NULL) == EG_OK && eg_record_cond_end(ctx) == EG_OK && end_diff(ctx, 2, vjps, &g) == EG_OK;
     eg_plane* in[] = { px, px2 };
     eg_plane* gr[] = { pgx, pgx2 };
-    for (int lane = 1; ok && lane >= 0; --lane) {
+    for (int sample = 1; ok && sample >= 0; --sample) {
         uint8_t bitwise[2] = { 9, 9 };
-        flags[2] = lane;
+        flags[2] = sample;
         up(r);
-        ok = eg_graph_launch(ctx, g) == EG_OK && reverse_with(ctx, g, py, p1, 2, in, gr, 0, bitwise, NULL) == EG_OK && bitwise[0] == 1 && bitwise[1] == !lane;
+        ok = eg_graph_launch(ctx, g) == EG_OK && reverse_with(ctx, g, py, p1, 2, in, gr, 0, bitwise, NULL) == EG_OK && bitwise[0] == 1 && bitwise[1] == !sample;
     }
     verdict(r, ok, "a scatter-add vjp under an IF arm taints x2 only when the arm ran; x, overwritten or alone, stays bitwise");
     eg_graph_free(ctx, g);
@@ -1589,7 +1589,7 @@ static void reduce_row(struct rig* r, const struct units* u) {
     release(r);
 }
 
-/* y = w x, s = max y, J = c s, with the largest value twice: the adjoint goes to the lower of the two lanes, so dJ/dx_i = c w
+/* y = w x, s = max y, J = c s, with the largest value twice: the adjoint goes to the lower of the two samples, so dJ/dx_i = c w
  * there and 0 elsewhere, and dJ/dw = c times that x. A device recording ends and runs, and refuses the reverse by name. */
 static void max_reduce_row(struct rig* r, const struct units* u) {
     eg_ctx* ctx = r->ctx;
@@ -1620,7 +1620,7 @@ static void max_reduce_row(struct rig* r, const struct units* u) {
         wx[2] = seed[0] * w[0];
         ww[0] = seed[0] * x[2];
         verdict(r, ok && s[0] == w[0] * x[2] && close_to(gx, wx, N) && close_to(gw, ww, 1),
-                "eg_graph_reverse through a max reduce (y = w x, s = max y, J = 1.3 s) with the largest value in lanes 2 and 5: dJ/dx is 1.3 w in lane 2 and 0 elsewhere, dJ/dw = 1.3 x_2");
+                "eg_graph_reverse through a max reduce (y = w x, s = max y, J = 1.3 s) with the largest value in samples 2 and 5: dJ/dx is 1.3 w in sample 2 and 0 elsewhere, dJ/dw = 1.3 x_2");
     }
     eg_graph_free(ctx, graph);
     eg_plan_free(ctx, f);
@@ -4316,9 +4316,9 @@ static void add_row(struct rig* r, const struct units* u,
     const int has[4]         = { strchr(c->ops, '1') != NULL,
                 strpbrk(c->ops, "2D") != NULL, c->ops[strcspn(c->ops, "12DSR")] != 'S',
                 strchr(c->ops, 'S') != NULL };
-    for (int lane = 1; ok && lane >= (strchr(c->ops, '(') != NULL ? 0 : 1);
-        --lane) {
-        v.flags[2] = lane;
+    for (int sample = 1; ok && sample >= (strchr(c->ops, '(') != NULL ? 0 : 1);
+        --sample) {
+        v.flags[2] = sample;
         double j = 0.0, side[2], fd[4][N] = { { 0 } };
         for (int k = 0; ok && k < 4; ++k)
             for (int i = 0; ok && has[k] && i < N; ++i) {
@@ -4359,7 +4359,7 @@ static void add_row(struct rig* r, const struct units* u,
                     const int key = v.key[i];
                     want          = (k == 0 ? c->x1_t : c->x2_t) * v.t[key]
                         + (k == 0 ? c->x1_s : c->x2_s) * ws * v.s[key];
-                    if (k == 1 && lane == 0)
+                    if (k == 1 && sample == 0)
                         want = 0.0;
                 } else {
                     want = (k == 2 ? c->a_t : c->z_t) * v.t[i]
@@ -4377,7 +4377,7 @@ static void add_row(struct rig* r, const struct units* u,
                             : k == 1 ? "x2"
                             : k == 2 ? "acc0"
                                      : "z",
-                        i, lane, v.grad[k][i], want, fd[k][i]);
+                        i, sample, v.grad[k][i], want, fd[k][i]);
             }
     }
     char what[256];
@@ -4734,9 +4734,9 @@ static void set_rows(struct rig* r)
         "BAD_REQUEST by name when the graph is reversed");
 }
 
-/* A reverse that is a split unit and reads the plane the launch finished (FINISHED): kset stores y[key[i]] = 2 x[i] with lanes that share a
- * key, and its reverse is two stages over a plane eagle makes, the first claiming each element for the lowest lane whose value has the
- * bits of the element as kset left it, the second giving only that lane the element's cotangent. A unit that gives every lane that names the
+/* A reverse that is a split unit and reads the plane the launch finished (FINISHED): kset stores y[key[i]] = 2 x[i] with samples that share a
+ * key, and its reverse is two stages over a plane eagle makes, the first claiming each element for the lowest sample whose value has the
+ * bits of the element as kset left it, the second giving only that sample the element's cotangent. A unit that gives every sample that names the
  * element its cotangent is the closed form it differs from. In a WHILE of cap 40 (windows of 16) that runs 20 passes the key plane is ticked
  * down before every store, so every pass stores other cells and an element's cotangent belongs to the last pass that stored it: each
  * pass's reverse reads y as that pass left it, the pass that ends a window included. */
@@ -4758,12 +4758,12 @@ static void finished_winner_row(struct rig* r, int in_loop) {
         int last_pass[CELLS];
         for (int c = 0; c < cells; ++c) last_pass[c] = -1;
         for (int pass = 0; pass < PASSES; ++pass)
-            for (int i = 0; i < N; ++i)    /* the lanes arrive in order: the last of a cell leaves its value */
+            for (int i = 0; i < N; ++i)    /* the samples arrive in order: the last of a cell leaves its value */
                 if (key[i] - pass - 1 >= 0) {
                     stored[pass][key[i] - pass - 1] = 2.0 * x[i];
                     last_pass[key[i] - pass - 1] = pass;
                 }
-        /* a cell's cotangent goes to the lowest lane of the last pass that stored it whose value is the one it kept */
+        /* a cell's cotangent goes to the lowest sample of the last pass that stored it whose value is the one it kept */
         for (int c = 0; c < cells; ++c) {
             const int pass = last_pass[c];
             for (int i = 0; pass >= 0 && i < N; ++i) {
@@ -4775,7 +4775,7 @@ static void finished_winner_row(struct rig* r, int in_loop) {
             }
         }
     } else {
-        /* the lanes of key 1 store 2, 4, 2: the first and the last hold the value the last left; key 2 stores 6, 10; key 0 stores 1 */
+        /* the samples of key 1 store 2, 4, 2: the first and the last hold the value the last left; key 2 stores 6, 10; key 0 stores 1 */
         const int winner_of_cell[3] = { 5, 0, 4 };
         for (int i = 0; i < N; ++i) want[i] = key[i] >= 0 && winner_of_cell[key[i]] == i ? 2.0 * s[key[i]] : 0.0;
     }
@@ -4816,8 +4816,8 @@ static void finished_winner_row(struct rig* r, int in_loop) {
     ok = ok && reverse(ctx, g, py, ps, 1, in, gr) == EG_OK;
     down(r);
     ok = ok && close_to(gx, want, N);
-    verdict(r, ok, in_loop ? "a split reverse of a keyed store in a WHILE of windows reads the plane as each pass left it: a cell's cotangent goes to the lowest lane of the last pass that stored it"
-                           : "a split reverse that reads the plane the launch finished gives an element's cotangent to the lowest lane whose value is the one it kept");
+    verdict(r, ok, in_loop ? "a split reverse of a keyed store in a WHILE of windows reads the plane as each pass left it: a cell's cotangent goes to the lowest sample of the last pass that stored it"
+                           : "a split reverse that reads the plane the launch finished gives an element's cotangent to the lowest sample whose value is the one it kept");
     if (g) eg_graph_free(ctx, g);
     if (tick_keys) eg_plan_free(ctx, tick_keys);
     if (tick_guard) eg_plan_free(ctx, tick_guard);
@@ -5040,14 +5040,14 @@ static void value_if_row(struct rig* r, const struct units* u)
     const int32_t launches[] = { 0, 1 },
                   slots[]    = { UNIFORM_SLOT, UNIFORM_SLOT };
     eg_plane* cells[]        = { pc1, pc2 };
-    for (int lane = 1; ok && lane >= 0; --lane) {
-        flags[2] = lane;
+    for (int sample = 1; ok && sample >= 0; --sample) {
+        flags[2] = sample;
         ok       = eg_graph_launch(ctx, graph) == EG_OK && eg_sync(ctx) == EG_OK
             && reverse_values(ctx, graph, 2, outputs, seeds, 2, launches, slots,
                    cells, NULL, 0)
                 == EG_OK;
         want1[0] = sum_x;
-        want2[0] = lane ? sum_x : 0.0;
+        want2[0] = sample ? sum_x : 0.0;
         ok       = ok && close_to(c1, want1, 1) && close_to(c2, want2, 1);
     }
     verdict(r, ok,

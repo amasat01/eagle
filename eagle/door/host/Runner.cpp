@@ -59,7 +59,7 @@ void compact(ActiveState& a, const Mask& mask) {
                       [&](std::int64_t i) { a.narrowed[static_cast<std::size_t>(i)] = mask.set(i); });
         bytes = a.narrowed.data();
     }
-    host::compact_lanes(bytes, true, a.map.data(), &a.count, a.n, a.threads > 0 ? a.threads : exec::host_max_threads(), a.scratch);
+    host::compact_samples(bytes, true, a.map.data(), &a.count, a.n, a.threads > 0 ? a.threads : exec::host_max_threads(), a.scratch);
     const std::uint32_t live = a.count;
     if (!a.reorder) return;
     std::int64_t live32 = 0;

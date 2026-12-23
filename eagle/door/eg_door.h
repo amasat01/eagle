@@ -639,7 +639,7 @@ struct eg_scan_desc {
     eg_plane* out;
     eg_scan_op op;
     int32_t reserved0;
-    eg_plane* index; /**< the running winner's lane (int32), or NULL */
+    eg_plane* index; /**< the running winner's index (int32), or NULL */
 };
 
 /** INPUT to ``eg_compact``: ``keep`` is a bool plane of n bytes, ``kept`` n 32-bit indices (int32 or uint32), ``count`` a
@@ -652,7 +652,7 @@ struct eg_compact_desc {
     eg_plane* count;
 };
 
-/** INPUT to ``eg_order_by_key``: ``keys`` is an integer plane of n lanes (8 to
+/** INPUT to ``eg_order_by_key``: ``keys`` is an integer plane of n samples (8 to
  * 64 bits), ``order`` n 32-bit indices (int32 or uint32), ``starts`` ``bound +
  * 1`` 32-bit indices of the same type as ``order``. */
 struct eg_order_desc {
@@ -665,7 +665,7 @@ struct eg_order_desc {
 };
 
 /** INPUT to ``eg_reorder``: ``planes`` holds ``n_planes`` (1 or more) planes
- * whose last axis, the lanes, has extent n; a plane of a vector value,
+ * whose last axis, the samples, has extent n; a plane of a vector value,
  * (rows..., n) samples-last, moves every row by the same order. ``order`` is an
  * int32 or uint32 plane of n indices. */
 struct eg_reorder_desc {
@@ -1032,8 +1032,8 @@ eg_status eg_plan_free(eg_ctx* ctx, eg_plan* plan);
  * whatever its rank (the target is a flat plane of its own length, which a
  * generated bounds check compares an index with), and not the sample count; the
  * cell rows eagle makes state theirs. Status: OK; BAD_REQUEST (unknown slot,
- * wrong shape/dtype/device, read-only plane in a written slot, an eagle-made
- * plane passed).
+ * wrong shape/dtype/device, a plane that is not contiguous, read-only plane in
+ * a written slot, an eagle-made plane passed).
  */
 eg_status eg_bind(eg_ctx* ctx, eg_plan* plan, const struct eg_bind_desc* desc);
 
@@ -1627,7 +1627,8 @@ eg_status eg_host_node_free(eg_ctx* ctx, eg_host_node* node);
  * ``eg_graph_reverse``) returns FAULT "host node '<name>' failed (<code>)"; a replay stops there, and the planes written so far stay
  * written. The caller keeps its own exception.
  * Status: OK; BAD_REQUEST (a NULL or foreign handle, ``n_planes`` below 0 or planes or access missing, an access other than 1, 2 or 3,
- * a plane declared twice, a host-only context given a device plane); NOT_WRITTEN (the device refusals above); FAULT (the function failed).
+ * a plane declared twice, a plane that is not contiguous (the text names the array and a contiguous copy as the way), a host-only context given a
+ * device plane); NOT_WRITTEN (the device refusals above); FAULT (the function failed).
  */
 eg_status eg_host_call(eg_ctx* ctx, eg_host_node* node, int32_t n_planes, eg_plane* const* planes, const uint32_t* access);
 

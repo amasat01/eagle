@@ -130,7 +130,7 @@ struct tensor {
 
 struct matrix {
     int slot, bits, device;
-    uint32_t cell;  /* the value of a uint32 slot: the index count, every lane */
+    uint32_t cell;  /* the value of a uint32 slot: the index count, every sample */
     int kind;       /* 0: a product plane (2-D float of ``bits``); else a slot no product names, 1-D, zero-filled, never compared: 1 uint32, 2 bool, 3 float64 */
     int64_t rows, cols, elements;
     void* host;     /* the test's own copy */
@@ -159,7 +159,7 @@ static double sample(unsigned* state) {   /* a deterministic value in [-1, 1) */
     return (double)(*state >> 8) / (double)(1u << 23) - 1.0;
 }
 
-/* The stored shape of every plane slot of @p u at @p n lanes, from its gemm record (the same extent resolved as the door does). */
+/* The stored shape of every plane slot of @p u at @p n samples, from its gemm record (the same extent resolved as the door does). */
 static void shapes_of(const struct eg_unit_meta* u, int64_t n, int slack, struct matrix* out, int* count) {
     const struct eg_unit_gemm* g = u->gemm;
     *count = 0;
@@ -217,7 +217,7 @@ struct variant {
     uint32_t entry;
 };
 
-/* Run @p u over @p n lanes on a context: host planes of the test's own data, or device copies of them. Returns the
+/* Run @p u over @p n samples on a context: host planes of the test's own data, or device copies of them. Returns the
  * planes (outputs hold the result after eg_sync and a read back); @p matrices hold the initial data in ``host``. */
 static eg_status run(eg_ctx* ctx, eg_unit* unit, eg_structure s, struct matrix* matrices, int count, int64_t n, struct variant* v,
                      eg_plan** plan_out) {
@@ -575,15 +575,15 @@ static void direct_refusals(eg_ctx* ctx) {
 
 static void host_loop_rows(eg_ctx* ctx, const char* path) {
     struct variant eager = { 0 };
-    static const char* const names[] = { "f64_sq", "f64_rect", "f64_ta", "f64_tb", "f64_tc", "f64_all", "f64_lane", "f64_wide", "f64_vjp",
-                                         "f32_sq", "f32_rect", "f32_ta", "f32_tb", "f32_tc", "f32_all", "f32_lane", "f32_wide", "f32_vjp" };
+    static const char* const names[] = { "f64_sq", "f64_rect", "f64_ta", "f64_tb", "f64_tc", "f64_all", "f64_sample", "f64_wide", "f64_vjp",
+                                         "f32_sq", "f32_rect", "f32_ta", "f32_tb", "f32_tc", "f32_all", "f32_sample", "f32_wide", "f32_vjp" };
     int ok = 1;
     for (size_t u = 0; u < sizeof(names) / sizeof(names[0]); ++u) {
         eg_unit* unit = NULL;
         struct matrix matrices[8];
         int count = 0;
         const struct eg_unit_meta* meta = unit_meta(names[u]);
-        const int64_t n = strstr(names[u], "lane") != NULL ? 12 : 7;
+        const int64_t n = strstr(names[u], "sample") != NULL ? 12 : 7;
         shapes_of(meta, n, strstr(names[u], "wide") != NULL ? 2 : 0, matrices, &count);
         for (int i = 0; i < count; ++i) fill(&matrices[i], 11u + (unsigned)i);
         void* before[8];
@@ -613,7 +613,7 @@ static void refusal_rows(eg_ctx* ctx, const char* path) {
         { "bad_dtype", EG_BAD_REQUEST, "is not of the unit's precision" },
         { "bad_ncalls", EG_BAD_REQUEST, "n_calls 0 without calls" },
         { "bad_extent", EG_BAD_REQUEST, "has the extent 0" },
-        { "bad_lane", EG_BAD_REQUEST, "an EG_GEMM_PER_SAMPLE extent and sample_fanin 0" },
+        { "bad_sample", EG_BAD_REQUEST, "an EG_GEMM_PER_SAMPLE extent and sample_fanin 0" },
         { "bad_flag", EG_NOT_WRITTEN, "unknown flag bits 128" },
         { "bad_emulated", EG_NOT_WRITTEN, "an emulated unit with a gemm record" },
         { "bad_param_plane", EG_BAD_REQUEST, "is PARAM_PLANE but not a LOOKUP" } };
@@ -626,13 +626,13 @@ static void refusal_rows(eg_ctx* ctx, const char* path) {
     struct { const char* unit; int64_t n; const char* reason; } plans[] = {
         { "bad_k", 5, "the contracted extents disagree: A stored (3, 5) gives 5, B stored (4, 4) gives 4" },
         { "bad_c", 5, "C is stored (3, 3) but the product" },
-        { "f64_lane", 10, "n_samples 10 is not divisible by sample_fanin 3" },
-        { "f64_lane", 0, "the extent 0 (n_samples 0) is outside 1 .." } };
+        { "f64_sample", 10, "n_samples 10 is not divisible by sample_fanin 3" },
+        { "f64_sample", 0, "the extent 0 (n_samples 0) is outside 1 .." } };
     for (size_t i = 0; i < sizeof(plans) / sizeof(plans[0]); ++i) {
         eg_unit* unit = NULL;
         eg_plan* plan = NULL;
         char what[96];
-        snprintf(what, sizeof(what), "eg_plan_new of '%s' at %d lanes refused BAD_REQUEST naming the defect", plans[i].unit, (int)plans[i].n);
+        snprintf(what, sizeof(what), "eg_plan_new of '%s' at %d samples refused BAD_REQUEST naming the defect", plans[i].unit, (int)plans[i].n);
         check(load(ctx, path, plans[i].unit, &unit) == EG_OK &&
                   refused(plan_new(ctx, unit, EG_STRUCTURE_HOST_TEAM, plans[i].n, 0, NULL, NULL, &plan), EG_BAD_REQUEST, ctx, plans[i].reason),
               what);
@@ -709,7 +709,7 @@ static double device_against_host(eg_ctx* host, eg_ctx* dev, const char* path, c
 }
 
 static void device_rows(eg_ctx* host, eg_ctx* dev, const char* path) {
-    static const char* const shapes[] = { "sq", "rect", "ta", "tb", "tc", "all", "lane", "wide", "vjp" };
+    static const char* const shapes[] = { "sq", "rect", "ta", "tb", "tc", "all", "sample", "wide", "vjp" };
     for (int w = 0; w < 2; ++w) {
         int ok = 1;
         double worst = 0.0;
@@ -717,14 +717,14 @@ static void device_rows(eg_ctx* host, eg_ctx* dev, const char* path) {
         for (size_t s = 0; s < sizeof(shapes) / sizeof(shapes[0]); ++s) {
             char name[16];
             snprintf(name, sizeof(name), "%s_%s", w ? "f32" : "f64", shapes[s]);
-            const double d = device_against_host(host, dev, path, name, strcmp(shapes[s], "lane") == 0 ? 12 : 7, strcmp(shapes[s], "wide") == 0 ? 2 : 0, &routed, NULL, NULL);
+            const double d = device_against_host(host, dev, path, name, strcmp(shapes[s], "sample") == 0 ? 12 : 7, strcmp(shapes[s], "wide") == 0 ? 2 : 0, &routed, NULL, NULL);
             ok = ok && (routed.entry & EG_ENTRY_GEMM) != 0;
             if (d < 0 || d > (w ? 1e-5 : 1e-12)) printf("      %s: worst difference %g\n", name, d);
             ok = ok && d >= 0 && d <= (w ? 1e-5 : 1e-12);
             worst = d > worst ? d : worst;
         }
         char what[256];
-        snprintf(what, sizeof(what), "%s: every gemm unit (square, non-square, TRANS_A/B/C, PER_LANE, column slice, 2-call vjp with ACCUMULATE) on the device == the host loop (worst %g), each routed to cuBLAS (EG_ENTRY_GEMM set)",
+        snprintf(what, sizeof(what), "%s: every gemm unit (square, non-square, TRANS_A/B/C, PER_SAMPLE, column slice, 2-call vjp with ACCUMULATE) on the device == the host loop (worst %g), each routed to cuBLAS (EG_ENTRY_GEMM set)",
                  w ? "float32" : "float64", worst);
         check(ok, what);
     }

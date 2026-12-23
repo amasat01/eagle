@@ -265,7 +265,7 @@ private:
     }
 
     /// Run the plan lane by lane in place; once 2 * HOST_FLOOR_US is spent, the lanes left go to the team.
-    /// True when the serial time reached that. Same calls in the same per-lane order: the values do not change.
+    /// True when the serial time reached that. Same calls in the same order within each lane: the values do not change.
     bool runTimed() const {
         if (plan_.lanes() == 0) { runInPlace(); return false; }   // one item: nothing to hand over
         const auto t0 = std::chrono::steady_clock::now();

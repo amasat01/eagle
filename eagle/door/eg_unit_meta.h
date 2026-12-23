@@ -585,7 +585,7 @@ struct eg_unit_group {
     eg_group_membership membership;
     int32_t phases; /**< the phases of the body, >= 1 */
     int32_t n_axes; /**< AXES: the sample axes that span a group, >= 1, else 0 */
-    int32_t key_slot; /**< KEY: the slot of the per-lane key (a rank-0 INT32 or
+    int32_t key_slot; /**< KEY: the slot of the per-sample key (a rank-0 INT32 or
                          INT64 PLANE_IN slot of this unit), else -1 */
     int32_t n_scratch;
     int64_t count; /**< COUNT: the lanes of a group, >= 1, else 0 */
@@ -594,12 +594,12 @@ struct eg_unit_group {
                      for AXES the product of the extents of the spanned axes, -1
                      when one is a run-time extent; for KEY the stated bound,
                      -1: not stated. A scratch plane needs a bound */
-    int64_t key_bound; /**< KEY: the bound of the keys, every key of a lane lies
+    int64_t key_bound; /**< KEY: the bound of the keys, every key of a sample lies
                           in [0, key_bound), >= 1; else 0 */
     int64_t scratch_bytes; /**< the bytes of all scratch entries of one group,
                               local and held by the runtime alike: the sum of
                               the entries' ``bytes``, 0 without scratch */
-    const int32_t* axes; /**< AXES: ``n_axes`` distinct indices into the lane
+    const int32_t* axes; /**< AXES: ``n_axes`` distinct indices into the sample
                             axes, in the order they span the group, else NULL */
     const struct eg_unit_group_scratch* const*
         scratch; /**< ``n_scratch`` planes with distinct names, NULL when 0 */
@@ -613,8 +613,8 @@ struct eg_unit_group {
     int32_t n_distinct;            /**< the length of ``distinct_slots`` */
     int32_t reserved1;
     int32_t order_slot; /**< KEY: the slot of the INT32 LOOKUP plane eagle makes
-                           to hold the lanes of the launch in the stable order
-                           of their keys (one place per lane), else -1 */
+                           to hold the samples of the launch in the stable order
+                           of their keys (one place per sample), else -1 */
     int32_t starts_slot; /**< KEY: the slot of the INT32 LOOKUP plane eagle
                             makes to hold the first place of each key in
                             ``order`` (``key_bound + 1`` places: the group of
@@ -962,7 +962,7 @@ struct eg_unit_meta {
                            not read without the flag */
     int32_t reserved2;
     const struct eg_unit_group* group; /**< NULL: the unit has no group; else
-                                          the set of lanes its body runs over */
+                                          the set of samples its body runs over */
     int32_t address_bytes; /**< 4 or 8: the width of the unit's addresses
                               (the index width of its build), its own and not
                               the runtime's: units of both widths load side by
