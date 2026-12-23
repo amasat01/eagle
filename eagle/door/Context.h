@@ -907,11 +907,16 @@ struct eg_runner_s {
 namespace eagle {
 namespace door {
 
+/** @brief Marks a handle of eg_stream_new: bit 63, which no driver pointer has. */
+inline constexpr std::uint64_t kMadeStreamTag = std::uint64_t{ 1 } << 63;
+
 /**
  * @brief The stream in scope of one context: a fact of the calling thread, so two threads that each call eg_stream_use
  * and then launch never put a launch on each other's stream. A thread that has not set one reads the context's own
- * stream. Assigning the context's own stream (or 0) puts the thread back on the default. A thread's entry for a context
- * stays until it sets that context's default again; it holds two integers.
+ * stream. Assigning the context's own stream (or 0) puts the thread back on the default. A stream the library made is kept
+ * by its handle and looked up when read: once any thread has freed it, every thread that had it in scope reads the
+ * context's own stream. A thread's entry for a context stays until it sets that context's default again; it holds two
+ * integers.
  */
 class ThreadStream {
 public:
@@ -920,6 +925,8 @@ public:
     ThreadStream& operator=(std::uint64_t stream);
     /** The stream a thread reads before it sets one (the context's own); also drops the calling thread's entry. */
     void set_default(std::uint64_t stream);
+
+    std::unordered_map<std::uint64_t, std::uint64_t> made;    ///< eg_stream_new handle (kMadeStreamTag set) -> its CUstream, while it lives
 
 private:
     std::uint64_t serial_;                    ///< names this context's entry in every thread's table
@@ -931,10 +938,9 @@ struct DeviceState {
     std::int32_t ordinal = -1;                ///< -1: a host-only context
     int handle = 0;                           ///< the driver's device (a CUdevice)
     std::uint64_t context = 0;                ///< its primary context (a CUcontext), retained while the context lives
-    ThreadStream stream;                      ///< the stream in scope for the calling thread (a CUstream): eagle's own, a queue of eg_stream_new, or the caller's (eg_stream_use)
+    ThreadStream stream;                      ///< the stream in scope for the calling thread (a CUstream): the context's own, a queue of eg_stream_new, or the caller's (eg_stream_use)
     std::uint64_t capture_stream = 0;         ///< made on the first capture of work on the driver's default stream, destroyed with the context
     std::uint64_t own_stream = 0;             ///< the stream with nothing in scope: the driver's default stream, never destroyed
-    std::unordered_map<std::uint64_t, std::uint64_t> made_streams;   ///< eg_stream_new handle (bit 63 set, never a driver pointer) -> its CUstream
     std::unordered_set<std::uint64_t> adopted_streams;               ///< raw streams the caller passed to eg_stream_use (never destroyed here)
     std::unordered_map<const void*, std::uint64_t> events;           ///< eg_event handle -> its CUevent (device/Device.cpp)
     struct ScanState {
@@ -1036,43 +1042,47 @@ struct Owed {
 };
 
 /**
- * @brief Keeps a host table's run (``eagle_host_table_run``, from any thread,
- * outside the context lock) and a rebinding of a plan
- * (``eg_bind``, ``eg_clear``, under the lock) from overlapping: the binding
- * storage a table's launches read is rewritten in place.
+ * @brief Keeps a host table's runs (``eagle_host_table_run`` and
+ * ``eagle_host_table_run_range``, from any thread, outside the context lock)
+ * and a rebinding of a plan (``eg_bind``, ``eg_clear``, under the lock) from
+ * overlapping: the binding storage a table's launches read is rewritten in
+ * place.
  *
- * ``state`` counts the table runs inside, or is -1 while a rebinding runs. A
- * run enters while no rebinding runs and never waits for one to start (a run of
- * several threads waits at its own barrier for threads that have not entered
- * yet, so a late thread must still get in); a rebinding waits until no run is
- * inside. A run that finds a rebinding in progress, or finds its plans rebound,
- * is STALE.
+ * One word holds both: the high bit closes the gate, the low bits count the
+ * runs inside. A rebinding first closes the gate (one atomic or), so a run
+ * that tries to enter after that fails and answers STALE; then it waits for
+ * the runs already inside to leave. So it waits for at most one run per
+ * thread, never behind a stream of new ones. Only one rebinding runs at a
+ * time: each runs under the context lock. No run waits for another (the door
+ * is built without OpenMP, so a run is no team barrier), so a run refused at
+ * the closed gate leaves no thread inside waiting for it.
  */
 class TableGate {
 public:
-    /** @brief Enter a run: false while a rebinding runs. */
+    /** @brief Enter a run: false while the gate is closed. */
     bool enter() noexcept
     {
-        int s = state_.load();
-        while (s >= 0)
-            if (state_.compare_exchange_weak(s, s + 1))
+        std::uint32_t s = state_.load(std::memory_order_relaxed);
+        while ((s & closed_) == 0)
+            if (state_.compare_exchange_weak(s, s + 1,
+                    std::memory_order_acquire, std::memory_order_relaxed))
                 return true;
         return false;
     }
-    void leave() noexcept { state_.fetch_sub(1); }
-    /** @brief Wait until no run is inside, then keep new runs out. */
-    void begin_rebinding() noexcept
+    void leave() noexcept { state_.fetch_sub(1, std::memory_order_release); }
+    /** @brief Keep new runs out, then wait until no run is inside. */
+    void close() noexcept
     {
-        int idle = 0;
-        while (!state_.compare_exchange_weak(idle, -1)) {
-            idle = 0;
+        state_.fetch_or(closed_, std::memory_order_relaxed);
+        while (state_.load(std::memory_order_acquire) != closed_)
             std::this_thread::yield();
-        }
     }
-    void end_rebinding() noexcept { state_.store(0); }
+    /** @brief Let runs in again. */
+    void open() noexcept { state_.store(0, std::memory_order_release); }
 
 private:
-    std::atomic<int> state_{ 0 };
+    static constexpr std::uint32_t closed_ = 1u << 31;
+    std::atomic<std::uint32_t> state_{ 0 };
 };
 
 /** @brief A rebinding of a plan's slots in progress: no table run overlaps it.
@@ -1082,9 +1092,9 @@ public:
     explicit TableRebinding(TableGate& gate) noexcept
         : gate_(gate)
     {
-        gate_.begin_rebinding();
+        gate_.close();
     }
-    ~TableRebinding() { gate_.end_rebinding(); }
+    ~TableRebinding() { gate_.open(); }
     TableRebinding(const TableRebinding&)            = delete;
     TableRebinding& operator=(const TableRebinding&) = delete;
 

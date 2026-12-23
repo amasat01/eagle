@@ -2511,8 +2511,8 @@ static void segmented_group_rows(eg_ctx* ctx, const char* name, int dynamic, eg_
     dset_free(ctx, &hand), dset_free(ctx, &run), dset_free(ctx, &fus), dset_free(ctx, &fresh), dset_free(ctx, &cut_hand), dset_free(ctx, &cut_run);
 }
 
-/* A device plane asked while the caller captures: on the stream in scope it is refused before the driver is asked and the
- * capture lives on; with the capture on another stream the driver gives that capture up and the door says so by name. */
+/* A device plane asked while the caller captures: on the stream in scope, or on a blocking stream while the driver's default
+ * stream is in scope, it is refused before the driver is asked and the capture lives on. */
 static void alloc_under_capture_rows(eg_ctx* ctx) {
     cudaStream_t own = NULL;
     cudaGraph_t graph = NULL;
@@ -2534,12 +2534,10 @@ static void alloc_under_capture_rows(eg_ctx* ctx) {
     check(ok, "that capture ends as usual after the refusal");
     graph = NULL;
     ok = cudaStreamBeginCapture(own, cudaStreamCaptureModeThreadLocal) == cudaSuccess;
-    check(ok && refused(eg_plane_new(ctx, &d, &q), EG_BAD_REQUEST, ctx, "capture is open on this thread") && q == NULL,
+    check(ok && refused(eg_plane_new(ctx, &d, &q), EG_BAD_REQUEST, ctx, "a CUDA stream capture is open and the driver's default stream") && q == NULL,
           "eg_plane_new while a caller's capture records another stream: BAD_REQUEST naming the capture");
-    (void)cudaStreamEndCapture(own, &graph); /* the driver gave the capture up: ending it reports that */
-    (void)cudaGetLastError();
-    ok = eg_plane_new(ctx, &d, &q) == EG_OK && eg_stream_sync(ctx, 0) == EG_OK && cudaStreamDestroy(own) == cudaSuccess;
-    check(ok, "after the capture ends a plane is made as before");
+    ok = cudaStreamEndCapture(own, &graph) == cudaSuccess && cudaGraphDestroy(graph) == cudaSuccess && eg_plane_new(ctx, &d, &q) == EG_OK && eg_stream_sync(ctx, 0) == EG_OK && cudaStreamDestroy(own) == cudaSuccess;
+    check(ok, "that capture ends as usual too, and a plane is made as before");
     eg_plane_free(ctx, q);
 }
 
@@ -4839,6 +4837,446 @@ static void driver_default_stream_row(eg_ctx* ctx, uint64_t stream, const char* 
     if (reader) cudaStreamDestroy(reader);
 }
 
+/* ---- a caller's stream capture beside the door's work on the driver's default stream -------------------------------- */
+
+/* What every entry of the rows below works on: small planes, a plan with a companion, a plan with a count, a runner, a
+ * recorded copy, a transform, a product, an event. */
+struct capture_env {
+    eg_ctx* ctx;
+    struct splane a, b;
+    eg_plan *keyed, *prefix;
+    struct dcount run;
+    eg_plane *one, *keep, *kept, *count, *keys, *order, *starts, *wave, *bins, *mat, *product;
+    eg_graph* graph;
+    eg_fft* fft;
+    eg_gemm* gemm;
+    eg_event* event;
+    uint64_t stream;
+    eg_unit* units[3];
+    struct tensor t[20];
+    void* data[20];
+    eg_plane* planes[20];
+    int made;
+};
+
+/* A device plane of @p n elements of the given type over new memory, zeroed. */
+static eg_plane* env_plane(struct capture_env* v, int64_t rows, int64_t n, uint8_t code, uint8_t bits) {
+    void** data = &v->data[v->made];
+    if (cudaMalloc(data, (size_t)(rows * n) * bits / 8) != cudaSuccess || cudaMemset(*data, 0, (size_t)(rows * n) * bits / 8) != cudaSuccess) return NULL;
+    const int at = v->made++;
+    return v->planes[at] = wrap_device_rows(v->ctx, &v->t[at], *data, rows, n, code, bits);
+}
+
+static eg_status plane_of_bytes(eg_ctx* ctx, int64_t bytes, eg_plane** out) {
+    struct eg_plane_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.kind = EG_MEM_DEVICE;
+    d.ndim = 1;
+    d.dtype_code = kDLUInt;
+    d.dtype_bits = 8;
+    d.shape = &bytes;
+    *out = NULL;
+    return eg_plane_new(ctx, &d, out);
+}
+
+static eg_status real_fft(eg_ctx* ctx, eg_fft** out) {
+    const int64_t shape = 16;
+    const int32_t axis = 0;
+    struct eg_fft_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.kind = EG_FFT_R2C;
+    d.dtype_bits = 64;
+    d.ndim = d.n_axes = 1;
+    d.shape = &shape;
+    d.axes = &axis;
+    return eg_fft_new(ctx, &d, out);
+}
+
+static int env_make(eg_ctx* ctx, const char* dev_lib, struct capture_env* v) {
+    memset(v, 0, sizeof(*v));
+    v->ctx = ctx;
+    double init[SN];
+    for (int i = 0; i < SN; ++i) init[i] = 1.0 + i;
+    int ok = splane_make(ctx, &v->a, init) && splane_make(ctx, &v->b, NULL) && load(ctx, dev_lib, "dkeyed", 0xD3, &v->units[0]) == EG_OK &&
+             load(ctx, dev_lib, "dprefix", 0xD6, &v->units[1]) == EG_OK && load(ctx, dev_lib, "dcount1", 0xD9, &v->units[2]) == EG_OK;
+    eg_plane* sums = env_plane(v, 1, 3, kDLFloat, 64);
+    eg_plane* x = env_plane(v, 1, 12, kDLFloat, 64);
+    eg_plane* live = env_plane(v, 1, 1, kDLUInt, 32);
+    const int32_t keyed_slots[2] = { 0, 2 }, prefix_slots[3] = { 0, 1, 2 };
+    eg_plane *keyed_planes[2] = { sums, x }, *prefix_planes[3] = { env_plane(v, 1, 12, kDLFloat, 64), x, live };
+    ok = ok && plan_n(ctx, v->units[0], EG_STRUCTURE_DEVICE, 12, 0, NULL, NULL, &v->keyed) == EG_OK && bind_planes(ctx, v->keyed, 2, keyed_slots, keyed_planes) == EG_OK &&
+         plan_n(ctx, v->units[1], EG_STRUCTURE_DEVICE, 12, 0, NULL, NULL, &v->prefix) == EG_OK && bind_planes(ctx, v->prefix, 3, prefix_slots, prefix_planes) == EG_OK &&
+         dcount_new(ctx, v->units[2], 0, 0, &v->run) == EG_OK;
+    for (int i = 0; i < DN; ++i) v->run.limit[i] = 3.0;
+    ok = ok && cudaMemset(v->run.dk, 0, sizeof(v->run.k)) == cudaSuccess && cudaMemset(v->run.dm, 0, sizeof(v->run.mask)) == cudaSuccess &&
+         cudaMemcpy(v->run.dl, v->run.limit, sizeof(v->run.limit), cudaMemcpyHostToDevice) == cudaSuccess;
+    v->one = env_plane(v, 1, 1, kDLFloat, 64);
+    v->keep = env_plane(v, 1, 16, kDLBool, 8);
+    v->kept = env_plane(v, 1, 16, kDLInt, 32);
+    v->count = env_plane(v, 1, 1, kDLUInt, 32);
+    v->keys = env_plane(v, 1, 16, kDLInt, 32);
+    v->order = env_plane(v, 1, 16, kDLInt, 32);
+    v->starts = env_plane(v, 1, 5, kDLInt, 32);
+    v->wave = env_plane(v, 1, 16, kDLFloat, 64);
+    v->bins = env_plane(v, 9, 2, kDLFloat, 64);
+    v->mat = env_plane(v, 2, 2, kDLFloat, 64);
+    v->product = env_plane(v, 2, 2, kDLFloat, 64);
+    struct eg_gemm_desc g;
+    memset(&g, 0, sizeof(g));
+    g.struct_size = sizeof(g);
+    g.dtype_bits = 64;
+    g.a_rows = g.a_cols = g.b_rows = g.b_cols = g.c_rows = g.c_cols = 2;
+    if (!ok) reason_has(ctx, "(the plans of the open-capture rows)");
+    return ok && v->mat && real_fft(ctx, &v->fft) == EG_OK && eg_gemm_new(ctx, &g, &v->gemm) == EG_OK && eg_event_new(ctx, &v->event) == EG_OK &&
+           eg_record_begin(ctx) == EG_OK && eg_copy(ctx, v->a.plane, v->b.plane) == EG_OK && eg_record_end(ctx, NULL, &v->graph) == EG_OK && eg_sync(ctx) == EG_OK;
+}
+
+static void env_free(struct capture_env* v) {
+    eg_graph_free(v->ctx, v->graph);
+    eg_event_free(v->ctx, v->event);
+    eg_gemm_free(v->ctx, v->gemm);
+    eg_fft_free(v->ctx, v->fft);
+    dcount_free(v->ctx, &v->run);
+    eg_plan_free(v->ctx, v->keyed), eg_plan_free(v->ctx, v->prefix);
+    for (int i = 0; i < 3; ++i) eg_unit_free(v->ctx, v->units[i]);
+    for (int i = 0; i < v->made; ++i) eg_plane_free(v->ctx, v->planes[i]), cudaFree(v->data[i]);
+    splane_free(v->ctx, &v->a);
+    splane_free(v->ctx, &v->b);
+}
+
+static eg_status on_launch(struct capture_env* v) { return eg_launch(v->ctx, v->keyed, NULL); }
+static eg_status on_launch_block(struct capture_env* v) { return eg_launch_block(v->ctx, v->keyed, 64, NULL); }
+static eg_status on_clear(struct capture_env* v) {
+    const int32_t slot = 0;
+    return eg_clear(v->ctx, v->keyed, 1, &slot);
+}
+static eg_status on_set_count(struct capture_env* v) { return eg_set_count(v->ctx, v->prefix, 3); }
+static eg_status on_copy(struct capture_env* v) { return eg_copy(v->ctx, v->a.plane, v->b.plane); }
+static eg_status on_reduce(struct capture_env* v) {
+    struct eg_reduce_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.in = v->a.plane, d.out = v->one, d.op = EG_REDUCE_MAX;
+    return eg_reduce(v->ctx, &d);
+}
+static eg_status on_scan(struct capture_env* v) {
+    struct eg_scan_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.in = v->a.plane, d.out = v->b.plane;
+    return eg_scan(v->ctx, &d);
+}
+static eg_status on_compact(struct capture_env* v) {
+    struct eg_compact_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.keep = v->keep, d.kept = v->kept, d.count = v->count;
+    return eg_compact(v->ctx, &d);
+}
+static eg_status on_order(struct capture_env* v) {
+    struct eg_order_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.keys = v->keys, d.order = v->order, d.starts = v->starts, d.bound = 4;
+    return eg_order_by_key(v->ctx, &d);
+}
+static eg_status on_reorder(struct capture_env* v) {
+    struct eg_reorder_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.n_planes = 1, d.planes = &v->kept, d.order = v->order;
+    return eg_reorder(v->ctx, &d);
+}
+static eg_status on_fft(struct capture_env* v) { return eg_fft_run(v->ctx, v->fft, v->wave, v->bins); }
+static eg_status on_gemm(struct capture_env* v) { return eg_gemm_run(v->ctx, v->gemm, v->mat, v->mat, v->product); }
+static eg_status on_run(struct capture_env* v) {
+    struct eg_run_report rep;
+    memset(&rep, 0, sizeof(rep));
+    rep.struct_size = sizeof(rep);
+    return eg_run(v->ctx, v->run.runner, &rep);
+}
+static eg_status on_graph(struct capture_env* v) { return eg_graph_launch(v->ctx, v->graph); }
+static eg_status on_event_record(struct capture_env* v) { return eg_event_record(v->ctx, v->event); }
+static eg_status on_event_wait(struct capture_env* v) { return eg_event_wait(v->ctx, v->event); }
+static eg_status on_sync(struct capture_env* v) { return eg_sync(v->ctx); }
+static eg_status on_stream_sync(struct capture_env* v) { return eg_stream_sync(v->ctx, 0); }
+static eg_status on_stream_free(struct capture_env* v) {
+    if (v->stream == 0 && eg_stream_new(v->ctx, NULL, &v->stream) != EG_OK) return EG_FAULT;
+    const eg_status s = eg_stream_free(v->ctx, v->stream);
+    if (s == EG_OK) v->stream = 0;
+    return s;
+}
+static eg_status on_plane_new(struct capture_env* v) {
+    eg_plane* p = NULL;
+    const eg_status s = plane_of_bytes(v->ctx, 64, &p);
+    eg_plane_free(v->ctx, p);
+    return s;
+}
+static eg_status on_record(struct capture_env* v) {
+    const eg_status s = eg_record_begin(v->ctx);
+    if (s == EG_OK) eg_record_abort(v->ctx);
+    return s;
+}
+
+/* A capture as a framework opens one: a stream, the driver's default (global) mode, one fill recorded. */
+struct caller_capture {
+    cudaStream_t stream;
+};
+
+static int capture_open(struct caller_capture* c, unsigned flags) {
+    static void* filled = NULL; /* kept for the program: freeing it would wait for the whole device */
+    return (filled != NULL || cudaMalloc(&filled, 64) == cudaSuccess) && cudaStreamCreateWithFlags(&c->stream, flags) == cudaSuccess &&
+           cudaStreamBeginCapture(c->stream, cudaStreamCaptureModeGlobal) == cudaSuccess && cudaMemsetAsync(filled, 0, 64, c->stream) == cudaSuccess;
+}
+
+/* Ends the capture; true when the caller has the graph it recorded, its one fill and nothing else. */
+static int capture_whole(struct caller_capture* c) {
+    cudaGraph_t graph = NULL;
+    size_t nodes = 0;
+    const int ok = cudaStreamEndCapture(c->stream, &graph) == cudaSuccess && cudaGraphGetNodes(graph, NULL, &nodes) == cudaSuccess && nodes == 1;
+    if (graph) cudaGraphDestroy(graph);
+    (void)cudaGetLastError();
+    cudaStreamDestroy(c->stream);
+    return ok;
+}
+
+#define BLOCKED "a CUDA stream capture is open and the driver's default stream"
+
+/* The bytes of the device's stream-ordered pool in use. */
+static uint64_t pool_used(void) {
+    enum cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed; /* asked in the global mode, the driver ends an open capture */
+    cudaMemPool_t pool = NULL;
+    uint64_t used = 0;
+    cudaThreadExchangeStreamCaptureMode(&mode);
+    const int ok = cudaDeviceGetDefaultMemPool(&pool, 0) == cudaSuccess && cudaMemPoolGetAttribute(pool, cudaMemPoolAttrUsedMemCurrent, &used) == cudaSuccess;
+    cudaThreadExchangeStreamCaptureMode(&mode);
+    return ok ? used : UINT64_MAX;
+}
+
+struct capture_thread {
+    struct capture_env* v;
+    eg_status status;
+    int named;
+};
+
+static void* copy_beside_capture(void* arg) {
+    struct capture_thread* t = (struct capture_thread*)arg;
+    t->status = on_copy(t->v);
+    t->named = t->status == EG_BAD_REQUEST && reason_has(t->v->ctx, BLOCKED);
+    return NULL;
+}
+
+/* Every entry that queues on the default stream or waits for it, while a caller captures a blocking stream. */
+static void open_capture_entries(eg_ctx* ctx, const char* dev_lib) {
+    static const struct {
+        const char* name;
+        eg_status (*call)(struct capture_env*);
+    } entries[] = { { "eg_launch", on_launch }, { "eg_launch_block", on_launch_block }, { "eg_clear", on_clear }, { "eg_set_count", on_set_count },
+                    { "eg_copy", on_copy }, { "eg_reduce", on_reduce }, { "eg_scan", on_scan }, { "eg_compact", on_compact }, { "eg_order_by_key", on_order },
+                    { "eg_reorder", on_reorder }, { "eg_fft_run", on_fft }, { "eg_gemm_run", on_gemm }, { "eg_run", on_run }, { "eg_graph_launch", on_graph },
+                    { "eg_event_record", on_event_record }, { "eg_event_wait", on_event_wait }, { "eg_sync", on_sync }, { "eg_stream_sync", on_stream_sync },
+                    { "eg_stream_free", on_stream_free }, { "eg_plane_new", on_plane_new }, { "eg_record_begin", on_record } };
+    struct capture_env v;
+    const int made = env_make(ctx, dev_lib, &v);
+    check(made, "the planes, plans, runner, graph, transform, product and event of the open-capture rows are made");
+    for (size_t i = 0; made && i < sizeof(entries) / sizeof(entries[0]); ++i) {
+        char what[240];
+        const int runs = entries[i].call(&v) == EG_OK && eg_sync(ctx) == EG_OK;
+        struct caller_capture c;
+        const int open = capture_open(&c, cudaStreamDefault);
+        const int named = refused(entries[i].call(&v), EG_BAD_REQUEST, ctx, BLOCKED);
+        const int whole = capture_whole(&c);
+        const int again = entries[i].call(&v) == EG_OK && eg_sync(ctx) == EG_OK;
+        if (!(runs && open && named && whole && again)) printf("      runs %d, open %d, named %d, capture whole %d, runs again %d\n", runs, open, named, whole, again);
+        snprintf(what, sizeof(what), "%s beside a caller's capture of a blocking stream: BAD_REQUEST naming the capture, which ends with what it recorded; the call runs before and after", entries[i].name);
+        check(runs && open && named && whole && again, what);
+    }
+    {
+        struct caller_capture c;
+        struct capture_thread t = { &v, EG_OK, 0 };
+        pthread_t other;
+        const int open = capture_open(&c, cudaStreamDefault) && pthread_create(&other, NULL, copy_beside_capture, &t) == 0;
+        if (open) pthread_join(other, NULL);
+        const int whole = capture_whole(&c);
+        check(open && t.named && whole, "eg_copy on another thread than the caller's capture: BAD_REQUEST naming it, and the capture ends with what it recorded");
+    }
+    env_free(&v);
+}
+
+/* What a caller may drop while its capture is open: nothing is refused, the capture lives, the memory comes back after it. */
+static void open_capture_frees(eg_ctx* ctx, const char* dev_lib) {
+    enum { BIG = 32 << 20 };
+    static const struct {
+        unsigned flags;
+        const char* name;
+    } kinds[2] = { { cudaStreamDefault, "a blocking" }, { cudaStreamNonBlocking, "a non-blocking" } };
+    char what[240];
+    for (int k = 0; k < 2; ++k) {
+        eg_unit* keyed = NULL;
+        eg_plan* plan = NULL;
+        eg_plane* big = NULL;
+        eg_fft* fft = NULL;
+        eg_graph* graph = NULL;
+        struct splane a = { 0 }, b = { 0 };
+        const uint64_t before = eg_sync(ctx) == EG_OK ? pool_used() : 0;
+        int ok = splane_make(ctx, &a, NULL) && splane_make(ctx, &b, NULL) && load(ctx, dev_lib, "dkeyed", 0xD3, &keyed) == EG_OK &&
+                 plan_n(ctx, keyed, EG_STRUCTURE_DEVICE, 12, 0, NULL, NULL, &plan) == EG_OK && plane_of_bytes(ctx, BIG, &big) == EG_OK && real_fft(ctx, &fft) == EG_OK &&
+                 eg_record_begin(ctx) == EG_OK && eg_copy(ctx, a.plane, b.plane) == EG_OK && eg_record_end(ctx, NULL, &graph) == EG_OK && eg_sync(ctx) == EG_OK;
+        const uint64_t held = pool_used();
+        struct caller_capture c;
+        ok = ok && held >= before + BIG && capture_open(&c, kinds[k].flags);
+        ok = ok && eg_plane_free(ctx, big) == EG_OK && eg_plan_free(ctx, plan) == EG_OK && eg_unit_free(ctx, keyed) == EG_OK && eg_fft_free(ctx, fft) == EG_OK &&
+             eg_graph_free(ctx, graph) == EG_OK;
+        const int waits = k == 1 || pool_used() == held; /* the default stream takes no work: the memory is still in use */
+        const int whole = capture_whole(&c);
+        ok = ok && eg_copy(ctx, a.plane, b.plane) == EG_OK && eg_sync(ctx) == EG_OK;
+        const uint64_t after = pool_used();
+        if (!(ok && waits && whole && after == before)) printf("      ok %d, waits %d, capture whole %d, pool %llu -> %llu -> %llu\n", ok, waits, whole, (unsigned long long)before, (unsigned long long)held, (unsigned long long)after);
+        snprintf(what, sizeof(what), "a plane, a plan, a unit, a transform and a graph freed beside a caller's capture of %s stream: the capture ends with what it recorded and the memory is back after the next call that queues work", kinds[k].name);
+        check(ok && waits && whole && after == before, what);
+        splane_free(ctx, &a);
+        splane_free(ctx, &b);
+    }
+    {   /* the context goes while its frees are held: another context runs them */
+        eg_status s = EG_OK;
+        eg_plane* big = NULL;
+        const uint64_t before = eg_sync(ctx) == EG_OK ? pool_used() : 0;
+        eg_ctx* other = context(EG_CTX_DEVICE, 0, &s);
+        int ok = s == EG_OK && plane_of_bytes(other, BIG, &big) == EG_OK && eg_sync(other) == EG_OK;
+        struct caller_capture c;
+        ok = ok && capture_open(&c, cudaStreamDefault) && eg_plane_free(other, big) == EG_OK && eg_ctx_free(other) == EG_OK;
+        const int waits = pool_used() == before + BIG;
+        const int whole = capture_whole(&c);
+        ok = ok && on_plane_new(&(struct capture_env){ .ctx = ctx }) == EG_OK && eg_sync(ctx) == EG_OK;
+        check(ok && waits && whole && pool_used() == before,
+              "a context closed beside an open capture with a free held: the capture ends with what it recorded, and the next call of another context gives the memory back");
+    }
+    {   /* a held free still comes after the work queued on the library stream the plane was made on */
+        uint64_t stream = 0;
+        eg_plane* big = NULL;
+        const uint64_t before = eg_sync(ctx) == EG_OK ? pool_used() : 0;
+        int ok = eg_stream_new(ctx, NULL, &stream) == EG_OK && eg_stream_use(ctx, stream) == EG_OK && plane_of_bytes(ctx, BIG, &big) == EG_OK;
+        const int64_t raw = stream_in_scope(ctx);
+        gate_open = 0;
+        ok = ok && cudaLaunchHostFunc((cudaStream_t)raw, wait_for_gate, (void*)&gate_open) == cudaSuccess && eg_stream_use(ctx, 0) == EG_OK;
+        struct caller_capture c;
+        ok = ok && capture_open(&c, cudaStreamDefault) && eg_plane_free(ctx, big) == EG_OK;
+        const int whole = capture_whole(&c);
+        eg_event* e = NULL;
+        ok = ok && eg_event_new(ctx, &e) == EG_OK && eg_event_record(ctx, e) == EG_OK; /* queues: the held free goes ahead of it */
+        const int behind = cudaStreamQuery(cudaStreamLegacy) == cudaErrorNotReady;
+        gate_open = 1;
+        ok = ok && eg_sync(ctx) == EG_OK && eg_stream_free(ctx, stream) == EG_OK && eg_event_free(ctx, e) == EG_OK;
+        check(ok && whole && behind && pool_used() == before, "a held free of a plane made on a library stream waits for the work queued on that stream before the free was asked");
+    }
+}
+
+enum { HOLD_ROUNDS = 25, HOLD_PLANES = 40 };
+
+struct hold_thread {
+    eg_ctx* ctx;
+    pthread_barrier_t* step;
+    int ok;
+};
+
+/* Make planes, free them while the main thread's capture is open, then queue work at the same moment as the other thread. */
+static void* free_beside_capture(void* arg) {
+    struct hold_thread* t = (struct hold_thread*)arg;
+    t->ok = 1;
+    for (int r = 0; r < HOLD_ROUNDS; ++r) {
+        eg_plane* p[HOLD_PLANES];
+        for (int i = 0; i < HOLD_PLANES; ++i) t->ok = plane_of_bytes(t->ctx, 1 << 16, &p[i]) == EG_OK && t->ok;
+        pthread_barrier_wait(t->step); /* the main thread opens its capture */
+        pthread_barrier_wait(t->step);
+        for (int i = 0; i < HOLD_PLANES; ++i) t->ok = eg_plane_free(t->ctx, p[i]) == EG_OK && t->ok;
+        pthread_barrier_wait(t->step); /* the main thread ends it */
+        pthread_barrier_wait(t->step);
+        t->ok = eg_stream_sync(t->ctx, 0) == EG_OK && t->ok; /* both threads run the held frees */
+        pthread_barrier_wait(t->step); /* the main thread reads the pool */
+        pthread_barrier_wait(t->step);
+    }
+    return NULL;
+}
+
+static void held_frees_of_two_threads(eg_ctx* ctx) {
+    eg_status s = EG_OK;
+    eg_ctx* other = context(EG_CTX_DEVICE, 0, &s); /* a context of its own per thread: the two share no lock but the held list's */
+    const uint64_t before = eg_sync(ctx) == EG_OK ? pool_used() : 0;
+    pthread_barrier_t step;
+    pthread_t threads[2];
+    struct hold_thread t[2] = { { ctx, &step, 0 }, { other, &step, 0 } };
+    int ok = s == EG_OK && pthread_barrier_init(&step, NULL, 3) == 0;
+    ok = ok && pthread_create(&threads[0], NULL, free_beside_capture, &t[0]) == 0 && pthread_create(&threads[1], NULL, free_beside_capture, &t[1]) == 0;
+    int whole = 1, waits = 1, back = 1;
+    for (int r = 0; ok && r < HOLD_ROUNDS; ++r) {
+        struct caller_capture c;
+        pthread_barrier_wait(&step);
+        const uint64_t made = pool_used();
+        whole = capture_open(&c, cudaStreamDefault) && whole;
+        pthread_barrier_wait(&step);
+        pthread_barrier_wait(&step);
+        waits = made >= before + 2 * HOLD_PLANES * ((uint64_t)1 << 16) && pool_used() == made && waits;
+        whole = capture_whole(&c) && whole;
+        pthread_barrier_wait(&step);
+        pthread_barrier_wait(&step);
+        back = eg_sync(ctx) == EG_OK && eg_sync(other) == EG_OK && pool_used() == before && back;
+        pthread_barrier_wait(&step);
+    }
+    if (ok) pthread_join(threads[0], NULL), pthread_join(threads[1], NULL);
+    if (!(ok && whole && waits && back && t[0].ok && t[1].ok)) printf("      ok %d, captures whole %d, waits %d, back %d, threads %d %d\n", ok, whole, waits, back, t[0].ok, t[1].ok);
+    check(ok && whole && waits && back && t[0].ok && t[1].ok,
+          "two threads free 40 planes each beside a third's capture and then queue work together, 25 times: every capture is whole and all the memory comes back once");
+    pthread_barrier_destroy(&step);
+    eg_ctx_free(other);
+}
+
+struct freed_stream_thread {
+    eg_ctx* ctx;
+    uint64_t handle;
+    eg_plane *src, *dst;
+    pthread_barrier_t* step;
+    int64_t before, after;
+    int ok;
+};
+
+static void* scope_outlives_stream(void* arg) {
+    struct freed_stream_thread* t = (struct freed_stream_thread*)arg;
+    t->ok = eg_stream_use(t->ctx, t->handle) == EG_OK;
+    t->before = stream_in_scope(t->ctx);
+    pthread_barrier_wait(t->step); /* the other thread frees the stream */
+    pthread_barrier_wait(t->step);
+    t->after = stream_in_scope(t->ctx);
+    t->ok = eg_copy(t->ctx, t->src, t->dst) == EG_OK && eg_sync(t->ctx) == EG_OK && t->ok;
+    return NULL;
+}
+
+static void stream_freed_by_another_thread(eg_ctx* ctx) {
+    double init[SN];
+    for (int i = 0; i < SN; ++i) init[i] = 9.0 - 0.5 * i;
+    struct splane a = { 0 }, b = { 0 };
+    pthread_barrier_t step;
+    pthread_t other;
+    struct freed_stream_thread t = { .ctx = ctx, .step = &step };
+    int ok = eg_stream_use(ctx, 0) == EG_OK && splane_make(ctx, &a, init) && splane_make(ctx, &b, NULL) && eg_stream_new(ctx, NULL, &t.handle) == EG_OK &&
+             pthread_barrier_init(&step, NULL, 2) == 0;
+    const int64_t own = stream_in_scope(ctx);
+    t.src = a.plane, t.dst = b.plane;
+    ok = ok && pthread_create(&other, NULL, scope_outlives_stream, &t) == 0;
+    if (ok) {
+        pthread_barrier_wait(&step);
+        ok = eg_stream_free(ctx, t.handle) == EG_OK;
+        pthread_barrier_wait(&step);
+        pthread_join(other, NULL);
+    }
+    check(ok && t.ok && t.before != own && t.after == own && splane_equals(&b, init),
+          "a library stream freed by one thread while another has it in scope: that thread has the context's own stream in scope, and its next copy runs there");
+    pthread_barrier_destroy(&step);
+    splane_free(ctx, &a);
+    splane_free(ctx, &b);
+}
+
 /* eg_stream_new / eg_stream_use / eg_stream_free / eg_stream_sync and eg_sync on a device context. */
 static void device_streams(eg_ctx* ctx, eg_ctx* host) {
     uint64_t ha = 0, hb = 0;
@@ -6709,6 +7147,10 @@ int main(int argc, char** argv) {
     driver_default_stream_row(ctx, EG_STREAM_DRIVER_DEFAULT,
         "EG_STREAM_DRIVER_DEFAULT: a copy on the driver's default stream waits for the caller's work queued there, then reads and writes");
     driver_default_stream_row(ctx, 0, "no stream in scope: a copy stands in the driver's default stream, behind the caller's work queued there");
+    open_capture_entries(ctx, dev_lib);
+    open_capture_frees(ctx, dev_lib);
+    held_frees_of_two_threads(ctx);
+    stream_freed_by_another_thread(ctx);
     device_streams(ctx, host);
     device_events(ctx, host);
     device_scans(ctx);

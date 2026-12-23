@@ -14,7 +14,8 @@ namespace door {
 namespace {
 
 /** @brief The streams the calling thread has in scope: one entry per context
- * that thread gave a stream other than its default. */
+ * that thread gave a stream other than its default, a raw stream or the handle
+ * of one the library made. */
 std::unordered_map<std::uint64_t, std::uint64_t>& thread_streams()
 {
     thread_local std::unordered_map<std::uint64_t, std::uint64_t> streams;
@@ -34,15 +35,22 @@ ThreadStream::operator std::uint64_t() const
 {
     const auto& mine = thread_streams();
     const auto at    = mine.find(serial_);
-    return at != mine.end() ? at->second : default_;
+    if (at == mine.end()) return default_;
+    if ((at->second & kMadeStreamTag) == 0) return at->second;
+    const auto live = made.find(at->second);
+    return live != made.end() ? live->second : default_;
 }
 
 ThreadStream& ThreadStream::operator=(std::uint64_t stream)
 {
-    if (stream == default_)
+    if (stream == default_) {
         thread_streams().erase(serial_);
-    else
-        thread_streams()[serial_] = stream;
+        return *this;
+    }
+    std::uint64_t entry = stream;
+    for (const auto& [handle, queue] : made)
+        if (queue == stream) entry = handle;
+    thread_streams()[serial_] = entry;
     return *this;
 }
 

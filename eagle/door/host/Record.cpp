@@ -15,6 +15,7 @@
 #include "eagle/door/host/Shape.h"
 #include "eagle/exec/HostTable.h"
 
+#include <algorithm>
 #include <cstring>
 #include <functional>
 #include <memory>
@@ -820,23 +821,93 @@ void graph_node_switch(Context& ctx, eg_graph_s* graph, std::int32_t node,
 
 namespace {
 
-/** @brief The launches of a host graph as plain data, for another runtime to run from its own OpenMP region (``eagle_host_table``). */
+/** @brief What a host table runs: its launches as plain data, and what the
+ * range rule decided when it was made. */
+struct TableBody {
+    std::vector<exec::HostBranch>
+        stage; // one branch of every launch in
+               // recording order: a barrier after each
+    std::vector<std::pair<const eg_plan_s*, std::uint64_t>>
+        bound; // each plan and its count of binds when the table was made
+    std::int64_t n_samples
+        = 0; // the one sample count every partition of every node counts
+    bool range_ok = false; // decided once when the table is made
+                           // (range_rule): a range may run on its own
+
+    bool stale() const
+    {
+        for (const auto& [plan, binds] : bound)
+            if (plan->binds != binds)
+                return true;
+        return false;
+    }
+    /** @brief Whether [@p base, @p base + @p count) is whole granules inside
+     * the samples; no sum is formed, so no signed overflow at the largest
+     * counts. */
+    bool range_fits(long long base, long long count) const
+    {
+        const long long granule = exec::detail::LANE_PACKET;
+        if (base < 0 || count < 0 || base > n_samples
+            || count > n_samples - base || base % granule != 0)
+            return false;
+        return count % granule == 0 || count == n_samples - base;
+    }
+};
+
+/** @brief The launches of a host graph as plain data, for another runtime to
+ * run from its own threads (``eagle_host_table``). A stale table keeps only
+ * this head once a newer table of its graph is made: a caller may still hold
+ * its pointer, and it answers STALE while the graph lives. */
 struct GraphTable {
-    eagle_host_table head{ &GraphTable::run, &GraphTable::run_range, &GraphTable::range_granule };    // first member: the handle is the table's address
-    std::vector<exec::HostBranch> stage;           // one branch of every launch in recording order: a barrier after each
-    std::vector<std::pair<const eg_plan_s*, std::uint64_t>> bound;    // each plan and its count of binds when the table was made
+    eagle_host_table head{ &GraphTable::run, &GraphTable::run_range,
+        &GraphTable::range_granule }; // first member: the handle is the
+                                      // table's address
     TableGate* gate = nullptr; // the context's: keeps eg_bind and eg_clear off
                                // the plans while a run is inside (the graph,
                                // and so the context, outlives the table)
+    std::unique_ptr<TableBody> body; // null once stale and freed: the dead
+                                     // mark; set and cleared only while the
+                                     // gate is closed with no run inside
 
-    bool stale() const {
-        for (const auto& [plan, binds] : bound)
-            if (plan->binds != binds) return true;
-        return false;
+    /** @brief The body of a table that may run, read after entering the gate (a
+     * rebinding cannot start now, and one that finished has moved a count):
+     * null when the table is dead or stale. */
+    const TableBody* live() const
+    {
+        const TableBody* b = body.get();
+        return b != nullptr && !b->stale() ? b : nullptr;
     }
-    /** @brief A range is refused: a unit does not state that it reads and writes only rows of its own samples, and without that
-     *  statement the safe side of the table's contract is the whole run. Nothing runs. */
-    static int run_range(const eagle_host_table*, long long, long long) noexcept { return EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL; }
+    /** @brief Run the samples [@p base, @p base + @p count) on the calling
+     * thread; refused when the table's rule does not admit a range
+     * (EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL) or the range does not fit
+     * (EAGLE_HOST_TABLE_BAD_RANGE). */
+    static int run_range(
+        const eagle_host_table* table, long long base, long long count) noexcept
+    {
+        const auto* self = reinterpret_cast<const GraphTable*>(table);
+        if (!self->gate->enter())
+            return EAGLE_HOST_TABLE_STALE;
+        const TableBody* b = self->live();
+        int status;
+        if (b == nullptr)
+            status = EAGLE_HOST_TABLE_STALE;
+        else if (!b->range_ok)
+            status = EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL;
+        else if (!b->range_fits(base, count))
+            status = EAGLE_HOST_TABLE_BAD_RANGE;
+        else if (count == 0)
+            status = EAGLE_HOST_TABLE_OK;
+        else {
+            try {
+                exec::runHostStageRange(b->stage, base, count);
+                status = EAGLE_HOST_TABLE_OK;
+            } catch (...) {
+                status = EAGLE_HOST_TABLE_FAILED;
+            }
+        }
+        self->gate->leave();
+        return status;
+    }
     /** @brief The granule a range aligns to, in samples: the pool's packet, the same for every table. */
     static long long range_granule(const eagle_host_table*) noexcept { return exec::detail::LANE_PACKET; }
     static int run(const eagle_host_table* table) noexcept {
@@ -844,10 +915,9 @@ struct GraphTable {
         if (!self->gate->enter())
             return EAGLE_HOST_TABLE_STALE;
         int status = EAGLE_HOST_TABLE_STALE;
-        if (!self->stale()) { // read after entering: a rebinding cannot start
-                              // now, and one that finished has moved a count
+        if (const TableBody* b = self->live()) {
             try {
-                exec::runHostStageShared(self->stage);
+                exec::runHostStageShared(b->stage);
                 status = EAGLE_HOST_TABLE_OK;
             } catch (...) {
                 status = EAGLE_HOST_TABLE_FAILED;
@@ -857,6 +927,83 @@ struct GraphTable {
         return status;
     }
 };
+
+/** @brief One plane a launch of a table binds, as the range rule reads it. */
+struct BoundPlane {
+    const DLTensor* tensor;
+    bool written;    // the unit writes it (MUTABLE, OUT, PLANE_OUT, TERMINATED)
+    bool per_sample; // read or written only at the launch's own sample rows:
+                     // MUTABLE, PLANE_IN, PLANE_OUT, OUT with no flag
+};
+
+/** @brief Whether slot @p s reads or writes only the rows of the samples it
+ * runs. A LOOKUP or WIDE_IN slot is read at a computed index, and a SHARED,
+ * PARAM_PLANE, GATHER or ZEROED slot is read or written at rows that are not
+ * the sample's. */
+bool per_sample_slot(const SlotFacts& s)
+{
+    const bool own_rows = s.role == EG_ROLE_MUTABLE
+        || s.role == EG_ROLE_PLANE_IN || s.role == EG_ROLE_PLANE_OUT
+        || s.role == EG_ROLE_OUT;
+    return own_rows && !s.shared && !s.param_plane && !s.gathered && !s.zeroed;
+}
+
+/** @brief Whether the bound planes of @p a and @p b, both bound in a table, can
+ * make two disjoint ranges race: they share memory, one is written, and they
+ * are not one view (base, shape and element; every bound plane is compact) read
+ * and written only at each sample's own rows. A written plane under a
+ * computed-index or flagged slot is never per sample, so it always races. */
+bool planes_race(const BoundPlane& a, const BoundPlane& b)
+{
+    if (!(a.written || b.written) || !host::overlaps(*a.tensor, *b.tensor))
+        return false;
+    if (!a.per_sample || !b.per_sample)
+        return true;
+    const DLTensor &ta = *a.tensor, &tb = *b.tensor;
+    if (ta.data != tb.data || ta.byte_offset != tb.byte_offset
+        || ta.dtype.bits != tb.dtype.bits || ta.dtype.lanes != tb.dtype.lanes
+        || ta.ndim != tb.ndim)
+        return true;
+    return !std::equal(ta.shape, ta.shape + ta.ndim, tb.shape);
+}
+
+/** @brief Whether the launches @p plans of a table may run a sample range on
+ * each caller's thread: no unit writes other samples' rows (CROSS_SAMPLE_WRITE)
+ * or accumulates (a ZEROED slot), no two bound planes race (planes_race), and
+ * every partition counts the one sample count @p n_samples. The unit's access
+ * class only refuses: it never admits a plane. */
+bool range_rule(
+    const std::vector<const eg_plan_s*>& plans, std::int64_t& n_samples)
+{
+    std::vector<BoundPlane> planes;
+    bool counted = false;
+    for (const eg_plan_s* plan : plans) {
+        const eg_unit_s& u = *plan->unit;
+        if (u.access == EG_ACCESS_CROSS_SAMPLE_WRITE)
+            return false;
+        for (std::size_t s = 0; s < u.slots.size(); ++s) {
+            const SlotFacts& slot = u.slots[s];
+            if (slot.zeroed)
+                return false;
+            const eg_plane_s* plane = plan->bindings[s].plane;
+            const int access        = slot_access(slot.role);
+            if (plane != nullptr && access >= 0)
+                planes.push_back({ &plane->tensor->dl_tensor, access >= 1,
+                    per_sample_slot(slot) });
+        }
+        for (const exec::Partition& part : plan->parts) {
+            if (counted && part.nSamples != n_samples)
+                return false;
+            n_samples = part.nSamples;
+            counted   = true;
+        }
+    }
+    for (std::size_t i = 0; i < planes.size(); ++i)
+        for (std::size_t j = i + 1; j < planes.size(); ++j)
+            if (planes_race(planes[i], planes[j]))
+                return false;
+    return true;
+}
 
 /** @brief Why @p plan is not a launch a table can run (empty: it is): the table runs the unit's host entry over the plan's partitions, nothing
  *  of what a launch adds around it (counters, folds, scratch, a live count). */
@@ -874,6 +1021,22 @@ std::string table_refusal(const eg_plan_s& plan) {
     return "";
 }
 
+/** @brief Free the body of every stale table of @p graph that still has one,
+ * keeping its head: the gate is closed the way a rebinding closes it, so no run
+ * is inside any table while the bodies go. A table is only ever made when the
+ * newest one is stale, so every table of the graph is stale here. */
+void free_stale_bodies(Context& ctx, eg_graph_s& graph)
+{
+    const auto holds_body = [](const std::shared_ptr<void>& t) {
+        return static_cast<const GraphTable*>(t.get())->body != nullptr;
+    };
+    if (std::none_of(graph.tables.begin(), graph.tables.end(), holds_body))
+        return;
+    const TableRebinding closed(ctx.table_gate);
+    for (const std::shared_ptr<void>& t : graph.tables)
+        static_cast<GraphTable*>(t.get())->body.reset();
+}
+
 }  // namespace
 
 void graph_host_table(Context& ctx, eg_graph_s* graph, const void** out)
@@ -882,22 +1045,32 @@ void graph_host_table(Context& ctx, eg_graph_s* graph, const void** out)
     if (out == nullptr) refuse(EG_BAD_REQUEST, "eg_graph_host_table: the table pointer is NULL");
     if (graph->diff != nullptr)
         refuse(EG_NOT_WRITTEN, "eg_graph_host_table: the graph was ended with EG_RECORD_DIFF, which replays what it recorded for its reverse");
-    if (!graph->tables.empty() && !static_cast<const GraphTable*>(graph->tables.back().get())->stale()) {
-        *out = &static_cast<const GraphTable*>(graph->tables.back().get())->head;
-        return;
+    if (!graph->tables.empty()) {
+        const auto* newest
+            = static_cast<const GraphTable*>(graph->tables.back().get());
+        if (newest->body != nullptr && !newest->body->stale()) {
+            *out = &newest->head;
+            return;
+        }
     }
     auto table = std::make_shared<GraphTable>();
     table->gate = &ctx.table_gate;
+    table->body     = std::make_unique<TableBody>();
+    TableBody& body = *table->body;
     exec::HostBranch branch;
+    std::vector<const eg_plan_s*> plans;
     for (std::size_t i = 0; i < graph->nodes.size(); ++i) {
         const Node& n = graph->nodes[i];
         const std::string why = n.kind == Node::Launch ? table_refusal(*n.plan) : "it is not a launch of a plan";
         if (!why.empty()) refuse(EG_NOT_WRITTEN, "eg_graph_host_table: node " + std::to_string(i) + " (" + describe(n) + ") cannot be in a table: " + why +
                                  "; a table holds the launches of HOST_TEAM plans of plain units");
         branch.push_back({ n.plan->unit->host_entry, n.plan->params, n.plan->parts });
-        table->bound.emplace_back(n.plan, n.plan->binds);
+        body.bound.emplace_back(n.plan, n.plan->binds);
+        plans.push_back(n.plan);
     }
-    table->stage.push_back(std::move(branch));
+    body.stage.push_back(std::move(branch));
+    body.range_ok = range_rule(plans, body.n_samples);
+    free_stale_bodies(ctx, *graph);
     graph->tables.push_back(table);
     *out = &table->head;
 }

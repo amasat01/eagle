@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <map>
+#include <mutex>
 #include <set>
 #include <chrono>
 #include <limits>
@@ -77,6 +78,86 @@ struct Current {
     }
     Current(const Current&) = delete;
     Current& operator=(const Current&) = delete;
+};
+
+/**
+ * @brief The frees a caller's open stream capture holds back. One list for the process: a held free outlives the context
+ * that asked for it and is run by the next call of any context that finds the driver's default stream taking work. Each
+ * entry retains its device's primary context.
+ */
+class HeldFrees {
+public:
+    void hold(const DeviceState& dev, const HeldFree& free) {
+        EG_DRIVER(cuDevicePrimaryCtxRetain);
+        CUcontext context = nullptr;
+        check(cuDevicePrimaryCtxRetain_(&context, dev.handle), "cuDevicePrimaryCtxRetain");
+        const std::lock_guard<std::mutex> lock(guard_);
+        entries_.push_back({ context, dev.handle, free });
+        count_.store(entries_.size(), std::memory_order_release);
+    }
+
+    /** Free what no capture holds back any more; the rest stays. Two threads that run it share no entry. */
+    void run() noexcept {
+        if (count_.load(std::memory_order_acquire) == 0) return;
+        std::vector<Entry> taken;
+        {
+            const std::lock_guard<std::mutex> lock(guard_);
+            taken.swap(entries_);
+            count_.store(0, std::memory_order_release);
+        }
+        EG_DRIVER(cuCtxPushCurrent);
+        EG_DRIVER(cuCtxPopCurrent);
+        EG_DRIVER(cuDevicePrimaryCtxRelease);
+        std::vector<Entry> kept;
+        for (const Entry& e : taken) {
+            if (cuCtxPushCurrent_(e.context) != CUDA_SUCCESS) continue;
+            const bool blocked = default_stream_blocked();
+            if (!blocked) free_held(e.free);
+            CUcontext popped = nullptr;
+            cuCtxPopCurrent_(&popped);
+            if (blocked) kept.push_back(e);
+            else cuDevicePrimaryCtxRelease_(e.device);
+        }
+        if (kept.empty()) return;
+        const std::lock_guard<std::mutex> lock(guard_);
+        entries_.insert(entries_.end(), kept.begin(), kept.end());
+        count_.store(entries_.size(), std::memory_order_release);
+    }
+
+private:
+    struct Entry {
+        CUcontext context;
+        CUdevice device;
+        HeldFree free;
+    };
+    std::mutex guard_;
+    std::vector<Entry> entries_;
+    std::atomic<std::size_t> count_{ 0 };    ///< read without the lock by every call that queues work
+};
+
+/** @brief The process's held frees; never destroyed, as a context may close while the process exits. */
+HeldFrees& held_frees() {
+    static auto* const held = new HeldFrees;
+    return *held;
+}
+
+/**
+ * @brief The context's device current for work on a stream: what every call that queues on the stream in scope, or waits for
+ * it, holds instead of ``Current``. The driver's default stream takes no work while a caller captures a blocking stream, and
+ * trying ends that capture: the call is refused by name first, and the capture goes on. When it may queue, the frees a
+ * capture held back are run. A recording of the door works on a stream of its own and is not asked about.
+ */
+class OnStream {
+public:
+    explicit OnStream(Context& ctx) : OnStream(ctx, ctx.dev.stream) {}
+    OnStream(const Context& ctx, std::uint64_t stream) : current_(ctx.dev) {
+        if (ctx.dev_rec != nullptr) return;
+        if (stream == EG_STREAM_DRIVER_DEFAULT) refuse_blocked_default_stream();
+        held_frees().run();
+    }
+
+private:
+    Current current_;
 };
 
 /** @brief One attribute of @p dev. */
@@ -375,8 +456,12 @@ void now_or_after_capture(Context& ctx, std::function<void()> free) noexcept
 {
     if (forked(ctx)) return;
     try {
-        if (ctx.dev_rec != nullptr) ctx.dev_rec->later.push_back(std::move(free));
-        else free();
+        if (ctx.dev_rec != nullptr) {
+            ctx.dev_rec->later.push_back(std::move(free));
+            return;
+        }
+        const RelaxedCapture relaxed;    // a capture the caller has open lives on beside the free
+        free();
     } catch (...) {
     }
 }
@@ -588,9 +673,10 @@ void device_close(Context& ctx) noexcept
         EG_DRIVER(cuStreamDestroy);
         EG_DRIVER(cuEventDestroy);
         Current current(d);
+        held_frees().run();
         for (const auto& e : d.events) cuEventDestroy_(reinterpret_cast<CUevent>(e.second));
         for (const auto& s : d.scan_state) scan_state_free(s.second.data);
-        for (const auto& m : d.made_streams) cuStreamDestroy_(reinterpret_cast<CUstream>(m.second));    // never the caller's streams
+        for (const auto& m : d.stream.made) cuStreamDestroy_(reinterpret_cast<CUstream>(m.second));    // never the caller's streams
         if (d.capture_stream != 0) cuStreamDestroy_(reinterpret_cast<CUstream>(d.capture_stream));
         EG_DRIVER(cuDevicePrimaryCtxRelease);
         cuDevicePrimaryCtxRelease_(d.handle);
@@ -877,7 +963,7 @@ void device_gemm_run(Context& ctx, const eg_gemm_s& gemm, eg_plane_s* a,
     leaf.rhs = b;
     leaf.dst = c;
     note_leaf(ctx, "eg_gemm_run", { { a, 0, -1, "a" }, { b, 0, -1, "b" }, { c, 1, -1, "c" } }, std::move(leaf), &gemm);
-    Current current(ctx.dev);
+    OnStream on(ctx);
     gemm_product(ctx, ctx.dev.stream, gemm.call, gemm.f32, at(a), stride(a), at(b), stride(b), at(c), stride(c));
 }
 
@@ -1243,7 +1329,7 @@ void launch_segmented(const eg_plan_s& plan) {
 
 /** @brief Queue the plan's launches (launch_on) on the context's stream. */
 void device_launch(eg_plan_s& plan) {
-    Current current(plan.ctx->dev);
+    OnStream on(*plan.ctx);
     if (plan.unit->seg.present) { launch_segmented(plan); return; }
     if (!plan.unit->stages.empty()) { launch_split(plan); return; }
     if (set_count_slot(plan) >= 0) {    // an index set or a caller's active set: its live count is checked against the entries held (a device read), the kernel maps the samples itself
@@ -1267,8 +1353,8 @@ void finished_zero(const eg_plan_s& plan, std::uint64_t stream) {
 }  // namespace
 
 void device_launch_call(eg_plan_s& plan) {
-    {
-        Current current(plan.ctx->dev);
+    if (plan.device_counter != 0) {
+        OnStream on(*plan.ctx);
         finished_zero(plan, plan.ctx->dev.stream);
     }
     device_launch(plan);
@@ -1276,7 +1362,7 @@ void device_launch_call(eg_plan_s& plan) {
 
 /** @brief Queue the classify unit of the static SEGMENTED plan @p plan over every sample (a runner's look at the start of a run). */
 void device_classify(eg_plan_s& plan) {
-    Current current(plan.ctx->dev);
+    OnStream on(*plan.ctx);
     classify_on_device(plan);
 }
 
@@ -1308,7 +1394,7 @@ void device_plan_free(eg_plan_s& plan) noexcept {
  *  stream; the block remembers that stream so its free is ordered after the work queued there. */
 void* device_alloc(Context& ctx, std::size_t bytes, bool zero)
 {
-    Current current(ctx.dev);
+    OnStream on(ctx);
     // a block allocated into a caller's capture would exist only while its graph runs
     refuse_recorded_stream(ctx.dev.stream, "the call allocates device memory while a CUDA stream capture is recording the stream "
                                            "in scope: make the arrays and bind the kernel before the capture");
@@ -1318,7 +1404,8 @@ void* device_alloc(Context& ctx, std::size_t bytes, bool zero)
 }
 
 /** @brief Free a device_alloc allocation on the stream it was allocated on, ordered after the work queued on that stream and
- *  on the stream now in scope (a forked child makes no device call; a free while recording waits for eg_record_end). */
+ *  on the stream now in scope (a forked child makes no device call; a free while recording waits for eg_record_end, one
+ *  under a caller's capture that keeps a stream from taking work for that capture's end). */
 void device_free(Context& ctx, void* data) noexcept
 {
     if (data == nullptr || forked(ctx)) return;
@@ -1326,7 +1413,8 @@ void device_free(Context& ctx, void* data) noexcept
     now_or_after_capture(ctx, [c, data] {
         Current current(c->dev);
         const auto at = c->dev.alloc_stream.find(data);
-        free_async(at->second, c->dev.stream, data);
+        HeldFree held;
+        if (!free_or_hold(at->second, c->dev.stream, data, held)) held_frees().hold(c->dev, held);
         c->dev.alloc_stream.erase(at);
     });
 }
@@ -1355,7 +1443,7 @@ void pinned_free(Context& ctx, void* data) noexcept
 void device_read(
     Context& ctx, const void* device, void* host, std::size_t bytes)
 {
-    Current current(ctx.dev);
+    OnStream on(ctx);
     cells_read(ctx.dev.stream, reinterpret_cast<std::uint64_t>(device), static_cast<unsigned*>(host), static_cast<unsigned>(bytes / sizeof(unsigned)));
 }
 
@@ -1363,7 +1451,7 @@ void device_write(
     Context& ctx, void* device, const void* host, std::size_t bytes)
 {
     if (bytes == 0) return;
-    Current current(ctx.dev);
+    OnStream on(ctx);
     write_bytes(ctx.dev.stream, device, host, bytes);
 }
 
@@ -1371,14 +1459,14 @@ void device_copy_bytes(
     Context& ctx, void* dst, const void* src, std::size_t bytes)
 {
     if (bytes == 0 || dst == src) return;
-    Current current(ctx.dev);
+    OnStream on(ctx);
     copy_step(ctx.dev.stream, dst, src, bytes);
 }
 
 void device_zero(Context& ctx, void* data, std::size_t bytes)
 {
     if (bytes == 0) return;
-    Current current(ctx.dev);
+    OnStream on(ctx);
     zero_bytes(ctx.dev.stream, data, bytes);
 }
 
@@ -1386,7 +1474,7 @@ void device_columns(Context& ctx, int op, void* dst, std::int64_t dst_ld,
     const void* src, std::int64_t src_ld, const std::int64_t* index,
     std::int64_t count, std::int64_t rows, unsigned bytes, std::int64_t value)
 {
-    Current current(ctx.dev);
+    OnStream on(ctx);
     diff_columns(ctx.dev.stream, op, dst, dst_ld, src, src_ld, index, count, rows, bytes, value);
 }
 
@@ -1398,7 +1486,7 @@ void device_launch_prefix(eg_plan_s& plan, std::int64_t count, std::int64_t of) 
         refuse(EG_NOT_WRITTEN, "unit '" + plan.unit->name + "': a launch over a prefix of the samples is not written for a unit with a group");
     const DeviceState& d = plan.ctx->dev;
     const eg_unit_s& u = *plan.unit;
-    Current current(d);
+    OnStream on(*plan.ctx);
     if (!u.stages.empty()) { launch_split(plan); return; }    // a split unit's launches, in order, over all its samples
     run_kernel(u, reinterpret_cast<CUfunction>(u.function), plan.params, exec::Partition{ 0, count, of },
                             reinterpret_cast<CUstream>(static_cast<std::uint64_t>(d.stream)), u.block > 0 ? static_cast<unsigned>(u.block) : resolved_block(d, u, of));
@@ -1411,27 +1499,27 @@ void device_launch_prefix(eg_plan_s& plan, std::int64_t count, std::int64_t of) 
 void device_mask_count(Context& ctx, const eg_plan_s& plan, const void* mask, std::int64_t n,
     unsigned width)
 {
-    Current current(ctx.dev);
+    OnStream on(ctx);
     mask_count(ctx.dev.stream, mask, n, width, reinterpret_cast<void*>(plan.device_counter), plan.finished.bytes());
 }
 
 std::int64_t device_finished(Context& ctx, const eg_plan_s& plan)
 {
-    Current current(ctx.dev);
+    OnStream on(ctx);
     return counter_read(ctx.dev.stream, plan);
 }
 
 void device_pair_sum(Context& ctx, bool f64, const void* in, std::int64_t n,
     void* hi, void* comp)
 {
-    Current current(ctx.dev);
+    OnStream on(ctx);
     reduce_step(ctx.dev.stream, f64 ? 1 : 0, 0, in, n, 1, hi, comp, true);
 }
 
 void device_event_op(
     Context& ctx, unsigned bytes, unsigned op, const void* planes)
 {
-    Current current(ctx.dev);
+    OnStream on(ctx);
     event_op(ctx.dev.stream, bytes, op, planes);
 }
 
@@ -1504,7 +1592,7 @@ void scan_leaf(Context& ctx, const host::ScanOp& s)
                                                       : (type.bits == 32 ? ScanElement::kUint32 : ScanElement::kUint64);
     const std::uint64_t stream = ctx.dev.stream;
     const std::size_t bytes = scan_state_bytes(type.bits, s.n);
-    Current current(ctx.dev);
+    OnStream on(ctx);
     if (ctx.dev_rec != nullptr) {
         void* state = alloc_async(stream, bytes, true);
         scan_step(stream, element, s.op, s.exclusive, at(s.in), at(s.out), s.n, state);
@@ -1541,7 +1629,7 @@ void compact_leaf(Context& ctx, const host::CompactOp& c)
     leaf.compact = c;
     note_leaf(ctx, "eg_compact", { { c.keep, 0, -1, "keep" }, { c.kept, 1, -1, "kept" }, { c.count, 1, -1, "count" } }, std::move(leaf));
     const std::uint64_t stream = ctx.dev.stream;
-    Current current(ctx.dev);
+    OnStream on(ctx);
     if (c.n == 0) {
         zero_bytes(stream, at(c.count), sizeof(std::uint32_t));
         return;
@@ -1616,7 +1704,7 @@ void* first_element(const eg_plane_s* p) { return static_cast<char*>(p->tensor->
 void queue_sort(Context& ctx, const host::OrderOp& o)
 {
     const std::uint64_t stream = ctx.dev.stream;
-    Current current(ctx.dev);
+    OnStream on(ctx);
     if (o.n == 0) {
         zero_bytes(stream, first_element(o.starts), static_cast<std::size_t>(o.bound + 1) * sizeof(std::uint32_t));
         return;
@@ -1783,7 +1871,7 @@ void reorder_leaf(Context& ctx, const host::ReorderOp& r)
     leaf.reorder = r;
     note_leaf(ctx, "eg_reorder", std::move(uses), std::move(leaf));
     const std::uint64_t stream = ctx.dev.stream;
-    Current current(ctx.dev);
+    OnStream on(ctx);
     if (r.n == 0) return;
     std::vector<DevicePlane> rows;    // a plane of a vector value is (rows..., n): each row moves by the same order
     unsigned widest = 1;
@@ -1840,7 +1928,7 @@ void device_reduce_leaf(Context& ctx, const host::ReduceOp& r)
     leaf.kind = Node::Reduce;
     leaf.reduce = r;
     note_leaf(ctx, "eg_reduce", { { r.in, 0, -1, "in" }, { r.out, 1, -1, "out" }, { r.comp, r.pair ? 1 : 0, -1, "comp" } }, std::move(leaf));
-    Current current(ctx.dev);
+    OnStream on(ctx);
     reduce_step(ctx.dev.stream, r.code, r.op == EG_REDUCE_ALL ? 3 : r.op, at(r.in), r.n, r.cols, at(r.out), at(r.comp), r.pair);
 }
 
@@ -1879,22 +1967,22 @@ void device_copy(Context& ctx, eg_plane_s* src, eg_plane_s* dst)
     if (bytes == 0 || ps == pd) return;
     if (crosses && ctx.dev_rec != nullptr) {    // one memcpy node of the capture, in the direction of the planes; the caller keeps the host plane alive until the graph has run
         EG_DRIVER(cuMemcpyAsync);
-        Current current(ctx.dev);
+        OnStream on(ctx);
         check(cuMemcpyAsync_(reinterpret_cast<CUdeviceptr>(pd), reinterpret_cast<CUdeviceptr>(ps), bytes, reinterpret_cast<CUstream>(static_cast<std::uint64_t>(ctx.dev.stream))), "cuMemcpyAsync");
         return;
     }
     if (s.device.device_type == kDLCPU) {
-        Current current(ctx.dev);
+        OnStream on(ctx);
         write_bytes(ctx.dev.stream, pd, ps, bytes);
         return;
     }
     if (t.device.device_type == kDLCPU) {
-        Current current(ctx.dev);
+        OnStream on(ctx);
         read_bytes(ctx.dev.stream, pd, ps, bytes);
         return;
     }
     if (ps < pd + bytes && pd < ps + bytes) refuse(EG_BAD_REQUEST, "eg_copy: the device planes overlap");
-    Current current(ctx.dev);
+    OnStream on(ctx);
     copy_step(ctx.dev.stream, pd, ps, bytes);
 }
 
@@ -1925,7 +2013,7 @@ void device_fft_run(
     leaf.src = in;
     leaf.dst = out;
     note_leaf(ctx, "eg_fft_run", { { in, 0, -1, "src" }, { out, 1, -1, "dst" } }, std::move(leaf));
-    Current current(ctx.dev);
+    OnStream on(ctx);
     fft_enqueue(*plan.dev, plan, at(in), at(out), plan.work, ctx.dev.stream);
     if (ctx.dev_rec == nullptr) return;
     ctx.dev_rec->ffts.push_back(&plan);
@@ -2337,7 +2425,7 @@ void device_runner_initial(Context& ctx, eg_runner_s& runner)
         }
         return;
     }
-    Current current(ctx.dev);
+    OnStream on(ctx);
     const std::uint64_t stream = ctx.dev.stream;
     const std::int64_t n = runner.plans[0]->n_samples;
     const unsigned cells[6] = { 0, 0, static_cast<unsigned>(n), static_cast<unsigned>(n), 0, 0 };    // every sample live
@@ -2356,7 +2444,7 @@ void device_runner_initial(Context& ctx, eg_runner_s& runner)
 bool device_active_compact(Context& ctx, eg_runner_s& runner, const void* mask,
     const std::vector<Owned>& owned, bool reorder)
 {
-    Current current(ctx.dev);
+    OnStream on(ctx);
     const std::uint64_t s = ctx.dev.stream;
     queue_compact(runner, s, mask);
     if (!reorder || !runner.act.reorder) return false;
@@ -2374,7 +2462,7 @@ bool device_active_compact(Context& ctx, eg_runner_s& runner, const void* mask,
 void device_active_restore(Context& ctx, eg_runner_s& runner, const void* mask,
     const std::vector<Owned>& owned)
 {
-    Current current(ctx.dev);
+    OnStream on(ctx);
     const std::vector<DevicePlane> planes = planes_of(owned);
     queue_restore(runner, ctx.dev.stream, mask, planes, reorder_scratch(runner.dev, runner.act.n, planes));
     runner.act.fire = false;
@@ -2430,7 +2518,7 @@ void device_run(Context& ctx, eg_runner_s* runner, eg_run_report* report)
     if (ctx.dev_rec != nullptr) return device_record_run(ctx, runner);    // a recorded run fills no report
     check_report(report);
     {    // refused before the run queues anything: its work would join the caller's graph and it could not read back
-        Current current(ctx.dev);
+        OnStream on(ctx);
         refuse_recorded_stream(ctx.dev.stream, "eg_run: a CUDA stream capture is recording the stream in scope; end the capture before the "
                                                "run, or record the run with eg_record_begin");
     }
@@ -3386,7 +3474,7 @@ void device_diff_read_saved(Context& ctx, GraphDiff& diff)
         raw[i].assign(static_cast<std::size_t>(graph->slots[i].capacity) * 3, 0u);
         items.push_back({ raw[i].data(), graph->slots[i].buffer, raw[i].size() * sizeof(std::uint32_t) });
     }
-    Current current(ctx.dev);
+    OnStream on(ctx);
     read_many(ctx.dev.stream, items);
     for (std::size_t t = 0; t < diff.plan.tests.size(); ++t) {
         const std::vector<int>& key = diff.plan.tests[t].key;
@@ -3541,7 +3629,7 @@ void device_graph_launch(Context& ctx, eg_graph* handle)
     device_quiet(ctx, "eg_graph_launch", EG_NOT_WRITTEN, "a graph inside a device graph is not written in this build of the door");
     const Replay replaying;    // the runners the graph holds run as its own, also after the caller freed its handles to them
     if (graph->failure) raise_step_failure(*graph->failure);    // a host node of an earlier replay failed
-    Current current(ctx.dev);
+    OnStream on(ctx);
     reapply_bindings(*graph);
     if (graph->diff != nullptr) diff_check_launch(*graph->diff);
     // A checked unit's cell starts clear once at each replay, for the plans launched in the captures and the plans of the runners alike: a piece that
@@ -3655,7 +3743,6 @@ void device_graphs_drop(Context& ctx) noexcept
 
 /** @brief The marker bit of a handle eg_stream_new makes: a driver stream is a pointer and never has it, so a handle and a
  *  caller's raw stream cannot be mistaken for each other. */
-constexpr std::uint64_t kMadeStreamTag = std::uint64_t{ 1 } << 63;
 
 /** @brief Refuse BAD_REQUEST naming @p call while a recording is open: the capture is on the stream in scope. */
 void refuse_stream_call_in_recording(const Context& ctx, const char* call)
@@ -3669,8 +3756,8 @@ void refuse_stream_call_in_recording(const Context& ctx, const char* call)
 std::uint64_t made_stream(
     const Context& ctx, std::uint64_t stream, const char* call)
 {
-    const auto at = ctx.dev.made_streams.find(stream);
-    if (at == ctx.dev.made_streams.end())
+    const auto at = ctx.dev.stream.made.find(stream);
+    if (at == ctx.dev.stream.made.end())
         refuse(EG_BAD_REQUEST, std::string(call) + ": stream handle " + std::to_string(stream) +
                " was not made by eg_stream_new on this context, or it was already freed");
     return at->second;
@@ -3689,7 +3776,7 @@ void check_raw_stream(
                std::to_string(ctx.dev.ordinal) + "'s primary context");
 }
 
-/** @brief eg_stream_use: make @p stream (0: eagle's own; a handle of eg_stream_new; or a raw stream of the context's device)
+/** @brief eg_stream_use: make @p stream (0: the context's own, the driver's default stream; a handle of eg_stream_new; or a raw stream of the context's device)
  *  the stream in scope of the calling thread; the launches, runs and replays that thread makes after it are ordered on it. */
 void device_stream_use(Context& ctx, std::uint64_t stream)
 {
@@ -3737,19 +3824,19 @@ void device_stream_new(
     CUstream made = nullptr;
     check(cuStreamCreate_(&made, CU_STREAM_NON_BLOCKING), "eg_stream_new: cuStreamCreate");
     const std::uint64_t handle = kMadeStreamTag | ++made_streams_serial;
-    ctx.dev.made_streams[handle] = reinterpret_cast<std::uint64_t>(made);
+    ctx.dev.stream.made[handle] = reinterpret_cast<std::uint64_t>(made);
     *stream = handle;
 }
 
 /** @brief eg_stream_free: wait for the work queued on the handle @p stream, hand the planes made on it to the context's own
- *  stream (their release must not name a dead stream) and destroy it; the calling thread's scope falls back to the own stream. */
+ *  stream (their release must not name a dead stream) and destroy it; every thread that had it in scope has the own stream in scope. */
 void device_stream_free(Context& ctx, std::uint64_t stream)
 {
     refuse_stream_call_in_recording(ctx, "eg_stream_free");
     const std::uint64_t queue = made_stream(ctx, stream, "eg_stream_free");
     EG_DRIVER(cuStreamSynchronize);
     EG_DRIVER(cuStreamDestroy);
-    Current current(ctx.dev);
+    OnStream on(ctx, ctx.dev.own_stream);    // the wait below would end a caller's capture
     check(cuStreamSynchronize_(reinterpret_cast<CUstream>(queue)), "eg_stream_free: cuStreamSynchronize");
     for (auto& block : ctx.dev.alloc_stream)
         if (block.second == queue) block.second = ctx.dev.own_stream;
@@ -3758,12 +3845,11 @@ void device_stream_free(Context& ctx, std::uint64_t stream)
         scan_state_free(at->second.data);
         ctx.dev.scan_state.erase(at);
     }
-    if (static_cast<std::uint64_t>(ctx.dev.stream) == queue) ctx.dev.stream = ctx.dev.own_stream;
     check(cuStreamDestroy_(reinterpret_cast<CUstream>(queue)), "eg_stream_free: cuStreamDestroy");
-    ctx.dev.made_streams.erase(stream);
+    ctx.dev.stream.made.erase(stream);    // a thread that had it in scope reads the context's own stream from here on
 }
 
-/** @brief eg_stream_sync: wait for the work queued on @p stream only (0: eagle's own, a handle of eg_stream_new, or a raw
+/** @brief eg_stream_sync: wait for the work queued on @p stream only (0: the driver's default stream, a handle of eg_stream_new, or a raw
  *  stream adopted by eg_stream_use); a host node of a device graph that failed meanwhile is reported as eg_sync does. */
 void device_stream_sync(Context& ctx, std::uint64_t stream)
 {
@@ -3778,7 +3864,7 @@ void device_stream_sync(Context& ctx, std::uint64_t stream)
         queue = stream;
     }
     EG_DRIVER(cuStreamSynchronize);
-    Current current(ctx.dev);
+    OnStream on(ctx, queue);
     check(cuStreamSynchronize_(reinterpret_cast<CUstream>(queue)), "eg_stream_sync: cuStreamSynchronize");
     for (DeviceGraph* g : ctx.dev_graphs)
         if (g->failure) raise_step_failure(*g->failure);
@@ -3836,7 +3922,7 @@ void device_event_record(Context& ctx, eg_event* event)
     refuse_event_in_recording(ctx, "eg_event_record");
     event_record(ctx, event);    // the refusals of a foreign handle or a recording, and the "recorded" fact
     EG_DRIVER(cuEventRecord);
-    Current current(ctx.dev);
+    OnStream on(ctx);
     check(cuEventRecord_(driver_event(ctx, event, "eg_event_record"), reinterpret_cast<CUstream>(static_cast<std::uint64_t>(ctx.dev.stream))),
           "eg_event_record: cuEventRecord");
 }
@@ -3847,7 +3933,7 @@ void device_event_wait(Context& ctx, eg_event* event)
     refuse_event_in_recording(ctx, "eg_event_wait");
     event_wait(ctx, event);    // the refusals of a foreign handle, a recording and an event never recorded
     EG_DRIVER(cuStreamWaitEvent);
-    Current current(ctx.dev);
+    OnStream on(ctx);
     check(cuStreamWaitEvent_(reinterpret_cast<CUstream>(static_cast<std::uint64_t>(ctx.dev.stream)), driver_event(ctx, event, "eg_event_wait"), 0),
           "eg_event_wait: cuStreamWaitEvent");
 }
@@ -3870,15 +3956,15 @@ void device_event_elapsed(
     *ms = static_cast<double>(elapsed);
 }
 
-/** @brief eg_sync: wait until every stream of the context is idle: eagle's own, every queue of eg_stream_new and the caller's
+/** @brief eg_sync: wait until every stream of the context is idle: the driver's default stream, every queue of eg_stream_new and the caller's
  *  raw stream when it is in scope (a host-only context has nothing queued). */
 void device_sync(Context& ctx)
 {
     if (ctx.dev.ordinal < 0) return;
     EG_DRIVER(cuStreamSynchronize);
-    Current current(ctx.dev);
+    OnStream on(ctx, ctx.dev.own_stream);
     check(cuStreamSynchronize_(reinterpret_cast<CUstream>(ctx.dev.own_stream)), "eg_sync: cuStreamSynchronize");
-    for (const auto& made : ctx.dev.made_streams)
+    for (const auto& made : ctx.dev.stream.made)
         check(cuStreamSynchronize_(reinterpret_cast<CUstream>(made.second)), "eg_sync: cuStreamSynchronize");
     const std::uint64_t scope = ctx.dev.stream;
     if (ctx.dev.adopted_streams.count(scope) != 0)    // a caller's stream is waited for while it is in scope; the caller owns the others

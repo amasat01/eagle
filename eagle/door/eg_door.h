@@ -2119,18 +2119,46 @@ eg_status eg_graph_node_enabled(eg_ctx* ctx, const eg_graph* graph, int32_t node
 eg_status eg_graph_node_enable(eg_ctx* ctx, eg_graph* graph, int32_t node, int32_t on);
 
 /**
- * Hand a built graph to another runtime. ``eg_graph_host_table`` writes to ``*table`` the ``eagle_host_table`` of a HOST graph (the type of
- * ``eagle/plugin/graph_handoff.h``: its first member is the entry ``eagle_host_table_run``, called from EVERY thread of the caller's OpenMP
- * region, or from one thread outside any region). The table holds the graph's launches in recording order, one barrier after each, over the
- * tiles of their plans. Only a graph of launches of HOST_TEAM plans of plain units (no stages, segments, groups, class dispatch, cells,
- * checks or live count) has one: any other node is refused NOT_WRITTEN by name, as is a graph ended with EG_RECORD_DIFF. The table
- * snapshots the plans' bindings: a ``eg_bind`` or ``eg_clear`` on one of them makes it stale, ``eagle_host_table_run`` then returns
- * EAGLE_HOST_TABLE_STALE and runs nothing, and the next ``eg_graph_host_table`` makes a new one. The table lives as long as the graph. A table of the door refuses a range run with
- * EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL and runs nothing, because no unit states that it is sample local.
- * ``eg_graph_driver_graph`` writes to ``*handle`` the ``CUgraph`` of a DEVICE graph that is one capture (a run of a runner or a host call
- * splits a recording into steps: refused NOT_WRITTEN by name). The handle is borrowed: valid while the graph lives, to be added to another
- * CUDA graph as a child node (which copies it); the graph must outlive what runs the copy, whose host nodes hold the graph's references.
- * Status of both: OK; BAD_REQUEST (a NULL, freed or foreign graph, a NULL answer pointer, the other side's graph).
+ * Hand a built graph to another runtime. ``eg_graph_host_table`` writes to
+ * ``*table`` the ``eagle_host_table`` of a HOST graph (the type of
+ * ``eagle/plugin/graph_handoff.h``: its first member is the entry
+ * ``eagle_host_table_run``, called from EVERY thread of the caller's OpenMP
+ * region, or from one thread outside any region). The table holds the graph's
+ * launches in recording order, one barrier after each, over the tiles of their
+ * plans. Only a graph of launches of HOST_TEAM plans of plain units (no stages,
+ * segments, groups, class dispatch, cells, checks or live count) has one: any
+ * other node is refused NOT_WRITTEN by name, as is a graph ended with
+ * EG_RECORD_DIFF. The table snapshots the plans' bindings: a ``eg_bind`` or
+ * ``eg_clear`` on one of them makes it stale, ``eagle_host_table_run`` then
+ * returns EAGLE_HOST_TABLE_STALE and runs nothing, and the next
+ * ``eg_graph_host_table`` makes a new one. A new table frees the arrays of the
+ * graph's stale tables and keeps their heads: a stale pointer answers
+ * EAGLE_HOST_TABLE_STALE as long as the graph lives.
+ * ``eagle_host_table_run_range`` runs the samples [base, base + count) on the
+ * calling thread when the table's launches read and write only their own
+ * samples' rows, decided once when the table is made from each unit's record
+ * and the planes its launches bind. It returns
+ * EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL and runs nothing when a unit writes other
+ * samples' rows (CROSS_SAMPLE_WRITE) or has a ZEROED slot; when a plane a
+ * launch writes overlaps a plane bound to a LOOKUP or WIDE_IN slot, or to a
+ * SHARED, PARAM_PLANE or GATHER slot, of any launch; when two overlapping
+ * planes, one of them written, are not the same view bound to per-sample slots;
+ * or when the launches count different samples. A rebinding (``eg_bind``,
+ * ``eg_clear``) of any plan of the context first closes the context's gate to
+ * new runs, which return EAGLE_HOST_TABLE_STALE (``eg_graph_host_table`` then
+ * hands back the same table while it is not stale), and waits only for the runs
+ * already inside. The caller's obligations, not checked: concurrent
+ * ``run_range`` calls name disjoint ranges; no ``run`` of a table while a
+ * ``run_range`` of it runs; no ``eg_launch``, ``eg_graph_launch`` or
+ * ``eg_reverse`` of a plan the table runs while a run of the table is inside;
+ * no ``eg_graph_free`` of the graph while a run of its table is inside.
+ * ``eg_graph_driver_graph`` writes to ``*handle`` the ``CUgraph`` of a DEVICE
+ * graph that is one capture (a run of a runner or a host call splits a
+ * recording into steps: refused NOT_WRITTEN by name). The handle is borrowed:
+ * valid while the graph lives, to be added to another CUDA graph as a child
+ * node (which copies it); the graph must outlive what runs the copy, whose host
+ * nodes hold the graph's references. Status of both: OK; BAD_REQUEST (a NULL,
+ * freed or foreign graph, a NULL answer pointer, the other side's graph).
  */
 eg_status eg_graph_host_table(eg_ctx* ctx, eg_graph* graph, const void** table);
 eg_status eg_graph_driver_graph(eg_ctx* ctx, const eg_graph* graph, uint64_t* handle);
@@ -2170,11 +2198,16 @@ eg_status eg_device_props(eg_ctx* ctx, int32_t device, struct eg_device_props* o
 /** The raw stream that is the device driver's default stream (CUDA's legacy default stream, ``CU_STREAM_LEGACY``): the
  *  queue a caller means when its framework names none, and the context's own stream: what is launched with no stream in
  *  scope is ordered with the work CuPy and PyTorch queue there, with no host wait. Passed to ``eg_stream_use`` like any
- *  raw stream; 0 names the same queue. */
+ *  raw stream; 0 names the same queue.
+ *  While a CUDA stream capture of a blocking stream is open anywhere in the process, the driver takes no work on this queue
+ *  and gives the capture up when work is tried: with this queue in scope, every call that queues work or waits is refused
+ *  BAD_REQUEST naming the capture, before the driver is asked, and the capture goes on. A free is never refused: it is held
+ *  and done by the first later call of any context that queues work once the capture has ended. */
 #define EG_STREAM_DRIVER_DEFAULT 1
 
-/** Make ``stream`` (a raw stream of the context's device, 0: eagle's own) the
- *  context's stream scope (seam ``stream_create`` over an external stream).
+/** Make ``stream`` (a raw stream of the context's device, 0: the context's
+ *  own, which is the driver's default stream) the context's stream scope
+ *  (seam ``stream_create`` over an external stream).
  *  Device memory eagle makes while a stream is in scope is released on that
  *  stream, after the work queued there: the caller keeps a stream it passed
  *  alive until every plane and plan made while it was in scope is freed. */
@@ -2190,9 +2223,10 @@ eg_status eg_stream_use(eg_ctx* ctx, uint64_t stream);
  *  context: it has one queue"); NOT_WRITTEN (a device context of a library that has not written it). */
 eg_status eg_stream_new(eg_ctx* ctx, const char* device, uint64_t* stream);
 
-/** Release a queue ``eg_stream_new`` made, after the work queued on it. If it is the stream in scope, the context's own
- *  stream is in scope again. The handle is dead on return. Status: OK; BAD_REQUEST (a handle the context did not make or
- *  already freed, a host-only context: "host-only context: it has one queue"); NOT_WRITTEN (as ``eg_stream_new``). */
+/** Release a queue ``eg_stream_new`` made, after the work queued on it. Every thread that has it in scope has the context's
+ *  own stream in scope again. The handle is dead on return. Status: OK; BAD_REQUEST (a handle the context did not make or
+ *  already freed, an open capture of a blocking stream, which the wait would end, a host-only context: "host-only context:
+ *  it has one queue"); NOT_WRITTEN (as ``eg_stream_new``). */
 eg_status eg_stream_free(eg_ctx* ctx, uint64_t stream);
 
 /** Block until every node queued on ``stream`` (a handle of ``eg_stream_new``, or a raw stream adopted with

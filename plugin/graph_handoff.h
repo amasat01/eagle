@@ -16,19 +16,34 @@
  * every node in order, so a sample's step k precedes its step k + 1 in that
  * thread. `eagle_host_table_range_granule(table)` reads the range granule in
  * samples (8, one cache line of doubles); `base` must be a multiple of it and
- * the range ends on a granule boundary or at the last sample, else it returns EAGLE_HOST_TABLE_BAD_RANGE
- * and runs nothing. A table with a node that couples samples (a
- * `wide_out` or `accum_out` plane, or a `lookup` or `wide_in` plane that a
- * node of the table writes) returns
- * EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL; `eagle_host_table_run` still runs it.
+ * the range ends on a granule boundary or at the last sample, else it returns
+ * EAGLE_HOST_TABLE_BAD_RANGE and runs nothing; a count of 0 is OK and runs
+ * nothing. The backend decides once, when it makes the table, from each
+ * launch's compiled unit and the planes it binds, whether a range may run: a
+ * node that writes rows of other samples or accumulates, a written plane that
+ * another read (at a computed index, a shared or gathered parameter) or an
+ * overlapping view of it shares, or nodes that count different samples make
+ * the table return EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL and run nothing;
+ * `eagle_host_table_run` still runs it.
  * The struct grew: `run` is still its first member, so an older caller is
  * unaffected, but a caller built against this header may call `run_range` and
  * `range_granule` only on a table made by an eagle that has them.
  *
  * The table holds the pointers of the planes bound when it was made (a
  * snapshot). `bind` or a rebuild of the graph makes it stale; a stale table
- * is refused, never run. Keep the handle (or the Graph) alive while it runs.
- * The entry never takes the GIL.
+ * is refused, never run, and its pointer answers EAGLE_HOST_TABLE_STALE as
+ * long as the graph lives (a newer table frees its arrays). A `bind` of any
+ * plan of the same context makes a run that starts meanwhile return
+ * EAGLE_HOST_TABLE_STALE: call `host_table()` again, which hands back the same
+ * table while it is not stale. The entry never takes the GIL.
+ *
+ * The caller's obligations, which the table does not check:
+ *  - concurrent `eagle_host_table_run_range` calls name disjoint ranges;
+ *  - no `eagle_host_table_run` of a table while a range of it runs;
+ *  - no launch, graph launch or reverse of a plan the table runs while a run
+ *    of the table is inside;
+ *  - the graph (the handle or the Graph) is not freed while a run of its
+ *    table is inside.
  *
  * Plain C: no aether, no CUDA, no Python. */
 #ifndef EAGLE_PLUGIN_GRAPH_HANDOFF_H

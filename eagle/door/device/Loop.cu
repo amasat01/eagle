@@ -140,6 +140,51 @@ void free_async(std::uint64_t alloc_stream, std::uint64_t current, void* data) n
     (void)cudaFreeAsync(data, freed_on);
 }
 
+RelaxedCapture::RelaxedCapture() noexcept {
+    cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
+    (void)cudaThreadExchangeStreamCaptureMode(&mode);
+    outer_ = static_cast<int>(mode);
+}
+
+RelaxedCapture::~RelaxedCapture() {
+    auto mode = static_cast<cudaStreamCaptureMode>(outer_);
+    (void)cudaThreadExchangeStreamCaptureMode(&mode);
+}
+
+bool free_or_hold(std::uint64_t alloc_stream, std::uint64_t current, void* data, HeldFree& held) noexcept {
+    const RelaxedCapture relaxed;
+    const auto blocked = [](std::uint64_t stream) {
+        const auto s = reinterpret_cast<cudaStream_t>(stream);
+        if (s == cudaStreamLegacy) return default_stream_blocked();
+        cudaStreamCaptureStatus capturing = cudaStreamCaptureStatusNone;
+        return cudaStreamIsCapturing(s, &capturing) == cudaSuccess && capturing != cudaStreamCaptureStatusNone;
+    };
+    const std::uint64_t streams[2] = { alloc_stream, current };
+    const bool closed[2] = { blocked(alloc_stream), blocked(current) };
+    if (!closed[0] && !closed[1]) {
+        free_async(alloc_stream, current, data);
+        return true;
+    }
+    held = HeldFree{ data, { nullptr, nullptr } };
+    for (int i = 0; i < 2; ++i) {    // a queue that takes work is marked here; the default stream orders itself with a blocking one
+        cudaEvent_t mark = nullptr;
+        if (closed[i] || cudaEventCreateWithFlags(&mark, cudaEventDisableTiming) != cudaSuccess) continue;
+        (void)cudaEventRecord(mark, reinterpret_cast<cudaStream_t>(streams[i]));
+        held.after[i] = mark;
+    }
+    return false;
+}
+
+void free_held(const HeldFree& held) noexcept {
+    const RelaxedCapture relaxed;
+    for (void* mark : held.after) {
+        if (mark == nullptr) continue;
+        (void)cudaStreamWaitEvent(cudaStreamLegacy, static_cast<cudaEvent_t>(mark), 0);
+        (void)cudaEventDestroy(static_cast<cudaEvent_t>(mark));
+    }
+    (void)cudaFreeAsync(held.data, cudaStreamLegacy);
+}
+
 void cells_write(std::uint64_t stream, std::uint64_t cells, const unsigned* values, unsigned count) {
     EAGLE_CHECK_ALWAYS(cudaMemcpyAsync(reinterpret_cast<void*>(cells), values, count * sizeof(unsigned),
                                        cudaMemcpyHostToDevice, reinterpret_cast<cudaStream_t>(stream)));
@@ -604,15 +649,25 @@ void cell_fold(std::uint64_t stream, CellElement element, const void* in, const 
     EAGLE_CHECK_ALWAYS(cudaGetLastError());
 }
 
-void refuse_recorded_stream(std::uint64_t stream, const char* why) {
+bool default_stream_blocked() noexcept {
+    // asked, the driver leaves the capture as it is; work queued there would end it, whichever thread opened it
     cudaStreamCaptureStatus capturing = cudaStreamCaptureStatusNone;
-    const cudaError_t asked = cudaStreamIsCapturing(reinterpret_cast<cudaStream_t>(stream), &capturing);
-    if (asked == cudaErrorStreamCaptureImplicit) {    // the default stream orders with the stream being captured: the driver allows no work on it
-        (void)cudaGetLastError();
-        refuse(EG_BAD_REQUEST, "a CUDA stream capture is open on this thread and the driver's default stream, which is in scope, cannot "
-                               "take work before it ends: end the capture, or put the captured stream in scope");
-    }
-    EAGLE_CHECK_ALWAYS(asked);
+    if (cudaStreamIsCapturing(cudaStreamLegacy, &capturing) != cudaErrorStreamCaptureImplicit) return false;
+    (void)cudaGetLastError();
+    return true;
+}
+
+void refuse_blocked_default_stream() {
+    if (default_stream_blocked())
+        refuse(EG_BAD_REQUEST, "a CUDA stream capture is open and the driver's default stream, on which this call works, cannot take "
+                               "work before it ends: end the capture, or put the captured stream in scope");
+}
+
+void refuse_recorded_stream(std::uint64_t stream, const char* why) {
+    const auto s = reinterpret_cast<cudaStream_t>(stream);
+    if (s == cudaStreamLegacy) refuse_blocked_default_stream();
+    cudaStreamCaptureStatus capturing = cudaStreamCaptureStatusNone;
+    EAGLE_CHECK_ALWAYS(cudaStreamIsCapturing(s, &capturing));
     if (capturing != cudaStreamCaptureStatusNone) refuse(EG_BAD_REQUEST, why);
 }
 

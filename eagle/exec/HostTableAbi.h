@@ -14,7 +14,8 @@ extern "C" {
 #define EAGLE_HOST_TABLE_STALE 1    /* the graph was bound again or rebuilt since the table was made */
 #define EAGLE_HOST_TABLE_FAILED 2   /* a node threw; the planes are partly written */
 #define EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL                                      \
-    3 /* run_range: some node couples samples; use run */
+    3 /* run_range: a node reads or writes other samples' rows, or the nodes   \
+         count different samples; use run */
 #define EAGLE_HOST_TABLE_BAD_RANGE                                             \
     4 /* run_range: not whole granules, or outside the samples */
 
@@ -33,8 +34,9 @@ static inline int eagle_host_table_run(const eagle_host_table* table) { return t
  * OpenMP construct: several threads may call it at once on disjoint ranges.
  * `base` must be a multiple of the range granule and the range must end on a
  * granule boundary or at the last sample, else EAGLE_HOST_TABLE_BAD_RANGE and
- * nothing runs. A table whose nodes couple samples refuses with
- * EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL. */
+ * nothing runs. A table with a node that reads or writes rows of other
+ * samples, or whose nodes count different samples, refuses with
+ * EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL and nothing runs. */
 static inline int eagle_host_table_run_range(
     const eagle_host_table* table, long long base, long long count)
 {
@@ -58,10 +60,9 @@ static inline const char* eagle_host_table_message(int status)
         ? "eagle host table: the graph was bound again or rebuilt since the "
           "table was made; call host_table() again"
         : status == EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL
-        ? "eagle host table: the table cannot run a sample range, because a "
-          "node "
-          "couples samples or no unit states that it is sample local; use "
-          "eagle_host_table_run"
+        ? "eagle host table: a node of the table reads or writes rows of other "
+          "samples, or its nodes count different samples, so the table cannot "
+          "run a sample range; use eagle_host_table_run"
         : status == EAGLE_HOST_TABLE_BAD_RANGE
         ? "eagle host table: the range is not whole granules, or lies outside "
           "the "

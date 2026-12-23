@@ -60,6 +60,32 @@ void* alloc_async(std::uint64_t stream, std::size_t bytes, bool zero);
  *  @p current before this call has run (0-safe); no host wait. */
 void free_async(std::uint64_t alloc_stream, std::uint64_t current, void* data) noexcept;
 
+/** @brief While it lives, the calling thread may free memory beside a CUDA stream capture of its own: in the driver's
+ *  stricter capture modes a free ends the capture. */
+class RelaxedCapture {
+public:
+    RelaxedCapture() noexcept;
+    ~RelaxedCapture();
+    RelaxedCapture(const RelaxedCapture&) = delete;
+    RelaxedCapture& operator=(const RelaxedCapture&) = delete;
+
+private:
+    int outer_;    ///< the thread's own capture mode, put back at the end
+};
+
+/** @brief An allocation whose free waits for a caller's stream capture to end. It names no stream, so none need outlive it. */
+struct HeldFree {
+    void* data = nullptr;
+    void* after[2] = { nullptr, nullptr };    ///< events marking what the free comes after on the streams that took work when it was asked
+};
+
+/** @brief ``free_async``, or, while a caller's capture keeps either stream from taking work, nothing: false, with the free in
+ *  @p held. What a captured non-blocking stream ran before its capture began is the one thing a held free does not wait for. */
+bool free_or_hold(std::uint64_t alloc_stream, std::uint64_t current, void* data, HeldFree& held) noexcept;
+
+/** @brief Queue a held free on the driver's default stream, which must take work again. */
+void free_held(const HeldFree& held) noexcept;
+
 /** @brief Write @p count host values into device @p cells, stream-ordered on @p stream. */
 void cells_write(std::uint64_t stream, std::uint64_t cells, const unsigned* values, unsigned count);
 
@@ -208,6 +234,13 @@ void event_op(std::uint64_t stream, unsigned bytes, unsigned op, const void* pla
 
 /** @brief The free bytes of the current device. */
 std::int64_t free_bytes();
+
+/** @brief Whether a CUDA stream capture of any thread keeps the driver's default stream from taking work: the capture of a
+ *  blocking stream, which the default stream orders with. Asking leaves the capture as it is. */
+bool default_stream_blocked() noexcept;
+
+/** @brief Refuse (EG_BAD_REQUEST, naming the capture) while ``default_stream_blocked``. */
+void refuse_blocked_default_stream();
 
 /** @brief Refuse (EG_BAD_REQUEST, with @p why) when a CUDA stream capture is recording @p stream. */
 void refuse_recorded_stream(std::uint64_t stream, const char* why);
