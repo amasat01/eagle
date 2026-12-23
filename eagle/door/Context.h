@@ -359,7 +359,7 @@ struct GemmCall {
 /** @brief A unit's gemm record (eg_unit_meta.gemm): the products a DEVICE plan runs instead of a kernel. */
 struct GemmFacts {
     bool present = false;
-    std::int64_t lane_fanin = 0;
+    std::int64_t sample_fanin = 0;
     std::vector<GemmCall> calls;
 };
 
@@ -403,7 +403,7 @@ struct GroupFacts {
 /** @brief A team plane of a split unit (eg_unit_team_plane), copied at eg_unit_load. */
 struct TeamPlaneFacts {
     std::int32_t dtype = 0, unit = 0, layout = 0, wide = 0;
-    std::int64_t per_lane = 1, fill = 0;
+    std::int64_t size = 1, fill = 0;
     bool fill_promised = false;
     std::string name;
     std::int32_t keyed = -1;                  ///< unit KEY: the record in the unit's keyed table, else -1
@@ -424,7 +424,7 @@ struct StageFacts {
     bool held = false;                        ///< a reference to ``unit`` is held (a dep)
     std::string ref_name;                     ///< the stage reference, resolved against deps at load
     std::array<std::uint8_t, EG_DIGEST_BYTES> ref_digest{};
-    std::int32_t space = EG_STAGE_LANES;      ///< what the stage ranges over: the lanes, the run (one call after the folds before it) or the keys of ``keyed``
+    std::int32_t space = EG_STAGE_SAMPLES;    ///< what the stage ranges over: the samples, the run (one call after the folds before it) or the keys of ``keyed``
     bool team = false;
     std::int32_t grid = 0, threads = 1, warps = 1, lanes = 1, groups = 1;
     std::int32_t keyed = -1;                  ///< grid KEYS or space KEYS: the record in the source unit's keyed table, else -1
@@ -486,14 +486,14 @@ inline std::int64_t elements(const DLTensor& t) {
 }
 
 /** @brief The 40-byte mirror of the team plane @p d (made by eagle for @p t) that a mirror slot reads: the plane's own pitches,
- *  plane-major (per_lane, units) or lane-major (units, per_lane). */
+ *  plane-major (size, units) or unit-major (units, size). */
 inline plugin::GRefMirror team_mirror(const DLTensor& d, const TeamPlaneFacts& t, std::int32_t device_type) {
-    const std::uint64_t units = static_cast<std::uint64_t>(elements(d) / t.per_lane);
+    const std::uint64_t units = static_cast<std::uint64_t>(elements(d) / t.size);
     plugin::GRefMirror m;
     m.data_ = reinterpret_cast<double*>(static_cast<char*>(d.data) + d.byte_offset);
     m.samples_ = units;
     m.compStride_ = t.layout == EG_LAYOUT_PLANE_MAJOR ? units : 1;
-    m.sampleStride_ = t.layout == EG_LAYOUT_PLANE_MAJOR ? 1 : static_cast<std::uint64_t>(t.per_lane);
+    m.sampleStride_ = t.layout == EG_LAYOUT_PLANE_MAJOR ? 1 : static_cast<std::uint64_t>(t.size);
     m.deviceType_ = device_type;
     m.deviceId_ = 0;
     return m;
@@ -929,7 +929,7 @@ struct DeviceState {
     std::uint64_t context = 0;                ///< its primary context (a CUcontext), retained while the context lives
     ThreadStream stream;                      ///< the stream in scope for the calling thread (a CUstream): eagle's own, a queue of eg_stream_new, or the caller's (eg_stream_use)
     std::uint64_t capture_stream = 0;         ///< made on the first capture of work on the driver's default stream, destroyed with the context
-    std::uint64_t own_stream = 0;             ///< eagle's own stream, destroyed with the context
+    std::uint64_t own_stream = 0;             ///< the stream with nothing in scope: the driver's default stream, never destroyed
     std::unordered_map<std::uint64_t, std::uint64_t> made_streams;   ///< eg_stream_new handle (bit 63 set, never a driver pointer) -> its CUstream
     std::unordered_set<std::uint64_t> adopted_streams;               ///< raw streams the caller passed to eg_stream_use (never destroyed here)
     std::unordered_map<const void*, std::uint64_t> events;           ///< eg_event handle -> its CUevent (device/Device.cpp)

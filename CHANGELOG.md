@@ -10,6 +10,7 @@ This section covers what changes from 0.7.3. eagle is no longer a Python package
 
 - **The `eagle` Python package is deleted.** `import eagle` no longer works and no wheel is published. Launching, planning, graphs, runners, recording and reverse are hawk calls (`hawk.deploy`, `plan.bind`, `hawk.Graph`, `hawk.simulate`, `hawk.reverse`); the hawk migration page gives the call that replaces each old one. The C door (`eagle/door/eg_door.h`) is the interface of the runtime; it is not a Python API.
 - **The sidecar `scalar_type` `softdouble` is now `banded`** (dtype code 13). Write `banded` in a hand-made sidecar.
+- **The run door and the unit record say sample for one of the N inputs** (door major 5, unit meta schema major 6): `EG_UNIT_SAMPLE`, `EG_STAGE_SAMPLES`, `EG_REGIME_SAMPLES`, `EG_GEMM_PER_SAMPLE`, `eg_unit_gemm.sample_fanin`, `eg_graph_node.n_samples`, and the team plane's `size` (was `per_lane`); a reduce or scan's `index` is the index of the winning sample. Values and layouts are unchanged; a unit library built for an earlier schema is refused by its major.
 
 ### Removed
 

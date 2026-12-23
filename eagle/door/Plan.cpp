@@ -593,10 +593,10 @@ std::vector<GemmCall> resolve_gemm(const eg_unit_s& unit, std::int64_t n_samples
         GemmCall& c = calls[i];
         const std::string at = "unit '" + unit.name + "' gemm calls[" + std::to_string(i) + "]";
         for (std::int64_t* e : { &c.a_rows, &c.a_cols, &c.b_rows, &c.b_cols, &c.c_rows, &c.c_cols }) {
-            if (*e == EG_GEMM_PER_LANE) {
-                if (n_samples % g.lane_fanin != 0)
-                    refuse(EG_BAD_REQUEST, at + ": n_samples " + std::to_string(n_samples) + " is not divisible by lane_fanin " + std::to_string(g.lane_fanin));
-                *e = n_samples / g.lane_fanin;
+            if (*e == EG_GEMM_PER_SAMPLE) {
+                if (n_samples % g.sample_fanin != 0)
+                    refuse(EG_BAD_REQUEST, at + ": n_samples " + std::to_string(n_samples) + " is not divisible by sample_fanin " + std::to_string(g.sample_fanin));
+                *e = n_samples / g.sample_fanin;
             }
             if (*e < 1 || *e > kGemmMaxExtent)
                 refuse(EG_BAD_REQUEST, at + ": the extent " + std::to_string(*e) + " (n_samples " + std::to_string(n_samples) + ") is outside 1 .. " +
@@ -792,7 +792,7 @@ DLDataType cell_row_dtype(CellElement element) {
     refuse(EG_FAULT, "a row of a cell with an element this door does not know");
 }
 
-/** @brief The scratch plane of team plane @p t: per_lane elements per unit, the units counted by the plane's unit (a TARGET plane's from @p cells, the
+/** @brief The scratch plane of team plane @p t: size elements per unit, the units counted by the plane's unit (a TARGET plane's from @p cells, the
  *  cells of the caller's target plane); a placed wide value is one unit on the host, whole warps of 32 on the device. Full of its fill, made once. */
 static eg_plane_s* make_team_plane(Context& ctx, const eg_unit_s& unit,
     const TeamPlaneFacts& t, std::int64_t n, bool device, std::int64_t cells)
@@ -800,10 +800,10 @@ static eg_plane_s* make_team_plane(Context& ctx, const eg_unit_s& unit,
     const std::int64_t count = t.unit == EG_UNIT_ONCE ? 1 : t.unit == EG_UNIT_KEY ? key_count(unit, unit.keyed[static_cast<std::size_t>(t.keyed)], n)
                              : t.unit == EG_UNIT_TARGET ? chunks_of(n, cells, unit.scatter_chunks) * cells : n;
     const std::int64_t units = t.wide != EG_WIDE_WARP_TILED ? count : device ? (count + 31) / 32 * 32 : 1;
-    const std::int64_t size = std::max<std::int64_t>(1, t.per_lane * units);
+    const std::int64_t size = std::max<std::int64_t>(1, t.size * units);
     const DLDataType elem = scratch_dtype(t.dtype, unit.precision);
     std::vector<std::int64_t> shape{ size };
-    if (t.layout == EG_LAYOUT_PLANE_MAJOR && t.per_lane != 1) shape = { t.per_lane, size / t.per_lane };
+    if (t.layout == EG_LAYOUT_PLANE_MAJOR && t.size != 1) shape = { t.size, size / t.size };
     return make_plane(ctx, elem, shape, device);
 }
 
@@ -823,7 +823,7 @@ static void refuse_partial_stages(const eg_unit_s& unit, std::int64_t n)
         if (!st.cells_in.empty() || !st.cells_out.empty()) refuse_stage(st.ref_name, "folds or reads a cell over every sample");
     }
     for (const TeamPlaneFacts& t : unit.team_planes)
-        if (t.unit != EG_UNIT_LANE)
+        if (t.unit != EG_UNIT_SAMPLE)
             refuse(EG_BAD_REQUEST, "unit '" + unit.name + "' passes the scratch plane '" + t.name + "' between its stages, one slice for more than one "
                    "sample, so the unit reads every sample: plan the whole range [0, " + std::to_string(n) + ")");
 }
@@ -993,11 +993,11 @@ void plan_new(Context& ctx, const eg_plan_desc* desc, eg_plan** out)
             }
             if (device) device_cell_work(*plan);
         }
-        std::vector<std::int64_t> sizes;    // the scratch the stages share: per_lane elements per unit; a placed wide value is one unit on the host, whole warps of 32 on the device
+        std::vector<std::int64_t> sizes;    // the scratch the stages share: size elements per unit; a placed wide value is one unit on the host, whole warps of 32 on the device
         for (const TeamPlaneFacts& t : d.unit->team_planes) {
             const std::int64_t count = t.unit == EG_UNIT_ONCE ? 1 : t.unit == EG_UNIT_KEY ? key_count(*d.unit, d.unit->keyed[static_cast<std::size_t>(t.keyed)], d.n_samples) : d.n_samples;
             const std::int64_t units = t.wide != EG_WIDE_WARP_TILED ? count : device ? (count + 31) / 32 * 32 : 1;
-            sizes.push_back(t.unit == EG_UNIT_TARGET ? 0 : std::max<std::int64_t>(1, t.per_lane * units));    // a TARGET plane is made when its target is bound
+            sizes.push_back(t.unit == EG_UNIT_TARGET ? 0 : std::max<std::int64_t>(1, t.size * units));    // a TARGET plane is made when its target is bound
             if (device && t.fill_promised && t.wide == EG_WIDE_NONE && t.dtype == EG_DTYPE_REAL && d.unit->precision == EG_PRECISION_EMULATED && t.fill != 0)
                 refuse(EG_NOT_WRITTEN, "unit '" + d.unit->name + "': team plane '" + t.name + "' is refilled with a nonzero emulated value on the device, which is not written");
         }
@@ -1064,9 +1064,9 @@ void plan_new(Context& ctx, const eg_plan_desc* desc, eg_plan** out)
                 for (const TeamPlaneFacts& t : m->team_planes) {
                     const std::int64_t count = t.unit == EG_UNIT_ONCE ? 1 : d.n_samples;
                     const std::int64_t units = t.wide != EG_WIDE_WARP_TILED ? count : device ? (count + 31) / 32 * 32 : 1;
-                    const std::int64_t size = std::max<std::int64_t>(1, t.per_lane * units);
+                    const std::int64_t size = std::max<std::int64_t>(1, t.size * units);
                     std::vector<std::int64_t> shape{ size };
-                    if (t.layout == EG_LAYOUT_PLANE_MAJOR && t.per_lane != 1) shape = { t.per_lane, size / t.per_lane };
+                    if (t.layout == EG_LAYOUT_PLANE_MAJOR && t.size != 1) shape = { t.size, size / t.size };
                     const DLDataType elem = scratch_dtype(t.dtype, d.unit->precision);
                     plan->segteam.back().push_back(make_plane(ctx, elem, shape, device));
                 }

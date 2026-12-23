@@ -97,7 +97,7 @@ extern "C" {
 
 /* ---- version ------------------------------------------------------------- */
 
-#define EG_DOOR_VERSION_MAJOR 4u
+#define EG_DOOR_VERSION_MAJOR 5u
 
 /* ---- status: one value per refusal kind ---------------------------------- */
 
@@ -272,7 +272,7 @@ struct eg_library_info {
 /** INPUT to ``eg_plan_new``. The range the partitions cut is the samples [0, n_samples); for a thread-box unit it is
  *  its threads, [0, ceil(n_samples / (t * stride)) * stride), so a partition counts threads and never splits a box.
  *  A unit that reads an index set or a prefix count takes ONE partition, whose [base, base + count) are POSITIONS of
- *  the set (the first entries of its map, or the first lanes of a prefix); a launch runs those below the live count. */
+ *  the set (the first entries of its map, or the first samples of a prefix); a launch runs those below the live count. */
 struct eg_plan_desc {
     uint32_t struct_size;
     uint32_t flags;               /**< EG_PLAN_SPLIT_EVENLY or 0 */
@@ -280,10 +280,10 @@ struct eg_plan_desc {
     eg_structure structure;
     eg_reduce_policy policy;      /**< order of the unit's sums over samples */
     int64_t n_samples;            /**< 0 up to what the unit's holders count, else BAD_REQUEST naming the holder. A device structure counts up to
-                                       2^32 - 1. A host structure keeps lanes in 64 bits, so a unit of 8-byte addresses whose index map is
+                                       2^32 - 1. A host structure keeps sample indices in 64 bits, so a unit of 8-byte addresses whose index map is
                                        64-bit runs over any count; a unit of 4-byte addresses (its address type and its NSAMPLES uniform are
                                        uint32) or with a uint32 finished counter is limited to 2^32 - 1, and one with an active map,
-                                       a 32-bit index map, a KEY group, a segmented group or a cell that takes a position (int32 lanes) to
+                                       a 32-bit index map, a KEY group, a segmented group or a cell that takes a position (int32 sample indices) to
                                        2^31 - 1 */
     int64_t n_partitions;         /**< 0: one partition, the whole range; with EG_PLAN_SPLIT_EVENLY the number of parts (>= 1) */
     const int64_t* part_base;     /**< n_partitions entries, else NULL (always NULL with EG_PLAN_SPLIT_EVENLY) */
@@ -594,10 +594,11 @@ struct eg_plan_counters {
 /** INPUT to ``eg_reduce``: ``in`` is (columns, n) samples-last; ``out`` holds
  * columns.
  *  ``index`` (write; int32, ``columns`` elements; NULL: no position) receives
- * the lane of each column's winner and is legal for EG_REDUCE_MIN and
- * EG_REDUCE_MAX only. Min and max then fold pairs (value, lane): the smaller
- * (larger) value wins, equal values go to the lower lane, and a NaN is never a
- * candidate. A column whose elements are all NaN has position ``n`` (no lane)
+ * the index of the winning sample of each column and is legal for
+ * EG_REDUCE_MIN and EG_REDUCE_MAX only. Min and max then fold pairs (value,
+ * index): the smaller (larger) value wins, equal values go to the lower index,
+ * and a NaN is never a candidate. A column whose elements are all NaN has
+ * position ``n`` (no sample)
  *  and its value is NaN, as the reduction without ``index`` returns there. The
  * result does not depend on the thread count. */
 struct eg_reduce_desc {
@@ -608,7 +609,7 @@ struct eg_reduce_desc {
     eg_plane* comp;          /**< compensation companion, or NULL */
     eg_reduce_op op;
     eg_reduce_policy policy;
-    eg_plane* index;         /**< the winner's lane per column (int32), or NULL */
+    eg_plane* index;         /**< the index of the winning sample per column (int32), or NULL */
 };
 
 /** What ``eg_scan`` folds: the running sum, minimum or maximum. */
@@ -624,11 +625,11 @@ typedef int32_t eg_scan_op;
  * run-time axis, one scalar type and one extent.
  *  ``index`` (write; int32 of the same extent; NULL: no winner) receives the
  * running winner of a minimum or maximum scan:
- *  ``index[i]`` is the lowest lane among the winners of ``in[0..i]`` (of
- * ``in[0..i-1]`` when exclusive), the pairs (value, lane) folded as
+ *  ``index[i]`` is the lowest index among the winners of ``in[0..i]`` (of
+ * ``in[0..i-1]`` when exclusive), the pairs (value, index) folded as
  * ``eg_reduce_desc.index`` folds them, a NaN never a candidate. A prefix with
- * no candidate (the first lane of an exclusive scan, or a prefix of nothing but
- * NaN) has the lane count ``n``, the value a reduce gives for no lane. It is
+ * no candidate (the first sample of an exclusive scan, or a prefix of nothing
+ * but NaN) has the sample count ``n``, the value a reduce gives for no sample. It is
  * legal for EG_SCAN_MIN and EG_SCAN_MAX only, and does not depend on the thread
  * count. */
 struct eg_scan_desc {
@@ -845,10 +846,10 @@ eg_status eg_host_threads(eg_ctx* ctx, int32_t threads);
  * zero cost to the caller). The door sets both cells to -1 before each
  * ``eg_launch``, graph replay and ``eg_run`` (not each inner launch of a run:
  * the first violation wins) and reads them after, on a device after the work
- * queued on the stream. A violating lane claims cell 0 with one atomic
+ * queued on the stream. A violating sample claims cell 0 with one atomic
  * compare-and-swap from -1 to its slot ordinal and only the winner writes cell
  * 1 (the offending index), so the pair always describes one violation; which
- * violation is reported when several lanes violate is unspecified. The door
+ * violation is reported when several samples violate is unspecified. The door
  * reads cell 1 only when cell 0 is not -1, and then the call returns FAULT
  * "unit 'u': slot k ('name'): index i outside its N elements" (N: the slot's
  * plane length); a replay or run stops there. The next launch starts from
@@ -1076,7 +1077,7 @@ eg_status eg_clear(eg_ctx* ctx, eg_plan* plan, int32_t n_slots, const int32_t* s
  * nothing. Call it between launches or replays, not while recording. A
  * recorded launch of an index set (host or DEVICE) reads the count plane at
  * every replay, never a copy taken at record time: the grid is the capacity,
- * the unit's own guard skips the lanes at or above the count, so a replay runs
+ * the unit's own guard skips the samples at or above the count, so a replay runs
  * at the count last written, with no new recording. A replay does not check the
  * count (a plain DEVICE launch reads it back and does); a lookup set's count
  * is the caller's plane to keep within its map's entries.
@@ -1320,9 +1321,9 @@ eg_status eg_reduce(eg_ctx* ctx, const struct eg_reduce_desc* desc);
 eg_status eg_scan(eg_ctx* ctx, const struct eg_scan_desc* desc);
 
 /**
- * Stream compaction of the lanes ``keep`` marks. Recordable (node kind EG_GNODE_COMPACT, reading ``keep`` and writing ``kept`` and
- * ``count``). ``keep`` is a bool plane (one byte per lane): a non-zero byte keeps the lane. ``count`` receives the number of kept
- * lanes and ``kept[j]`` the index of the j-th kept lane, in lane order, for j below ``count``: the same result on every run and at
+ * Stream compaction of the samples ``keep`` marks. Recordable (node kind EG_GNODE_COMPACT, reading ``keep`` and writing ``kept`` and
+ * ``count``). ``keep`` is a bool plane (one byte per sample): a non-zero byte keeps the sample. ``count`` receives the number of kept
+ * samples and ``kept[j]`` the index of the j-th kept sample, in sample order, for j below ``count``: the same result on every run and at
  * any thread count. The entries of ``kept`` from ``count`` on are NOT written: they hold what they held. ``kept`` is int32 or
  * uint32 of the extent of ``keep``; ``count`` is a one-element uint32 plane, which is a valid cell of a conditional
  * (``eg_cond_desc.cell``) and a valid loop limit (``eg_cond_desc.limit``) of a recording that holds the node. The three planes
@@ -1335,12 +1336,12 @@ eg_status eg_scan(eg_ctx* ctx, const struct eg_scan_desc* desc);
 eg_status eg_compact(eg_ctx* ctx, const struct eg_compact_desc* desc);
 
 /**
- * Stable sort of the lanes by integer key. Recordable (node kind
+ * Stable sort of the samples by integer key. Recordable (node kind
  * EG_GNODE_ORDER, reading ``keys`` and writing ``order`` and
- * ``starts``). Every key lies in [0, ``bound``). ``order[j]`` is the lane that
- * lands at sorted place j; lanes of equal key keep their lane order, so the
+ * ``starts``). Every key lies in [0, ``bound``). ``order[j]`` is the sample that
+ * lands at sorted place j; samples of equal key keep their sample order, so the
  * permutation is the same on every run and at any thread count. ``starts[k]``
- * is the first sorted place of key k and ``starts[bound]`` is the lane count.
+ * is the first sorted place of key k and ``starts[bound]`` is the sample count.
  * The host sorts 8 bits of the key per pass, only as many passes as
  * ``bound`` needs. A key outside [0, ``bound``) fails the call (eagerly) or the
  * replay (recorded) with the number of such keys;
@@ -1364,18 +1365,18 @@ eg_status eg_order_by_key(eg_ctx* ctx, const struct eg_order_desc* desc);
  * Afterwards ``p[j]`` holds what ``p[order[j]]`` held, for every plane p, so an
  * ``order`` that is the output of ``eg_order_by_key`` sorts every plane by that
  * key. The result is the same bytes at any thread count. A repeated entry of
- * ``order`` is the caller's broken promise (the planes then hold a lane twice
+ * ``order`` is the caller's broken promise (the planes then hold a sample twice
  * and another not at all) and is not detected; an entry outside [0, n) fails
  * the call (eagerly) or the replay (recorded) with the number of such entries,
  * found in one pass before anything moves, so the planes are then untouched.
  * The planes are distinct from each other and from ``order``, contiguous and
- * writable, and all have the lane extent n of ``order`` as their last axis; a
+ * writable, and all have the sample extent n of ``order`` as their last axis; a
  * plane of a vector value, (rows..., n), moves every row by the same order. The
  * runtime moves elements of 1, 2, 4, 8 or 16 bytes and a plane's element is at
  * most 8, so no plane meets that limit; its groups of 64 planes are not a limit
  * of the call. An extent above 2^31 - 1 is refused. Status: OK; BAD_REQUEST (a
  * NULL or foreign plane, unknown flag bits, ``n_planes`` 0, a plane with no
- * lane axis, planes whose last axis is not the extent of ``order``, an
+ * sample axis, planes whose last axis is not the extent of ``order``, an
  * ``order`` that is not an int32 or uint32 plane of one axis, planes that
  * overlap, an extent above 2^31 - 1, a plane that is not contiguous, a
  * read-only plane, an entry of ``order`` outside [0, n)). On a device context the planes are staged and
@@ -1655,7 +1656,7 @@ eg_status eg_host_call(eg_ctx* ctx, eg_host_node* node, int32_t n_planes, eg_pla
  * captured with its stages and folds; each replay adds into the companion the
  * plan holds, and an ordered scatter's dropped adds fail the replay as a host
  * node's failure does. NOT_WRITTEN by name: cells over a set with a map or over
- * no lanes; an ordered scatter inside a conditional. At ``eg_graph_launch`` a
+ * no samples; an ordered scatter inside a conditional. At ``eg_graph_launch`` a
  * rebound split plan or a rebound cell is BAD_REQUEST: record again. The
  * ``eg_run`` of a DEVICE runner on a device context is not a host node: the
  * capture ends there, and ``eg_graph_launch`` replays the graph as its captures
@@ -1840,9 +1841,9 @@ struct eg_record_end_desc {
  * scatter-add. A real sum scan gives the adjoint of ``in`` the suffix scan of
  * the adjoint of ``out`` (inclusive stays inclusive, exclusive stays
  * exclusive); a real minimum or maximum scan gives the adjoint of ``out[i]`` to
- * the running winner of i, the lowest lane among equals, each winner receiving
- * one run summed in lane order; a 1-D minimum or maximum reduce gives the
- * adjoint of the value to the lane it chose (the lowest among equals, none for
+ * the running winner of i, the lowest index among equals, each winner receiving
+ * one run summed in sample order; a 1-D minimum or maximum reduce gives the
+ * adjoint of the value to the sample it chose (the lowest among equals, none for
  * a column of NaN), found again over the values it read; a reorder scatters the
  * adjoint of every real plane through the ``order`` it ran with (an ``order`` a
  * later leaf overwrites is copied first, as any int plane a reverse reads). A
@@ -2022,7 +2023,7 @@ struct eg_graph_node {
     const int64_t* const* plane_shape;    /**< per plane: its ``ndim`` extents. A unit's plane is samples-last: its per-sample shape is every axis but the last */
     int32_t side;                         /**< EG_GSIDE_* */
     int32_t reserved0;
-    int64_t lanes;                        /**< a LAUNCH or RUN that side HOST runs: the samples (lanes) of its plan the host runtime covers; else 0 */
+    int64_t n_samples;                    /**< a LAUNCH or RUN that side HOST runs: the samples of its plan the host runtime covers; else 0 */
 };
 
 /** Where a node of a graph description runs (``eg_graph_node.side``). A call runs on the host when every plane it touches is host memory
@@ -2165,8 +2166,9 @@ eg_status eg_device_count(eg_ctx* ctx, int32_t* count);
 eg_status eg_device_props(eg_ctx* ctx, int32_t device, struct eg_device_props* out);
 
 /** The raw stream that is the device driver's default stream (CUDA's legacy default stream, ``CU_STREAM_LEGACY``): the
- *  queue a caller means when its framework names none. Passed to ``eg_stream_use`` like any raw stream; 0 stays the
- *  library's own queue. */
+ *  queue a caller means when its framework names none, and the context's own stream: what is launched with no stream in
+ *  scope is ordered with the work CuPy and PyTorch queue there, with no host wait. Passed to ``eg_stream_use`` like any
+ *  raw stream; 0 names the same queue. */
 #define EG_STREAM_DRIVER_DEFAULT 1
 
 /** Make ``stream`` (a raw stream of the context's device, 0: eagle's own) the

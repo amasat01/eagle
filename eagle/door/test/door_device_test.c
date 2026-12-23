@@ -575,7 +575,7 @@ static void host_steps_in_graph(eg_ctx* ctx, const char* dev_lib, const char* ho
     ok = ok && ticks == 1 && memcmp(got, want, sizeof(got)) == 0;
     check(ok, "host steps: the eager sequence (device plan, host plan, device plan) gives the chained values and one tick");
     ticks = 0;
-    cudaMemset(d1, 0, sizeof(got));    /* the legacy stream is not ordered against the context's stream: settle the reset first */
+    cudaMemset(d1, 0, sizeof(got));    /* settle the reset first */
     cudaMemset(d2, 0, sizeof(got));
     cudaDeviceSynchronize();
     eg_graph* g = NULL;
@@ -596,8 +596,8 @@ static void host_steps_in_graph(eg_ctx* ctx, const char* dev_lib, const char* ho
     struct eg_graph_description desc;
     memset(&desc, 0, sizeof(desc));
     desc.struct_size = sizeof(desc);
-    check(ok && eg_graph_describe(ctx, g, &desc) == EG_OK && desc.n_nodes == 3 && desc.nodes[0].side == EG_GSIDE_DEVICE && desc.nodes[0].lanes == 0 &&
-              desc.nodes[1].kind == EG_GNODE_LAUNCH && desc.nodes[1].side == EG_GSIDE_HOST && desc.nodes[1].lanes == 1 &&
+    check(ok && eg_graph_describe(ctx, g, &desc) == EG_OK && desc.n_nodes == 3 && desc.nodes[0].side == EG_GSIDE_DEVICE && desc.nodes[0].n_samples == 0 &&
+              desc.nodes[1].kind == EG_GNODE_LAUNCH && desc.nodes[1].side == EG_GSIDE_HOST && desc.nodes[1].n_samples == 1 &&
               strcmp(desc.nodes[1].plane_names[0], "cell") == 0 && desc.nodes[1].plane_dtype[0] == (kDLInt | 64u << 8 | 1u << 16) && desc.nodes[2].side == EG_GSIDE_DEVICE,
           "eg_graph_describe: the host launch between two device launches is a LAUNCH node on the host with the lanes its plan covers, its neighbours on the device");
     /* a host step in a conditional arm or a WHILE body is refused by name before the capture: the driver rejects a host function node in a body graph */
@@ -809,7 +809,7 @@ static void host_nodes_device(eg_ctx* ctx, const char* dev_lib) {
     ok = ok && d.nodes[0].n_planes == 3 && strcmp(d.nodes[0].plane_names[0], "y") == 0 && strcmp(d.nodes[0].plane_names[1], "x") == 0 &&
          strcmp(d.nodes[0].plane_names[2], "index_count") == 0 && d.nodes[0].plane_dtype[0] == f64 && d.nodes[0].plane_dtype[1] == f64 &&
          d.nodes[0].plane_dtype[2] == u32 && d.nodes[0].plane_ndim[0] == 1 && d.nodes[0].plane_shape[0][0] == HN && d.nodes[0].plane_shape[2][0] == 1 &&
-         d.nodes[0].side == EG_GSIDE_DEVICE && d.nodes[0].lanes == 0 && d.nodes[1].side == EG_GSIDE_HOST && d.nodes[1].n_planes == 1 &&
+         d.nodes[0].side == EG_GSIDE_DEVICE && d.nodes[0].n_samples == 0 && d.nodes[1].side == EG_GSIDE_HOST && d.nodes[1].n_planes == 1 &&
          d.nodes[1].plane_dtype[0] == f64 && d.nodes[1].plane_shape[0][0] == HN && d.nodes[2].side == EG_GSIDE_DEVICE;
     check(ok, "eg_graph_describe of a device graph: each node's planes carry the unit slot name, the dtype and the shape, the launches are on the device and the host node on the host");
     ok = eg_record_begin(ctx) == EG_OK && eg_record_fork_begin(ctx) == EG_OK && eg_launch(ctx, a, NULL) == EG_OK && eg_record_fork_branch(ctx) == EG_OK;
@@ -877,7 +877,7 @@ static void host_kernel_between_segments(eg_ctx* ctx, const char* dev_lib, const
     memset(&d, 0, sizeof(d));
     d.struct_size = sizeof(d);
     ok = ok && eg_graph_describe(ctx, g, &d) == EG_OK && d.n_nodes == 5 && d.nodes[0].side == EG_GSIDE_DEVICE && d.nodes[1].kind == EG_GNODE_COPY &&
-         d.nodes[2].kind == EG_GNODE_LAUNCH && d.nodes[2].side == EG_GSIDE_HOST && d.nodes[2].lanes == HN && d.nodes[3].kind == EG_GNODE_COPY && d.nodes[4].side == EG_GSIDE_DEVICE;
+         d.nodes[2].kind == EG_GNODE_LAUNCH && d.nodes[2].side == EG_GSIDE_HOST && d.nodes[2].n_samples == HN && d.nodes[3].kind == EG_GNODE_COPY && d.nodes[4].side == EG_GSIDE_DEVICE;
     int32_t flag = -1;
     ok = ok && eg_graph_node_toggleable(ctx, g, 2, &flag) == EG_OK && flag == 0;
     check(ok, "its description: the host launch is a LAUNCH node on the host over the plan's lanes between two COPY nodes and two device launches");
@@ -980,7 +980,7 @@ static void wrapped_cuda_host_tensor(eg_ctx* ctx) {
     eg_plane *pin = NULL, *px = wrap(ctx, &tx, dx, 1, HN, 0, 1, 0), *py = wrap(ctx, &ty, dy, 1, HN, 0, 1, 0);
     ok = ok && px && py && eg_plane_wrap(ctx, &th.managed, &pin) == EG_OK && pin != NULL;
     check(ok, "eg_plane_wrap of a kDLCUDAHost tensor (device id 0) on a device context is accepted as page-locked host memory");
-    cudaDeviceSynchronize();    /* the zero fill of dy is on the default stream, which the context's stream does not wait for */
+    cudaDeviceSynchronize();    /* settle the zero fill of dy first */
     ok = ok && eg_copy(ctx, px, pin) == EG_OK && eg_copy(ctx, pin, py) == EG_OK && eg_sync(ctx) == EG_OK &&
          cuda_ok(cudaMemcpy(got, dy, sizeof(got), cudaMemcpyDeviceToHost), "cudaMemcpy back");
     ok = ok && memcmp(got, x, sizeof(x)) == 0 && memcmp(hp, x, sizeof(x)) == 0;
@@ -1093,7 +1093,7 @@ static void dscat_reset(struct dscat_rig* r) {
     for (int i = 0; i < DS_LEN + 2 * DS_GUARD; ++i) r->buf[i] = (i < DS_GUARD || i >= DS_LEN + DS_GUARD) ? -7.5 : 0.0;
 }
 
-/* Copy the host mirrors to the device (the legacy stream: settle before the context's stream reads them). */
+/* Copy the host mirrors to the device, settled before the context reads them. */
 static int dscat_up(struct dscat_rig* r) {
     int ok = cuda_ok(cudaMemcpy(r->d_idx, r->idx, sizeof(int32_t) * (size_t)r->n, cudaMemcpyHostToDevice), "cudaMemcpy idx");
     ok = ok && cuda_ok(cudaMemcpy(r->d_jdx, r->jdx, sizeof(int32_t) * (size_t)r->n, cudaMemcpyHostToDevice), "cudaMemcpy jdx");
@@ -4763,7 +4763,7 @@ static int splane_make(eg_ctx* ctx, struct splane* p, const double* values) {
     if (cudaMalloc((void**)&p->data, SN * sizeof(double)) != cudaSuccess) return 0;
     if (values != NULL) cudaMemcpy(p->data, values, SN * sizeof(double), cudaMemcpyHostToDevice);
     else cudaMemset(p->data, 0, SN * sizeof(double));
-    cudaDeviceSynchronize(); /* the legacy stream does not order against the context's non-blocking streams: settle the fill first */
+    cudaDeviceSynchronize(); /* the default stream does not order against the queues of eg_stream_new: settle the fill first */
     p->plane = wrap(ctx, &p->t, p->data, 1, SN, 0, 1, 0);
     return p->plane != NULL;
 }
@@ -4773,7 +4773,7 @@ static void splane_free(eg_ctx* ctx, struct splane* p) {
     if (p->data) cudaFree(p->data);
 }
 
-/* Reads a plane through the legacy stream, which never waits for the context's non-blocking streams. */
+/* Reads a plane through the default stream, which never waits for the queues of eg_stream_new. */
 static int splane_equals(const struct splane* p, const double* want) {
     static double got[SN];
     return cudaMemcpy(got, p->data, sizeof(got), cudaMemcpyDeviceToHost) == cudaSuccess && memcmp(got, want, sizeof(got)) == 0;
@@ -4817,22 +4817,23 @@ static void segmented_team_branch_row(eg_ctx* ctx, const char* host_lib) {
     eg_unit_free(ctx, k1), eg_unit_free(ctx, sweep);
 }
 
-/* A copy launched with the driver's default stream in scope stands in that queue, behind what the caller put there. */
-static void driver_default_stream_row(eg_ctx* ctx) {
+/* A copy launched with the driver's default stream in scope, or with nothing in scope (@p stream 0), stands in that queue, behind
+ * what the caller put there: the queue CuPy and PyTorch read a result on. */
+static void driver_default_stream_row(eg_ctx* ctx, uint64_t stream, const char* what) {
     double init[SN], zero[SN];
     for (int i = 0; i < SN; ++i) init[i] = 3.0 + 0.25 * i, zero[i] = 0.0;
     struct splane a = { 0 }, b = { 0 };
     cudaStream_t reader = NULL; /* non-blocking: it does not wait for the legacy stream */
     static double got[SN];
     int ok = splane_make(ctx, &a, init) && splane_make(ctx, &b, NULL) && cudaStreamCreateWithFlags(&reader, cudaStreamNonBlocking) == cudaSuccess &&
-             eg_stream_use(ctx, EG_STREAM_DRIVER_DEFAULT) == EG_OK && stream_in_scope(ctx) == (int64_t)(intptr_t)cudaStreamLegacy;
+             eg_stream_use(ctx, stream) == EG_OK && stream_in_scope(ctx) == (int64_t)(intptr_t)cudaStreamLegacy;
     gate_open = 0;
     ok = ok && cudaLaunchHostFunc(cudaStreamLegacy, wait_for_gate, (void*)&gate_open) == cudaSuccess && eg_copy(ctx, a.plane, b.plane) == EG_OK;
     const int held = ok && cudaMemcpyAsync(got, b.data, sizeof(got), cudaMemcpyDeviceToHost, reader) == cudaSuccess &&
                      cudaStreamSynchronize(reader) == cudaSuccess && memcmp(got, zero, sizeof(got)) == 0;
     gate_open = 1;
     ok = ok && cudaStreamSynchronize(cudaStreamLegacy) == cudaSuccess && splane_equals(&b, init) && eg_stream_use(ctx, 0) == EG_OK;
-    check(ok && held, "EG_STREAM_DRIVER_DEFAULT: a copy on the driver's default stream waits for the caller's work queued there, then reads and writes");
+    check(ok && held, what);
     splane_free(ctx, &a);
     splane_free(ctx, &b);
     if (reader) cudaStreamDestroy(reader);
@@ -5110,14 +5111,15 @@ static void default_stream_run_row(eg_ctx* ctx, eg_unit* unit, int64_t every, do
     eg_stream_use(ctx, 0);
 }
 
-/* A recorded step on the default stream replays behind the work queued there, and leaves that stream in scope. */
-static void default_stream_replay_row(eg_ctx* ctx, eg_unit* plain) {
+/* A recorded step on the default stream, named or with nothing in scope (@p stream 0), replays behind the work queued there, and
+ * leaves that stream in scope. */
+static void default_stream_replay_row(eg_ctx* ctx, eg_unit* plain, uint64_t stream, const char* what) {
     static struct dcount c;
     static double late[DN], held[DN];
     cudaStream_t reader = NULL; /* non-blocking: it does not wait for the legacy stream */
     eg_graph* g = NULL;
     pthread_t watchdog = 0;
-    int ok = eg_stream_use(ctx, EG_STREAM_DRIVER_DEFAULT) == EG_OK && dcount_new(ctx, plain, 0, 0.0, &c) == EG_OK &&
+    int ok = eg_stream_use(ctx, stream) == EG_OK && dcount_new(ctx, plain, 0, 0.0, &c) == EG_OK &&
              cudaStreamCreateWithFlags(&reader, cudaStreamNonBlocking) == cudaSuccess && eg_record_begin(ctx) == EG_OK &&
              eg_launch(ctx, c.plan, NULL) == EG_OK && eg_record_end(ctx, NULL, &g) == EG_OK &&
              stream_in_scope(ctx) == (int64_t)(intptr_t)cudaStreamLegacy;
@@ -5129,7 +5131,7 @@ static void default_stream_replay_row(eg_ctx* ctx, eg_unit* plain) {
     if (watchdog != 0) pthread_join(watchdog, NULL);
     ok = ok && eg_sync(ctx) == EG_OK && cudaMemcpy(c.k, c.dk, sizeof(c.k), cudaMemcpyDeviceToHost) == cudaSuccess;
     for (int i = 0; ok && i < DN; ++i) ok = c.k[i] == (i % 97 == 0 ? 0.0 : fmin(3.0, late[i]));
-    check(ok && waited, "a launch recorded with the driver's default stream in scope replays behind the caller's work queued there: 3 replays == the closed form");
+    check(ok && waited, what);
     if (g) eg_graph_free(ctx, g);
     if (reader) cudaStreamDestroy(reader);
     dcount_free(ctx, &c);
@@ -5256,7 +5258,10 @@ static void captured_caller_row(eg_ctx* ctx, eg_unit* plain) {
 static void default_stream_capture_rows(eg_ctx* ctx, eg_unit* plain, eg_unit* active) {
     default_stream_run_row(ctx, plain, 0, 0.0, "a runner's loop with the driver's default stream in scope sees the caller's work queued there and stops at the closed form");
     default_stream_run_row(ctx, active, 4, 0.5, "the same loop over a reordering active set on the driver's default stream");
-    default_stream_replay_row(ctx, plain);
+    default_stream_replay_row(ctx, plain, EG_STREAM_DRIVER_DEFAULT,
+        "a launch recorded with the driver's default stream in scope replays behind the caller's work queued there: 3 replays == the closed form");
+    default_stream_replay_row(ctx, plain, 0,
+        "a launch recorded with no stream in scope replays behind the caller's work queued on the driver's default stream: 3 replays == the closed form");
     default_stream_pieces_row(ctx, plain);
     held_runner_after_caller_free_device(ctx, plain);
     failed_capture_row(ctx, plain);
@@ -5504,7 +5509,7 @@ static void device_scans(eg_ctx* ctx) {
         int same = 1;
         for (int run = 0; ok && pi && po && run < 25; ++run) {
             cudaMemset(dout, 0x5A, (size_t)n * 4);
-            cudaDeviceSynchronize(); /* the legacy stream's fill is not ordered against the context's stream: settle it first */
+            cudaDeviceSynchronize(); /* settle the fill first */
             ok = eg_scan(ctx, &desc) == EG_OK && eg_sync(ctx) == EG_OK && cudaMemcpy(run == 0 ? first : again, dout, (size_t)n * 4, cudaMemcpyDeviceToHost) == cudaSuccess;
             if (run > 0) same = same && memcmp(first, again, (size_t)n * 4) == 0;
         }
@@ -6701,7 +6706,9 @@ int main(int argc, char** argv) {
     eg_plan_free(ctx, hp);
     segmented_team_branch_row(ctx, host_lib);
     copy_across(ctx);
-    driver_default_stream_row(ctx);
+    driver_default_stream_row(ctx, EG_STREAM_DRIVER_DEFAULT,
+        "EG_STREAM_DRIVER_DEFAULT: a copy on the driver's default stream waits for the caller's work queued there, then reads and writes");
+    driver_default_stream_row(ctx, 0, "no stream in scope: a copy stands in the driver's default stream, behind the caller's work queued there");
     device_streams(ctx, host);
     device_events(ctx, host);
     device_scans(ctx);

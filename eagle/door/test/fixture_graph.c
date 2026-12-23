@@ -835,7 +835,7 @@ static const struct eg_unit_stage ksb_stage = { .struct_size = sizeof(struct eg_
 static const struct eg_unit_stage* const kset_split_stages[] = { &ksw_stage, &ksb_stage };
 static const struct eg_unit_team_plane win_plane = {
     .struct_size = sizeof(struct eg_unit_team_plane), .dtype = EG_DTYPE_INT32, .unit = EG_UNIT_TARGET, .layout = EG_LAYOUT_PLANE_MAJOR,
-    .wide = EG_WIDE_NONE, .keyed = -1, .target_slot = 3, .per_lane = 1, .fill = -1, .name = "win", .target_stage = -1, .fill_promised = 1 };
+    .wide = EG_WIDE_NONE, .keyed = -1, .target_slot = 3, .size = 1, .fill = -1, .name = "win", .target_stage = -1, .fill_promised = 1 };
 static const struct eg_unit_team_plane* const kset_split_planes[] = { &win_plane };
 static const struct eg_unit_body kset_split_body = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_CROSS_SAMPLE_WRITE,
     .n_slots = 6, .n_team_planes = 1, .scatter_chunks = 1, .slots = kset_split_slots, .team_planes = kset_split_planes };

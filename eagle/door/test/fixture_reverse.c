@@ -384,8 +384,8 @@ static const double res_lo[] = { 0.0 }, res_hi[] = { 1.0 };
 #define STEPS_TABLE(var, regime_, n_, lo_, hi_)                                                                     \
     static const struct eg_unit_steps_table var = { .struct_size = sizeof(struct eg_unit_steps_table), .regime = regime_, \
                                                     .n_rows = n_, .widths = row_widths, .ks = row_ks, .lo = lo_, .hi = hi_ }
-STEPS_TABLE(table_in, EG_REGIME_LANES, 2, in_lo, in_hi);
-STEPS_TABLE(table_out, EG_REGIME_LANES, 2, out_lo, out_hi);
+STEPS_TABLE(table_in, EG_REGIME_SAMPLES, 2, in_lo, in_hi);
+STEPS_TABLE(table_out, EG_REGIME_SAMPLES, 2, out_lo, out_hi);
 STEPS_TABLE(table_res, EG_REGIME_PER_RESIDENT, 1, res_lo, res_hi);
 #define FINISH3(var)                                                                                    \
     static const struct eg_unit_finish var = { .struct_size = sizeof(struct eg_unit_finish), .flags = 0,        \

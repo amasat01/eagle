@@ -175,8 +175,8 @@ static void shapes_of(const struct eg_unit_meta* u, int64_t n, int slack, struct
             memset(m, 0, sizeof(*m));
             m->slot = slots[j];
             m->bits = u->precision == EG_PRECISION_FLOAT32 ? 32 : 64;
-            m->rows = raw[j][0] == EG_GEMM_PER_LANE ? n / g->lane_fanin : raw[j][0];
-            m->cols = (raw[j][1] == EG_GEMM_PER_LANE ? n / g->lane_fanin : raw[j][1]) + slack;
+            m->rows = raw[j][0] == EG_GEMM_PER_SAMPLE ? n / g->sample_fanin : raw[j][0];
+            m->cols = (raw[j][1] == EG_GEMM_PER_SAMPLE ? n / g->sample_fanin : raw[j][1]) + slack;
             m->elements = m->rows * m->cols;
         }
     }
@@ -613,7 +613,7 @@ static void refusal_rows(eg_ctx* ctx, const char* path) {
         { "bad_dtype", EG_BAD_REQUEST, "is not of the unit's precision" },
         { "bad_ncalls", EG_BAD_REQUEST, "n_calls 0 without calls" },
         { "bad_extent", EG_BAD_REQUEST, "has the extent 0" },
-        { "bad_lane", EG_BAD_REQUEST, "an EG_GEMM_PER_LANE extent and lane_fanin 0" },
+        { "bad_lane", EG_BAD_REQUEST, "an EG_GEMM_PER_SAMPLE extent and sample_fanin 0" },
         { "bad_flag", EG_NOT_WRITTEN, "unknown flag bits 128" },
         { "bad_emulated", EG_NOT_WRITTEN, "an emulated unit with a gemm record" },
         { "bad_param_plane", EG_BAD_REQUEST, "is PARAM_PLANE but not a LOOKUP" } };
@@ -626,7 +626,7 @@ static void refusal_rows(eg_ctx* ctx, const char* path) {
     struct { const char* unit; int64_t n; const char* reason; } plans[] = {
         { "bad_k", 5, "the contracted extents disagree: A stored (3, 5) gives 5, B stored (4, 4) gives 4" },
         { "bad_c", 5, "C is stored (3, 3) but the product" },
-        { "f64_lane", 10, "n_samples 10 is not divisible by lane_fanin 3" },
+        { "f64_lane", 10, "n_samples 10 is not divisible by sample_fanin 3" },
         { "f64_lane", 0, "the extent 0 (n_samples 0) is outside 1 .." } };
     for (size_t i = 0; i < sizeof(plans) / sizeof(plans[0]); ++i) {
         eg_unit* unit = NULL;

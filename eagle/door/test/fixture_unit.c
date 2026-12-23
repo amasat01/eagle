@@ -1749,8 +1749,8 @@ SEG_BODY(dgs_branch_body, dg_k_slots, 8, dgs_branch_list);
 SLOT(slot_scr, EG_ROLE_MUTABLE, "scr");
 static const struct eg_unit_slot* const dgs_sweep_slots[] = { &slot_k, &slot_limit, &slot_mask, &slot_finished, &slot_map, &slot_live, &slot_scr };
 static const struct eg_unit_team_plane scr_plane = {
-    .struct_size = sizeof(struct eg_unit_team_plane), .dtype = EG_DTYPE_REAL, .unit = EG_UNIT_LANE, .layout = EG_LAYOUT_PLANE_MAJOR,
-    .wide = EG_WIDE_NONE, .keyed = -1, .target_slot = -1, .per_lane = 1, .name = "scr", .target_stage = -1 };
+    .struct_size = sizeof(struct eg_unit_team_plane), .dtype = EG_DTYPE_REAL, .unit = EG_UNIT_SAMPLE, .layout = EG_LAYOUT_PLANE_MAJOR,
+    .wide = EG_WIDE_NONE, .keyed = -1, .target_slot = -1, .size = 1, .name = "scr", .target_stage = -1 };
 static const struct eg_unit_team_plane* const scr_planes[] = { &scr_plane };
 static const struct eg_unit_stage dgs_self_stage = { .struct_size = sizeof(struct eg_unit_stage), .unit = &ref_dgs_sweep };
 static const struct eg_unit_stage* const dgs_stages[] = { &dgs_self_stage };
@@ -1967,8 +1967,8 @@ static const struct eg_unit_stage vec_stage0 = { .struct_size = sizeof(struct eg
 static const struct eg_unit_stage vec_stage1 = { .struct_size = sizeof(struct eg_unit_stage), .unit = &vecr_ref };
 static const struct eg_unit_stage* const vec_stages[] = { &vec_stage0, &vec_stage1 };
 static const struct eg_unit_team_plane vec_cross = {
-    .struct_size = sizeof(struct eg_unit_team_plane), .dtype = EG_DTYPE_REAL, .unit = EG_UNIT_LANE,
-    .layout = EG_LAYOUT_PLANE_MAJOR, .wide = EG_WIDE_NONE, .keyed = -1, .target_slot = -1, .per_lane = VEC_WIDTH,
+    .struct_size = sizeof(struct eg_unit_team_plane), .dtype = EG_DTYPE_REAL, .unit = EG_UNIT_SAMPLE,
+    .layout = EG_LAYOUT_PLANE_MAJOR, .wide = EG_WIDE_NONE, .keyed = -1, .target_slot = -1, .size = VEC_WIDTH,
     .name = "cross", .target_stage = -1 };
 static const struct eg_unit_team_plane* const vec_planes[] = { &vec_cross };
 static const struct eg_unit_slot* const vecsplit_slots[] = { &slot_y, &slot_x };
@@ -2073,7 +2073,7 @@ static const struct eg_unit_stage* const win_stages[] = { &win_stage0, &win_stag
 #define WIN_PLANE(var, dtype_, fill_)                                                                                         \
     static const struct eg_unit_team_plane var = { .struct_size = sizeof(struct eg_unit_team_plane), .dtype = dtype_,         \
         .unit = EG_UNIT_ONCE, .layout = EG_LAYOUT_FLAT, .wide = EG_WIDE_NONE, .keyed = -1, .target_slot = -1,                \
-        .per_lane = WIN_KEYS, .fill = fill_, .name = "win", .target_stage = -1, .fill_promised = 1 };                         \
+        .size = WIN_KEYS, .fill = fill_, .name = "win", .target_stage = -1, .fill_promised = 1 };                         \
     static const struct eg_unit_team_plane* const var##_list[] = { &var }
 WIN_PLANE(win_plane, WIN_DTYPE, -1);
 WIN_PLANE(win_plane_fill, WIN_DTYPE, -2);
@@ -2152,8 +2152,8 @@ static const struct eg_unit_stage part_stage0 = { .struct_size = sizeof(struct e
 static const struct eg_unit_stage part_stage1 = { .struct_size = sizeof(struct eg_unit_stage), .unit = &partr_ref };
 static const struct eg_unit_stage* const part_stages[] = { &part_stage0, &part_stage1 };
 static const struct eg_unit_team_plane part_plane = {
-    .struct_size = sizeof(struct eg_unit_team_plane), .dtype = EG_DTYPE_EMULATED_PARTIAL, .unit = EG_UNIT_LANE,
-    .layout = EG_LAYOUT_FLAT, .wide = EG_WIDE_NONE, .keyed = -1, .target_slot = -1, .per_lane = 1, .name = "part", .target_stage = -1 };
+    .struct_size = sizeof(struct eg_unit_team_plane), .dtype = EG_DTYPE_EMULATED_PARTIAL, .unit = EG_UNIT_SAMPLE,
+    .layout = EG_LAYOUT_FLAT, .wide = EG_WIDE_NONE, .keyed = -1, .target_slot = -1, .size = 1, .name = "part", .target_stage = -1 };
 static const struct eg_unit_team_plane* const part_planes[] = { &part_plane };
 static const struct eg_unit_body bsplit_body = {
     .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 2, .n_team_planes = 1,

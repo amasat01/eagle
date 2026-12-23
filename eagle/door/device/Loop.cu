@@ -606,7 +606,13 @@ void cell_fold(std::uint64_t stream, CellElement element, const void* in, const 
 
 void refuse_recorded_stream(std::uint64_t stream, const char* why) {
     cudaStreamCaptureStatus capturing = cudaStreamCaptureStatusNone;
-    EAGLE_CHECK_ALWAYS(cudaStreamIsCapturing(reinterpret_cast<cudaStream_t>(stream), &capturing));
+    const cudaError_t asked = cudaStreamIsCapturing(reinterpret_cast<cudaStream_t>(stream), &capturing);
+    if (asked == cudaErrorStreamCaptureImplicit) {    // the default stream orders with the stream being captured: the driver allows no work on it
+        (void)cudaGetLastError();
+        refuse(EG_BAD_REQUEST, "a CUDA stream capture is open on this thread and the driver's default stream, which is in scope, cannot "
+                               "take work before it ends: end the capture, or put the captured stream in scope");
+    }
+    EAGLE_CHECK_ALWAYS(asked);
     if (capturing != cudaStreamCaptureStatusNone) refuse(EG_BAD_REQUEST, why);
 }
 

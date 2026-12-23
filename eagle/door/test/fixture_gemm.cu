@@ -9,10 +9,10 @@ using eagle::plugin::ScalarHandle;
 
 namespace {
 
-constexpr long long kLane = -1;   // an extent of n_samples / lane_fanin; the fixture's fan-in is 3
+constexpr long long kPerSample = -1;   // an extent of n_samples / sample_fanin; the fixture's fan-in is 3
 constexpr unsigned kTa = 1u, kTb = 2u, kTc = 4u, kAcc = 8u;   // EG_GEMM_TRANS_A, _B, _C, _ACCUMULATE
 
-__device__ long long extent(long long e, long long n) { return e == kLane ? n / 3 : e; }
+__device__ long long extent(long long e, long long n) { return e == kPerSample ? n / 3 : e; }
 
 /** C (+)= op(A) op(B) over row-major planes of (extent + slack) columns; sums in double, stored in T. */
 template <class T>
@@ -50,7 +50,7 @@ __device__ bool leads(long long base) { return base == 0 && blockIdx.x * blockDi
     FORWARD(w##_sq_dev, T, 0, 4, 4, 4, 4, 4, 4, 0) FORWARD(w##_rect_dev, T, 0, 3, 5, 5, 4, 3, 4, 0)                              \
     FORWARD(w##_ta_dev, T, kTa, 5, 3, 5, 4, 3, 4, 0) FORWARD(w##_tb_dev, T, kTb, 3, 5, 4, 5, 3, 4, 0)                            \
     FORWARD(w##_tc_dev, T, kTc, 3, 5, 5, 4, 4, 3, 0) FORWARD(w##_all_dev, T, kTa | kTb | kTc, 5, 3, 4, 5, 4, 3, 0)              \
-    FORWARD(w##_lane_dev, T, 0, 3, 5, 5, kLane, 3, kLane, 0) FORWARD(w##_wide_dev, T, 0, 3, 5, 5, 4, 3, 4, 2)                    \
+    FORWARD(w##_lane_dev, T, 0, 3, 5, 5, kPerSample, 3, kPerSample, 0) FORWARD(w##_wide_dev, T, 0, 3, 5, 5, 4, 3, 4, 2)                    \
     extern "C" __global__ void w##_vjp_dev(ScalarHandle wt, ScalarHandle x, ScalarHandle dy, ScalarHandle dw, ScalarHandle dx,  \
                                            long long base, long long count, long long n) {                                      \
         (void)count;                                                                                                            \

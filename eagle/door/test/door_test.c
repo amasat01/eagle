@@ -49,7 +49,7 @@
 /* The interface, checked when this file compiles: one counter per door, no
  * minor counter, and every struct that crosses the door starts with its
  * uint32_t size word. */
-_Static_assert(EG_DOOR_VERSION_MAJOR == 4u, "the run door is major 4");
+_Static_assert(EG_DOOR_VERSION_MAJOR == 5u, "the run door is major 5");
 #define STARTS_WITH_SIZE(T)                                                    \
     _Static_assert(offsetof(struct T, struct_size) == 0                        \
             && _Generic(((struct T*)0)->struct_size, uint32_t: 1, default: 0), \
@@ -2848,7 +2848,7 @@ static void check_graph_describe(eg_ctx* ctx) {
     check(ok, "the same description: the WAIT edge carries the plane, the joins and orders are there, the resolved race and the exclusive arms give no hazard edge");
     ok = ok && d.nodes[2].n_planes == 2 && strcmp(d.nodes[2].plane_names[0], "src") == 0 && strcmp(d.nodes[2].plane_names[1], "dst") == 0 &&
          d.nodes[2].plane_dtype[0] == (kDLInt | 32u << 8 | 1u << 16) && d.nodes[2].plane_ndim[1] == 1 && d.nodes[2].plane_shape[1][0] == 1 &&
-         d.nodes[2].side == EG_GSIDE_HOST && d.nodes[2].lanes == 0 && d.nodes[0].side == EG_GSIDE_NONE && d.nodes[1].side == EG_GSIDE_NONE &&
+         d.nodes[2].side == EG_GSIDE_HOST && d.nodes[2].n_samples == 0 && d.nodes[0].side == EG_GSIDE_NONE && d.nodes[1].side == EG_GSIDE_NONE &&
          d.nodes[7].side == EG_GSIDE_HOST && d.nodes[7].plane_names[0] != NULL && strcmp(d.nodes[7].plane_names[0], "cell") == 0 && d.nodes[8].side == EG_GSIDE_NONE;
     check(ok, "the same description: each node's planes name their part and carry dtype and shape; a host copy and a conditional test run on the host, a fork, branch or arm only gives structure");
     struct eg_graph_description small = d;
@@ -6661,7 +6661,7 @@ static void check_target_records(eg_ctx* ctx) {
         const size_t head = slash ? (size_t)(slash - library_path) + 1 : 0;
         snprintf(other_major, sizeof(other_major), "%.*slibfixture_other_major.so", (int)head, library_path);
         check(load_from(ctx, other_major, "axpb", 0xA1, &other) == EG_BAD_REQUEST && other == NULL
-                && reason_has(ctx, "unit meta of schema major 6: this eagle reads major 5"),
+                && reason_has(ctx, "unit meta of schema major 7: this eagle reads major 6"),
             "a unit meta of another major is refused BAD_REQUEST naming both majors");
     }
 }
@@ -6819,7 +6819,7 @@ static void check_retired_names(void) {
         check(dlsym(RTLD_DEFAULT, entries[i]) == NULL, what);
     }
     check(dlsym(RTLD_DEFAULT, "eg_emulated_layout") != NULL, "eg_emulated_layout is exported");
-    check(EG_DOOR_VERSION_MAJOR == 4u && EG_META_SCHEMA_MAJOR == 5u, "the run door is major 4; the unit meta is schema major 5");
+    check(EG_DOOR_VERSION_MAJOR == 5u && EG_META_SCHEMA_MAJOR == 6u, "the run door is major 5; the unit meta is schema major 6");
 }
 
 /* ---- typed uniforms: the conversion table, and the sentences around it ----

@@ -612,7 +612,7 @@ static const struct eg_unit_cell dts_cell = { .struct_size = sizeof(struct eg_un
                                               .columns = 1, .name = "tot" };
 static const struct eg_unit_cell* const dts_cells[] = { &dts_cell };
 static const struct eg_unit_team_plane dts_cross = { .struct_size = sizeof(struct eg_unit_team_plane), .dtype = EG_DTYPE_REAL,
-    .unit = EG_UNIT_LANE, .layout = EG_LAYOUT_PLANE_MAJOR, .wide = EG_WIDE_NONE, .keyed = -1, .target_slot = -1, .per_lane = 1,
+    .unit = EG_UNIT_SAMPLE, .layout = EG_LAYOUT_PLANE_MAJOR, .wide = EG_WIDE_NONE, .keyed = -1, .target_slot = -1, .size = 1,
     .name = "cross", .target_stage = -1 };
 static const struct eg_unit_team_plane* const dts_planes[] = { &dts_cross };
 static const struct eg_unit_slot* const dts_slots[] = { &slot_y, &slot_x, &slot_acc, &slot_acc_c };
@@ -671,7 +671,7 @@ static const struct eg_unit_ref dord_ref = { .struct_size = sizeof(struct eg_uni
 static const struct eg_unit_stage dsco_stage = { .struct_size = sizeof(struct eg_unit_stage), .unit = &dord_ref, .team = &team_chunks };
 static const struct eg_unit_stage* const dsco_stages[] = { &dsco_stage };
 static const struct eg_unit_team_plane dsco_status = { .struct_size = sizeof(struct eg_unit_team_plane), .dtype = EG_DTYPE_INT32,
-    .unit = EG_UNIT_LANE, .layout = EG_LAYOUT_PLANE_MAJOR, .wide = EG_WIDE_NONE, .keyed = -1, .target_slot = -1, .per_lane = 1,
+    .unit = EG_UNIT_SAMPLE, .layout = EG_LAYOUT_PLANE_MAJOR, .wide = EG_WIDE_NONE, .keyed = -1, .target_slot = -1, .size = 1,
     .fill_promised = 1, .name = "status", .target_stage = -1 };
 static const struct eg_unit_team_plane* const dsco_planes[] = { &dsco_status };
 static const struct eg_unit_slot* const dsco_slots[] = { &slot_o, &slot_key, &slot_w };
@@ -725,7 +725,7 @@ static const struct eg_unit_stage* const dwin32_stages[] = { &dwin32_stage0, &dw
 static const struct eg_unit_stage* const dwin64_stages[] = { &dwin64_stage0, &dwin64_stage1 };
 #define ONCE_PLANE(var, dtype_, fill_, name_)                                                                                 \
     static const struct eg_unit_team_plane var = { .struct_size = sizeof(struct eg_unit_team_plane), .dtype = dtype_,         \
-        .unit = EG_UNIT_ONCE, .layout = EG_LAYOUT_FLAT, .wide = EG_WIDE_NONE, .keyed = -1, .target_slot = -1, .per_lane = 4,  \
+        .unit = EG_UNIT_ONCE, .layout = EG_LAYOUT_FLAT, .wide = EG_WIDE_NONE, .keyed = -1, .target_slot = -1, .size = 4,  \
         .fill = fill_, .name = name_, .target_stage = -1, .fill_promised = 1 };                                               \
     static const struct eg_unit_team_plane* const var##_list[] = { &var }
 ONCE_PLANE(dwin32_plane, EG_DTYPE_UINT32, -1, "win");

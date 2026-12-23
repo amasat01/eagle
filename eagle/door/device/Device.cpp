@@ -537,7 +537,8 @@ void device_props(std::int32_t device, struct eg_device_props& out) {
     out.ridge_flops_per_byte_dp = p.ridgeFlopsPerByte("float64");
 }
 
-/** @brief EG_CTX_DEVICE: retain the device's primary context, make the context's stream, read the launch facts. */
+/** @brief EG_CTX_DEVICE: retain the device's primary context, put the context on the driver's default stream, read the launch
+ *  facts. That stream orders the work with a framework's own: CuPy and PyTorch read a result on it. */
 void device_open(Context& ctx, std::int32_t device)
 {
     std::string why;
@@ -549,7 +550,6 @@ void device_open(Context& ctx, std::int32_t device)
                std::to_string(count) + " device(s)");
     EG_DRIVER(cuDeviceGet);
     EG_DRIVER(cuDevicePrimaryCtxRetain);
-    EG_DRIVER(cuStreamCreate);
     DeviceState& d = ctx.dev;
     CUdevice dev = 0;
     check(cuDeviceGet_(&dev, device), "cuDeviceGet");
@@ -559,9 +559,7 @@ void device_open(Context& ctx, std::int32_t device)
     d.handle = dev;
     d.context = reinterpret_cast<std::uint64_t>(primary);
     Current current(d);
-    CUstream stream = nullptr;
-    check(cuStreamCreate_(&stream, CU_STREAM_NON_BLOCKING), "cuStreamCreate");
-    d.own_stream = reinterpret_cast<std::uint64_t>(stream);
+    d.own_stream = EG_STREAM_DRIVER_DEFAULT;
     d.stream.set_default(d.own_stream);
     d.sms = attribute(dev, CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT, "SMs");
     d.regs_per_sm = attribute(dev, CU_DEVICE_ATTRIBUTE_MAX_REGISTERS_PER_MULTIPROCESSOR, "registers per SM");
@@ -594,7 +592,6 @@ void device_close(Context& ctx) noexcept
         for (const auto& s : d.scan_state) scan_state_free(s.second.data);
         for (const auto& m : d.made_streams) cuStreamDestroy_(reinterpret_cast<CUstream>(m.second));    // never the caller's streams
         if (d.capture_stream != 0) cuStreamDestroy_(reinterpret_cast<CUstream>(d.capture_stream));
-        if (d.own_stream != 0) cuStreamDestroy_(reinterpret_cast<CUstream>(d.own_stream));
         EG_DRIVER(cuDevicePrimaryCtxRelease);
         cuDevicePrimaryCtxRelease_(d.handle);
     } catch (...) {
@@ -2721,7 +2718,7 @@ void device_record_launch(Context& ctx, eg_plan_s& plan)
     for (std::size_t i = 0; i < plan.bindings.size(); ++i)
         uses.push_back({ plan.bindings[i].plane, slot_access(u.slots[i].role), static_cast<int>(i), u.slots[i].name });
     NodeFacts facts;
-    facts.lanes = plan.n_samples;
+    facts.n_samples = plan.n_samples;
     const int shape_node = note_node(ctx, EG_GNODE_LAUNCH, "eg_launch of unit '" + u.name + "'", std::move(uses), u.name, facts);
     Current current(ctx.dev);
     if (rec.dp != nullptr) diff_copies(ctx, rec, rec.launch_order.size());
@@ -2757,7 +2754,7 @@ void device_record_run(Context& ctx, eg_runner_s* runner)
             uses.push_back({ plan->bindings[i].plane, slot_access(plan->unit->slots[i].role), static_cast<int>(i), plan->unit->slots[i].name });
     NodeFacts facts;
     facts.n_plans = static_cast<std::int32_t>(runner->plans.size());
-    facts.lanes = runner->plans.front()->n_samples;
+    facts.n_samples = runner->plans.front()->n_samples;
     note_node(ctx, EG_GNODE_RUN, "eg_run", std::move(uses), runner->plans.front()->unit->name, facts);
     Current current(ctx.dev);
     if (rec.dp != nullptr) diff_copies(ctx, rec, rec.dp->launches + rec.others);

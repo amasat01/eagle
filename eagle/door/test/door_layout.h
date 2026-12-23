@@ -249,8 +249,6 @@ _Static_assert(offsetof(struct eg_graph_node, has_baseline) == 60, "struct eg_gr
 _Static_assert(sizeof(((struct eg_graph_node*)0)->has_baseline) == 4, "struct eg_graph_node.has_baseline: size");
 _Static_assert(offsetof(struct eg_graph_node, kind) == 4, "struct eg_graph_node.kind: offset");
 _Static_assert(sizeof(((struct eg_graph_node*)0)->kind) == 4, "struct eg_graph_node.kind: size");
-_Static_assert(offsetof(struct eg_graph_node, lanes) == 128, "struct eg_graph_node.lanes: offset");
-_Static_assert(sizeof(((struct eg_graph_node*)0)->lanes) == 8, "struct eg_graph_node.lanes: size");
 _Static_assert(offsetof(struct eg_graph_node, launch) == 84, "struct eg_graph_node.launch: offset");
 _Static_assert(sizeof(((struct eg_graph_node*)0)->launch) == 4, "struct eg_graph_node.launch: size");
 _Static_assert(offsetof(struct eg_graph_node, level) == 12, "struct eg_graph_node.level: offset");
@@ -261,6 +259,8 @@ _Static_assert(offsetof(struct eg_graph_node, n_planes) == 20, "struct eg_graph_
 _Static_assert(sizeof(((struct eg_graph_node*)0)->n_planes) == 4, "struct eg_graph_node.n_planes: size");
 _Static_assert(offsetof(struct eg_graph_node, n_plans) == 80, "struct eg_graph_node.n_plans: offset");
 _Static_assert(sizeof(((struct eg_graph_node*)0)->n_plans) == 4, "struct eg_graph_node.n_plans: size");
+_Static_assert(offsetof(struct eg_graph_node, n_samples) == 128, "struct eg_graph_node.n_samples: offset");
+_Static_assert(sizeof(((struct eg_graph_node*)0)->n_samples) == 8, "struct eg_graph_node.n_samples: size");
 _Static_assert(offsetof(struct eg_graph_node, parent) == 8, "struct eg_graph_node.parent: offset");
 _Static_assert(sizeof(((struct eg_graph_node*)0)->parent) == 4, "struct eg_graph_node.parent: size");
 _Static_assert(offsetof(struct eg_graph_node, plane_dtype) == 96, "struct eg_graph_node.plane_dtype: offset");
@@ -652,7 +652,7 @@ _Static_assert((EG_DISPATCH_MAX_BRANCHES) == (16), "EG_DISPATCH_MAX_BRANCHES: va
 _Static_assert((EG_DISPATCH_POLICY_SEGMENTED) == (1), "EG_DISPATCH_POLICY_SEGMENTED: value");
 _Static_assert((EG_DISPATCH_POLICY_SWITCH) == (0), "EG_DISPATCH_POLICY_SWITCH: value");
 _Static_assert((EG_DISPATCH_POLICY_UNPRICED) == (2), "EG_DISPATCH_POLICY_UNPRICED: value");
-_Static_assert((EG_DOOR_VERSION_MAJOR) == (4u), "EG_DOOR_VERSION_MAJOR: value");
+_Static_assert((EG_DOOR_VERSION_MAJOR) == (5u), "EG_DOOR_VERSION_MAJOR: value");
 _Static_assert((EG_ENTRY_CHECKED) == ((1u << 3)), "EG_ENTRY_CHECKED: value");
 _Static_assert((EG_ENTRY_DEVICE) == ((1u << 0)), "EG_ENTRY_DEVICE: value");
 _Static_assert((EG_ENTRY_GEMM) == ((1u << 2)), "EG_ENTRY_GEMM: value");

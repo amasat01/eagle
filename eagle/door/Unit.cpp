@@ -215,7 +215,7 @@ StepsTable read_steps_table(const eg_unit_steps_table* in, const std::string& wh
     StepsTable out;
     if (in == nullptr) return out;
     const eg_unit_steps_table t = read_record(in, what);
-    if (t.regime != EG_REGIME_LANES && t.regime != EG_REGIME_PER_RESIDENT)
+    if (t.regime != EG_REGIME_SAMPLES && t.regime != EG_REGIME_PER_RESIDENT)
         refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + what + " regime " + std::to_string(t.regime));
     if (t.n_rows < 0 || (t.n_rows > 0 && (t.widths == nullptr || t.ks == nullptr || t.lo == nullptr || t.hi == nullptr)))
         refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + what + " n_rows " + std::to_string(t.n_rows) + " without its columns");
@@ -503,11 +503,11 @@ void read_team_planes(const eg_unit_body& body, eg_unit_s& unit) {
                    ": an unsigned fill is -1 (all ones) or a value of the plane's width");
         if (t.dtype == EG_DTYPE_EMULATED_PARTIAL && (unit.precision != EG_PRECISION_EMULATED || (t.fill_promised != 0 && t.fill != 0)))
             refuse(EG_BAD_REQUEST, who + "team plane '" + name + "' holds EMULATED_PARTIAL elements, which only an emulated unit has, with no fill but zero");
-        if (t.unit < EG_UNIT_LANE || t.unit > EG_UNIT_ONCE || t.layout < EG_LAYOUT_FLAT || t.layout > EG_LAYOUT_PLANE_MAJOR)
+        if (t.unit < EG_UNIT_SAMPLE || t.unit > EG_UNIT_ONCE || t.layout < EG_LAYOUT_FLAT || t.layout > EG_LAYOUT_PLANE_MAJOR)
             refuse(EG_NOT_WRITTEN, at + " has an unknown unit or layout");
         if (t.wide == 1) refuse(EG_BAD_REQUEST, who + "team plane '" + name + "' is wide value 1, which is retired (a placed wide value is WARP_TILED)");
         if (t.wide != EG_WIDE_NONE && t.wide != EG_WIDE_WARP_TILED) refuse(EG_NOT_WRITTEN, at + " has an unknown wide layout " + std::to_string(t.wide));
-        if (t.per_lane < 1) refuse(EG_BAD_REQUEST, who + "team plane '" + name + "' per_lane " + std::to_string(t.per_lane));
+        if (t.size < 1) refuse(EG_BAD_REQUEST, who + "team plane '" + name + "' size " + std::to_string(t.size));
         if (t.unit == EG_UNIT_TARGET) {
             if (t.target_slot < 0 || t.target_slot >= static_cast<std::int32_t>(unit.slots.size()))
                 refuse(EG_BAD_REQUEST, who + "team plane '" + name + "' has TARGET units and target_slot " + std::to_string(t.target_slot) + ", outside the " +
@@ -518,7 +518,7 @@ void read_team_planes(const eg_unit_body& body, eg_unit_s& unit) {
         if (t.unit == EG_UNIT_KEY && (t.keyed < 0 || t.keyed >= static_cast<std::int32_t>(unit.keyed.size())))
             refuse(EG_BAD_REQUEST, who + "team plane '" + name + "' has KEY units and keyed " + std::to_string(t.keyed) + ", outside the keyed table of " +
                    std::to_string(unit.keyed.size()));
-        unit.team_planes.push_back({ t.dtype, t.unit, t.layout, t.wide, t.per_lane, t.fill, t.fill_promised != 0, name, t.unit == EG_UNIT_KEY ? t.keyed : -1,
+        unit.team_planes.push_back({ t.dtype, t.unit, t.layout, t.wide, t.size, t.fill, t.fill_promised != 0, name, t.unit == EG_UNIT_KEY ? t.keyed : -1,
                                      t.unit == EG_UNIT_TARGET ? t.target_slot : -1 });
     }
 }
@@ -534,8 +534,8 @@ void read_stages(const eg_unit_meta& m, eg_unit_s& unit) {
         StageFacts f;
         for (int k = 0; k < st.n_cells_in; ++k) f.cells_in.push_back(st.cells_in[k] ? st.cells_in[k] : "?");
         for (int k = 0; k < st.n_cells_out; ++k) f.cells_out.push_back(st.cells_out[k] ? st.cells_out[k] : "?");
-        if (st.space < EG_STAGE_LANES || st.space > EG_STAGE_KEYS) refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + at + " has the space " + std::to_string(st.space));
-        if (st.space != EG_STAGE_LANES && st.team != nullptr) refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + at + " ranges over the " + (st.space == EG_STAGE_RUN ? "run" : "keys") + " and has a team");
+        if (st.space < EG_STAGE_SAMPLES || st.space > EG_STAGE_KEYS) refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + at + " has the space " + std::to_string(st.space));
+        if (st.space != EG_STAGE_SAMPLES && st.team != nullptr) refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + at + " ranges over the " + (st.space == EG_STAGE_RUN ? "run" : "keys") + " and has a team");
         f.space = st.space;
         if (st.space == EG_STAGE_KEYS) f.keyed = st.keyed;    // checked against the keyed table once the body is read
         f.ref_name = st.unit->name;
@@ -833,9 +833,9 @@ void read_gemm(const eg_unit_meta& m, eg_unit_s& unit) {
         refuse(EG_NOT_WRITTEN, "unit '" + unit.name + "': an emulated unit with a gemm record is not written (the library never states one)");
     const eg_unit_gemm g = read_record(m.gemm, who);
     if (g.n_calls < 1 || g.calls == nullptr) refuse(EG_BAD_REQUEST, bad + "n_calls " + std::to_string(g.n_calls) + " without calls");
-    if (g.lane_fanin < 0) refuse(EG_BAD_REQUEST, bad + "lane_fanin " + std::to_string(g.lane_fanin));
+    if (g.sample_fanin < 0) refuse(EG_BAD_REQUEST, bad + "sample_fanin " + std::to_string(g.sample_fanin));
     GemmFacts& f = unit.gemm;
-    f.lane_fanin = g.lane_fanin;
+    f.sample_fanin = g.sample_fanin;
     for (std::int32_t i = 0; i < g.n_calls; ++i) {
         const std::string at = who + " calls[" + std::to_string(i) + "]";
         const eg_unit_gemm_call c = read_record(g.calls[i], at);
@@ -860,10 +860,10 @@ void read_gemm(const eg_unit_meta& m, eg_unit_s& unit) {
             refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + at + " c_slot " + std::to_string(c.c_slot) + " ('" + out.name + "') is not a written role");
         const std::int64_t extents[6] = { c.a_rows, c.a_cols, c.b_rows, c.b_cols, c.c_rows, c.c_cols };
         for (std::int64_t e : extents) {
-            if (e < 1 && e != EG_GEMM_PER_LANE)
-                refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + at + " has the extent " + std::to_string(e) + " (each is 1 or more, or EG_GEMM_PER_LANE)");
-            if (e == EG_GEMM_PER_LANE && g.lane_fanin == 0)
-                refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + at + " has an EG_GEMM_PER_LANE extent and lane_fanin 0");
+            if (e < 1 && e != EG_GEMM_PER_SAMPLE)
+                refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + at + " has the extent " + std::to_string(e) + " (each is 1 or more, or EG_GEMM_PER_SAMPLE)");
+            if (e == EG_GEMM_PER_SAMPLE && g.sample_fanin == 0)
+                refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + at + " has an EG_GEMM_PER_SAMPLE extent and sample_fanin 0");
         }
         f.calls.push_back({ c.flags, c.a_slot, c.b_slot, c.c_slot, c.a_rows, c.a_cols, c.b_rows, c.b_cols, c.c_rows, c.c_cols, 0, 0, 0 });
     }
@@ -1492,7 +1492,7 @@ void resolve_stages(
             // eagle's plane: width entries per key, zeroed at the start of every launch, bound by name to the stages that name it (a team plane of KEY units)
             TeamPlaneFacts t;
             t.dtype = EG_DTYPE_REAL, t.unit = EG_UNIT_KEY, t.layout = EG_LAYOUT_FLAT, t.wide = EG_WIDE_NONE;
-            t.per_lane = kf.width, t.fill = 0, t.fill_promised = true, t.name = kf.name, t.keyed = static_cast<std::int32_t>(k);
+            t.size = kf.width, t.fill = 0, t.fill_promised = true, t.name = kf.name, t.keyed = static_cast<std::int32_t>(k);
             unit.team_planes.push_back(t);
             for (const StageFacts& st : unit.stages)    // the compensation companion of that plane (a stage's companion whose target it is): eagle's too, of the same shape, zeroed with it
                 for (const CompanionFacts& c : st.unit->companions) {
@@ -1545,10 +1545,10 @@ void resolve_stages(
                 if (st.plane_of[j] >= 0 && su.slots[j].mirror) {    // a vector slot reads the plane as components: the widths must agree
                     std::int64_t width = 1;
                     for (std::int64_t e : su.slots[j].shape) width *= e;
-                    const std::int64_t per_lane = unit.team_planes[static_cast<std::size_t>(st.plane_of[j])].per_lane;
-                    if (width != per_lane)
+                    const std::int64_t slice = unit.team_planes[static_cast<std::size_t>(st.plane_of[j])].size;
+                    if (width != slice)
                         refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + at + " slot '" + nm + "' has " + std::to_string(width) +
-                               " components but the team plane it joins has " + std::to_string(per_lane) + " per lane");
+                               " components but the team plane it joins has size " + std::to_string(slice));
                 }
             }
             for (const std::string& out : st.cells_out) {    // the cells the stage says it folds are cells its unit has
@@ -1583,7 +1583,7 @@ void resolve_stages(
                 } else if (cp >= 0 && tp >= 0) {    // a keyed plane eagle makes and the plane beside it, both zeroed at the start of every launch
                     const TeamPlaneFacts& cpf = unit.team_planes[static_cast<std::size_t>(cp)];
                     const TeamPlaneFacts& tpf = unit.team_planes[static_cast<std::size_t>(tp)];
-                    if (tpf.unit != EG_UNIT_KEY || cpf.unit != EG_UNIT_KEY || tpf.keyed != cpf.keyed || tpf.per_lane != cpf.per_lane)
+                    if (tpf.unit != EG_UNIT_KEY || cpf.unit != EG_UNIT_KEY || tpf.keyed != cpf.keyed || tpf.size != cpf.size)
                         refuse(EG_BAD_REQUEST, who + of + " and its target are team planes that do not hold the same keys");
                     if (!tpf.fill_promised || tpf.fill != 0 || !cpf.fill_promised || cpf.fill != 0 || tpf.dtype != EG_DTYPE_REAL || cpf.dtype != EG_DTYPE_REAL)
                         refuse(EG_NOT_WRITTEN, at + " is beside a team plane that is not a float plane zeroed at every launch");
@@ -1713,7 +1713,7 @@ void resolve_segmented(
                        "each unit of a SEGMENTED group is one stage of itself with its own scratch planes");
             if (!m->stages.empty()
                 && m->stages[0].space
-                    != EG_STAGE_LANES) // a member launches over the lanes of
+                    != EG_STAGE_SAMPLES) // a member launches over the samples of
                                        // the group's launch, never one call
                 refuse(EG_NOT_WRITTEN,
                     "unit '" + unit.name + "': the " + what + " '" + m->name

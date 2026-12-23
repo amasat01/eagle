@@ -46,7 +46,7 @@ void noop_host(void* const* params, int64_t base, int64_t count, int64_t n) {
             const struct eg_unit_gemm_call* c = g->calls[i];                                                   \
             const int64_t ext[6] = { c->a_rows, c->a_cols, c->b_rows, c->b_cols, c->c_rows, c->c_cols };       \
             int64_t e[6];                                                                                      \
-            for (int j = 0; j < 6; ++j) e[j] = ext[j] == EG_GEMM_PER_LANE ? n / g->lane_fanin : ext[j];        \
+            for (int j = 0; j < 6; ++j) e[j] = ext[j] == EG_GEMM_PER_SAMPLE ? n / g->sample_fanin : ext[j];        \
             const T* a = (const T*)((const struct fixture_handle*)params[c->a_slot])->data;                    \
             const T* b = (const T*)((const struct fixture_handle*)params[c->b_slot])->data;                    \
             T* out = (T*)((const struct fixture_handle*)params[c->c_slot])->data;                              \
@@ -146,7 +146,7 @@ static const struct eg_unit_finish finish_one = {
     CALL(call_##tag, flags, as, bs, cs, ar, ac, br, bc, cr, cc);                                               \
     static const struct eg_unit_gemm_call* const calls_##tag[] = { &call_##tag };                              \
     static const struct eg_unit_gemm gemm_##tag = { .struct_size = sizeof(struct eg_unit_gemm), .n_calls = ncalls, \
-        .lane_fanin = fanin, .calls = calls_##tag };                                                           \
+        .sample_fanin = fanin, .calls = calls_##tag };                                                           \
     static const struct eg_unit_meta unit_##tag = { .struct_size = sizeof(struct eg_unit_meta), .name = #tag, \
         .digest = DIGEST(byte), .pattern = EG_PATTERN_PURE, .precision = scalar,                      \
         UNIT_TARGETS(symbol_, #tag "_dev"), .body = &body_, .launch = &launch_, .finish = finish_, .gemm = &gemm_##tag }
@@ -154,7 +154,7 @@ static const struct eg_unit_finish finish_one = {
 #define TA EG_GEMM_TRANS_A
 #define TB EG_GEMM_TRANS_B
 #define TC EG_GEMM_TRANS_C
-#define LANE EG_GEMM_PER_LANE
+#define LANE EG_GEMM_PER_SAMPLE
 
 /* The forward units of one width: (tag, digest, flags, A, B, C stored shapes, fanin, slack). */
 #define FORWARD(W, byte, scalar, reference)                                                                    \
