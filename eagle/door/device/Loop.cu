@@ -184,9 +184,7 @@ void free_held(const HeldFree& held) noexcept {
 }
 
 void queue_mark(std::uint64_t stream, void*& mark) {
-    cudaStreamCaptureStatus capturing = cudaStreamCaptureStatusNone;
-    EAGLE_CHECK_ALWAYS(cudaStreamIsCapturing(reinterpret_cast<cudaStream_t>(stream), &capturing));
-    if (capturing != cudaStreamCaptureStatusNone) return;
+    if (stream_captured(stream)) return;
     auto event = static_cast<cudaEvent_t>(mark);
     if (event == nullptr) EAGLE_CHECK_ALWAYS(cudaEventCreateWithFlags(&event, cudaEventDisableTiming));
     mark = event;
@@ -677,12 +675,15 @@ void refuse_blocked_default_stream() {
                                "work before it ends: end the capture, or put the captured stream in scope");
 }
 
-void refuse_recorded_stream(std::uint64_t stream, const char* why) {
-    const auto s = reinterpret_cast<cudaStream_t>(stream);
-    if (s == cudaStreamLegacy) refuse_blocked_default_stream();
+bool stream_captured(std::uint64_t stream) {
     cudaStreamCaptureStatus capturing = cudaStreamCaptureStatusNone;
-    EAGLE_CHECK_ALWAYS(cudaStreamIsCapturing(s, &capturing));
-    if (capturing != cudaStreamCaptureStatusNone) refuse(EG_BAD_REQUEST, why);
+    EAGLE_CHECK_ALWAYS(cudaStreamIsCapturing(reinterpret_cast<cudaStream_t>(stream), &capturing));
+    return capturing != cudaStreamCaptureStatusNone;
+}
+
+void refuse_recorded_stream(std::uint64_t stream, const char* why) {
+    if (reinterpret_cast<cudaStream_t>(stream) == cudaStreamLegacy) refuse_blocked_default_stream();
+    if (stream_captured(stream)) refuse(EG_BAD_REQUEST, why);
 }
 
 void stream_wait(std::uint64_t stream) {

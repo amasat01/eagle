@@ -301,9 +301,9 @@ void device_stream_sync(Context&, std::uint64_t)
 {
     device_group_check("eg_stream_sync");
 }
-bool device_stream_blocked(const Context&)
+std::int32_t device_stream_blocked(const Context&)
 {
-    return false;
+    return EG_STREAM_FREE;
 }
 void device_event_new(Context&, eg_event**)
 {

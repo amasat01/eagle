@@ -246,6 +246,9 @@ std::int64_t free_bytes();
  *  blocking stream, which the default stream orders with. Asking leaves the capture as it is. */
 bool default_stream_blocked() noexcept;
 
+/** @brief Whether a CUDA stream capture is recording @p stream, which is not the driver's default stream. */
+bool stream_captured(std::uint64_t stream);
+
 /** @brief Refuse (EG_BAD_REQUEST, naming the capture) while ``default_stream_blocked``. */
 void refuse_blocked_default_stream();
 

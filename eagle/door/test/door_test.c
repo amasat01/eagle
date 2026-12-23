@@ -55,7 +55,7 @@
 /* The interface, checked when this file compiles: one counter per door, no
  * minor counter, and every struct that crosses the door starts with its
  * uint32_t size word. */
-_Static_assert(EG_DOOR_VERSION_MAJOR == 6u, "the run door is major 6");
+_Static_assert(EG_DOOR_VERSION_MAJOR == 7u, "the run door is major 7");
 #define STARTS_WITH_SIZE(T)                                                    \
     _Static_assert(offsetof(struct T, struct_size) == 0                        \
             && _Generic(((struct T*)0)->struct_size, uint32_t: 1, default: 0), \
@@ -7624,7 +7624,7 @@ static void check_retired_names(void) {
         check(dlsym(RTLD_DEFAULT, entries[i]) == NULL, what);
     }
     check(dlsym(RTLD_DEFAULT, "eg_emulated_layout") != NULL, "eg_emulated_layout is exported");
-    check(EG_DOOR_VERSION_MAJOR == 6u && EG_META_SCHEMA_MAJOR == 6u, "the run door is major 6; the unit meta is schema major 6");
+    check(EG_DOOR_VERSION_MAJOR == 7u && EG_META_SCHEMA_MAJOR == 6u, "the run door is major 7; the unit meta is schema major 6");
 }
 
 /* ---- typed uniforms: the conversion table, and the sentences around it ----
@@ -8639,7 +8639,7 @@ static void check_host_streams(eg_ctx* ctx) {
     check(eg_stream_sync(ctx, 1) == EG_BAD_REQUEST && reason_has(ctx, "eg_stream_sync") && reason_has(ctx, why),
           "eg_stream_sync on a host context: BAD_REQUEST (host-only context: it has one queue)");
     int32_t blocked = 7;
-    check(eg_stream_blocked(ctx, &blocked) == EG_OK && blocked == 0, "eg_stream_blocked on a host context: 0, no capture keeps its queue from taking work");
+    check(eg_stream_blocked(ctx, &blocked) == EG_OK && blocked == EG_STREAM_FREE, "eg_stream_blocked on a host context: EG_STREAM_FREE, no capture keeps its queue from taking work");
     check(eg_stream_blocked(ctx, NULL) == EG_BAD_REQUEST && reason_has(ctx, "eg_stream_blocked: blocked is NULL"), "eg_stream_blocked without a place for the answer: BAD_REQUEST by name");
 }
 

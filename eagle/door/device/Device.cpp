@@ -3879,12 +3879,17 @@ void device_stream_sync(Context& ctx, std::uint64_t stream)
         if (g->failure) raise_step_failure(*g->failure);
 }
 
-/** @brief eg_stream_blocked: the question ``OnStream`` asks before a call queues, answered instead of refused. */
-bool device_stream_blocked(const Context& ctx)
+/** @brief eg_stream_blocked: the question ``OnStream`` asks before a call queues, answered instead of refused, and what a capture
+ *  means for a stream in scope that is not the driver's default stream. */
+std::int32_t device_stream_blocked(const Context& ctx)
 {
-    if (ctx.dev_rec != nullptr || ctx.dev.stream != EG_STREAM_DRIVER_DEFAULT) return false;
+    if (ctx.dev_rec != nullptr) return EG_STREAM_FREE;
     Current current(ctx);
-    return default_stream_blocked();
+    const std::uint64_t scope = ctx.dev.stream;
+    const bool default_scope = scope == EG_STREAM_DRIVER_DEFAULT;
+    if (!default_scope && stream_captured(scope)) return EG_STREAM_CAPTURED;
+    if (!default_stream_blocked()) return EG_STREAM_FREE;
+    return default_scope ? EG_STREAM_BLOCKED : EG_STREAM_BESIDE_CAPTURE;
 }
 
 /** @brief Refuse BAD_REQUEST naming @p call while a device recording is open: an event is a mark of the eager level. */

@@ -5122,10 +5122,12 @@ static void open_capture_question(eg_ctx* ctx) {
         unsigned flags;
         int32_t answer;
         const char* what;
-    } rows[] = { { 0, cudaStreamDefault, 1, "the driver's default stream in scope, a blocking stream captured: 1" },
-                 { 0, cudaStreamNonBlocking, 0, "the driver's default stream in scope, a non-blocking stream captured: 0" },
-                 { 1, cudaStreamDefault, 0, "a library stream in scope, a blocking stream captured: 0" },
-                 { 2, cudaStreamDefault, 0, "the captured blocking stream in scope: 0, its work is recorded" } };
+    } rows[] = { { 0, cudaStreamDefault, EG_STREAM_BLOCKED, "the driver's default stream in scope, a blocking stream captured: EG_STREAM_BLOCKED" },
+                 { 0, cudaStreamNonBlocking, EG_STREAM_FREE, "the driver's default stream in scope, a non-blocking stream captured: EG_STREAM_FREE" },
+                 { 1, cudaStreamDefault, EG_STREAM_BESIDE_CAPTURE, "a library stream in scope, a blocking stream captured: EG_STREAM_BESIDE_CAPTURE" },
+                 { 1, cudaStreamNonBlocking, EG_STREAM_FREE, "a library stream in scope, a non-blocking stream captured: EG_STREAM_FREE" },
+                 { 2, cudaStreamDefault, EG_STREAM_CAPTURED, "the captured blocking stream in scope: EG_STREAM_CAPTURED" },
+                 { 2, cudaStreamNonBlocking, EG_STREAM_CAPTURED, "the captured non-blocking stream in scope: EG_STREAM_CAPTURED" } };
     char what[240];
     uint64_t library = 0;
     int32_t before = -1, after = -1;
@@ -5154,13 +5156,13 @@ static void open_capture_question(eg_ctx* ctx) {
         if (ok) pthread_join(other, NULL);
         const int whole = capture_whole(&c);
         ok = eg_stream_blocked(ctx, &after) == EG_OK && ok;
-        check(ok && whole && before == 0 && t.status == EG_OK && t.named == 1 && after == 0,
-              "eg_stream_blocked on another thread than the capture's: 1 while it is open, 0 before and after");
+        check(ok && whole && before == EG_STREAM_FREE && t.status == EG_OK && t.named == EG_STREAM_BLOCKED && after == EG_STREAM_FREE,
+              "eg_stream_blocked on another thread than the capture's: EG_STREAM_BLOCKED while it is open, EG_STREAM_FREE before and after");
     }
     {
         int32_t recording = -1;
         const int ok = eg_record_begin(ctx) == EG_OK && eg_stream_blocked(ctx, &recording) == EG_OK && eg_record_abort(ctx) == EG_OK;
-        check(ok && recording == 0, "eg_stream_blocked in a recording of the door: 0");
+        check(ok && recording == EG_STREAM_FREE, "eg_stream_blocked in a recording of the door: EG_STREAM_FREE");
     }
     check(eg_stream_free(ctx, library) == EG_OK, "the library stream of the eg_stream_blocked rows is freed");
 }
