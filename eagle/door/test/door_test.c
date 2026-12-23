@@ -12193,7 +12193,7 @@ static void* load_and_free_units(void* arg)
    and close still races, and only the real mapping and unmapping of a library
    does not happen; the unsanitized stress row (test/unit_churn_stress_test.c)
    covers that on every system. Everywhere else the churn is whole. */
-#if defined(__APPLE__) && (defined(__SANITIZE_THREAD__) || (defined(__has_feature) && __has_feature(thread_sanitizer)))
+#if defined(__APPLE__) && !ALLOCATIONS_COUNTED
 #define CHURN_HOLDS_LIBRARIES_OPEN 1
 #else
 #define CHURN_HOLDS_LIBRARIES_OPEN 0
