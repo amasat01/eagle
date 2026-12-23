@@ -10097,7 +10097,7 @@ static void check_reduce_position(eg_ctx* ctx) {
                 ok = ok && rank_case_ok(ctx, rank_types[ti], 1, sizes[si], 0, data) && rank_case_ok(ctx, rank_types[ti], 1, sizes[si], 1, data);
             }
         }
-        char what[200];
+        char what[256];
         snprintf(what, sizeof(what),
                  "eg_reduce min and max with index over float64, float32, int32 and uint32 (the floats only for NaN) over sizes 1 to 1000000, %s: value and sample equal the plain loop (first occurrence; all NaN: sample n)",
                  words[kind]);

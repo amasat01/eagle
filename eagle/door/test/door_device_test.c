@@ -446,7 +446,7 @@ static eg_status bind(eg_ctx* ctx, eg_plan* p, eg_plane* y, eg_plane* x, eg_plan
     return eg_bind(ctx, p, &b);
 }
 
-/* eg_set_count on a DEVICE prefix set: the write is queued on the stream (no sync between it and the launches); the lanes below
+/* eg_set_count on a DEVICE prefix set: the write is queued on the stream (no sync between it and the launches); the samples below
  * the count take the new values and the rest keep theirs, against the plain-C values bitwise. */
 static void set_count_device(eg_ctx* ctx, const char* dev_lib) {
     enum { SM = 64 };
@@ -493,8 +493,8 @@ static void set_count_device(eg_ctx* ctx, const char* dev_lib) {
     ok = ok && eg_set_count(ctx, p, 0) == EG_OK && eg_launch(ctx, p, NULL) == EG_OK && eg_sync(ctx) == EG_OK;
     cudaMemcpy(got, dy, sizeof(got), cudaMemcpyDeviceToHost);
     ok = ok && memcmp(got, want, sizeof(got)) == 0;
-    if (!ok) printf("      lane 0 %.17g (want %.17g), lane 40 %.17g (want %.17g)\n", got[0], want[0], got[40], want[40]);
-    check(ok, "eg_set_count on a DEVICE prefix set: lanes below the count take the new values, the others keep theirs bitwise, 0 runs nothing");
+    if (!ok) printf("      sample 0 %.17g (want %.17g), sample 40 %.17g (want %.17g)\n", got[0], want[0], got[40], want[40]);
+    check(ok, "eg_set_count on a DEVICE prefix set: samples below the count take the new values, the others keep theirs bitwise, 0 runs nothing");
     ok = refused(eg_set_count(ctx, p, SM + 1), EG_BAD_REQUEST, ctx, "above the sample count's 64 entries");
     cudaMemcpy(&cell, dc, sizeof(cell), cudaMemcpyDeviceToHost);
     check(ok && cell == 0, "eg_set_count above the capacity on a DEVICE plan: refused BAD_REQUEST, the cell unchanged");
@@ -513,7 +513,7 @@ static void set_count_device(eg_ctx* ctx, const char* dev_lib) {
             ok = ok && memcmp(got, want, sizeof(got)) == 0;
         }
         check(ok, "a DEVICE graph of a prefix set recorded at count 40 replays at 40, 10, 0 and the capacity 64 (eg_set_count between replays, no new recording): "
-                  "lanes below the count new, the others old, bitwise == the plain-C values");
+                  "samples below the count new, the others old, bitwise == the plain-C values");
         eg_graph_free(ctx, g);
     }
     if (p) eg_plan_free(ctx, p);
@@ -599,7 +599,7 @@ static void host_steps_in_graph(eg_ctx* ctx, const char* dev_lib, const char* ho
     check(ok && eg_graph_describe(ctx, g, &desc) == EG_OK && desc.n_nodes == 3 && desc.nodes[0].side == EG_GSIDE_DEVICE && desc.nodes[0].n_samples == 0 &&
               desc.nodes[1].kind == EG_GNODE_LAUNCH && desc.nodes[1].side == EG_GSIDE_HOST && desc.nodes[1].n_samples == 1 &&
               strcmp(desc.nodes[1].plane_names[0], "cell") == 0 && desc.nodes[1].plane_dtype[0] == (kDLInt | 64u << 8 | 1u << 16) && desc.nodes[2].side == EG_GSIDE_DEVICE,
-          "eg_graph_describe: the host launch between two device launches is a LAUNCH node on the host with the lanes its plan covers, its neighbours on the device");
+          "eg_graph_describe: the host launch between two device launches is a LAUNCH node on the host with the samples its plan covers, its neighbours on the device");
     /* a host step in a conditional arm or a WHILE body is refused by name before the capture: the driver rejects a host function node in a body graph */
     {
         for (int loop = 0; loop < 2; ++loop) {
@@ -880,7 +880,7 @@ static void host_kernel_between_segments(eg_ctx* ctx, const char* dev_lib, const
          d.nodes[2].kind == EG_GNODE_LAUNCH && d.nodes[2].side == EG_GSIDE_HOST && d.nodes[2].n_samples == HN && d.nodes[3].kind == EG_GNODE_COPY && d.nodes[4].side == EG_GSIDE_DEVICE;
     int32_t flag = -1;
     ok = ok && eg_graph_node_toggleable(ctx, g, 2, &flag) == EG_OK && flag == 0;
-    check(ok, "its description: the host launch is a LAUNCH node on the host over the plan's lanes between two COPY nodes and two device launches");
+    check(ok, "its description: the host launch is a LAUNCH node on the host over the plan's samples between two COPY nodes and two device launches");
     if (g) eg_graph_free(ctx, g);
     eg_plan_free(ctx, a), eg_plan_free(ctx, h), eg_plan_free(ctx, b);
     eg_plane_free(ctx, px), eg_plane_free(ctx, p1), eg_plane_free(ctx, p2), eg_plane_free(ctx, p3), eg_plane_free(ctx, pc);
@@ -948,7 +948,7 @@ static void device_block_and_capacity(eg_ctx* ctx, const char* dev_lib) {
     cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device);
     int64_t resident = 0, wave = 0;
     ok = eg_plan_device_capacity(ctx, a, &resident, &wave) == EG_OK && sms > 0 && resident > 0 && resident % sms == 0 && resident <= (int64_t)sms * 2048 && wave > 0 && wave <= resident;
-    check(ok, "eg_plan_device_capacity: the resident lanes are a whole number per SM within the SM's thread limit and the wave never exceeds them");
+    check(ok, "eg_plan_device_capacity: the resident samples are a whole number per SM within the SM's thread limit and the wave never exceeds them");
     if (plain) eg_graph_free(ctx, plain);
     if (narrow) eg_graph_free(ctx, narrow);
     eg_plan_free(ctx, a);
@@ -1201,7 +1201,7 @@ static void checked_units_device(eg_ctx* ctx, const char* dev_lib) {
     check(ok && named && eg_graph_launch(ctx, g) == EG_OK && eg_sync(ctx) == EG_OK, "the same in a device graph replay: a good replay, a bad one FAULT by name, a good one after it OK");
     eg_graph_free(ctx, g);
 
-    /* many lanes violate at once: the reported pair is of one violation (even lanes the write, odd lanes the table) */
+    /* many samples violate at once: the reported pair is of one violation (even samples the write, odd samples the table) */
     ok = dscat_make(ctx, &m, checked, 64);
     int consistent = ok;
     for (int rep = 0; ok && rep < 40; ++rep) {
@@ -1215,7 +1215,7 @@ static void checked_units_device(eg_ctx* ctx, const char* dev_lib) {
         const int faulted = eg_launch(ctx, m.plan, NULL) == EG_FAULT && dscat_reported(ctx, &slot, &index);
         consistent = consistent && faulted && ((slot == 3 && index >= 1000 && index < 1064 && index % 2 == 0) || (slot == 4 && index >= 4000 && index < 4064 && index % 2 == 1));
     }
-    check(consistent, "40 device launches where every lane violates: the reported slot and index are always of one violation");
+    check(consistent, "40 device launches where every sample violates: the reported slot and index are always of one violation");
     dscat_free(ctx, &m);
 
     const int32_t fault_slot[1] = { 5 };
@@ -1227,8 +1227,8 @@ static void checked_units_device(eg_ctx* ctx, const char* dev_lib) {
     eg_unit_free(ctx, plain);
 }
 
-/* A launch writes each cell as the reduction over the lanes it RAN: a DEVICE prefix set of live count 8, 3, 0, 5, 0 over a SUM cell of rows
- * of 4 gives the sum of the first count lanes (0 for none), never the cell's old value or a stale row. */
+/* A launch writes each cell as the reduction over the samples it RAN: a DEVICE prefix set of live count 8, 3, 0, 5, 0 over a SUM cell of rows
+ * of 4 gives the sum of the first count samples (0 for none), never the cell's old value or a stale row. */
 static void cell_rows_device(eg_ctx* ctx, const char* dev_lib) {
     enum { CN = 8 };
     eg_unit* unit = NULL;
@@ -1257,7 +1257,7 @@ static void cell_rows_device(eg_ctx* ctx, const char* dev_lib) {
         ok = ok && tot == want;
         if (!ok) printf("      count %u: cell %.17g, want %.17g\n", counts[k], tot, want);
     }
-    check(ok, "a DEVICE SUM cell over a prefix set of live count 8, 3, 0, 5, 0: the sum of the lanes that ran, 0 for none");
+    check(ok, "a DEVICE SUM cell over a prefix set of live count 8, 3, 0, 5, 0: the sum of the samples that ran, 0 for none");
     if (p) eg_plan_free(ctx, p);
     eg_plane_free(ctx, pt), eg_plane_free(ctx, px), eg_plane_free(ctx, pc);
     eg_unit_free(ctx, unit);
@@ -1338,7 +1338,7 @@ static void recorded_companion_device(eg_ctx* ctx, const char* dev_lib) {
     cudaFree(dx), cudaFree(dx2), cudaFree(da), cudaFree(db);
 }
 
-/* Recorded cell units: dcells (MIN and MAX over 10 lanes) replayed with x rewritten and its input rebound, and dprefixsum (a SUM
+/* Recorded cell units: dcells (MIN and MAX over 10 samples) replayed with x rewritten and its input rebound, and dprefixsum (a SUM
  * cell over a prefix set) replayed at live counts 8, 3, 0, 5. The oracle is the serial fold in the test. */
 static void recorded_cells_device(eg_ctx* ctx, const char* dev_lib) {
     eg_unit *cells = NULL, *prefix = NULL;
@@ -1374,10 +1374,10 @@ static void recorded_cells_device(eg_ctx* ctx, const char* dev_lib) {
     int empty = plan_n(ctx, cells, EG_STRUCTURE_DEVICE, 0, 0, NULL, NULL, &q) == EG_OK && bind_planes(ctx, q, 3, slots, none) == EG_OK &&
                 eg_record_begin(ctx) == EG_OK;
     if (empty) {
-        empty = refused(eg_launch(ctx, q, NULL), EG_NOT_WRITTEN, ctx, "a cell over no lanes is not recorded");
+        empty = refused(eg_launch(ctx, q, NULL), EG_NOT_WRITTEN, ctx, "a cell over no samples is not recorded");
         empty = eg_record_abort(ctx) == EG_OK && empty;
     }
-    check(empty, "recording a DEVICE cell unit over no lanes is refused NOT_WRITTEN by name");
+    check(empty, "recording a DEVICE cell unit over no samples is refused NOT_WRITTEN by name");
     if (q) eg_plan_free(ctx, q);
     q = NULL;
 
@@ -1401,7 +1401,7 @@ static void recorded_cells_device(eg_ctx* ctx, const char* dev_lib) {
         ok = ok && got[0] == want;
         if (!ok) printf("      count %u: cell %.17g, want %.17g\n", counts[r], got[0], want);
     }
-    check(ok, "a recorded DEVICE SUM cell over a prefix set replayed at live counts 8, 3, 0, 5: the sum of the lanes that ran at each replay");
+    check(ok, "a recorded DEVICE SUM cell over a prefix set replayed at live counts 8, 3, 0, 5: the sum of the samples that ran at each replay");
     if (g) eg_graph_free(ctx, g);
     if (p) eg_plan_free(ctx, p);
     if (q) eg_plan_free(ctx, q);
@@ -1554,7 +1554,7 @@ static void stage_once_device(eg_ctx* ctx, const char* dev_lib) {
         int doubled = ok;
         for (int64_t i = 0; i < n; ++i) doubled = doubled && y[i] == 2.0 * x[i];
         char what[160];
-        snprintf(what, sizeof(what), "stage once: DEVICE n=%lld: the sample stage ran over the lanes and the once stage stored once, as the host row",
+        snprintf(what, sizeof(what), "stage once: DEVICE n=%lld: the sample stage ran over the samples and the once stage stored once, as the host row",
                  (long long)n);
         if (!ok) reason_has(ctx, "(the once stage row)");
         check(ok && doubled && t[0] == (double)n + 100.0, what);
@@ -1576,7 +1576,7 @@ static void winners_oracle(const double* x, int64_t n, double* want) {
 
 /* "dwin32" and "dwin64": the device twins of the host row "stage winners". The ONCE team plane of unsigned sample numbers (uint32 in a unit
  * of 4-byte addresses, uint64 in one of 8) is refilled all ones before every run, so the second run's larger least numbers win and a key no
- * lane reaches reads -1; equal to the oracle bitwise in both runs. */
+ * sample reaches reads -1; equal to the oracle bitwise in both runs. */
 static void stage_winners_device(eg_ctx* ctx, const char* dev_lib) {
     static const char* const names32[2] = { "dwinw32", "dwinr32" }, *const names64[2] = { "dwinw64", "dwinr64" };
     static const uint8_t bytes32[2] = { 0xB1, 0xB2 }, bytes64[2] = { 0xB3, 0xB4 };
@@ -1636,7 +1636,7 @@ static void stage_fill_device(eg_ctx* ctx, const char* dev_lib) {
         if (!ran) reason_has(ctx, "(the stage fill row)");
         for (int64_t i = 0; i < n; ++i) ran = ran && y[i] == 3.0;
         char what[160];
-        snprintf(what, sizeof(what), "stage fill: DEVICE run %d: a double team plane promised 3.0 reads 3.0 in every lane", run);
+        snprintf(what, sizeof(what), "stage fill: DEVICE run %d: a double team plane promised 3.0 reads 3.0 in every sample", run);
         check(ran, what);
     }
     eg_plane_free(ctx, py), eg_plan_free(ctx, p);
@@ -1706,26 +1706,26 @@ static void split_partial_device(eg_ctx* ctx, const char* dev_lib) {
 /* The team stage, split cell and stage fold of "dts", recorded and replayed with x rewritten. The oracle is the serial reference:
  * tot = sum 2 x, y = 2 x + tot; per replay acc += x, comp += 0.5, acc += comp, comp = 0.125. */
 static void recorded_team_split_device(eg_ctx* ctx, const char* dev_lib) {
-    enum { LANES = 70 };
+    enum { SAMPLES = 70 };
     static const char* const names[3] = { "dteam", "dsum", "dtread" };
     static const uint8_t bytes[3] = { 0xF5, 0xFB, 0xF6 };
     eg_unit *deps[3] = { NULL, NULL, NULL }, *unit = NULL;
-    double x[LANES], y[LANES], acc[LANES], comp[LANES], got[LANES];
-    double *dy = dev_doubles(NULL, LANES), *dx = dev_doubles(NULL, LANES), *da = dev_doubles(NULL, LANES);
+    double x[SAMPLES], y[SAMPLES], acc[SAMPLES], comp[SAMPLES], got[SAMPLES];
+    double *dy = dev_doubles(NULL, SAMPLES), *dx = dev_doubles(NULL, SAMPLES), *da = dev_doubles(NULL, SAMPLES);
     struct tensor ty, tx, ta;
-    eg_plane *py = wrap(ctx, &ty, dy, 1, LANES, 0, 1, 0), *px = wrap(ctx, &tx, dx, 1, LANES, 0, 1, 0), *pa = wrap(ctx, &ta, da, 1, LANES, 0, 1, 0);
+    eg_plane *py = wrap(ctx, &ty, dy, 1, SAMPLES, 0, 1, 0), *px = wrap(ctx, &tx, dx, 1, SAMPLES, 0, 1, 0), *pa = wrap(ctx, &ta, da, 1, SAMPLES, 0, 1, 0);
     const int32_t slots[3] = { 0, 1, 2 };
     eg_plane* planes[3] = { py, px, pa };
     eg_plan* p = NULL;
-    int ok = load_split(ctx, dev_lib, "dts", 0xF7, 3, names, bytes, deps, &unit) && plan_n(ctx, unit, EG_STRUCTURE_DEVICE, LANES, 0, NULL, NULL, &p) == EG_OK &&
+    int ok = load_split(ctx, dev_lib, "dts", 0xF7, 3, names, bytes, deps, &unit) && plan_n(ctx, unit, EG_STRUCTURE_DEVICE, SAMPLES, 0, NULL, NULL, &p) == EG_OK &&
              bind_planes(ctx, p, 3, slots, planes) == EG_OK;
     eg_graph* g = ok ? recorded_launch(ctx, p) : NULL;
-    for (int i = 0; i < LANES; ++i) acc[i] = comp[i] = 0.0;
+    for (int i = 0; i < SAMPLES; ++i) acc[i] = comp[i] = 0.0;
     for (int r = 0; r < 3 && ok; ++r) {
-        replay_values(dx, x, LANES, r);
+        replay_values(dx, x, SAMPLES, r);
         double tot = 0.0;
-        for (int i = 0; i < LANES; ++i) tot += 2.0 * x[i];
-        for (int i = 0; i < LANES; ++i) {
+        for (int i = 0; i < SAMPLES; ++i) tot += 2.0 * x[i];
+        for (int i = 0; i < SAMPLES; ++i) {
             y[i] = 2.0 * x[i] + tot;
             acc[i] += x[i];
             comp[i] += 0.5;
@@ -1749,20 +1749,20 @@ static void recorded_team_split_device(eg_ctx* ctx, const char* dev_lib) {
     struct tensor tt, tm;
     eg_plane *pt = wrap(ctx, &tt, dt, 1, 1, 0, 1, 0), *pm = wrap(ctx, &tm, dm, 1, 1, 0, 1, 0);
     eg_plane* three[3] = { pt, pm, px };
-    ok = ok && load(ctx, dev_lib, "dcells", 0xD2, &cells) == EG_OK && plan_n(ctx, cells, EG_STRUCTURE_DEVICE, LANES, 0, NULL, NULL, &q) == EG_OK &&
+    ok = ok && load(ctx, dev_lib, "dcells", 0xD2, &cells) == EG_OK && plan_n(ctx, cells, EG_STRUCTURE_DEVICE, SAMPLES, 0, NULL, NULL, &q) == EG_OK &&
          bind_planes(ctx, q, 3, slots, three) == EG_OK;
     for (int kind = 0; kind < 2; ++kind) {    /* a split unit, then a cell unit */
         int open = ok && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, kind ? q : p, NULL) == EG_OK;
         eg_graph* h = NULL;
         int good = open && eg_record_end(ctx, &diff, &h) == EG_OK && h != NULL;
-        replay_values(dx, x, LANES, kind);
+        replay_values(dx, x, SAMPLES, kind);
         double tot = 0.0, hi = x[0];
-        for (int i = 0; i < LANES; ++i) tot += 2.0 * x[i], hi = x[i] > hi ? x[i] : hi;
+        for (int i = 0; i < SAMPLES; ++i) tot += 2.0 * x[i], hi = x[i] > hi ? x[i] : hi;
         good = good && replayed(ctx, h);
         cudaMemcpy(got, kind ? dm : dy, kind ? sizeof(double) : sizeof(got), cudaMemcpyDeviceToHost);
         if (kind) good = good && got[0] == hi;
         else
-            for (int i = 0; i < LANES; ++i) good = good && got[i] == 2.0 * x[i] + tot;
+            for (int i = 0; i < SAMPLES; ++i) good = good && got[i] == 2.0 * x[i] + tot;
         check(good, kind ? "a DEVICE cell unit launched inside an EG_RECORD_DIFF recording replays the cell's maximum, as the plain recording does"
                          : "a DEVICE split unit launched inside an EG_RECORD_DIFF recording replays to the serial reference, as the plain recording does");
         if (h) eg_graph_free(ctx, h);
@@ -1777,34 +1777,34 @@ static void recorded_team_split_device(eg_ctx* ctx, const char* dev_lib) {
 /* The ordered scatter "dsco" recorded: replays with keys and weights rewritten against the serial adds, a replay that drops an add
  * fails by name, the next one is clean; inside a conditional it is refused. */
 static void recorded_scatter_device(eg_ctx* ctx, const char* dev_lib) {
-    enum { LANES = 8 };
+    enum { SAMPLES = 8 };
     static const char* const names[1] = { "dord" };
     static const uint8_t bytes[1] = { 0xF8 };
     eg_unit *dep = NULL, *unit = NULL;
-    double w[LANES], want[LANES] = { 0 }, got[LANES];
-    int32_t key[LANES];
+    double w[SAMPLES], want[SAMPLES] = { 0 }, got[SAMPLES];
+    int32_t key[SAMPLES];
     uint32_t* flag = NULL;
     int32_t* dk = NULL;
     cudaMalloc((void**)&dk, sizeof(key));
     cudaMalloc((void**)&flag, sizeof(uint32_t));
     cudaMemset(flag, 0, sizeof(uint32_t));
-    double *dobj = dev_doubles(NULL, LANES), *dw = dev_doubles(NULL, LANES);
+    double *dobj = dev_doubles(NULL, SAMPLES), *dw = dev_doubles(NULL, SAMPLES);
     struct tensor to, tk, tw, tf;
-    eg_plane *po = wrap(ctx, &to, dobj, 1, LANES, 0, 1, 0), *pk = wrap_typed(ctx, &tk, dk, kDLInt, 32, LANES, 1), *pw = wrap(ctx, &tw, dw, 1, LANES, 0, 1, 0);
+    eg_plane *po = wrap(ctx, &to, dobj, 1, SAMPLES, 0, 1, 0), *pk = wrap_typed(ctx, &tk, dk, kDLInt, 32, SAMPLES, 1), *pw = wrap(ctx, &tw, dw, 1, SAMPLES, 0, 1, 0);
     eg_plane* pf = wrap_typed(ctx, &tf, flag, kDLUInt, 32, 1, 1);
     const int32_t slots[3] = { 0, 1, 2 };
     eg_plane* planes[3] = { po, pk, pw };
     eg_plan* p = NULL;
-    int ok = load_split(ctx, dev_lib, "dsco", 0xF9, 1, names, bytes, &dep, &unit) && plan_n(ctx, unit, EG_STRUCTURE_DEVICE, LANES, 0, NULL, NULL, &p) == EG_OK &&
+    int ok = load_split(ctx, dev_lib, "dsco", 0xF9, 1, names, bytes, &dep, &unit) && plan_n(ctx, unit, EG_STRUCTURE_DEVICE, SAMPLES, 0, NULL, NULL, &p) == EG_OK &&
              bind_planes(ctx, p, 3, slots, planes) == EG_OK;
     eg_graph* g = ok ? recorded_launch(ctx, p) : NULL;
     for (int r = 0; r < 5 && ok; ++r) {
-        replay_values(dw, w, LANES, r);
-        for (int i = 0; i < LANES; ++i) key[i] = i == r ? -1 : (i * 3 + r) % 4;
-        if (r == 3) key[5] = LANES + 5;    /* outside the cells: the add is dropped */
+        replay_values(dw, w, SAMPLES, r);
+        for (int i = 0; i < SAMPLES; ++i) key[i] = i == r ? -1 : (i * 3 + r) % 4;
+        if (r == 3) key[5] = SAMPLES + 5;    /* outside the cells: the add is dropped */
         cudaMemcpy(dk, key, sizeof(key), cudaMemcpyHostToDevice);
-        for (int i = 0; i < LANES; ++i)
-            if (key[i] >= 0 && key[i] < LANES) want[key[i]] += w[i];
+        for (int i = 0; i < SAMPLES; ++i)
+            if (key[i] >= 0 && key[i] < SAMPLES) want[key[i]] += w[i];
         if (r == 3)
             ok = eg_graph_launch(ctx, g) == EG_OK && refused(eg_sync(ctx), EG_FAULT, ctx, "got a key outside [0, 8)");
         else
@@ -1831,49 +1831,49 @@ static void recorded_scatter_device(eg_ctx* ctx, const char* dev_lib) {
 }
 
 /* SUM, MIN and MAX cells over a prefix set, recorded once and replayed at live counts 16, 3, 0, 9 with the inputs rewritten, in
- * float64, float32 and banded cells; the oracle is the serial fold of the live lanes. */
+ * float64, float32 and banded cells; the oracle is the serial fold of the live samples. */
 static void recorded_prefix_cells_device(eg_ctx* ctx, const char* dev_lib) {
-    enum { LANES = 16 };
+    enum { SAMPLES = 16 };
     static const struct { const char* name; uint8_t byte, code, bits; int banded; const char* what; } kinds[3] = {
-        { "dpall", 0xF2, kDLFloat, 64, 0, "recorded DEVICE SUM, MIN and MAX cells over a prefix set, float64: each replay folds its live lanes only" },
-        { "dpallf", 0xF3, kDLFloat, 32, 0, "recorded DEVICE SUM, MIN and MAX cells over a prefix set, float32: each replay folds its live lanes only" },
-        { "dpallb", 0xF4, kDLUInt, 64, 1, "recorded DEVICE SUM, MIN and MAX cells over a prefix set, banded: each replay folds its live lanes only" } };
+        { "dpall", 0xF2, kDLFloat, 64, 0, "recorded DEVICE SUM, MIN and MAX cells over a prefix set, float64: each replay folds its live samples only" },
+        { "dpallf", 0xF3, kDLFloat, 32, 0, "recorded DEVICE SUM, MIN and MAX cells over a prefix set, float32: each replay folds its live samples only" },
+        { "dpallb", 0xF4, kDLUInt, 64, 1, "recorded DEVICE SUM, MIN and MAX cells over a prefix set, banded: each replay folds its live samples only" } };
     for (int t = 0; t < 3; ++t) {
         const int banded = kinds[t].banded;
         const size_t width = kinds[t].bits / 8u;
         void* dev[4] = { NULL, NULL, NULL, NULL };    /* tot, mn, mx, x */
         int32_t* dik = NULL;
         uint32_t* dc = NULL;
-        cudaMalloc((void**)&dik, LANES * sizeof(int32_t));
+        cudaMalloc((void**)&dik, SAMPLES * sizeof(int32_t));
         cudaMalloc((void**)&dc, sizeof(uint32_t));
         struct tensor tt[4], ti, tc;
         eg_plane* made[4];
         for (int k = 0; k < 4; ++k) {
-            cudaMalloc(&dev[k], LANES * 8);
-            made[k] = wrap_typed(ctx, &tt[k], dev[k], kinds[t].code, kinds[t].bits, k < 3 ? 1 : LANES, 1);
+            cudaMalloc(&dev[k], SAMPLES * 8);
+            made[k] = wrap_typed(ctx, &tt[k], dev[k], kinds[t].code, kinds[t].bits, k < 3 ? 1 : SAMPLES, 1);
         }
-        eg_plane *pi = wrap_typed(ctx, &ti, dik, kDLInt, 32, LANES, 1), *pc = wrap_typed(ctx, &tc, dc, kDLUInt, 32, 1, 1);
+        eg_plane *pi = wrap_typed(ctx, &ti, dik, kDLInt, 32, SAMPLES, 1), *pc = wrap_typed(ctx, &tc, dc, kDLUInt, 32, 1, 1);
         const int32_t plain_slots[5] = { 0, 2, 3, 4, 5 }, banded_slots[6] = { 0, 2, 3, 4, 5, 6 };
         eg_plane* plain[5] = { made[0], made[1], made[2], made[3], pc };
         eg_plane* with_ik[6] = { made[0], made[1], made[2], made[3], pi, pc };
         eg_unit* unit = NULL;
         eg_plan* p = NULL;
-        int ok = load(ctx, dev_lib, kinds[t].name, kinds[t].byte, &unit) == EG_OK && plan_n(ctx, unit, EG_STRUCTURE_DEVICE, LANES, 0, NULL, NULL, &p) == EG_OK &&
+        int ok = load(ctx, dev_lib, kinds[t].name, kinds[t].byte, &unit) == EG_OK && plan_n(ctx, unit, EG_STRUCTURE_DEVICE, SAMPLES, 0, NULL, NULL, &p) == EG_OK &&
                  bind_planes(ctx, p, banded ? 6 : 5, banded ? banded_slots : plain_slots, banded ? with_ik : plain) == EG_OK;
         eg_graph* g = ok ? recorded_launch(ctx, p) : NULL;
         const uint32_t counts[4] = { 16, 3, 0, 9 };
         for (int r = 0; r < 4 && ok; ++r) {
-            double x[LANES], got[3], sum = 0.0, lo = INFINITY, hi = -INFINITY;
-            float xf[LANES];
-            int32_t ik[LANES];
-            uint64_t words[LANES];
-            for (int i = 0; i < LANES; ++i) {
-                x[i] = banded ? (double)(i - 3 + r) : (double)((i + 5 * r) % LANES) - 2.25;
+            double x[SAMPLES], got[3], sum = 0.0, lo = INFINITY, hi = -INFINITY;
+            float xf[SAMPLES];
+            int32_t ik[SAMPLES];
+            uint64_t words[SAMPLES];
+            for (int i = 0; i < SAMPLES; ++i) {
+                x[i] = banded ? (double)(i - 3 + r) : (double)((i + 5 * r) % SAMPLES) - 2.25;
                 xf[i] = (float)x[i];
                 ik[i] = i + r;
             }
-            if (banded) ok = eg_emulated_pack(ctx, x, LANES, words, sizeof words) == EG_OK;
-            cudaMemcpy(dev[3], banded ? (const void*)words : width == 4 ? (const void*)xf : (const void*)x, LANES * width, cudaMemcpyHostToDevice);
+            if (banded) ok = eg_emulated_pack(ctx, x, SAMPLES, words, sizeof words) == EG_OK;
+            cudaMemcpy(dev[3], banded ? (const void*)words : width == 4 ? (const void*)xf : (const void*)x, SAMPLES * width, cudaMemcpyHostToDevice);
             cudaMemcpy(dik, ik, sizeof(ik), cudaMemcpyHostToDevice);
             cudaMemcpy(dc, &counts[r], sizeof(uint32_t), cudaMemcpyHostToDevice);
             for (uint32_t i = 0; i < counts[r]; ++i) {
@@ -2447,7 +2447,7 @@ static void segmented_group_rows(eg_ctx* ctx, const char* name, int dynamic, eg_
     check(seg_done(hand.mask) == SGN && (dynamic || want == 5), what);
     /* (a) the runner against the hand loop, report in full */
     int ok = dset_run(ctx, &run, 1000, &r, &rep) == EG_OK && dset_same(&run, &hand, dynamic);
-    snprintf(what, sizeof(what), "%s: a DEVICE runner over a SEGMENTED group equals the plan launched step by step (planes bitwise) and reports launches = steps = %lld, finished = lanes, mapped = launches x lanes, mode BAND, DONE|EXACT_STEPS", name, (long long)want);
+    snprintf(what, sizeof(what), "%s: a DEVICE runner over a SEGMENTED group equals the plan launched step by step (planes bitwise) and reports launches = steps = %lld, finished = samples, mapped = launches x samples, mode BAND, DONE|EXACT_STEPS", name, (long long)want);
     check(ok && rep.launches == want && rep.steps == want && rep.finished == SGN && rep.mapped == want * SGN && rep.mode == EG_MODE_BAND &&
               rep.flags == (EG_REPORT_DONE | EG_REPORT_EXACT_STEPS), what);
     /* (b) the fused unit: mask and launches are integers, k is within the derived bound */
@@ -4364,9 +4364,9 @@ static void copy_across(eg_ctx* ctx) {
 }
 
 
-/* The graph builder on a device context: forks and joins, waits, conditionals (IF, IF_ELSE, WHILE with a cap, a negated test, a lane
+/* The graph builder on a device context: forks and joins, waits, conditionals (IF, IF_ELSE, WHILE with a cap, a negated test, a sample
  * of a flag array, a count against a baseline) and a rebound plan, each replayed and compared with the add-order run bitwise (dprefix:
- * y = 2 x + 1 over the first count lanes). The race row runs on a context of its own: a refused fork_end leaves the recording open. */
+ * y = 2 x + 1 over the first count samples). The race row runs on a context of its own: a refused fork_end leaves the recording open. */
 enum { BN = 64 };
 
 struct gb {
@@ -4551,22 +4551,22 @@ static void graph_builder_device(const char* dev_lib) {
     gr = NULL;
     GB_SECTION_END();
 
-    /* conditionals over a lane of a flag array */
+    /* conditionals over a sample of a flag array */
     gb_clear(&g);
     gb_flags(&g, 0, 0, 1);
     ok = eg_record_begin(c) == EG_OK && gb_cond(&g, EG_COND_IF, 0, 0, g.pf, 2, NULL, 0, 0) == EG_OK && eg_launch(c, g.a, NULL) == EG_OK &&
          eg_record_cond_end(c) == EG_OK && eg_record_end(c, NULL, &gr) == EG_OK;
     if (!ok) reason_has(c, "(the IF recording was refused)");
     ok = ok && gb_replay(&g, gr);
-    check(ok && gb_holds(g.d1, 1), "device IF on lane 2 of a flag array: set, the arm runs");
+    check(ok && gb_holds(g.d1, 1), "device IF on sample 2 of a flag array: set, the arm runs");
     gb_clear(&g);
     gb_flags(&g, 0, 0, 0);
     ok = ok && gb_replay(&g, gr);
-    check(ok && gb_holds(g.d1, 0), "device IF: the caller rewrites lane 2 to 0 between replays, the arm does not run");
+    check(ok && gb_holds(g.d1, 0), "device IF: the caller rewrites sample 2 to 0 between replays, the arm does not run");
     gb_clear(&g);
     gb_flags(&g, 0, 0, 7);
     ok = ok && gb_replay(&g, gr);
-    check(ok && gb_holds(g.d1, 1), "device IF: lane 2 rewritten to 7, the arm runs again (the test is read at each replay)");
+    check(ok && gb_holds(g.d1, 1), "device IF: sample 2 rewritten to 7, the arm runs again (the test is read at each replay)");
     {   /* a conditional's test, its arm and the launch in it */
         struct eg_graph_description d;
         memset(&d, 0, sizeof(d));
@@ -4583,11 +4583,11 @@ static void graph_builder_device(const char* dev_lib) {
     gb_flags(&g, 0, 0, 0);
     ok = eg_record_begin(c) == EG_OK && gb_cond(&g, EG_COND_IF, EG_COND_NEGATE, 0, g.pf, 2, NULL, 0, 0) == EG_OK && eg_launch(c, g.a, NULL) == EG_OK &&
          eg_record_cond_end(c) == EG_OK && eg_record_end(c, NULL, &gr) == EG_OK && gb_replay(&g, gr);
-    check(ok && gb_holds(g.d1, 1), "device negated IF: lane 2 is 0, the arm runs");
+    check(ok && gb_holds(g.d1, 1), "device negated IF: sample 2 is 0, the arm runs");
     gb_clear(&g);
     gb_flags(&g, 0, 0, 3);
     ok = ok && gb_replay(&g, gr);
-    check(ok && gb_holds(g.d1, 0), "device negated IF: lane 2 is 3, the arm does not run");
+    check(ok && gb_holds(g.d1, 0), "device negated IF: sample 2 is 3, the arm does not run");
     if (gr) eg_graph_free(c, gr);
     gr = NULL;
     GB_SECTION_END();
@@ -4619,11 +4619,11 @@ static void graph_builder_device(const char* dev_lib) {
     } else {
         ok = eg_launch(c, g.a, NULL) == EG_OK && eg_record_cond_arm(c) == EG_OK && eg_launch(c, g.b, NULL) == EG_OK && eg_record_cond_end(c) == EG_OK &&
              eg_record_end(c, NULL, &gr) == EG_OK && gb_replay(&g, gr);
-        check(ok && gb_holds(g.d1, 1) && gb_holds(g.d2, 0), "device IF_ELSE: lane 2 set, the first arm runs and the second does not");
+        check(ok && gb_holds(g.d1, 1) && gb_holds(g.d2, 0), "device IF_ELSE: sample 2 set, the first arm runs and the second does not");
         gb_clear(&g);
         gb_flags(&g, 0, 0, 0);
         ok = ok && gb_replay(&g, gr);
-        check(ok && gb_holds(g.d1, 0) && gb_holds(g.d2, 1), "device IF_ELSE: lane 2 rewritten to 0, the second arm runs");
+        check(ok && gb_holds(g.d1, 0) && gb_holds(g.d2, 1), "device IF_ELSE: sample 2 rewritten to 0, the second arm runs");
         if (gr) eg_graph_free(c, gr);
         gr = NULL;
     }
@@ -5526,7 +5526,7 @@ static void device_scans(eg_ctx* ctx) {
 
 /* ---- eg_compact on a device context ------------------------------------------------------------------------------------- */
 
-/* The mask byte of lane @p i for the pattern @p pattern: 0 about half kept, 1 all kept, 2 none kept, 3 one lane in a thousand. A kept byte
+/* The mask byte of sample @p i for the pattern @p pattern: 0 about half kept, 1 all kept, 2 none kept, 3 one sample in a thousand. A kept byte
  * is 1 or another non-zero value, because any non-zero byte keeps. */
 static uint8_t compact_mask(int pattern, uint64_t seed, int64_t i) {
     const uint64_t bits = mix64(seed * 0x2545F4914F6CDD1Dull + (uint64_t)i);
@@ -5537,8 +5537,8 @@ static uint8_t compact_mask(int pattern, uint64_t seed, int64_t i) {
     return (bits & 1) ? loud : 0;
 }
 
-/* Wrong entries when eg_compact runs over @p n lanes of the pattern with a kept plane of the type @p code (kDLInt or kDLUInt): the count, the
- * first count entries of kept (the lane indices in order) and the untouched tail, against the sequential loop. -1: the call failed. */
+/* Wrong entries when eg_compact runs over @p n samples of the pattern with a kept plane of the type @p code (kDLInt or kDLUInt): the count, the
+ * first count entries of kept (the sample indices in order) and the untouched tail, against the sequential loop. -1: the call failed. */
 static int64_t compact_rows(eg_ctx* ctx, uint8_t code, int pattern, int64_t n, eg_status* status) {
     static uint8_t hmask[SCAN_CHUNK];
     static uint32_t hkept[SCAN_CHUNK];
@@ -5606,7 +5606,7 @@ static int64_t compact_rows(eg_ctx* ctx, uint8_t code, int pattern, int64_t n, e
 
 /* eg_compact on a device context: both index types, four mask patterns, the sizes where a tile ends, and the largest the card holds. */
 static void device_compactions(eg_ctx* ctx) {
-    const char* const patterns[4] = { "about half kept", "all kept", "none kept", "one lane in a thousand kept" };
+    const char* const patterns[4] = { "about half kept", "all kept", "none kept", "one sample in a thousand kept" };
     size_t free_bytes = 0, total_bytes = 0;
     cudaMemGetInfo(&free_bytes, &total_bytes);
     const int64_t tile = 128 * 16, largest = (int64_t)((double)free_bytes * 0.4 / 5.0);
@@ -5622,7 +5622,7 @@ static void device_compactions(eg_ctx* ctx) {
                     printf("      %s %s n=%lld: status %d, %lld wrong\n", type == 0 ? "int32" : "uint32", patterns[pattern], (long long)sizes[s], (int)status, (long long)bad);
             }
             char what[200];
-            snprintf(what, sizeof(what), "eg_compact on the device, %s kept, %s: sizes 0, 1, 15, tile-1, tile, tile+1, 3 tiles+17, a group+5, 4000003 and %lld lanes equal the sequential loop",
+            snprintf(what, sizeof(what), "eg_compact on the device, %s kept, %s: sizes 0, 1, 15, tile-1, tile, tile+1, 3 tiles+17, a group+5, 4000003 and %lld samples equal the sequential loop",
                      type == 0 ? "int32" : "uint32", patterns[pattern], (long long)largest);
             check(ok, what);
         }
@@ -5695,16 +5695,16 @@ static void device_compactions(eg_ctx* ctx) {
 
 /* ---- eg_order_by_key on a device context -------------------------------------------------------------------------------- */
 
-/* The key of lane @p i: uniform over [0, bound), or with the pattern 1 half the lanes in key 0 and the rest uniform. */
+/* The key of sample @p i: uniform over [0, bound), or with the pattern 1 half the samples in key 0 and the rest uniform. */
 static int64_t order_key(int pattern, uint64_t seed, int64_t i, int64_t bound) {
     const uint64_t bits = mix64(seed * 0x2545F4914F6CDD1Dull + (uint64_t)i);
     if (pattern == 1 && ((bits >> 40) & 1)) return 0;
     return (int64_t)((bits >> 1) % (uint64_t)bound);
 }
 
-/* Wrong entries when eg_order_by_key sorts @p n lanes with the bound @p bound and keys of @p bits bits (signed or not): order is a permutation,
- * the keys along it do not decrease, lanes of one key keep their order, and starts is the first place of every key (starts[bound] = n). The keys
- * are regenerated from the lane number, so no key array is held on the host. -1: the call failed. */
+/* Wrong entries when eg_order_by_key sorts @p n samples with the bound @p bound and keys of @p bits bits (signed or not): order is a permutation,
+ * the keys along it do not decrease, samples of one key keep their order, and starts is the first place of every key (starts[bound] = n). The keys
+ * are regenerated from the sample number, so no key array is held on the host. -1: the call failed. */
 static int64_t order_rows(eg_ctx* ctx, int bits, int is_signed, int pattern, int64_t n, int64_t bound, eg_status* status) {
     static uint32_t hbuf[SCAN_CHUNK];
     static int64_t hkeys[SCAN_CHUNK];
@@ -5743,18 +5743,18 @@ static int64_t order_rows(eg_ctx* ctx, int bits, int is_signed, int pattern, int
         if (*status == EG_OK && eg_sync(ctx) == EG_OK) {
             bad = 0;
             uint8_t* seen = (uint8_t*)calloc((size_t)(n / 8 + 1), 1);
-            int64_t prev_key = -1, prev_lane = -1;
+            int64_t prev_key = -1, prev_sample = -1;
             static uint32_t hstarts[SCAN_CHUNK];
             int64_t starts_at = 0, starts_have = -SCAN_CHUNK;
             for (int64_t at = 0; at < n; at += SCAN_CHUNK) {
                 const int64_t c = n - at < SCAN_CHUNK ? n - at : SCAN_CHUNK;
                 cudaMemcpy(hbuf, dorder + at, (size_t)c * 4, cudaMemcpyDeviceToHost);
                 for (int64_t i = 0; i < c; ++i) {
-                    const int64_t lane = hbuf[i], j = at + i;
-                    if (lane >= n || (seen[lane >> 3] >> (lane & 7)) & 1) { ++bad; continue; }
-                    seen[lane >> 3] |= (uint8_t)(1 << (lane & 7));
-                    const int64_t key = order_key(pattern, seed, lane, bound);
-                    if (key < prev_key || (key == prev_key && lane < prev_lane)) ++bad;
+                    const int64_t sample = hbuf[i], j = at + i;
+                    if (sample >= n || (seen[sample >> 3] >> (sample & 7)) & 1) { ++bad; continue; }
+                    seen[sample >> 3] |= (uint8_t)(1 << (sample & 7));
+                    const int64_t key = order_key(pattern, seed, sample, bound);
+                    if (key < prev_key || (key == prev_key && sample < prev_sample)) ++bad;
                     if (key != prev_key) { /* a run starts here: starts[key] is j, and every key skipped before it starts here too */
                         for (int64_t k = prev_key + 1; k <= key; ++k) {
                             if (k < starts_have || k >= starts_have + SCAN_CHUNK) {
@@ -5766,7 +5766,7 @@ static int64_t order_rows(eg_ctx* ctx, int bits, int is_signed, int pattern, int
                         }
                         prev_key = key;
                     }
-                    prev_lane = lane;
+                    prev_sample = sample;
                 }
             }
             for (int64_t k = prev_key + 1; k <= bound; ++k) { /* the keys above the largest: starts is n */
@@ -5905,26 +5905,26 @@ static void device_reorders(eg_ctx* ctx) {
             free(raw);
         }
         char what[160];
-        snprintf(what, sizeof(what), "eg_reorder on the device: five planes (1, 2, 4, 8 byte elements and three rows) over %lld lanes hold what the order gathers", (long long)n);
+        snprintf(what, sizeof(what), "eg_reorder on the device: five planes (1, 2, 4, 8 byte elements and three rows) over %lld samples hold what the order gathers", (long long)n);
         check(ok, what);
         for (int p = 0; p < PLANES; ++p) eg_plane_free(ctx, planes[p]), cudaFree(dev[p]);
         eg_plane_free(ctx, po);
         cudaFree(dorder);
     }
     {   /* entries outside [0, n): counted, the planes untouched; a recorded reorder reads the order at each replay */
-        enum { LANES = 4099 };
-        static uint32_t keep[LANES], host_order[LANES], got[LANES];
+        enum { SAMPLES = 4099 };
+        static uint32_t keep[SAMPLES], host_order[SAMPLES], got[SAMPLES];
         uint32_t *dplane = NULL, *dorder = NULL;
         struct tensor tp, to;
-        int good = cudaMalloc((void**)&dplane, LANES * 4) == cudaSuccess && cudaMalloc((void**)&dorder, LANES * 4) == cudaSuccess;
-        eg_plane* pp = good ? wrap_device_typed(ctx, &tp, dplane, LANES, kDLUInt, 32) : NULL;
-        eg_plane* po = good ? wrap_device_typed(ctx, &to, dorder, LANES, kDLInt, 32) : NULL;
+        int good = cudaMalloc((void**)&dplane, SAMPLES * 4) == cudaSuccess && cudaMalloc((void**)&dorder, SAMPLES * 4) == cudaSuccess;
+        eg_plane* pp = good ? wrap_device_typed(ctx, &tp, dplane, SAMPLES, kDLUInt, 32) : NULL;
+        eg_plane* po = good ? wrap_device_typed(ctx, &to, dorder, SAMPLES, kDLInt, 32) : NULL;
         eg_plane* one[1] = { pp };
         struct eg_reorder_desc d
             = { sizeof(struct eg_reorder_desc), 0, 1, 0, one, po };
-        for (int i = 0; i < LANES; ++i) keep[i] = (uint32_t)(i * 7 + 1), host_order[i] = (uint32_t)(LANES - 1 - i);
+        for (int i = 0; i < SAMPLES; ++i) keep[i] = (uint32_t)(i * 7 + 1), host_order[i] = (uint32_t)(SAMPLES - 1 - i);
         good = good && pp && po && cudaMemcpy(dplane, keep, sizeof(keep), cudaMemcpyHostToDevice) == cudaSuccess;
-        host_order[3] = LANES, host_order[LANES - 1] = (uint32_t)-1;
+        host_order[3] = SAMPLES, host_order[SAMPLES - 1] = (uint32_t)-1;
         good = good && cudaMemcpy(dorder, host_order, sizeof(host_order), cudaMemcpyHostToDevice) == cudaSuccess;
         cudaDeviceSynchronize();
         good = good && refused(eg_reorder(ctx, &d), EG_BAD_REQUEST, ctx, "reorder: 2 entries of order are outside [0, 4099)");
@@ -5933,8 +5933,8 @@ static void device_reorders(eg_ctx* ctx) {
         eg_graph* g = NULL;
         good = good && eg_record_begin(ctx) == EG_OK && eg_reorder(ctx, &d) == EG_OK && eg_record_end(ctx, NULL, &g) == EG_OK;
         for (int run = 0; good && run < 2; ++run) {
-            for (int i = 0; i < LANES; ++i) host_order[i] = (uint32_t)((i + 1 + run) % LANES);
-            if (run == 1) host_order[9] = LANES + 5;
+            for (int i = 0; i < SAMPLES; ++i) host_order[i] = (uint32_t)((i + 1 + run) % SAMPLES);
+            if (run == 1) host_order[9] = SAMPLES + 5;
             cudaMemcpy(dplane, keep, sizeof(keep), cudaMemcpyHostToDevice);
             cudaMemcpy(dorder, host_order, sizeof(host_order), cudaMemcpyHostToDevice);
             cudaDeviceSynchronize();
@@ -5943,7 +5943,7 @@ static void device_reorders(eg_ctx* ctx) {
             cudaMemcpy(got, dplane, sizeof(got), cudaMemcpyDeviceToHost);
             if (run == 0) {
                 int same = launched == EG_OK && synced == EG_OK;
-                for (int i = 0; same && i < LANES; ++i) same = got[i] == keep[(i + 1) % LANES];
+                for (int i = 0; same && i < SAMPLES; ++i) same = got[i] == keep[(i + 1) % SAMPLES];
                 check(same, "eg_reorder recorded in a device graph and replayed holds what the order gathers");
             } else {
                 check((launched != EG_OK || synced != EG_OK) && reason_has(ctx, "reorder: 1 entries of order are outside [0, 4099)") && memcmp(got, keep, sizeof(got)) == 0,
@@ -5961,28 +5961,28 @@ static void device_reorders(eg_ctx* ctx) {
 /* A scan, a compaction, a sort and a reorder recorded alone in a graph ended with EG_RECORD_DIFF: the second capture of the recording replays
  * each as itself, so the replay's result is the eager call's (the oracle is the host's rule for each). */
 static void device_diff_leaves(eg_ctx* ctx) {
-    enum { LANES = 5000 };
-    static int32_t host_in[LANES], host_out[LANES], host_order[LANES], host_starts[17];
-    static uint8_t host_mask[LANES];
-    static uint32_t host_kept[LANES], host_keys[LANES], host_plane[LANES];
+    enum { SAMPLES = 5000 };
+    static int32_t host_in[SAMPLES], host_out[SAMPLES], host_order[SAMPLES], host_starts[17];
+    static uint8_t host_mask[SAMPLES];
+    static uint32_t host_kept[SAMPLES], host_keys[SAMPLES], host_plane[SAMPLES];
     void *din = NULL, *dout = NULL, *dmask = NULL, *dkept = NULL, *dcount = NULL, *dkeys = NULL, *dorder = NULL, *dstarts = NULL;
-    int ok = cudaMalloc(&din, LANES * 4) == cudaSuccess && cudaMalloc(&dout, LANES * 4) == cudaSuccess && cudaMalloc(&dmask, LANES) == cudaSuccess &&
-             cudaMalloc(&dkept, LANES * 4) == cudaSuccess && cudaMalloc(&dcount, 4) == cudaSuccess && cudaMalloc(&dkeys, LANES * 4) == cudaSuccess &&
-             cudaMalloc(&dorder, LANES * 4) == cudaSuccess && cudaMalloc(&dstarts, 17 * 4) == cudaSuccess;
+    int ok = cudaMalloc(&din, SAMPLES * 4) == cudaSuccess && cudaMalloc(&dout, SAMPLES * 4) == cudaSuccess && cudaMalloc(&dmask, SAMPLES) == cudaSuccess &&
+             cudaMalloc(&dkept, SAMPLES * 4) == cudaSuccess && cudaMalloc(&dcount, 4) == cudaSuccess && cudaMalloc(&dkeys, SAMPLES * 4) == cudaSuccess &&
+             cudaMalloc(&dorder, SAMPLES * 4) == cudaSuccess && cudaMalloc(&dstarts, 17 * 4) == cudaSuccess;
     struct tensor tin, tout, tmask, tkept, tcount, tkeys, torder, tstarts;
-    eg_plane* pin = ok ? wrap_device_typed(ctx, &tin, din, LANES, kDLInt, 32) : NULL;
-    eg_plane* pout = ok ? wrap_device_typed(ctx, &tout, dout, LANES, kDLInt, 32) : NULL;
-    eg_plane* pmask = ok ? wrap_device_typed(ctx, &tmask, dmask, LANES, kDLBool, 8) : NULL;
-    eg_plane* pkept = ok ? wrap_device_typed(ctx, &tkept, dkept, LANES, kDLUInt, 32) : NULL;
+    eg_plane* pin = ok ? wrap_device_typed(ctx, &tin, din, SAMPLES, kDLInt, 32) : NULL;
+    eg_plane* pout = ok ? wrap_device_typed(ctx, &tout, dout, SAMPLES, kDLInt, 32) : NULL;
+    eg_plane* pmask = ok ? wrap_device_typed(ctx, &tmask, dmask, SAMPLES, kDLBool, 8) : NULL;
+    eg_plane* pkept = ok ? wrap_device_typed(ctx, &tkept, dkept, SAMPLES, kDLUInt, 32) : NULL;
     eg_plane* pcount = ok ? wrap_device_typed(ctx, &tcount, dcount, 1, kDLUInt, 32) : NULL;
-    eg_plane* pkeys = ok ? wrap_device_typed(ctx, &tkeys, dkeys, LANES, kDLUInt, 32) : NULL;
-    eg_plane* porder = ok ? wrap_device_typed(ctx, &torder, dorder, LANES, kDLInt, 32) : NULL;
+    eg_plane* pkeys = ok ? wrap_device_typed(ctx, &tkeys, dkeys, SAMPLES, kDLUInt, 32) : NULL;
+    eg_plane* porder = ok ? wrap_device_typed(ctx, &torder, dorder, SAMPLES, kDLInt, 32) : NULL;
     eg_plane* pstarts = ok ? wrap_device_typed(ctx, &tstarts, dstarts, 17, kDLInt, 32) : NULL;
     ok = ok && pin && pout && pmask && pkept && pcount && pkeys && porder && pstarts;
     check(ok, "leaves of a DIFF recording: device planes made");
     if (!ok) return;
     int32_t want_sum = 0, kept_count = 0;
-    for (int i = 0; i < LANES; ++i) {
+    for (int i = 0; i < SAMPLES; ++i) {
         host_in[i] = i % 7 + 1;
         host_mask[i] = (uint8_t)(i % 3 == 0);
         host_keys[i] = (uint32_t)((i * 5) % 16);
@@ -6000,7 +6000,7 @@ static void device_diff_leaves(eg_ctx* ctx) {
         = { sizeof(struct eg_scan_desc), 0, pin, pout, EG_SCAN_SUM, 0, NULL };
     ok = eg_record_begin(ctx) == EG_OK && eg_scan(ctx, &sd) == EG_OK && eg_record_end(ctx, &ed, &g) == EG_OK && eg_graph_launch(ctx, g) == EG_OK && eg_sync(ctx) == EG_OK &&
          cudaMemcpy(host_out, dout, sizeof(host_out), cudaMemcpyDeviceToHost) == cudaSuccess;
-    for (int i = 0; ok && i < LANES; ++i) {
+    for (int i = 0; ok && i < SAMPLES; ++i) {
         want_sum += host_in[i];
         ok = host_out[i] == want_sum;
     }
@@ -6011,34 +6011,34 @@ static void device_diff_leaves(eg_ctx* ctx) {
     struct eg_compact_desc cd = { sizeof(struct eg_compact_desc), 0, pmask, pkept, pcount };
     ok = eg_record_begin(ctx) == EG_OK && eg_compact(ctx, &cd) == EG_OK && eg_record_end(ctx, &ed, &g) == EG_OK && eg_graph_launch(ctx, g) == EG_OK && eg_sync(ctx) == EG_OK &&
          cudaMemcpy(&count, dcount, 4, cudaMemcpyDeviceToHost) == cudaSuccess && cudaMemcpy(host_kept, dkept, sizeof(host_kept), cudaMemcpyDeviceToHost) == cudaSuccess;
-    for (int i = 0; ok && i < LANES; ++i)
+    for (int i = 0; ok && i < SAMPLES; ++i)
         if (host_mask[i] != 0) ok = host_kept[kept_count++] == (uint32_t)i;
-    check(ok && count == (uint32_t)kept_count, "eg_compact in a graph ended with EG_RECORD_DIFF replays as a compaction: the count and the kept lanes of the eager call");
+    check(ok && count == (uint32_t)kept_count, "eg_compact in a graph ended with EG_RECORD_DIFF replays as a compaction: the count and the kept samples of the eager call");
     if (g) eg_graph_free(ctx, g);
     g = NULL;
     struct eg_order_desc od = { sizeof(struct eg_order_desc), 0, pkeys, porder, pstarts, 16 };
     ok = eg_record_begin(ctx) == EG_OK && eg_order_by_key(ctx, &od) == EG_OK && eg_record_end(ctx, &ed, &g) == EG_OK && eg_graph_launch(ctx, g) == EG_OK && eg_sync(ctx) == EG_OK &&
          cudaMemcpy(host_order, dorder, sizeof(host_order), cudaMemcpyDeviceToHost) == cudaSuccess && cudaMemcpy(host_starts, dstarts, sizeof(host_starts), cudaMemcpyDeviceToHost) == cudaSuccess;
-    for (int j = 1; ok && j < LANES; ++j) {
+    for (int j = 1; ok && j < SAMPLES; ++j) {
         const uint32_t a = host_keys[host_order[j - 1]], b = host_keys[host_order[j]];
         ok = a < b || (a == b && host_order[j - 1] < host_order[j]);
     }
-    ok = ok && host_starts[0] == 0 && host_starts[16] == LANES;
+    ok = ok && host_starts[0] == 0 && host_starts[16] == SAMPLES;
     check(ok, "eg_order_by_key in a graph ended with EG_RECORD_DIFF replays as a sort: the stable order and the starts of the eager call");
     if (g) eg_graph_free(ctx, g);
     g = NULL;
     uint32_t* dplane = NULL;
-    static uint32_t got[LANES];
+    static uint32_t got[SAMPLES];
     struct tensor tplane;
     ok = cudaMalloc((void**)&dplane, sizeof(host_plane)) == cudaSuccess && cudaMemcpy(dplane, host_plane, sizeof(host_plane), cudaMemcpyHostToDevice) == cudaSuccess;
-    eg_plane* pplane = ok ? wrap_device_typed(ctx, &tplane, dplane, LANES, kDLUInt, 32) : NULL;
+    eg_plane* pplane = ok ? wrap_device_typed(ctx, &tplane, dplane, SAMPLES, kDLUInt, 32) : NULL;
     eg_plane* one[1] = { pplane };
     struct eg_reorder_desc rd
         = { sizeof(struct eg_reorder_desc), 0, 1, 0, one, porder };
     ok = ok && pplane && eg_record_begin(ctx) == EG_OK && eg_reorder(ctx, &rd) == EG_OK && eg_record_end(ctx, &ed, &g) == EG_OK && eg_graph_launch(ctx, g) == EG_OK &&
          eg_sync(ctx) == EG_OK && cudaMemcpy(got, dplane, sizeof(got), cudaMemcpyDeviceToHost) == cudaSuccess;
-    for (int j = 0; ok && j < LANES; ++j) ok = got[j] == host_plane[host_order[j]];
-    check(ok, "eg_reorder in a graph ended with EG_RECORD_DIFF replays as a reorder: every lane holds what the order gathers");
+    for (int j = 0; ok && j < SAMPLES; ++j) ok = got[j] == host_plane[host_order[j]];
+    check(ok, "eg_reorder in a graph ended with EG_RECORD_DIFF replays as a reorder: every sample holds what the order gathers");
     { /* a recording that holds a reorder has no device reverse: its own words
          come before any plane of the call is looked at (pin is no plane of the
          graph) */
@@ -6078,7 +6078,7 @@ static void device_orders(eg_ctx* ctx) {
             for (int b = 0; b < 4; ++b) {
                 int ok = 1;
                 for (int s = 0; s < 7; ++s) {
-                    const int64_t bound = types[t].bounds[b] != 0 ? types[t].bounds[b] : (sizes[s] > 0 ? sizes[s] : 1); /* a bound of n lanes */
+                    const int64_t bound = types[t].bounds[b] != 0 ? types[t].bounds[b] : (sizes[s] > 0 ? sizes[s] : 1); /* a bound of n samples */
                     eg_status status = EG_OK;
                     const int64_t bad = order_rows(ctx, types[t].bits, types[t].is_signed, pattern, sizes[s], bound, &status);
                     ok = ok && status == EG_OK && bad == 0;
@@ -6088,12 +6088,12 @@ static void device_orders(eg_ctx* ctx) {
                 }
                 char what[200];
                 snprintf(what, sizeof(what), "eg_order_by_key on the device, %s keys, %s, bound %lld: sizes 0, 1, tile-1, tile, tile+1, a group+5 and 4000003 sort stably with the right starts",
-                         types[t].name, pattern ? "half the lanes in key 0" : "uniform",
+                         types[t].name, pattern ? "half the samples in key 0" : "uniform",
                          (long long)(types[t].bounds[b] != 0 ? types[t].bounds[b] : -1));
                 check(ok, what);
             }
 
-    {   /* the largest the card holds: 4-byte keys, a bound of 16 and a bound of n with half the lanes in key 0 */
+    {   /* the largest the card holds: 4-byte keys, a bound of 16 and a bound of n with half the samples in key 0 */
         size_t free_bytes = 0, total_bytes = 0;
         cudaMemGetInfo(&free_bytes, &total_bytes);
         const int64_t largest = (int64_t)((double)free_bytes * 0.35 / 34.0);
@@ -6101,8 +6101,8 @@ static void device_orders(eg_ctx* ctx) {
         const int64_t bad_small = order_rows(ctx, 32, 1, 0, largest, 16, &status);
         const int ok_small = status == EG_OK && bad_small == 0;
         const int64_t bad_wide = order_rows(ctx, 32, 0, 1, largest, largest, &status);
-        check(ok_small && status == EG_OK && bad_wide == 0, "eg_order_by_key on the device over the largest the card holds: bound 16 and bound n (half the lanes in key 0) sort stably with the right starts");
-        printf("      eg_order_by_key largest: %lld lanes\n", (long long)largest);
+        check(ok_small && status == EG_OK && bad_wide == 0, "eg_order_by_key on the device over the largest the card holds: bound 16 and bound n (half the samples in key 0) sort stably with the right starts");
+        printf("      eg_order_by_key largest: %lld samples\n", (long long)largest);
     }
     {   /* keys outside [0, bound): counted and reported by the call (eager), and by the sync after the replay (recorded) */
         const int64_t n = 100003, bound = 1000;
@@ -6748,7 +6748,7 @@ int main(int argc, char** argv) {
         { "banded", 0xC4, NULL },
         { "count1", 0xD1, "the unit has no device image" },   /* a fixed-step finish runs on a device */
         { "count1a", 0xE1, "the unit has no device image" },
-        { "lanes", 0x91, "the unit has no device image" },
+        { "samples", 0x91, "the unit has no device image" },
         { "keyed", 0x68, "the unit has no device image" },
         { "cells", 0x67, "the unit has no device image" },
         { "axpb", 0xA1, "the unit has no device image" },
