@@ -99,7 +99,7 @@ extern "C" {
 
 /* ---- version ------------------------------------------------------------- */
 
-#define EG_DOOR_VERSION_MAJOR 8u
+#define EG_DOOR_VERSION_MAJOR 9u
 
 /* ---- status: one value per refusal kind ---------------------------------- */
 
@@ -1396,23 +1396,31 @@ eg_status eg_reorder(eg_ctx* ctx, const struct eg_reorder_desc* desc);
  * returns once the copy has finished: the host plane may be pageable or
  * pinned and is the caller's again on return. ``eg_sync`` orders it like any
  * op. Recorded on a device context, a same-side copy is kept as it is, and a
- * host<->device copy is one memcpy node of the capture: it does not wait, it
- * reads or writes the host plane by DMA when the graph runs, so the host plane
- * must be page-locked (a plane made with ``eg_plane_new`` EG_MEM_PINNED, or a
- * range the driver knows as pinned) and stays the caller's, alive until the
- * graph has run; a pageable host plane is refused BAD_REQUEST by name, the
- * recording left open, with the way out in the reason (``eg_plane_new`` of
- * EG_MEM_HOST is pageable). ``eg_graph_describe`` shows it as an EG_GNODE_COPY
+ * host<->device copy does not wait: it reads or writes the host plane when the
+ * graph runs. On page-locked memory (a plane made with ``eg_plane_new``
+ * EG_MEM_PINNED, or a range the driver knows as pinned) it is one memcpy node of
+ * the capture and the plane stays the caller's, alive until the graph has run.
+ * On pageable memory (``eg_plane_new`` of EG_MEM_HOST, or a plain array) the
+ * graph copies through page-locked memory of its own, of the size of the plane,
+ * with a host node that moves the bytes to or from the plane: it holds the plane
+ * and that memory until ``eg_graph_free``, and a replay costs one host copy more.
+ * The driver runs no host node inside a conditional arm or a WHILE body, so a
+ * pageable host plane there is refused NOT_WRITTEN by name, the recording left
+ * open, with the way out in the reason; a graph that holds one is, as any graph
+ * with a host node, no step graph of a device runner. Either way
+ * ``eg_graph_describe`` shows one EG_GNODE_COPY
  * node reading ``src`` and writing ``dst``: the direction is the side of each
  * plane (kDLCPU or kDLCUDAHost against kDLCUDA). In a graph ended with
  * EG_RECORD_DIFF its reverse is the copy back: the adjoint of a host->device
  * copy is a device->host copy of the device plane's adjoint, added to the host
  * plane's adjoint, which lives in host memory the door makes;
  * ``eg_graph_reverse`` takes seeds and gradient planes of the side of the graph
- * plane they name. A host plane that a later leaf overwrites while an earlier
- * leaf of a DIFF recording reads it is refused NOT_WRITTEN at
- * ``eg_record_end``. Status: OK; BAD_REQUEST (shape, dtype, access, a pageable
- * host plane in a recording).
+ * plane they name. A host plane that a later leaf overwrites after an earlier
+ * leaf of a DIFF recording read it keeps its first contents in the tape; when
+ * the later leaf sits inside a WHILE, ``eg_record_end`` refuses it NOT_WRITTEN.
+ * Status: OK;
+ * BAD_REQUEST (shape, dtype, access); NOT_WRITTEN (a pageable host plane in a
+ * recorded arm or body); FAULT (no page-locked memory for it).
  */
 eg_status eg_copy(eg_ctx* ctx, eg_plane* src, eg_plane* dst);
 

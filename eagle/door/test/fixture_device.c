@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
 /*
- * The device fixture's meta: units over the one kernel of fixture_device.cu, whose fatbin (sm_61) the build
+ * The device fixture's meta: units over the one kernel of fixture_device.cu, whose fatbin (for FIXTURE_ARCH) the build
  * embeds as fixture__image / fixture__image_size.
  *
  *   axpy     y = fma(a, x, v[0]) + n * v[1]: MUTABLE y, PLANE_IN x, VEC_IN v (2 components), UNIFORM a,
@@ -173,8 +173,8 @@ static const struct eg_unit_launch launch_keyed = {
     MADE_UNIT_OF(var, name_, byte, CUDA_TARGET(.entry = function_, .n_folds = 1,                          \
         .folds = (const char* const[]){ device_fold_ },                                                    \
         IMAGE_FACTS("fixture__image", "fixture__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)), body_, launch_)
-/* The images of nvcc 12.9 (the R4 rows): a fatbin (sm_61 code and compute_61 PTX) that loads, PTX only (the 12.6 driver refuses
- * it: PTX 8.8), and a cubin for sm_70 alone (no machine code for an sm_61 device). Same kernel, function "axpy". */
+/* The images of nvcc 12.9 (the R4 rows): a fatbin (FIXTURE_ARCH code and PTX) that loads, PTX only (the 12.6 driver refuses
+ * it: PTX 8.8), and code for FIXTURE_OTHER_ARCH alone (no machine code for the test device). Same kernel, function "axpy". */
 #define IMAGE_FACT_ROWS(sym, format_)                                                                        \
     EG_TEST_FACT(EG_FACT_TEXT, EG_FACT_COMPILER, .text = "nvcc 12.9"), EG_TEST_FACT(EG_FACT_TEXT, EG_FACT_IMAGE, .text = sym "__image"), \
     EG_TEST_FACT(EG_FACT_NUMBER, EG_FACT_IMAGE_FORMAT, .number = format_),                                    \
@@ -197,7 +197,7 @@ static const struct eg_unit_launch launch_keyed = {
         .body = &body, .launch = &launch_any }
 IMAGE_UNIT(unit_fat129, "fat129", 0xE1, "fat129", EG_FACT_IMAGE_FORMAT_FATBIN, 88);
 IMAGE_UNIT(unit_ptx129, "ptx129", 0xE2, "ptx129", EG_FACT_IMAGE_FORMAT_PTX, 88);
-IMAGE_UNIT_NO_PTX(unit_sass70, "sass70", 0xE3, "sass70", EG_FACT_IMAGE_FORMAT_FATBIN);
+IMAGE_UNIT_NO_PTX(unit_otherarch, "otherarch", 0xE3, "otherarch", EG_FACT_IMAGE_FORMAT_FATBIN);
 
 MADE_UNIT(unit_dcells, "dcells", 0xD2, "dcells", cells_body, launch_any);
 FOLD_UNIT(unit_dkeyed, "dkeyed", 0xD3, "dkeyed", keyed_ok_body, launch_keyed, "dkeyed__fold_acc");
@@ -769,7 +769,7 @@ static const struct eg_unit_meta unit_dfill = {
 
 static const struct eg_unit_meta* const units[] = { &unit_dpall, &unit_dpallf, &unit_dpallb, &unit_dsetcells, &unit_dteam, &unit_dsum,
                                                     &unit_dtread, &unit_dts, &unit_donca, &unit_doncb, &unit_donce, &unit_dbadteamcell, &unit_dord, &unit_dsco, &unit_axpy, &unit_axpy64, &unit_axpyhosted, &unit_axpytwocuda, &unit_axpywide, &unit_axpywrongn, &unit_boxdev, &unit_banded, &unit_nofn,
-                                                    &unit_noimg, &unit_dcells, &unit_dkeyed, &unit_dkeyednf, &unit_dkeyedh, &unit_dsplit, &unit_fat129, &unit_ptx129, &unit_sass70, &unit_dprefix, &unit_dprefixsum, &unit_dcount, &unit_dcount1, &unit_dcount1a, &unit_dauto, &unit_dautorange, &unit_dautoactive, &unit_dosc, &unit_dosc2, &unit_dosc32, &unit_doscwide, &unit_dosc8c32, &unit_dwinw32, &unit_dwinr32, &unit_dwinw64, &unit_dwinr64, &unit_dwin32, &unit_dwin64, &unit_dfillr, &unit_dfillw, &unit_dfill, &unit_sg32_cls, &unit_sg32_k0, &unit_sg32_k1, &unit_dg32_k0, &unit_dg32_k1, &unit_dg32_sweep, &unit_dlookup,
+                                                    &unit_noimg, &unit_dcells, &unit_dkeyed, &unit_dkeyednf, &unit_dkeyedh, &unit_dsplit, &unit_fat129, &unit_ptx129, &unit_otherarch, &unit_dprefix, &unit_dprefixsum, &unit_dcount, &unit_dcount1, &unit_dcount1a, &unit_dauto, &unit_dautorange, &unit_dautoactive, &unit_dosc, &unit_dosc2, &unit_dosc32, &unit_doscwide, &unit_dosc8c32, &unit_dwinw32, &unit_dwinr32, &unit_dwinw64, &unit_dwinr64, &unit_dwin32, &unit_dwin64, &unit_dfillr, &unit_dfillw, &unit_dfill, &unit_sg32_cls, &unit_sg32_k0, &unit_sg32_k1, &unit_dg32_k0, &unit_dg32_k1, &unit_dg32_sweep, &unit_dlookup,
                                                     &unit_sg_cls, &unit_sg_k0, &unit_sg_k1, &unit_sgf, &unit_dg_k0, &unit_dg_k1, &unit_dg_sweep, &unit_dgf,
                                                     &unit_sga_cls, &unit_sga_k0, &unit_sga_k1, &unit_sga_rare, &unit_sga_even, &unit_sga_scalar, &unit_sga_heavy, &unit_dscat, &unit_dscatp, &unit_dscat_badshape, &unit_dbrkat };
 

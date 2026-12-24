@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // The device functions of fixture_reverse.c's step x <- a x + b, t <- t + 1, its one-step taping twin and its step vjp (built to a fatbin for
-// sm_61 and embedded in libfixture_reverse.so): the same arithmetic as its host entries, one thread per sample over the partition triple a
+// FIXTURE_ARCH and embedded in libfixture_reverse.so): the same arithmetic as its host entries, one thread per sample over the partition triple a
 // DEVICE launch appends.
 #include "plugin/gref_layout.h"
 

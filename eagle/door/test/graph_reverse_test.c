@@ -3755,13 +3755,35 @@ static void host_overwrite_rows(struct rig* r, const struct units* u) {
 }
 
 #ifdef EG_TEST_CUDA
+/* The host side of a row's copies: page-locked memory, which a captured copy reaches by DMA, or plain memory, which the graph stages. */
+enum host_memory { PAGE_LOCKED, PLAIN };
+
+static double* host_memory_new(enum host_memory kind) {
+    void* data = NULL;
+    if (kind == PLAIN) return calloc(N, sizeof(double));
+    return cudaMallocHost(&data, N * sizeof(double)) == cudaSuccess ? data : NULL;
+}
+
+static void host_memory_free(enum host_memory kind, double* data) {
+    if (kind == PLAIN) free(data);
+    else cudaFreeHost(data);
+}
+
+/* A verdict that names the memory of the row's host planes. */
+static void memory_verdict(struct rig* r, enum host_memory kind, int ok, const char* what) {
+    char text[400];
+    snprintf(text, sizeof(text), "%s (%s host memory)", what, kind == PLAIN ? "plain" : "page-locked");
+    verdict(r, ok, text);
+}
+
 /* A host input copied to the device, scaled by a launch (y = w x), and copied back to a host plane, J = sum of the host output: the reverse runs the copies back
  * across memory kinds. dJ/dx (a host plane) = w per element and dJ/dw = sum x, the closed form. Device contexts only. */
-static void host_copy_row(struct rig* r, const struct units* u) {
+static void host_copy_row(struct rig* r, const struct units* u, enum host_memory kind) {
     eg_ctx* ctx = r->ctx;
     double *hx = NULL, *hy = NULL;
     double w[1], x0[N], dx_host[N], dy_host[N], one[N], gx[N], gw[1] = { 0.0 }, want_gw = 0.0;
-    int ok = cudaMallocHost((void**)&hx, N * sizeof(double)) == cudaSuccess && cudaMallocHost((void**)&hy, N * sizeof(double)) == cudaSuccess;
+    hx = host_memory_new(kind), hy = host_memory_new(kind);
+    int ok = hx && hy;
     fill(x0, w, 0.5);
     memset(dx_host, 0, sizeof(dx_host));
     memset(dy_host, 0, sizeof(dy_host));
@@ -3783,7 +3805,7 @@ static void host_copy_row(struct rig* r, const struct units* u) {
     double want_gx[N];
     int forward = ok;
     for (int i = 0; i < N; ++i) want_gx[i] = w[0], forward = forward && hy[i] == w[0] * x0[i];
-    verdict(r, ok && forward && close_to(gx, want_gx, N) && close_to(gw, &want_gw, 1),
+    memory_verdict(r, kind, ok && forward && close_to(gx, want_gx, N) && close_to(gw, &want_gw, 1),
             "eg_graph_reverse through host->device copy, launch, device->host copy: the host output is w x, and dJ/dx (a host plane) and dJ/dw match the closed form");
     if (graph) eg_graph_free(ctx, graph);
     if (f) eg_plan_free(ctx, f);
@@ -3792,18 +3814,18 @@ static void host_copy_row(struct rig* r, const struct units* u) {
     eg_plane_free(ctx, p1);
     eg_plane_free(ctx, pgx);
     release(r);
-    cudaFreeHost(hx);
-    cudaFreeHost(hy);
+    host_memory_free(kind, hx);
+    host_memory_free(kind, hy);
 }
 
 /* y = w1 x (a DEVICE launch), z = w2 y (a HOST launch over host planes), o = w3 z (a DEVICE launch), the data crossing memory by copies, J = sum o. The
  * launches are numbered in call order whatever their structure: the host launch is 1 and the DEVICE launch after it is 2. dJ/dx = w1 w2 w3, dJ/dw1 =
  * w2 w3 sum x, dJ/dw2 = w1 w3 sum x, dJ/dw3 = w1 w2 sum x. With @p with_after false the recording ends with the host launch and J = sum z. */
-static void host_launch_row(struct rig* r, const struct units* u, int with_after) {
+static void host_launch_row(struct rig* r, const struct units* u, int with_after, enum host_memory kind) {
     eg_ctx* ctx = r->ctx;
     double *hx = NULL, *hy = NULL, *hz = NULL;
-    int ok = cudaMallocHost((void**)&hx, N * sizeof(double)) == cudaSuccess && cudaMallocHost((void**)&hy, N * sizeof(double)) == cudaSuccess &&
-             cudaMallocHost((void**)&hz, N * sizeof(double)) == cudaSuccess;
+    hx = host_memory_new(kind), hy = host_memory_new(kind), hz = host_memory_new(kind);
+    int ok = hx && hy && hz;
     double x0[N], w1[1], w2[1] = { 1.5 }, w3[1] = { 0.75 }, dxd[N], dyd[N], dzd[N], dod[N], one[N], gx[N], g1[1] = { 0.0 }, g2[1] = { 0.0 }, g3[1] = { 0.0 };
     fill(x0, w1, 0.5);
     double sum_x = 0.0;
@@ -3839,7 +3861,7 @@ static void host_launch_row(struct rig* r, const struct units* u, int with_after
     want_g[1] = w1[0] * (with_after ? w3[0] : 1.0) * sum_x;
     want_g[2] = w1[0] * w2[0] * sum_x;
     double got_g[3] = { g1[0], g2[0], g3[0] };
-    verdict(r, ok && forward && close_to(gx, want_gx, N) && close_to(got_g, want_g, with_after ? 3 : 2),
+    memory_verdict(r, kind, ok && forward && close_to(gx, want_gx, N) && close_to(got_g, want_g, with_after ? 3 : 2),
             with_after ? "eg_graph_reverse through a DEVICE launch, a HOST launch and a DEVICE launch (vjps by call order 0, 1, 2): dJ/dx and the three dJ/dw match the closed form"
                        : "eg_graph_reverse through a DEVICE launch and a HOST launch of a device recording: dJ/dx and dJ/dw match the closed form");
     if (graph) eg_graph_free(ctx, graph);
@@ -3854,19 +3876,19 @@ static void host_launch_row(struct rig* r, const struct units* u, int with_after
     if (pgx) eg_plane_free(ctx, pgx);
     if (phone) eg_plane_free(ctx, phone);
     release(r);
-    cudaFreeHost(hx);
-    cudaFreeHost(hy);
-    cudaFreeHost(hz);
+    host_memory_free(kind, hx);
+    host_memory_free(kind, hy);
+    host_memory_free(kind, hz);
 }
 
 /* A host plane a HOST launch reads is written again by a later copy: the tape keeps its first contents (in host memory, by a host node of the capture) and the
  * reverse reads them. y = w1 x (DEVICE), hy <- y, z = w2 hy (HOST), then hy <- v where v = w3 x (a second DEVICE launch) overwrites hy; J = sum z, so
  * dJ/dx = w1 w2, dJ/dw1 = w2 sum x, dJ/dw2 = w1 sum x, and dJ/dw3 = 0. A tape that missed the copy would give dJ/dw2 = w3 sum x. */
-static void host_overwrite_row(struct rig* r, const struct units* u) {
+static void host_overwrite_row(struct rig* r, const struct units* u, enum host_memory kind) {
     eg_ctx* ctx = r->ctx;
     double *hx = NULL, *hy = NULL, *hz = NULL;
-    int ok = cudaMallocHost((void**)&hx, N * sizeof(double)) == cudaSuccess && cudaMallocHost((void**)&hy, N * sizeof(double)) == cudaSuccess &&
-             cudaMallocHost((void**)&hz, N * sizeof(double)) == cudaSuccess;
+    hx = host_memory_new(kind), hy = host_memory_new(kind), hz = host_memory_new(kind);
+    int ok = hx && hy && hz;
     double x0[N], w1[1], w2[1] = { 1.5 }, w3[1] = { 0.25 }, dxd[N], dyd[N], dvd[N], one[N], gx[N], g1[1] = { 0.0 }, g2[1] = { 0.0 }, sum_x = 0.0;
     fill(x0, w1, 0.5);
     for (int i = 0; i < N; ++i) one[i] = 1.0, hx[i] = x0[i], hy[i] = hz[i] = 0.0, dxd[i] = dyd[i] = dvd[i] = 0.0, sum_x += x0[i];
@@ -3895,7 +3917,7 @@ static void host_overwrite_row(struct rig* r, const struct units* u) {
     for (int i = 0; i < N; ++i) forward = forward && hz[i] == w2[0] * (w1[0] * x0[i]) && hy[i] == w3[0] * x0[i];
     double want_gx[N], want_g[2] = { w2[0] * sum_x, w1[0] * sum_x }, got_g[2] = { g1[0], g2[0] };
     for (int i = 0; i < N; ++i) want_gx[i] = w1[0] * w2[0];
-    verdict(r, ok && forward && close_to(gx, want_gx, N) && close_to(got_g, want_g, 2),
+    memory_verdict(r, kind, ok && forward && close_to(gx, want_gx, N) && close_to(got_g, want_g, 2),
             "eg_graph_reverse through a HOST launch whose host input a later copy overwrites: the tape's host copy gives dJ/dx, dJ/dw1 and dJ/dw2 of the first contents");
     if (graph) eg_graph_free(ctx, graph);
     if (f1) eg_plan_free(ctx, f1);
@@ -3909,9 +3931,9 @@ static void host_overwrite_row(struct rig* r, const struct units* u) {
     if (pgx) eg_plane_free(ctx, pgx);
     if (phone) eg_plane_free(ctx, phone);
     release(r);
-    cudaFreeHost(hx);
-    cudaFreeHost(hy);
-    cudaFreeHost(hz);
+    host_memory_free(kind, hx);
+    host_memory_free(kind, hy);
+    host_memory_free(kind, hz);
 }
 #endif
 
@@ -5501,10 +5523,12 @@ int main(int argc, char** argv) {
         run_rows(&dev, &du);
         host_node_rows(&dev, &du);
 #ifdef EG_TEST_CUDA
-        host_copy_row(&dev, &du);
-        host_launch_row(&dev, &du, 0);
-        host_launch_row(&dev, &du, 1);
-        host_overwrite_row(&dev, &du);
+        for (enum host_memory kind = PAGE_LOCKED; kind <= PLAIN; ++kind) {
+            host_copy_row(&dev, &du, kind);
+            host_launch_row(&dev, &du, 0, kind);
+            host_launch_row(&dev, &du, 1, kind);
+            host_overwrite_row(&dev, &du, kind);
+        }
 #endif
         device_host_scope_row(&dev, &du);
         tape_refusal_rows(&dev, &du);

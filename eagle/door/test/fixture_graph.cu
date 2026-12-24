@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// The device functions of fixture_graph.c (built to a fatbin for sm_61 and embedded in libfixture_graph.so): the same closed-form
+// The device functions of fixture_graph.c (built to a fatbin for FIXTURE_ARCH and embedded in libfixture_graph.so): the same closed-form
 // units and vjps as its host entries, one thread per sample over the partition triple a DEVICE launch appends.
 #include "plugin/gref_layout.h"
 

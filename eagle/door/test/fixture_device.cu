@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// The device fixture's kernel (built to a fatbin for sm_61 and embedded in libfixture_device.so):
+// The device fixture's kernel (built to a fatbin for FIXTURE_ARCH and embedded in libfixture_device.so):
 // y = fma(a, x, v[0]) + n * v[1], every operation rounded on its own (the test's plain-C oracle
 // computes the same), over the partition triple a DEVICE launch appends.
 #include "plugin/gref_layout.h"

@@ -72,8 +72,12 @@ PAIR_HOST_FLAGS ?= -O3 -ffp-contract=fast -fno-math-errno -march=native -mprefer
 CUDA ?=
 NVCC ?= $(CUDA)/bin/nvcc
 # CUDA_ARCHS: the GPU architectures the library's device code is built for (SASS for each, plus PTX of the newest so a later
-# GPU can still JIT it); the family's default list. Test fixtures stay sm_61 images: they run on the test machine only.
+# GPU can still JIT it); the family's default list.
 CUDA_ARCHS ?= 61 70 80 90
+# FIXTURE_ARCH: the architecture of the test fixtures' images, one the test machine's GPU runs. FIXTURE_OTHER_ARCH: the one of the image
+# that GPU has no code in, another of the list (or 80 or 90, when the list has no other).
+FIXTURE_ARCH ?= $(firstword $(CUDA_ARCHS))
+FIXTURE_OTHER_ARCH ?= $(firstword $(filter-out $(FIXTURE_ARCH),$(CUDA_ARCHS) 80 90))
 CUDA_GENCODE = $(foreach a,$(CUDA_ARCHS),-gencode arch=compute_$(a),code=sm_$(a)) \
   -gencode arch=compute_$(lastword $(CUDA_ARCHS)),code=compute_$(lastword $(CUDA_ARCHS))
 PAIR_CUDA_WING_DIR ?=
@@ -248,10 +252,10 @@ $(TEST): test/door_test.c $(LIB)
 REV_FIXTURE := $(OUT)/libfixture_reverse.so
 REV_TEST := $(OUT)/reverse_test
 
-# With CUDA the fixture carries the device functions of test/fixture_reverse.cu (sm_61 fatbin), so the graph test records runs of DEVICE runners.
+# With CUDA the fixture carries the device functions of test/fixture_reverse.cu (a FIXTURE_ARCH fatbin), so the graph test records runs of DEVICE runners.
 $(OUT)/fixture_reverse.fatbin: test/fixture_reverse.cu | check-integers check-cuda
 	@mkdir -p $(OUT)
-	$(NVCC) $(DEPFLAGS) -fatbin -arch=sm_61 -Wno-deprecated-gpu-targets -std=c++20 -ccbin $(CXX) -I$(ROOT) -I$(INTEGERS_DIR) $< -o $@
+	$(NVCC) $(DEPFLAGS) -fatbin -arch=sm_$(FIXTURE_ARCH) -Wno-deprecated-gpu-targets -std=c++20 -ccbin $(CXX) -I$(ROOT) -I$(INTEGERS_DIR) $< -o $@
 
 $(REV_FIXTURE): test/fixture_reverse.c $(if $(CUDA),$(OUT)/fixture_reverse.fatbin)
 	@mkdir -p $(OUT)
@@ -265,11 +269,11 @@ $(REV_TEST): test/reverse_test.c $(LIB)
 GRAPH_FIXTURE := $(OUT)/libfixture_graph.so
 GRAPH_TEST := $(OUT)/graph_reverse_test
 
-# With CUDA the fixture carries the device functions of test/fixture_graph.cu (sm_61 fatbin); the test runs its gradient rows on a
+# With CUDA the fixture carries the device functions of test/fixture_graph.cu (a FIXTURE_ARCH fatbin); the test runs its gradient rows on a
 # DEVICE context too when the machine has a device.
 $(OUT)/fixture_graph.fatbin: test/fixture_graph.cu | check-integers check-cuda
 	@mkdir -p $(OUT)
-	$(NVCC) $(DEPFLAGS) -fatbin -arch=sm_61 -Wno-deprecated-gpu-targets -std=c++20 -ccbin $(CXX) -I$(ROOT) -I$(INTEGERS_DIR) $< -o $@
+	$(NVCC) $(DEPFLAGS) -fatbin -arch=sm_$(FIXTURE_ARCH) -Wno-deprecated-gpu-targets -std=c++20 -ccbin $(CXX) -I$(ROOT) -I$(INTEGERS_DIR) $< -o $@
 
 $(GRAPH_FIXTURE): test/fixture_graph.c $(if $(CUDA),$(OUT)/fixture_graph.fatbin)
 	@mkdir -p $(OUT)
@@ -286,11 +290,11 @@ GEMM_TEST := $(OUT)/gemm_test
 GEMM_DEVICE_TEST := $(OUT)/gemm_device_test
 NO_CUBLAS := $(OUT)/libno_cublas.so
 
-# With CUDA the fixture carries the device functions of test/fixture_gemm.cu (sm_61 fatbin), so a DEVICE plan the door
+# With CUDA the fixture carries the device functions of test/fixture_gemm.cu (a FIXTURE_ARCH fatbin), so a DEVICE plan the door
 # cannot route to cuBLAS has a kernel.
 $(OUT)/fixture_gemm.fatbin: test/fixture_gemm.cu | check-integers check-cuda
 	@mkdir -p $(OUT)
-	$(NVCC) $(DEPFLAGS) -fatbin -arch=sm_61 -Wno-deprecated-gpu-targets -std=c++20 -ccbin $(CXX) -I$(ROOT) -I$(INTEGERS_DIR) $< -o $@
+	$(NVCC) $(DEPFLAGS) -fatbin -arch=sm_$(FIXTURE_ARCH) -Wno-deprecated-gpu-targets -std=c++20 -ccbin $(CXX) -I$(ROOT) -I$(INTEGERS_DIR) $< -o $@
 
 $(GEMM_FIXTURE): test/fixture_gemm.c $(if $(CUDA),$(OUT)/fixture_gemm.fatbin)
 	@mkdir -p $(OUT)
@@ -752,25 +756,25 @@ DEVICE_TEST := $(OUT)/door_device_test
 
 $(OUT)/fixture_device.fatbin: test/fixture_device.cu | check-integers check-cuda
 	@mkdir -p $(OUT)
-	$(NVCC) $(DEPFLAGS) -fatbin -arch=sm_61 -Wno-deprecated-gpu-targets -std=c++20 -ccbin $(CXX) -I$(ROOT) -I$(INTEGERS_DIR) $< -o $@
+	$(NVCC) $(DEPFLAGS) -fatbin -arch=sm_$(FIXTURE_ARCH) -Wno-deprecated-gpu-targets -std=c++20 -ccbin $(CXX) -I$(ROOT) -I$(INTEGERS_DIR) $< -o $@
 
-# The same kernel as nvcc 12.9 images (test/fixture_device.cu): a fatbin with sm_61 code and compute_61 PTX, PTX only, and an sm_70 cubin.
+# The same kernel as nvcc 12.9 images (test/fixture_device.cu): a fatbin with FIXTURE_ARCH code and PTX, PTX only, and FIXTURE_OTHER_ARCH code alone.
 $(OUT)/fat129.fatbin: test/fixture_device.cu | check-integers check-cuda
 	@mkdir -p $(OUT)
-	$(NVCC) $(DEPFLAGS) -fatbin -gencode arch=compute_61,code=[sm_61,compute_61] -Wno-deprecated-gpu-targets -std=c++20 -ccbin $(CXX) -I$(ROOT) -I$(INTEGERS_DIR) $< -o $@
+	$(NVCC) $(DEPFLAGS) -fatbin -gencode arch=compute_$(FIXTURE_ARCH),code=[sm_$(FIXTURE_ARCH),compute_$(FIXTURE_ARCH)] -Wno-deprecated-gpu-targets -std=c++20 -ccbin $(CXX) -I$(ROOT) -I$(INTEGERS_DIR) $< -o $@
 $(OUT)/ptx129.ptx: test/fixture_device.cu | check-integers check-cuda
 	@mkdir -p $(OUT)
-	$(NVCC) $(DEPFLAGS) -ptx -arch=compute_61 -Wno-deprecated-gpu-targets -std=c++20 -ccbin $(CXX) -I$(ROOT) -I$(INTEGERS_DIR) $< -o $@
-$(OUT)/sass70.fatbin: test/fixture_device.cu | check-integers check-cuda
+	$(NVCC) $(DEPFLAGS) -ptx -arch=compute_$(FIXTURE_ARCH) -Wno-deprecated-gpu-targets -std=c++20 -ccbin $(CXX) -I$(ROOT) -I$(INTEGERS_DIR) $< -o $@
+$(OUT)/otherarch.fatbin: test/fixture_device.cu | check-integers check-cuda
 	@mkdir -p $(OUT)
-	$(NVCC) $(DEPFLAGS) -fatbin -gencode arch=compute_70,code=sm_70 -Wno-deprecated-gpu-targets -std=c++20 -ccbin $(CXX) -I$(ROOT) -I$(INTEGERS_DIR) $< -o $@
+	$(NVCC) $(DEPFLAGS) -fatbin -gencode arch=compute_$(FIXTURE_OTHER_ARCH),code=sm_$(FIXTURE_OTHER_ARCH) -Wno-deprecated-gpu-targets -std=c++20 -ccbin $(CXX) -I$(ROOT) -I$(INTEGERS_DIR) $< -o $@
 
-$(DEVICE_FIXTURE): test/fixture_device.c $(OUT)/fixture_device.fatbin $(OUT)/fat129.fatbin $(OUT)/ptx129.ptx $(OUT)/sass70.fatbin
+$(DEVICE_FIXTURE): test/fixture_device.c $(OUT)/fixture_device.fatbin $(OUT)/fat129.fatbin $(OUT)/ptx129.ptx $(OUT)/otherarch.fatbin
 	$(call embed,$(OUT)/fixture_device.fatbin,fixture__image,$(OUT)/fixture_device_image.o)
 	$(call embed,$(OUT)/fat129.fatbin,fat129__image,$(OUT)/fat129_image.o)
 	$(call embed,$(OUT)/ptx129.ptx,ptx129__image,$(OUT)/ptx129_image.o)
-	$(call embed,$(OUT)/sass70.fatbin,sass70__image,$(OUT)/sass70_image.o)
-	$(CC) $(DEPFLAGS) $(CFLAGS_C) -fPIC -shared -fvisibility=hidden -o $@ $< $(OUT)/fixture_device_image.o $(OUT)/fat129_image.o $(OUT)/ptx129_image.o $(OUT)/sass70_image.o
+	$(call embed,$(OUT)/otherarch.fatbin,otherarch__image,$(OUT)/otherarch_image.o)
+	$(CC) $(DEPFLAGS) $(CFLAGS_C) -fPIC -shared -fvisibility=hidden -o $@ $< $(OUT)/fixture_device_image.o $(OUT)/fat129_image.o $(OUT)/ptx129_image.o $(OUT)/otherarch_image.o
 
 $(DEVICE_TEST): test/door_device_test.c $(LIB) | check-cuda
 	$(CC) $(DEPFLAGS) $(CFLAGS_C) -DEG_TEST_DIR='"$(CURDIR)/test"' -isystem $(CUDA)/include -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) $(CUDART) -lm -pthread

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
 /*
- * The door's device rows: a device context, a device unit loaded from the device fixture (a fatbin for sm_61), one
+ * The door's device rows: a device context, a device unit loaded from the device fixture (a fatbin for FIXTURE_ARCH), one
  * plain DEVICE launch against a plain-C oracle (bitwise), and every DEVICE refusal by status and reason. The
  * host fixture's units serve the refusals of the features a DEVICE plan does not run yet.
  *
@@ -834,22 +834,21 @@ static void host_kernel_between_segments(eg_ctx* ctx, const char* dev_lib, const
     check(load(ctx, dev_lib, "dprefix", 0xD6, &dp) == EG_OK && load(ctx, host_lib, "prefix", 0x92, &prefix) == EG_OK,
           "eg_unit_load dprefix (device) and prefix (host) for a host kernel between device segments");
     if (dp == NULL || prefix == NULL) return;
-    double x[2][HN], got[HN], want[2][HN], *hp1 = NULL, *hp2 = NULL, *pageable = NULL;
+    double x[2][HN], got[HN], want[2][HN], *hp1 = NULL, *hp2 = NULL;
     for (int k = 0; k < 2; ++k)
         for (int i = 0; i < HN; ++i) x[k][i] = 0.25 * i - 5.0 + 3.0 * k, want[k][i] = 8.0 * x[k][i] + 7.0;
     uint32_t count = HN, hcount = HN, *dc = NULL;
     double *dx = dev_doubles(x[0], HN), *d1 = dev_doubles(NULL, HN), *d2 = dev_doubles(NULL, HN), *d3 = dev_doubles(NULL, HN);
     int ok = cuda_ok(cudaMallocHost((void**)&hp1, sizeof(double) * HN), "cudaMallocHost 1") && cuda_ok(cudaMallocHost((void**)&hp2, sizeof(double) * HN), "cudaMallocHost 2") &&
              cuda_ok(cudaMalloc((void**)&dc, sizeof(count)), "cudaMalloc count") && cuda_ok(cudaMemcpy(dc, &count, sizeof(count), cudaMemcpyHostToDevice), "cudaMemcpy count");
-    pageable = (double*)malloc(sizeof(double) * HN);
-    struct tensor tx, t1, t2, t3, tc, th1, th2, thc, tpg;
+    struct tensor tx, t1, t2, t3, tc, th1, th2, thc;
     eg_plane *px = wrap(ctx, &tx, dx, 1, HN, 0, 1, 0), *p1 = wrap(ctx, &t1, d1, 1, HN, 0, 1, 0), *p2 = wrap(ctx, &t2, d2, 1, HN, 0, 1, 0),
              *p3 = wrap(ctx, &t3, d3, 1, HN, 0, 1, 0), *pc = wrap_typed(ctx, &tc, dc, kDLUInt, 32, 1, 1), *ph1 = ok ? wrap(ctx, &th1, hp1, 1, HN, 0, 0, 0) : NULL,
-             *ph2 = ok ? wrap(ctx, &th2, hp2, 1, HN, 0, 0, 0) : NULL, *phc = wrap_typed(ctx, &thc, &hcount, kDLUInt, 32, 1, 0), *ppg = wrap(ctx, &tpg, pageable, 1, HN, 0, 0, 0);
+             *ph2 = ok ? wrap(ctx, &th2, hp2, 1, HN, 0, 0, 0) : NULL, *phc = wrap_typed(ctx, &thc, &hcount, kDLUInt, 32, 1, 0);
     eg_plan *a = NULL, *h = NULL, *b = NULL;
     const int32_t slots[3] = { 0, 1, 2 };
     eg_plane *a_planes[3] = { p1, px, pc }, *h_planes[3] = { ph2, ph1, phc }, *b_planes[3] = { p3, p2, pc };
-    ok = ok && px && p1 && p2 && p3 && pc && ph1 && ph2 && phc && ppg && plan_n(ctx, dp, EG_STRUCTURE_DEVICE, HN, 0, NULL, NULL, &a) == EG_OK &&
+    ok = ok && px && p1 && p2 && p3 && pc && ph1 && ph2 && phc && plan_n(ctx, dp, EG_STRUCTURE_DEVICE, HN, 0, NULL, NULL, &a) == EG_OK &&
          plan_n(ctx, dp, EG_STRUCTURE_DEVICE, HN, 0, NULL, NULL, &b) == EG_OK && plan_n(ctx, prefix, EG_STRUCTURE_HOST_SERIAL, HN, 0, NULL, NULL, &h) == EG_OK &&
          bind_planes(ctx, a, 3, slots, a_planes) == EG_OK && bind_planes(ctx, b, 3, slots, b_planes) == EG_OK && bind_planes(ctx, h, 3, slots, h_planes) == EG_OK;
     check(ok, "a host kernel between device segments: two device plans, a host plan, pinned and device planes made and bound");
@@ -862,10 +861,9 @@ static void host_kernel_between_segments(eg_ctx* ctx, const char* dev_lib, const
     cudaDeviceSynchronize();
     eg_graph* g = NULL;
     ok = eg_record_begin(ctx) == EG_OK;
-    const int pageable_refused = ok && refused(eg_copy(ctx, p1, ppg), EG_BAD_REQUEST, ctx, "not page-locked");
     ok = ok && eg_launch(ctx, a, NULL) == EG_OK && eg_copy(ctx, p1, ph1) == EG_OK && eg_launch(ctx, h, NULL) == EG_OK && eg_copy(ctx, ph2, p2) == EG_OK &&
          eg_launch(ctx, b, NULL) == EG_OK && eg_record_end(ctx, NULL, &g) == EG_OK;
-    check(ok && pageable_refused, "the same five steps recorded in one device recording; a copy to a pageable plane while recording is refused by name and the recording stays open");
+    check(ok, "the same five steps recorded in one device recording");
     for (int k = 0; ok && k < 2; ++k) {    /* the device input changes between the replays */
         cudaMemcpy(dx, x[k], sizeof(x[k]), cudaMemcpyHostToDevice);
         ok = eg_graph_launch(ctx, g) == EG_OK && eg_sync(ctx) == EG_OK;
@@ -884,10 +882,181 @@ static void host_kernel_between_segments(eg_ctx* ctx, const char* dev_lib, const
     if (g) eg_graph_free(ctx, g);
     eg_plan_free(ctx, a), eg_plan_free(ctx, h), eg_plan_free(ctx, b);
     eg_plane_free(ctx, px), eg_plane_free(ctx, p1), eg_plane_free(ctx, p2), eg_plane_free(ctx, p3), eg_plane_free(ctx, pc);
-    eg_plane_free(ctx, ph1), eg_plane_free(ctx, ph2), eg_plane_free(ctx, phc), eg_plane_free(ctx, ppg);
+    eg_plane_free(ctx, ph1), eg_plane_free(ctx, ph2), eg_plane_free(ctx, phc);
     eg_unit_free(ctx, dp), eg_unit_free(ctx, prefix);
-    cudaFreeHost(hp1), cudaFreeHost(hp2), free(pageable);
+    cudaFreeHost(hp1), cudaFreeHost(hp2);
     cudaFree(dx), cudaFree(d1), cudaFree(d2), cudaFree(d3), cudaFree(dc);
+}
+
+/* What a graph replays when the host side of its copies is plain memory: device x -> plain h1 (the graph stages it), a HOST launch h2 = 2 h1 + 1,
+ * plain h2 -> device y. 200 replays on changing input against the closed form 2 x + 1, at a size the driver copies at once and at one it streams;
+ * the plain arrays hold each replay's values after eg_sync. */
+static void staged_copies(eg_ctx* ctx, const char* host_lib) {
+    enum { REPLAYS = 200 };
+    static const int64_t sizes[2] = { 64, 1 << 17 };
+    eg_unit* prefix = NULL;
+    check(load(ctx, host_lib, "prefix", 0x92, &prefix) == EG_OK, "eg_unit_load prefix (host) for copies through plain host memory");
+    if (prefix == NULL) return;
+    for (int si = 0; si < 2; ++si) {
+        const int64_t n = sizes[si];
+        const size_t bytes = (size_t)n * sizeof(double);
+        double *in = malloc(bytes), *h1 = calloc((size_t)n, sizeof(double)), *h2 = calloc((size_t)n, sizeof(double)), *out = malloc(bytes);
+        double *dx = dev_doubles(NULL, (int)n), *dy = dev_doubles(NULL, (int)n);
+        uint32_t count = (uint32_t)n;
+        struct tensor tx, ty, t1, t2, tc;
+        eg_plane *px = wrap(ctx, &tx, dx, 1, n, 0, 1, 0), *py = wrap(ctx, &ty, dy, 1, n, 0, 1, 0), *p1 = wrap(ctx, &t1, h1, 1, n, 0, 0, 0),
+                 *p2 = wrap(ctx, &t2, h2, 1, n, 0, 0, 0), *pc = wrap_typed(ctx, &tc, &count, kDLUInt, 32, 1, 0);
+        eg_plan* h = NULL;
+        eg_graph* g = NULL;
+        const int32_t slots[3] = { 0, 1, 2 };
+        eg_plane* planes[3] = { p2, p1, pc };
+        int ok = in && h1 && h2 && out && px && py && p1 && p2 && pc && plan_n(ctx, prefix, EG_STRUCTURE_HOST_SERIAL, n, 0, NULL, NULL, &h) == EG_OK &&
+                 bind_planes(ctx, h, 3, slots, planes) == EG_OK;
+        ok = ok && eg_record_begin(ctx) == EG_OK && eg_copy(ctx, px, p1) == EG_OK && eg_launch(ctx, h, NULL) == EG_OK && eg_copy(ctx, p2, py) == EG_OK &&
+             eg_record_end(ctx, NULL, &g) == EG_OK;
+        if (!ok) reason_has(ctx, "(copies through plain host memory)"), (void)eg_record_abort(ctx);
+        struct eg_graph_description d;
+        memset(&d, 0, sizeof(d));
+        d.struct_size = sizeof(d);
+        const int described = ok && eg_graph_describe(ctx, g, &d) == EG_OK && d.n_nodes == 3 && d.nodes[0].kind == EG_GNODE_COPY && d.nodes[0].side == EG_GSIDE_DEVICE &&
+                              d.nodes[0].planes[0] == px && d.nodes[0].planes[1] == p1 && d.nodes[1].kind == EG_GNODE_LAUNCH && d.nodes[2].kind == EG_GNODE_COPY &&
+                              d.nodes[2].planes[0] == p2 && d.nodes[2].planes[1] == py;
+        eg_plane_free(ctx, p1), eg_plane_free(ctx, p2);    /* the graph holds the planes its copies read and write */
+        int wrong = 0;
+        for (int k = 0; ok && k < REPLAYS; ++k) {
+            for (int64_t i = 0; i < n; ++i) in[i] = k + 0.5 * (double)(i % 1000);
+            ok = cudaMemcpy(dx, in, bytes, cudaMemcpyHostToDevice) == cudaSuccess && eg_graph_launch(ctx, g) == EG_OK && eg_sync(ctx) == EG_OK &&
+                 cudaMemcpy(out, dy, bytes, cudaMemcpyDeviceToHost) == cudaSuccess;
+            int same = memcmp(h1, in, bytes) == 0;
+            for (int64_t i = 0; i < n; ++i) same = same && out[i] == 2.0 * in[i] + 1.0;
+            wrong += !same;
+        }
+        char what[240];
+        snprintf(what, sizeof(what), "device -> plain host memory -> HOST launch -> device, recorded in a device graph: %d replays of %lld doubles on changing input "
+                 "equal 2 x + 1", REPLAYS, (long long)n);
+        check(ok && wrong == 0, what);
+        check(described, "its description shows each copy through plain host memory as one COPY node over the caller's planes");
+        if (g) eg_graph_free(ctx, g);
+        eg_plan_free(ctx, h);
+        eg_plane_free(ctx, px), eg_plane_free(ctx, py), eg_plane_free(ctx, pc);
+        cudaFree(dx), cudaFree(dy);
+        free(in), free(h1), free(h2), free(out);
+    }
+    eg_unit_free(ctx, prefix);
+}
+
+/* A tensor whose release is counted: what holds a plane of it is seen by when the count moves. */
+struct counted_tensor {
+    struct tensor t;
+    int released;
+};
+
+static void count_release(struct DLManagedTensorVersioned* tensor) { ((struct counted_tensor*)tensor->manager_ctx)->released += 1; }
+
+static eg_plane* wrap_counted(eg_ctx* ctx, struct counted_tensor* c, double* data, int64_t n) {
+    c->released = 0;
+    eg_plane* p = wrap(ctx, &c->t, data, 1, n, 0, 0, 0);
+    c->t.managed.manager_ctx = c, c->t.managed.deleter = count_release;
+    return p;
+}
+
+/* What a staged copy holds: the caller's plane, from the copy to the end of the graph, or of the recording that is dropped. The caller frees its
+ * handles at once; the tensors are released once each, by eg_graph_free or eg_record_abort and not before. */
+static void staged_copy_holds(eg_ctx* ctx) {
+    enum { HN = 64 };
+    double x[HN], in[HN], out[HN];
+    for (int i = 0; i < HN; ++i) x[i] = in[i] = 0.25 * i - 3.0, out[i] = 0.0;
+    double *dx = dev_doubles(x, HN), *dy = dev_doubles(NULL, HN);
+    struct tensor tx, ty;
+    eg_plane *px = wrap(ctx, &tx, dx, 1, HN, 0, 1, 0), *py = wrap(ctx, &ty, dy, 1, HN, 0, 1, 0);
+    for (int dropped = 0; dropped < 2; ++dropped) {
+        struct counted_tensor ti, to;
+        eg_plane *pi = wrap_counted(ctx, &ti, in, HN), *po = wrap_counted(ctx, &to, out, HN);
+        eg_graph* g = NULL;
+        int ok = px && py && pi && po && eg_record_begin(ctx) == EG_OK && eg_copy(ctx, pi, py) == EG_OK && eg_copy(ctx, px, po) == EG_OK &&
+                 eg_plane_free(ctx, pi) == EG_OK && eg_plane_free(ctx, po) == EG_OK;
+        if (dropped) {
+            const int held = ti.released == 0 && to.released == 0;
+            ok = eg_record_abort(ctx) == EG_OK && ok && held;
+        } else {
+            ok = ok && eg_record_end(ctx, NULL, &g) == EG_OK && eg_graph_launch(ctx, g) == EG_OK && eg_sync(ctx) == EG_OK && memcmp(out, x, sizeof(x)) == 0;
+            const int held = ti.released == 0 && to.released == 0;
+            ok = g != NULL && eg_graph_free(ctx, g) == EG_OK && ok && held;
+        }
+        if (!(ti.released == 1 && to.released == 1)) printf("      released %d and %d times\n", ti.released, to.released);
+        check(ok && ti.released == 1 && to.released == 1,
+              dropped ? "plain host planes of copies in a recording, freed by the caller: each tensor is released once, by eg_record_abort"
+                      : "plain host planes of copies in a graph, freed by the caller: the graph runs, and each tensor is released once, by eg_graph_free");
+    }
+    eg_plane_free(ctx, px), eg_plane_free(ctx, py);
+    cudaFree(dx), cudaFree(dy);
+}
+
+/* A copy with plain host memory in a conditional arm or a WHILE body: the driver runs no host node there, so nothing can stage it, and it is refused
+ * naming the plane and the way out; the recording goes on without it and ends as a graph that runs. In a fork branch the copy is staged as anywhere
+ * else, and a HOST launch of another branch that reads its array is a race. */
+static void staged_copy_places(eg_ctx* ctx, const char* dev_lib, const char* host_lib) {
+    enum { HN = 64 };
+    double x[HN], got[HN], h[2][HN] = { { 0 } };
+    for (int i = 0; i < HN; ++i) x[i] = 0.25 * i - 3.0;
+    double *dx = dev_doubles(x, HN), *dy = dev_doubles(NULL, HN);
+    uint32_t one = 1, count = HN, *df = NULL, *dc = NULL;
+    cudaMalloc((void**)&df, sizeof(one)), cudaMalloc((void**)&dc, sizeof(count));
+    cudaMemcpy(df, &one, sizeof(one), cudaMemcpyHostToDevice), cudaMemcpy(dc, &count, sizeof(count), cudaMemcpyHostToDevice);
+    struct tensor tx, ty, th[2], tf, tc, thc;
+    eg_plane *px = wrap(ctx, &tx, dx, 1, HN, 0, 1, 0), *py = wrap(ctx, &ty, dy, 1, HN, 0, 1, 0), *pf = wrap_typed(ctx, &tf, df, kDLUInt, 32, 1, 1),
+             *pc = wrap_typed(ctx, &tc, dc, kDLUInt, 32, 1, 1), *phc = wrap_typed(ctx, &thc, &count, kDLUInt, 32, 1, 0);
+    eg_plane* ph[2] = { wrap(ctx, &th[0], h[0], 1, HN, 0, 0, 0), wrap(ctx, &th[1], h[1], 1, HN, 0, 0, 0) };
+    eg_unit *dp = NULL, *prefix = NULL;
+    eg_plan *a = NULL, *reader = NULL;
+    const int32_t slots[3] = { 0, 1, 2 };
+    eg_plane *a_planes[3] = { py, px, pc }, *reader_planes[3] = { ph[1], ph[0], phc };
+    const int made = px && py && pf && pc && phc && ph[0] && ph[1] && load(ctx, dev_lib, "dprefix", 0xD6, &dp) == EG_OK && load(ctx, host_lib, "prefix", 0x92, &prefix) == EG_OK &&
+                     plan_n(ctx, dp, EG_STRUCTURE_DEVICE, HN, 0, NULL, NULL, &a) == EG_OK && bind_planes(ctx, a, 3, slots, a_planes) == EG_OK &&
+                     plan_n(ctx, prefix, EG_STRUCTURE_HOST_SERIAL, HN, 0, NULL, NULL, &reader) == EG_OK && bind_planes(ctx, reader, 3, slots, reader_planes) == EG_OK;
+    check(made, "the plans of the rows on where a copy with plain host memory may stand are made");
+    for (int loop = 0; loop < 2; ++loop) {
+        struct eg_cond_desc c;
+        memset(&c, 0, sizeof(c));
+        c.struct_size = sizeof(c);
+        c.kind = loop ? EG_COND_WHILE : EG_COND_IF;
+        c.cell = pf;
+        c.max_iters = loop ? 2 : 0;
+        eg_graph* g = NULL;
+        struct eg_graph_description d;
+        memset(&d, 0, sizeof(d));
+        d.struct_size = sizeof(d);
+        cudaMemset(dy, 0, sizeof(got));
+        int ok = made && eg_record_begin(ctx) == EG_OK && eg_record_cond_begin(ctx, &c) == EG_OK && eg_launch(ctx, a, NULL) == EG_OK &&
+                 refused(eg_copy(ctx, px, ph[0]), EG_NOT_WRITTEN, ctx, "the host plane (dst) is not page-locked") && reason_has(ctx, "EG_MEM_PINNED") &&
+                 refused(eg_copy(ctx, ph[0], px), EG_NOT_WRITTEN, ctx, "the host plane (src) is not page-locked") && reason_has(ctx, "EG_MEM_PINNED");
+        check(ok, loop ? "a copy with plain host memory inside a WHILE body is refused NOT_WRITTEN, naming the plane and EG_MEM_PINNED, either way"
+                       : "a copy with plain host memory inside a conditional arm is refused NOT_WRITTEN, naming the plane and EG_MEM_PINNED, either way");
+        ok = eg_record_cond_end(ctx) == EG_OK && eg_record_end(ctx, NULL, &g) == EG_OK && eg_graph_describe(ctx, g, &d) == EG_OK;
+        int copies = 0, launches = 0;
+        for (int i = 0; ok && i < d.n_nodes; ++i) copies += d.nodes[i].kind == EG_GNODE_COPY, launches += d.nodes[i].kind == EG_GNODE_LAUNCH;
+        ok = ok && eg_graph_launch(ctx, g) == EG_OK && eg_sync(ctx) == EG_OK && cudaMemcpy(got, dy, sizeof(got), cudaMemcpyDeviceToHost) == cudaSuccess;
+        for (int i = 0; i < HN; ++i) ok = ok && got[i] == 2.0 * x[i] + 1.0;
+        check(ok && copies == 0 && launches == 1, loop ? "after that refusal the WHILE and the recording end, the graph holds its launch and no copy, and it runs"
+                                                       : "after that refusal the arm and the recording end, the graph holds its launch and no copy, and it runs");
+        if (g) eg_graph_free(ctx, g);
+        else (void)eg_record_abort(ctx);
+    }
+    eg_graph* g = NULL;
+    int ok = eg_record_begin(ctx) == EG_OK && eg_record_fork_begin(ctx) == EG_OK && eg_copy(ctx, px, ph[0]) == EG_OK && eg_record_fork_branch(ctx) == EG_OK &&
+             eg_copy(ctx, px, ph[1]) == EG_OK && eg_record_fork_end(ctx) == EG_OK && eg_record_end(ctx, NULL, &g) == EG_OK;
+    ok = ok && eg_graph_launch(ctx, g) == EG_OK && eg_sync(ctx) == EG_OK && memcmp(h[0], x, sizeof(x)) == 0 && memcmp(h[1], x, sizeof(x)) == 0;
+    if (g == NULL) (void)eg_record_abort(ctx);
+    check(ok, "copies into plain host memory in the two branches of a fork: both arrays equal the source");
+    if (g) eg_graph_free(ctx, g);
+    ok = made && eg_record_begin(ctx) == EG_OK && eg_record_fork_begin(ctx) == EG_OK && eg_copy(ctx, px, ph[0]) == EG_OK && eg_record_fork_branch(ctx) == EG_OK &&
+         eg_launch(ctx, reader, NULL) == EG_OK && refused(eg_record_fork_end(ctx), EG_BAD_REQUEST, ctx, "of different branches");
+    (void)eg_record_abort(ctx);
+    check(ok, "a branch that copies into a plain array beside a branch whose HOST launch reads it: refused as a race");
+    eg_plan_free(ctx, a), eg_plan_free(ctx, reader);
+    eg_plane_free(ctx, px), eg_plane_free(ctx, py), eg_plane_free(ctx, pf), eg_plane_free(ctx, pc), eg_plane_free(ctx, phc), eg_plane_free(ctx, ph[0]), eg_plane_free(ctx, ph[1]);
+    eg_unit_free(ctx, dp), eg_unit_free(ctx, prefix);
+    cudaFree(dx), cudaFree(dy), cudaFree(df), cudaFree(dc);
 }
 
 /* ---- per-launch block and device capacity ---- */
@@ -1004,27 +1173,26 @@ static void wrapped_cuda_host_tensor(eg_ctx* ctx) {
 /* ---- host<->device copies in a device recording ---- */
 
 /* H2D copy of x -> launch (p1 = 2 x + 1) -> D2H copy of p1, recorded and replayed twice with the host input changed between the replays, against the same
- * sequence done eagerly (bitwise); a pageable host plane is refused by name with the recording left open; a graph ended with EG_RECORD_DIFF that holds such a
- * copy ends and replays; the description shows the copies as COPY nodes over the host and device planes. */
+ * sequence done eagerly (bitwise); a graph ended with EG_RECORD_DIFF that holds such a copy ends and replays; the description shows the copies as COPY nodes over the host and device planes. */
 static void host_device_copies(eg_ctx* ctx, const char* dev_lib) {
     enum { HN = 64 };
     eg_unit* dp = NULL;
     check(load(ctx, dev_lib, "dprefix", 0xD6, &dp) == EG_OK, "eg_unit_load dprefix for host<->device copies in a device graph");
     if (dp == NULL) return;
     double *hx = NULL, *hy = NULL;
-    double pageable[HN], want[2][HN];
+    double want[2][HN];
     double *dx = dev_doubles(NULL, HN), *d1 = dev_doubles(NULL, HN);
     uint32_t count = HN, *dc = NULL;
     int ok = cuda_ok(cudaMallocHost((void**)&hx, sizeof(double) * HN), "cudaMallocHost in") && cuda_ok(cudaMallocHost((void**)&hy, sizeof(double) * HN), "cudaMallocHost out") &&
              cuda_ok(cudaMalloc((void**)&dc, sizeof(count)), "cudaMalloc count") && cuda_ok(cudaMemcpy(dc, &count, sizeof(count), cudaMemcpyHostToDevice), "cudaMemcpy count");
-    struct tensor thx, thy, tpg, tdx, td1, tc;
-    eg_plane *phx = ok ? wrap(ctx, &thx, hx, 1, HN, 0, 0, 0) : NULL, *phy = ok ? wrap(ctx, &thy, hy, 1, HN, 0, 0, 0) : NULL, *ppg = wrap(ctx, &tpg, pageable, 1, HN, 0, 0, 0);
+    struct tensor thx, thy, tdx, td1, tc;
+    eg_plane *phx = ok ? wrap(ctx, &thx, hx, 1, HN, 0, 0, 0) : NULL, *phy = ok ? wrap(ctx, &thy, hy, 1, HN, 0, 0, 0) : NULL;
     eg_plane *pdx = wrap(ctx, &tdx, dx, 1, HN, 0, 1, 0), *pd1 = wrap(ctx, &td1, d1, 1, HN, 0, 1, 0), *pc = wrap_typed(ctx, &tc, dc, kDLUInt, 32, 1, 1);
     eg_plan* a = NULL;
     const int32_t slots[3] = { 0, 1, 2 };
     eg_plane* a_planes[3] = { pd1, pdx, pc };
-    ok = ok && phx && phy && ppg && pdx && pd1 && pc && plan_n(ctx, dp, EG_STRUCTURE_DEVICE, HN, 0, NULL, NULL, &a) == EG_OK && bind_planes(ctx, a, 3, slots, a_planes) == EG_OK;
-    check(ok, "host<->device copies: a pinned pair, a pageable plane, device planes and a plan made");
+    ok = ok && phx && phy && pdx && pd1 && pc && plan_n(ctx, dp, EG_STRUCTURE_DEVICE, HN, 0, NULL, NULL, &a) == EG_OK && bind_planes(ctx, a, 3, slots, a_planes) == EG_OK;
+    check(ok, "host<->device copies: a pinned pair, device planes and a plan made");
     if (!ok) return;
     double inputs[2][HN];
     for (int k = 0; k < 2; ++k)
@@ -1038,9 +1206,7 @@ static void host_device_copies(eg_ctx* ctx, const char* dev_lib) {
     memset(hy, 0, sizeof(double) * HN);
     eg_graph* g = NULL;
     ok = eg_record_begin(ctx) == EG_OK;
-    const int refused_pageable = ok && refused(eg_copy(ctx, ppg, pdx), EG_BAD_REQUEST, ctx, "not page-locked") && reason_has(ctx, "EG_MEM_PINNED");
     ok = ok && eg_copy(ctx, phx, pdx) == EG_OK && eg_launch(ctx, a, NULL) == EG_OK && eg_copy(ctx, pd1, phy) == EG_OK && eg_record_end(ctx, NULL, &g) == EG_OK;
-    check(ok && refused_pageable, "a pageable host plane in a copy while recording is refused BAD_REQUEST by name with EG_MEM_PINNED as the way out; the recording stays open and ends");
     for (int k = 0; ok && k < 2; ++k) {    /* a replay reads the host input as it is when the graph runs */
         memcpy(hx, inputs[k], sizeof(inputs[k]));
         ok = eg_graph_launch(ctx, g) == EG_OK && eg_sync(ctx) == EG_OK && memcmp(hy, want[k], sizeof(want[k])) == 0;
@@ -1066,7 +1232,7 @@ static void host_device_copies(eg_ctx* ctx, const char* dev_lib) {
     check(ok && eg_record_end(ctx, &ed, &diff) == EG_OK && eg_graph_launch(ctx, diff) == EG_OK && eg_sync(ctx) == EG_OK && eg_graph_free(ctx, diff) == EG_OK,
           "a graph ended with EG_RECORD_DIFF that holds a host->device copy ends and replays (its reverse is rowed in graph_reverse_test)");
     eg_plan_free(ctx, a);
-    eg_plane_free(ctx, phx), eg_plane_free(ctx, phy), eg_plane_free(ctx, ppg), eg_plane_free(ctx, pdx), eg_plane_free(ctx, pd1), eg_plane_free(ctx, pc);
+    eg_plane_free(ctx, phx), eg_plane_free(ctx, phy), eg_plane_free(ctx, pdx), eg_plane_free(ctx, pd1), eg_plane_free(ctx, pc);
     eg_unit_free(ctx, dp);
     cudaFreeHost(hx), cudaFreeHost(hy), cudaFree(dx), cudaFree(d1), cudaFree(dc);
 }
@@ -3467,6 +3633,31 @@ static void step_graph_device(eg_ctx* ctx, const char* dev_lib) {
         eg_host_node_free(ctx, node);
         dsteps_free(ctx, &g);
     }
+    {   /* a copy with plain host memory: its host half is a host node too, the graph's only one */
+        static double plain_k[DN];
+        eg_status s = dsteps_new(ctx, plain, plain, 1, &g);
+        struct tensor th;
+        eg_plane* ph = wrap(ctx, &th, plain_k, 1, DN, 0, 0, 0);
+        eg_graph* graph = NULL;
+        int ok = s == EG_OK && ph != NULL && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, g.p2, NULL) == EG_OK && eg_copy(ctx, g.pl[0], ph) == EG_OK &&
+                 eg_record_end(ctx, NULL, &graph) == EG_OK;
+        eg_runner* r = NULL;
+        struct eg_runner_desc d;
+        memset(&d, 0, sizeof(d));
+        d.struct_size = sizeof(d);
+        d.n_plans = 1;
+        d.plans = &g.p1;
+        d.max_steps = 1000;
+        d.step_graphs
+            = &(struct eg_step_graph){ sizeof(struct eg_step_graph), 0, graph },
+            d.n_step_graphs = 1;
+        ok = ok && refused(eg_runner_new(ctx, &d, &r), EG_BAD_REQUEST, ctx, "step_graphs[0]: a graph holding host nodes cannot run inside the captured loop") && r == NULL;
+        check(ok, "a device step graph whose only host node is the host half of a copy into plain memory refused BAD_REQUEST by name");
+        eg_runner_free(ctx, r);
+        if (graph) eg_graph_free(ctx, graph);
+        eg_plane_free(ctx, ph);
+        dsteps_free(ctx, &g);
+    }
     {   /* an active set (every 4, a reorder): the graph runs ahead of each launch */
         int ok = dsteps_case(ctx, active, plain, 4, 0, 1, 1, 0, &g) && dsteps_case(ctx, plain, plain, 0, 0, 1, 0, 52, &p);
         /* the captured loop runs whole intervals of 4 launches: 13 of them to finish at step 50, so 52 steps with the graph each */
@@ -4393,14 +4584,15 @@ static void copy_across(eg_ctx* ctx) {
             eg_plane_free(ctx, shorter);
             eg_graph* g = NULL;
             cudaMemset(dev_b, 0, bytes);
-            ok = eg_record_begin(ctx) == EG_OK &&
-                 refused(eg_copy(ctx, h_in, d_a), EG_BAD_REQUEST, ctx, "is not page-locked") &&
-                 refused(eg_copy(ctx, d_a, h_out), EG_BAD_REQUEST, ctx, "EG_MEM_PINNED") && eg_copy(ctx, d_a, d_b) == EG_OK &&
+            cudaMemset(dev_a, 0, bytes);
+            memset(out, 0, bytes);
+            ok = eg_record_begin(ctx) == EG_OK && eg_copy(ctx, h_in, d_a) == EG_OK && eg_copy(ctx, d_a, d_b) == EG_OK && eg_copy(ctx, d_b, h_out) == EG_OK &&
                  eg_record_end(ctx, NULL, &g) == EG_OK;
             ok = ok && eg_graph_launch(ctx, g) == EG_OK && eg_sync(ctx) == EG_OK;
             unsigned char* back = calloc(bytes, 1);
-            ok = ok && back && cudaMemcpy(back, dev_b, bytes, cudaMemcpyDeviceToHost) == cudaSuccess && memcmp(back, in, bytes) == 0;
-            check(ok, "inside a recording a host<->device eg_copy of a pageable host plane is refused BAD_REQUEST by name and a device -> device one records and replays");
+            ok = ok && back && cudaMemcpy(back, dev_b, bytes, cudaMemcpyDeviceToHost) == cudaSuccess && memcmp(back, in, bytes) == 0 && memcmp(out, in, bytes) == 0;
+            if (g == NULL) (void)eg_record_abort(ctx);
+            check(ok, "inside a recording plain host memory -> device -> device -> plain host memory records and replays, bitwise");
             free(back);
             if (g) eg_graph_free(ctx, g);
         }
@@ -7424,9 +7616,9 @@ int main(int argc, char** argv) {
     check(refused(load(ctx, dev_lib, "ptx129", 0xE2, &u), EG_BAD_REQUEST, ctx, "newer driver") && reason_has(ctx, "PTX 8.8") &&
               reason_has(ctx, "nvcc 12.9"),
           "a PTX-only image newer than the driver: BAD_REQUEST naming 'newer driver', 'PTX 8.8' and the compiler");
-    check(refused(load(ctx, dev_lib, "sass70", 0xE3, &u), EG_BAD_REQUEST, ctx, "no machine code"),
-          "a fatbin with sm_70 code only and no PTX on this device: BAD_REQUEST naming 'no machine code'");
-    check(load(ctx, dev_lib, "fat129", 0xE1, &fat129) == EG_OK, "eg_unit_load fat129 (nvcc 12.9 fatbin, sm_61 code and compute_61 PTX)");
+    check(refused(load(ctx, dev_lib, "otherarch", 0xE3, &u), EG_BAD_REQUEST, ctx, "no machine code"),
+          "a fatbin with code for another architecture only and no PTX on this device: BAD_REQUEST naming 'no machine code'");
+    check(load(ctx, dev_lib, "fat129", 0xE1, &fat129) == EG_OK, "eg_unit_load fat129 (nvcc 12.9 fatbin, this device's code and PTX)");
     eg_unit* on_host = NULL;
     check(load(host, dev_lib, "axpy", 0xC1, &on_host) == EG_OK, "eg_unit_load axpy on a host context (no image loaded)");
     eg_plan* p = NULL;
@@ -7588,6 +7780,9 @@ int main(int argc, char** argv) {
     host_device_copies(ctx, dev_lib);
     wrapped_cuda_host_tensor(ctx);
     host_kernel_between_segments(ctx, dev_lib, host_lib);
+    staged_copies(ctx, host_lib);
+    staged_copy_holds(ctx);
+    staged_copy_places(ctx, dev_lib, host_lib);
     device_block_and_capacity(ctx, dev_lib);
     checked_units_device(ctx, dev_lib);
     checked_run_device(ctx, dev_lib);

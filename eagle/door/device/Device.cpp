@@ -1941,9 +1941,83 @@ static bool host_pinned(const eg_plane_s& p) {
     return cuPointerGetAttribute_(&kind, CU_POINTER_ATTRIBUTE_MEMORY_TYPE, at) == CUDA_SUCCESS && kind == CU_MEMORYTYPE_HOST;
 }
 
+namespace {
+
+/** @brief Bytes copied from host memory to host memory by a host node of the capture. */
+struct HostCopy {
+    void* dst;
+    const void* src;
+    std::size_t bytes;
+};
+
+void run_host_copy(void* user, StepFailure&) noexcept {
+    const HostCopy* c = static_cast<const HostCopy*>(user);
+    std::memcpy(c->dst, c->src, c->bytes);
+}
+
+/** @brief The host half of a recorded copy between a device plane and plain host memory: a memcpy node beside a host node that touches the same
+ *  pageable array is not ordered with it by the driver, so the graph copies through page-locked memory of its own (@p staging) and a host node
+ *  moves the bytes between that and the caller's array, which it holds a reference to. */
+struct StagedCopy {
+    HostCopy copy;      ///< first: run_host_copy reads it
+    void* staging;
+    eg_plane_s* plane;
+};
+
+void run_staged_copy(void* user, StepFailure& failure) noexcept {
+    run_host_copy(&static_cast<StagedCopy*>(user)->copy, failure);
+}
+
+void release_staged_copy(Context& ctx, void* user)
+{
+    const std::unique_ptr<StagedCopy> step(static_cast<StagedCopy*>(user));
+    pinned_free(ctx, step->staging);
+    plane_release(ctx, step->plane);
+}
+
+/** @brief Releases a StagedCopy no graph has taken. */
+struct ReleaseStagedCopy {
+    Context* ctx;
+    void operator()(StagedCopy* step) const { release_staged_copy(*ctx, step); }
+};
+using StagedStep = std::unique_ptr<StagedCopy, ReleaseStagedCopy>;
+
+/** @brief The staging of a recorded copy of the @p bytes at @p at of the plain host plane @p plane, made before the recording changes. */
+StagedStep stage_copy(Context& ctx, eg_plane_s* plane, char* at, std::size_t bytes, bool to_device)
+{
+    auto made = std::make_unique<StagedCopy>();
+    try {
+        made->staging = pinned_alloc(ctx, bytes, false);
+    } catch (const std::exception& why) {
+        refuse(EG_FAULT, "eg_copy while recording: no page-locked memory for the " + std::to_string(bytes) + " bytes the graph copies through: " + why.what());
+    }
+    made->copy = to_device ? HostCopy{ made->staging, at, bytes } : HostCopy{ at, made->staging, bytes };
+    made->plane = plane;
+    ++plane->refs;
+    return StagedStep(made.release(), ReleaseStagedCopy{ &ctx });
+}
+
+/** @brief One memcpy node of the capture in scope, in the direction of the two addresses; the host one is page-locked. */
+void capture_copy(Context& ctx, void* dst, const void* src, std::size_t bytes)
+{
+    EG_DRIVER(cuMemcpyAsync);
+    OnStream on(ctx);
+    check(cuMemcpyAsync_(reinterpret_cast<CUdeviceptr>(dst), reinterpret_cast<CUdeviceptr>(src), bytes, reinterpret_cast<CUstream>(static_cast<std::uint64_t>(ctx.dev.stream))),
+          "cuMemcpyAsync");
+}
+
+/** @brief Whether the call being recorded sits in a conditional arm or a WHILE body, where the driver takes no host node. */
+bool in_conditional_body(const DeviceRecording& rec)
+{
+    return std::any_of(rec.frames.begin(), rec.frames.end(), [](const Frame& f) { return f.weave != nullptr || f.iteration != nullptr; });
+}
+
+}  // namespace
+
 /** @brief eg_copy with at least one device plane: checked as the host's, then a copy on the context's stream. Two device
  *  planes copy device to device (planes of one range of memory copy nothing; partly overlapping ones are refused). One
- *  host plane, pageable or pinned, copies across and waits, so the host bytes are safe to reuse on return. */
+ *  host plane, pageable or pinned, copies across and waits, so the host bytes are safe to reuse on return. Recorded, a copy across
+ *  is a memcpy node on page-locked memory: the host plane's own, or the graph's staging with a host node (StagedCopy). */
 void device_copy(Context& ctx, eg_plane_s* src, eg_plane_s* dst)
 {
     host::copy_check(ctx, src, dst);
@@ -1952,22 +2026,31 @@ void device_copy(Context& ctx, eg_plane_s* src, eg_plane_s* dst)
     char *ps = static_cast<char*>(s.data) + s.byte_offset, *pd = static_cast<char*>(t.data) + t.byte_offset;
     const std::size_t bytes = static_cast<std::size_t>(elements(s)) * (s.dtype.bits / 8);
     const bool crosses = (s.device.device_type == kDLCPU) != (t.device.device_type == kDLCPU);
-    if (crosses && ctx.dev_rec != nullptr) {    // a captured memcpy node needs page-locked host memory; refuse before the recording changes
-        const eg_plane_s* host_side = s.device.device_type == kDLCPU ? src : dst;
-        if (!host_pinned(*host_side))
-            refuse(EG_BAD_REQUEST, std::string("eg_copy while recording: the host plane (") + (host_side == src ? "src" : "dst") + ") is not page-locked, and a copy captured in a device graph "
-                   "reads or writes it by DMA when the graph runs; make the host plane with eg_plane_new EG_MEM_PINNED, or copy before or after the recording");
-    }
+    const bool to_device = s.device.device_type == kDLCPU;
+    eg_plane_s* const host_side = to_device ? src : dst;
+    const bool staged = crosses && ctx.dev_rec != nullptr && bytes != 0 && !host_pinned(*host_side);
+    if (staged && in_conditional_body(*ctx.dev_rec))
+        refuse(EG_NOT_WRITTEN, std::string("eg_copy while recording: the host plane (") + (to_device ? "src" : "dst") + ") is not page-locked, and inside a conditional arm or a "
+               "WHILE body of a device recording the driver runs no host node to copy it through page-locked memory; make the host plane with eg_plane_new EG_MEM_PINNED, or move "
+               "the copy out of the body");
+    StagedStep step(nullptr, ReleaseStagedCopy{ &ctx });
+    if (staged) step = stage_copy(ctx, host_side, to_device ? ps : pd, bytes, to_device);
     Node leaf;
     leaf.kind = Node::Copy;
     leaf.src = src;
     leaf.dst = dst;
-    note_leaf(ctx, crosses ? (s.device.device_type == kDLCPU ? "eg_copy (host to device)" : "eg_copy (device to host)") : "eg_copy", { { src, 0, -1, "src" }, { dst, 1, -1, "dst" } }, std::move(leaf));
+    note_leaf(ctx, crosses ? (to_device ? "eg_copy (host to device)" : "eg_copy (device to host)") : "eg_copy", { { src, 0, -1, "src" }, { dst, 1, -1, "dst" } }, std::move(leaf));
     if (bytes == 0 || ps == pd) return;
-    if (crosses && ctx.dev_rec != nullptr) {    // one memcpy node of the capture, in the direction of the planes; the caller keeps the host plane alive until the graph has run
-        EG_DRIVER(cuMemcpyAsync);
-        OnStream on(ctx);
-        check(cuMemcpyAsync_(reinterpret_cast<CUdeviceptr>(pd), reinterpret_cast<CUdeviceptr>(ps), bytes, reinterpret_cast<CUstream>(static_cast<std::uint64_t>(ctx.dev.stream))), "cuMemcpyAsync");
+    if (staged) {
+        void* const staging = step->staging;
+        if (!to_device) capture_copy(ctx, staging, ps, bytes);
+        device_record_host_step(ctx, run_staged_copy, step.get(), release_staged_copy);
+        (void)step.release();    // the graph owns it from here
+        if (to_device) capture_copy(ctx, pd, staging, bytes);
+        return;
+    }
+    if (crosses && ctx.dev_rec != nullptr) {    // the caller keeps the host plane alive until the graph has run
+        capture_copy(ctx, pd, ps, bytes);
         return;
     }
     if (s.device.device_type == kDLCPU) {
@@ -2667,18 +2750,6 @@ const Frame* innermost_loop(const DeviceRecording& rec) {
     return nullptr;
 }
 
-/** @brief A host plane's bytes copied to the tape's host buffer by a host node of the capture. */
-struct HostCopy {
-    void* dst;
-    const void* src;
-    std::size_t bytes;
-};
-
-void run_host_copy(void* user, StepFailure&) noexcept {
-    const HostCopy* c = static_cast<const HostCopy*>(user);
-    std::memcpy(c->dst, c->src, c->bytes);
-}
-
 void release_host_copy(Context&, void* user)
 {
     delete static_cast<HostCopy*>(user);
@@ -2775,8 +2846,7 @@ void identity_rows(const eg_plan_s& plan, std::uint64_t stream) {
 
 void device_refuse_host_in_body(Context& ctx, const std::string& what)
 {
-    const auto& frames = ctx.dev_rec->frames;
-    if (std::any_of(frames.begin(), frames.end(), [](const Frame& f) { return f.weave != nullptr || f.iteration != nullptr; }))
+    if (in_conditional_body(*ctx.dev_rec))
         refuse(EG_NOT_WRITTEN, "recording " + what + " inside a conditional arm or a WHILE body of a device recording: a host step cannot be a node of the "
                "body graph of a conditional or a loop (a limit of CUDA graphs); move the step out of the body, or run the loop on the host");
 }

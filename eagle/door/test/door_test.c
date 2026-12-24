@@ -55,7 +55,7 @@
 /* The interface, checked when this file compiles: one counter per door, no
  * minor counter, and every struct that crosses the door starts with its
  * uint32_t size word. */
-_Static_assert(EG_DOOR_VERSION_MAJOR == 8u, "the run door is major 8");
+_Static_assert(EG_DOOR_VERSION_MAJOR == 9u, "the run door is major 9");
 #define STARTS_WITH_SIZE(T)                                                    \
     _Static_assert(offsetof(struct T, struct_size) == 0                        \
             && _Generic(((struct T*)0)->struct_size, uint32_t: 1, default: 0), \
@@ -7653,8 +7653,8 @@ static void check_retired_names(void) {
         check(dlsym(RTLD_DEFAULT, entries[i]) == NULL, what);
     }
     check(dlsym(RTLD_DEFAULT, "eg_emulated_layout") != NULL, "eg_emulated_layout is exported");
-    check(EG_DOOR_VERSION_MAJOR == 8u && EG_META_SCHEMA_MAJOR == 6u,
-        "the run door is major 8; the unit meta is schema major 6");
+    check(EG_DOOR_VERSION_MAJOR == 9u && EG_META_SCHEMA_MAJOR == 6u,
+        "the run door is major 9; the unit meta is schema major 6");
 }
 
 /* ---- typed uniforms: the conversion table, and the sentences around it ----

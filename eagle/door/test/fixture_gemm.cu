@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// The device functions of fixture_gemm.c (built to a fatbin for sm_61 and embedded in libfixture_gemm.so): the same
+// The device functions of fixture_gemm.c (built to a fatbin for FIXTURE_ARCH and embedded in libfixture_gemm.so): the same
 // products as the unit's host loop, so a DEVICE plan the door cannot route to cuBLAS has a kernel to launch. The whole
 // product is one piece of work: the thread of the partition that starts at sample 0 does it, as the host entry does.
 #include "plugin/gref_layout.h"
