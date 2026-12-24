@@ -98,13 +98,20 @@ bool marks_finished(const eg_unit_s& u, std::size_t slot)
     if (u.finish.present
         && u.finish.mask_slot == static_cast<std::int32_t>(slot))
         return true;
-    if (!u.seg.present || u.seg.mask_slot != static_cast<std::int32_t>(slot))
+    if (!u.seg.present)
         return false;
-    const auto finishes = [](const eg_unit_s* m) {
-        return m != nullptr && m->finish.present;
+    // a member's own finish record names a slot of the member: joined, it is a
+    // slot of the group (the branches first, then the classify or sweep unit)
+    const auto marks = [&](const eg_unit_s* m, std::size_t member) {
+        return m != nullptr && m->finish.present
+            && u.seg.join[member][static_cast<std::size_t>(m->finish.mask_slot)]
+            == static_cast<std::int32_t>(slot);
     };
-    return finishes(u.seg.classify) || finishes(u.seg.sweep)
-        || std::any_of(u.seg.branches.begin(), u.seg.branches.end(), finishes);
+    const std::size_t k = u.seg.branches.size();
+    for (std::size_t j = 0; j < k; ++j)
+        if (marks(u.seg.branches[j], j))
+            return true;
+    return marks(u.seg.dynamic ? u.seg.sweep : u.seg.classify, k);
 }
 
 int slot_access(const eg_unit_s& u, std::size_t slot)

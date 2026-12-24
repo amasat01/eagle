@@ -25,8 +25,8 @@ inline bool reads_role(std::int32_t r) {
 }
 inline bool writes_role(std::int32_t r) { return r == EG_ROLE_MUTABLE || r == EG_ROLE_PLANE_OUT || r == EG_ROLE_OUT; }
 
-/** @brief Whether a launch of @p u marks samples in its slot @p slot: the mask its finish record names, or, for a SEGMENTED group, the
- *  mask any unit of the group finishes. A TERMINATED slot of a unit with no finish is only read. */
+/** @brief Whether a launch of @p u marks samples in its slot @p slot: the mask its finish record names, or, for a SEGMENTED group, a
+ *  mask the finish record of any unit of the group names. A TERMINATED slot of a unit with no finish is only read. */
 bool marks_finished(const eg_unit_s& u, std::size_t slot);
 
 /** @brief How a launch of @p u touches the plane of its slot @p slot: 0 read, 1 write, 2 in place (graph::PlaneRef access); -1: not a plane. */

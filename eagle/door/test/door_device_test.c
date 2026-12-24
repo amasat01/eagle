@@ -1703,6 +1703,29 @@ static void split_partial_device(eg_ctx* ctx, const char* dev_lib) {
     }
 }
 
+/* The stages of "donce" are built for the device alone: a plan of it over host memory is refused when it is made, naming the first
+ * stage and the way out (a host context refuses such a unit when it is loaded, so only a device context gets this far). */
+static void split_host_plan_device(eg_ctx* ctx, const char* dev_lib) {
+    const eg_structure structures[2] = { EG_STRUCTURE_HOST_SERIAL, EG_STRUCTURE_HOST_TEAM };
+    const char* const names[2] = { "donca", "doncb" };
+    const uint8_t bytes[2] = { 0xE7, 0xE8 };
+    eg_unit *deps[2] = { NULL, NULL }, *unit = NULL;
+    const int loaded = load_split(ctx, dev_lib, "donce", 0xE9, 2, names, bytes, deps, &unit);
+    for (int i = 0; i < 2; ++i) {
+        eg_plan* p = NULL;
+        const int ok = loaded
+            && refused(plan_n(ctx, unit, structures[i], 8, 0, NULL, NULL, &p), EG_NOT_WRITTEN, ctx,
+                "unit 'donce' stage 'donca' has no host entry: this backend's library holds none for it, so a plan over host memory cannot run it; "
+                "build the kernel for the host target too, or pass device arrays")
+            && p == NULL;
+        check(ok, i == 0 ? "a HOST_SERIAL plan of a split unit whose stages have no host entry is refused NOT_WRITTEN naming the stage"
+                         : "a HOST_TEAM plan of a split unit whose stages have no host entry is refused NOT_WRITTEN naming the stage");
+        eg_plan_free(ctx, p);
+    }
+    eg_unit_free(ctx, unit);
+    for (int i = 0; i < 2; ++i) eg_unit_free(ctx, deps[i]);
+}
+
 /* The team stage, split cell and stage fold of "dts", recorded and replayed with x rewritten. The oracle is the serial reference:
  * tot = sum 2 x, y = 2 x + tot; per replay acc += x, comp += 0.5, acc += comp, comp = 0.125. */
 static void recorded_team_split_device(eg_ctx* ctx, const char* dev_lib) {
@@ -7582,6 +7605,7 @@ int main(int argc, char** argv) {
     team_stage_cell_device(ctx, dev_lib);
     recorded_team_split_device(ctx, dev_lib);
     split_partial_device(ctx, dev_lib);
+    split_host_plan_device(ctx, dev_lib);
     recorded_scatter_device(ctx, dev_lib);
     recorded_prefix_cells_device(ctx, dev_lib);
     reset_device(ctx, dev_lib);

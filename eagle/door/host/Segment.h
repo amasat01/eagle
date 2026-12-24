@@ -8,6 +8,7 @@
 
 #include "eagle/door/Context.h"
 #include "eagle/door/eg_unit_meta.h"
+#include "eagle/door/host/Graph.h"
 #include "eagle/exec/HostTeam.h"
 
 #include <algorithm>
@@ -50,7 +51,8 @@ inline void reorder(Owned& o, const std::vector<std::int32_t>& order, std::size_
 }
 
 /** @brief The planes the units read in sorted order: every per-sample plane of the branch and classify units of the group (the class and stale planes
- *  and the sweep's own are slot-indexed scratch, not moved), and the mask. The binding of each is a copy repointed at its sorted rows. */
+ *  and the sweep's own are slot-indexed scratch, not moved), and every mask they read. The binding of each is a copy repointed at its sorted
+ *  rows. A mask no unit of the group marks is not written back: another launch may read it meanwhile. */
 inline std::vector<Owned> collect(const eg_plan_s& plan, bool with_classify, bool device = false) {
     const SegFacts& g = plan.unit->seg;
     const std::size_t n = static_cast<std::size_t>(plan.n_samples);
@@ -73,7 +75,6 @@ inline std::vector<Owned> collect(const eg_plan_s& plan, bool with_classify, boo
         o.bind = plan.bindings[static_cast<std::size_t>(s)];
         owned.push_back(std::move(o));
     };
-    add(g.mask_slot, true);
     const std::size_t readers = g.branches.size() + (with_classify ? 1 : 0);
     for (std::size_t mi = 0; mi < readers; ++mi) {
         const eg_unit_s& m = mi < g.branches.size() ? *g.branches[mi] : *g.classify;
@@ -83,6 +84,7 @@ inline std::vector<Owned> collect(const eg_plan_s& plan, bool with_classify, boo
             if (s < 0 || s == g.class_slot || s == g.stale_slot || sl.gathered) continue;
             const bool per_sample = sl.role == EG_ROLE_PLANE_IN || sl.role == EG_ROLE_OUT || sl.role == EG_ROLE_MUTABLE;
             if (per_sample) add(s, sl.role == EG_ROLE_OUT || sl.role == EG_ROLE_MUTABLE);
+            else if (sl.role == EG_ROLE_TERMINATED) add(s, marks_finished(*plan.unit, static_cast<std::size_t>(s)));
         }
     }
     for (Owned& o : owned) {    // the sorted copies exist before any pointer into them is taken

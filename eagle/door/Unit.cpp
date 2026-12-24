@@ -1775,10 +1775,6 @@ void resolve_segmented(
             refuse(EG_NOT_WRITTEN, "unit '" + unit.name + "': the sweep unit '" + other->name + "' of dispatch group '" + group->name +
                    "' is a team stage over a grid that is not the lanes', which is not written in a SEGMENTED group");
         S.access = std::max(S.access, other->access);
-        std::int32_t mask = -1;
-        for (std::size_t i = 0; i < unit.slots.size() && mask < 0; ++i)
-            if (unit.slots[i].role == EG_ROLE_TERMINATED) mask = static_cast<std::int32_t>(i);
-        S.mask_slot = mask;
         const auto compatible = [&](const SlotFacts& a, const SlotFacts& b, const eg_unit_s& m) {
             if (a.role != b.role || a.dtype != b.dtype || a.rank != b.rank || a.shape != b.shape)
                 refuse(EG_BAD_REQUEST, who + "slot '" + b.name + "' of '" + m.name + "' is not the slot of that name in '" + unit.name + "' (role, dtype or shape differ)");
@@ -1828,6 +1824,9 @@ void resolve_segmented(
                     join[j] = static_cast<std::int32_t>(unit.slots.size()) - 1;
                 }
             }
+            // the mask that takes a sample out of the sort is one a member finishes samples in: it stops them in every launch. Another mask
+            // may be a value the units read, so its samples are launched and each unit applies its own guard
+            if (m.finish.present && S.mask_slot < 0) S.mask_slot = join[static_cast<std::size_t>(m.finish.mask_slot)];
             S.join.push_back(std::move(join));
         }
         for (std::size_t mi = 0; mi < members.size(); ++mi)    // the unit itself: its slots now include the group's extra ones

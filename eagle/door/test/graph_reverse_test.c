@@ -4463,7 +4463,7 @@ static struct units load_units(struct rig* r) {
 /* Stores that may leave elements as they were. y = a^2 (square), then a second leaf stores part of y; J = <s, y>. The second
  * leaf is mscale (y = 2 x where the mask t is clear) or kset (y[key[i]] = 2 x[i] for key[i] >= 0). Closed forms: dJ/da = 2 a s at
  * the elements the second leaf did not store, else 0; dJ/dx = 2 s of the element the sample stored, else 0. */
-enum partial_case { MASKED, KEYED, MASK_REWRITTEN, MASK_RETIRED_IN_WHILE, NO_EARLIER_WRITER, UNSTATED, UNSTATED_ALONE };
+enum partial_case { MASKED, KEYED, MASK_REWRITTEN, MASK_RETIRED_IN_WHILE, MASK_MARKED_AFTER_WHILE, NO_EARLIER_WRITER, UNSTATED, UNSTATED_ALONE };
 
 static void partial_store_row(struct rig* r, enum partial_case which, const char* what) {
     eg_ctx* ctx = r->ctx;
@@ -4472,7 +4472,7 @@ static void partial_store_row(struct rig* r, enum partial_case which, const char
     int32_t key[N] = { 4, -1, 1, 2, -1, -1, -1 }, count[N];
     double left[N] = { 1, 9, 2, 9, 3, 1, 9 };
     struct tensor ta, tx, ty, ts, tga, tgx, tgy, tt, tk, tl, tc;
-    const int keyed = which == KEYED, loop = which == MASK_RETIRED_IN_WHILE;
+    const int keyed = which == KEYED, loop = which == MASK_RETIRED_IN_WHILE || which == MASK_MARKED_AFTER_WHILE;
     const int alone = which == NO_EARLIER_WRITER || which == UNSTATED_ALONE;
     const int unstated = which == UNSTATED || which == UNSTATED_ALONE;
     for (int i = 0; i < N; ++i) {
@@ -4481,7 +4481,7 @@ static void partial_store_row(struct rig* r, enum partial_case which, const char
         s[i] = 1.25 - 0.5 * i + 0.1 * i * i;
         t[i] = i == 1 || i == 3 || i == 6;
         count[i] = 3;
-        if (which == MASK_REWRITTEN) left[i] = 0;
+        if (which == MASK_REWRITTEN || which == MASK_MARKED_AFTER_WHILE) left[i] = 0;
         y[i] = 0.3 + i;
         ga[i] = gx[i] = gy[i] = -7.0;
     }
@@ -4511,8 +4511,9 @@ static void partial_store_row(struct rig* r, enum partial_case which, const char
     int ok = f1 && f2 && f3 && f4 && eg_record_begin(ctx) == EG_OK && (alone || eg_launch(ctx, f1, NULL) == EG_OK);
     if (loop) ok = ok && cond_open(ctx, EG_COND_WHILE, 0, pc, 0, 3) == EG_OK;
     ok = ok && eg_launch(ctx, f2, NULL) == EG_OK;
-    if (loop || which == MASK_REWRITTEN) ok = ok && eg_launch(ctx, f3, NULL) == EG_OK;
+    if (which == MASK_RETIRED_IN_WHILE || which == MASK_REWRITTEN) ok = ok && eg_launch(ctx, f3, NULL) == EG_OK;
     if (loop) ok = ok && eg_launch(ctx, f4, NULL) == EG_OK && eg_record_cond_end(ctx) == EG_OK;
+    if (which == MASK_MARKED_AFTER_WHILE) ok = ok && eg_launch(ctx, f3, NULL) == EG_OK;
     ok = ok && end_diff(ctx, alone ? 1 : 2, alone ? only : vjps, &g) == EG_OK && eg_graph_launch(ctx, g) == EG_OK;
     eg_plane *in[] = { px, alone ? py : pa }, *gr[] = { pgx, alone ? pgy : pga };
     if (which == UNSTATED) {
@@ -4659,6 +4660,7 @@ static void partial_store_rows(struct rig* r) {
     partial_store_row(r, KEYED, "a keyed store passes the adjoint of the elements no key names to the earlier writer");
     partial_store_row(r, MASK_REWRITTEN, "a mask a later launch rewrites is read by the vjp as the store read it");
     partial_store_row(r, MASK_RETIRED_IN_WHILE, "samples that retire between the passes of a WHILE: every pass's vjp reads that pass's mask");
+    partial_store_row(r, MASK_MARKED_AFTER_WHILE, "a mask the passes of a WHILE only read and a launch after it marks: every pass's vjp reads the mask as it was before the loop");
     partial_store_row(r, NO_EARLIER_WRITER, "a partial store with no earlier writer makes the value before the graph an input of the elements it left");
     partial_store_row(r, UNSTATED, "a vjp that states no ADJOINT_OUT of a store that may leave elements over an earlier writer is refused by name, and no gradient is written");
     partial_store_row(r, UNSTATED_ALONE, "the same vjp reverses where nothing before the store made the plane's value");

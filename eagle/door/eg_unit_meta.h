@@ -361,7 +361,7 @@ struct eg_unit_team_plane {
  *  unit's, then each other unit's slot no earlier slot names, in order (branches, then the classify or sweep unit): the group's caller slots
  *  are joined by name, and the planes the records name are eagle's.
  *  One launch of the plan is one step: the classify unit runs (static selector), the samples are sorted stably by (live, class) (live: the
- *  TERMINATED slot of the branch unit reads zero; no such slot: every sample is live), branch j runs over the first run-length-of-class-j threads
+ *  mask a finish record of the group's units names reads zero; no such record: every sample is live, and a unit applies its own guard), branch j runs over the first run-length-of-class-j threads
  *  and reads its run from the offsets, and a dynamic selector's sweep runs over the stale LIVE samples (the active set eagle fills each step); the
  *  sort is redone when more stale samples than 5% of the live ones remain. The caller's planes are in sample order before and after the launch. */
 struct eg_unit_dispatch {

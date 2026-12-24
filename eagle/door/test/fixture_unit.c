@@ -169,6 +169,12 @@ EG_FIXTURE_EXPORT void keyed__fold_acc_host(void* const* params, int64_t base, i
 EG_FIXTURE_EXPORT void sg_cls_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void sg_k0_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void sg_k1_host(void* const* params, int64_t base, int64_t count, int64_t n);
+EG_FIXTURE_EXPORT void sgr_k0_host(void* const* params, int64_t base, int64_t count, int64_t n);
+EG_FIXTURE_EXPORT void sgr_k1_host(void* const* params, int64_t base, int64_t count, int64_t n);
+EG_FIXTURE_EXPORT void sgm_k0_host(void* const* params, int64_t base, int64_t count, int64_t n);
+EG_FIXTURE_EXPORT void sgm_k1_host(void* const* params, int64_t base, int64_t count, int64_t n);
+EG_FIXTURE_EXPORT void sgv_k0_host(void* const* params, int64_t base, int64_t count, int64_t n);
+EG_FIXTURE_EXPORT void sgv_k1_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void sgf_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void dg_k0_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void dg_k1_host(void* const* params, int64_t base, int64_t count, int64_t n);
@@ -823,6 +829,33 @@ static void sg_branch(void* const* params, int j, int64_t base, int64_t count) {
 
 void sg_k0_host(void* const* params, int64_t base, int64_t count, int64_t n) { (void)n; sg_branch(params, 0, base, count); }
 void sg_k1_host(void* const* params, int64_t base, int64_t count, int64_t n) { (void)n; sg_branch(params, 1, base, count); }
+
+/* The branches of the two-mask groups, over the masks mask and skip: a sample set in skip is left alone. "sgr" leaves alone those set in mask too
+ * and marks neither; "sgm" does the same and sets skip of the samples that reach their limit; "sgv" reads mask as a value, a half step more. */
+enum two_mask_use { MASKS_READ, SKIP_MARKED, MASK_A_VALUE };
+static void two_mask_branch(void* const* params, int j, int64_t base, int64_t count, enum two_mask_use use) {
+    double* k = (double*)((const struct fixture_handle*)params[0])->data;
+    const double* limit = (const double*)((const struct fixture_handle*)params[1])->data;
+    const char* mask = (const char*)((const struct fixture_handle*)params[2])->data;
+    char* skip = (char*)((const struct fixture_handle*)params[3])->data;
+    const int64_t* offsets = (const int64_t*)((const struct fixture_handle*)params[4])->data;
+    for (int64_t t = base; t < base + count; ++t) {
+        const int64_t i = offsets[j] + t;
+        if (i >= offsets[j + 1]) break;
+        if (skip[i] || (mask[i] && use != MASK_A_VALUE)) continue;
+        k[i] += j + 1.0 + (mask[i] ? 0.5 : 0.0);
+        if (use != SKIP_MARKED || k[i] < limit[i]) continue;
+        skip[i] = 1;
+        __atomic_fetch_add((eg_test_address*)((const struct fixture_handle*)params[5])->data, 1u, __ATOMIC_RELAXED);
+    }
+}
+
+void sgr_k0_host(void* const* params, int64_t base, int64_t count, int64_t n) { (void)n; two_mask_branch(params, 0, base, count, MASKS_READ); }
+void sgr_k1_host(void* const* params, int64_t base, int64_t count, int64_t n) { (void)n; two_mask_branch(params, 1, base, count, MASKS_READ); }
+void sgm_k0_host(void* const* params, int64_t base, int64_t count, int64_t n) { (void)n; two_mask_branch(params, 0, base, count, SKIP_MARKED); }
+void sgm_k1_host(void* const* params, int64_t base, int64_t count, int64_t n) { (void)n; two_mask_branch(params, 1, base, count, SKIP_MARKED); }
+void sgv_k0_host(void* const* params, int64_t base, int64_t count, int64_t n) { (void)n; two_mask_branch(params, 0, base, count, MASK_A_VALUE); }
+void sgv_k1_host(void* const* params, int64_t base, int64_t count, int64_t n) { (void)n; two_mask_branch(params, 1, base, count, MASK_A_VALUE); }
 
 void sgf_host(void* const* params, int64_t base, int64_t count, int64_t n) {
     const double* limit = (const double*)((const struct fixture_handle*)params[1])->data;
@@ -1778,6 +1811,24 @@ static const struct eg_unit_meta unit_dgs_sweep = { .struct_size = sizeof(struct
     .pattern = EG_PATTERN_PURE, .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "dgs_sweep_host"),
     .n_stages = 1, .stages = dgs_stages, .body = &dgs_sweep_body, .launch = &launch_sweep, .finish = &finish1 };
 
+/* "sgr", "sgm" and "sgv": static groups over two masks (two_mask_branch); each branch of "sgm" marks the second, skip, and no other unit marks one. */
+SLOT_OF(slot_skip, EG_ROLE_TERMINATED, EG_DTYPE_BOOL, "skip");
+static const struct eg_unit_slot* const two_mask_slots[] = { &slot_k, &slot_limit, &slot_mask, &slot_skip, &slot_sg_offsets, &slot_finished };
+static const struct eg_unit_finish finish_skip = { .struct_size = sizeof(struct eg_unit_finish), .mask_slot = 3, .counter_slot = 5,
+    .steps_slot = -1, .steps = 1, .step_ops = -1, .fp64_ops_ir = -1 };
+#define TWO_MASK_GROUP(tag, byte, n_slots_, finish_)                                                                \
+    SEG_REF(ref_##tag##_k0, #tag "__k0", byte);                                                                     \
+    SEG_REF(ref_##tag##_k1, #tag "__k1", byte + 1);                                                                 \
+    static const struct eg_unit_ref* const tag##_branches[] = { &ref_##tag##_k0, &ref_##tag##_k1 };                 \
+    DISPATCH(disp_##tag, EG_DISPATCH_SEGMENTED, -1, -1, 4, &ref_sg_cls, "sg", tag##_branches, NULL);                \
+    static const struct eg_unit_dispatch* const tag##_list[] = { &disp_##tag };                                     \
+    SEG_BODY(tag##_body, two_mask_slots, n_slots_, tag##_list);                                                     \
+    SEG_UNIT(unit_##tag##_k0, #tag "__k0", byte, #tag "_k0_host", tag##_body, launch, finish_);                     \
+    SEG_UNIT(unit_##tag##_k1, #tag "__k1", byte + 1, #tag "_k1_host", tag##_body, launch, finish_)
+TWO_MASK_GROUP(sgr, 0x31, 5, NULL);
+TWO_MASK_GROUP(sgm, 0x33, 6, &finish_skip);
+TWO_MASK_GROUP(sgv, 0x35, 5, NULL);
+
 /* Members a SEGMENTED group cannot launch, each in a group of "sg" or "dgs" members where it alone is wrong: a branch that is a team
  * stage ("badbranch__k0"), a sweep whose team runs over a scatter's targets ("badgrid__sweep"), a split classify unit ("badsplit__cls")
  * and a classify unit with a thread box ("badbox__cls"). Each "..__k0" is the head that names its bad member. */
@@ -2586,6 +2637,7 @@ static const struct eg_unit_meta* const units[] = { &unit_axpb, &unit_wait,
     &unit_steps_without_finish, &unit_targets_missing, &unit_cuda_only,
     &unit_cuda_only_width, &unit_axpb_host_folds, &unit_axpb_host_fact,
     &unit_axpb_host_size, &unit_sg_cls, &unit_sg_k0, &unit_sg_k1, &unit_sgf,
+    &unit_sgr_k0, &unit_sgr_k1, &unit_sgm_k0, &unit_sgm_k1, &unit_sgv_k0, &unit_sgv_k1,
     &unit_dg_k0, &unit_dg_k1, &unit_dg_sweep, &unit_dgf, &unit_dgs_k0,
     &unit_dgs_k1, &unit_dgs_sweep, &unit_badbranch_k0, &unit_badgrid_k0,
     &unit_badgrid_sweep, &unit_badsplit_k0, &unit_badsplit_cls, &unit_badbox_k0,

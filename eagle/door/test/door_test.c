@@ -11610,6 +11610,111 @@ static void check_segmented_threads(void) {
     }
 }
 
+/* A plan of the two-mask group @p tag ("sgr" reads both masks, "sgm" marks skip, "sgv" reads mask as a value) over the first @p n of the caller's planes; NULL: not made. The
+ * plan reads the tensors @p t, which outlive it. */
+static eg_plan* two_mask_plan(eg_ctx* ctx, const char* tag, uint8_t digest, struct tensor t[4], double* k, double* limit, unsigned char* mask, unsigned char* skip, int64_t n) {
+    char k0[16], k1[16];
+    snprintf(k0, sizeof(k0), "%s__k0", tag), snprintf(k1, sizeof(k1), "%s__k1", tag);
+    eg_unit *deps[2] = { NULL, NULL }, *top = NULL;
+    if (load(ctx, k1, (uint8_t)(digest + 1), &deps[0]) != EG_OK || load(ctx, "sg__cls", 0xE1, &deps[1]) != EG_OK ||
+        load_with(ctx, k0, digest, deps, 2, &top) != EG_OK) return NULL;
+    tensor_init(&t[0], k, n, 64), tensor_init(&t[1], limit, n, 64);
+    mask_init(&t[2], mask, n), mask_init(&t[3], skip, n);
+    eg_plan* p = NULL;
+    eg_plane* pl[4] = { NULL, NULL, NULL, NULL };
+    eg_status s = plan(ctx, top, EG_STRUCTURE_HOST_TEAM, n, 0, NULL, NULL, &p);
+    for (int i = 0; i < 4 && s == EG_OK; ++i) s = eg_plane_wrap(ctx, &t[i].managed, &pl[i]);
+    const int32_t slots[4] = { 0, 1, 2, 3 };
+    struct eg_bind_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.n_planes = 4;
+    d.plane_slots = slots;
+    d.planes = pl;
+    if (s == EG_OK) s = eg_bind(ctx, p, &d);
+    for (int i = 0; i < 4; ++i)
+        if (pl[i] != NULL) eg_plane_free(ctx, pl[i]);
+    return s == EG_OK ? p : NULL;
+}
+
+/* A SEGMENTED group's masks: every one is read in the order of the sort, and only one a unit of the group marks is written back. */
+static void check_segmented_masks(void) {
+    static double k[3][SGN], limit[SGN];
+    static unsigned char mask[SGN], skip[SGN], other[SGN];
+    static struct tensor ta[4], tb[4];
+    for (int i = 0; i < SGN; ++i) limit[i] = (double)(2 + (i * 7) % 9), mask[i] = i % 5 == 1, skip[i] = i % 4 == 2, other[i] = 0;
+    eg_ctx* ctx = make_ctx();
+    for (int finishing = 0; finishing < 2; ++finishing) {
+        unsigned char marked[SGN];
+        memcpy(marked, skip, sizeof(marked));
+        memset(k[0], 0, sizeof(k[0]));
+        eg_plan* p = two_mask_plan(ctx, finishing ? "sgm" : "sgr", finishing ? 0x33 : 0x31, ta, k[0], limit, mask, marked, SGN);
+        int ok = p != NULL && eg_launch(ctx, p, NULL) == EG_OK && eg_launch(ctx, p, NULL) == EG_OK;
+        for (int i = 0; ok && i < SGN; ++i) {
+            const double step = limit[i] >= 6.0 ? 2.0 : 1.0;
+            const int left = mask[i] || skip[i], reaches = finishing && 2.0 * step >= limit[i];
+            ok = k[0][i] == (left ? 0.0 : 2.0 * step) && marked[i] == (skip[i] || (!left && reaches));
+        }
+        check(ok, finishing ? "a segmented group of two masks that marks the second: samples set in either are left alone, and the marks are its own samples'"
+                            : "a segmented group of two masks it only reads: samples set in either are left alone, and both masks keep their bytes");
+        if (p) eg_plan_free(ctx, p);
+    }
+
+    {
+        unsigned char kept[SGN];
+        memcpy(kept, skip, sizeof(kept));
+        memset(k[0], 0, sizeof(k[0]));
+        eg_plan* p = two_mask_plan(ctx, "sgv", 0x35, ta, k[0], limit, mask, kept, SGN);
+        int ok = p != NULL && eg_launch(ctx, p, NULL) == EG_OK;
+        for (int i = 0; ok && i < SGN; ++i) ok = k[0][i] == (skip[i] ? 0.0 : (limit[i] >= 6.0 ? 2.0 : 1.0) + (mask[i] ? 0.5 : 0.0));
+        check(ok, "a segmented group whose units read a mask as a value launches the samples set in it");
+        if (p) eg_plan_free(ctx, p);
+    }
+
+    /* forks: the launches write planes of their own and share masks */
+    struct { const char *a, *b; int share_mask, share_skip, races; const char* what; } forks[] = {
+        { "sgr", "sgr", 1, 1, 0, "two segmented groups that only read the masks they share, in two branches of a fork: accepted" },
+        { "sgm", "sgr", 1, 0, 0, "a segmented group that marks one mask beside a reader of its other mask alone: accepted" },
+        { "sgm", "sgr", 0, 1, 1, "a segmented group that marks a mask beside a reader of it: refused as a race over slot 'skip'" },
+        { "sgr", "sgm", 0, 1, 1, "a reader of a mask beside a segmented group that marks it: refused as a race over slot 'skip'" },
+    };
+    static unsigned char mask2[SGN], skip2[SGN];
+    for (size_t f = 0; f < sizeof(forks) / sizeof(forks[0]); ++f) {
+        eg_plan* a = two_mask_plan(ctx, forks[f].a, forks[f].a[2] == 'm' ? 0x33 : 0x31, ta, k[1], limit, mask, other, SGN);
+        eg_plan* b = two_mask_plan(ctx, forks[f].b, forks[f].b[2] == 'm' ? 0x33 : 0x31, tb, k[2], limit, forks[f].share_mask ? mask : mask2,
+                                   forks[f].share_skip ? other : skip2, SGN);
+        int ok = a && b && eg_record_begin(ctx) == EG_OK && eg_record_fork_begin(ctx) == EG_OK && eg_launch(ctx, a, NULL) == EG_OK &&
+                 eg_record_fork_branch(ctx) == EG_OK && eg_launch(ctx, b, NULL) == EG_OK;
+        const eg_status s = ok ? eg_record_fork_end(ctx) : EG_BAD_REQUEST;
+        ok = ok && (forks[f].races ? s == EG_BAD_REQUEST && reason_has(ctx, "slot 'skip' of different branches") : s == EG_OK);
+        (void)eg_record_abort(ctx);
+        check(ok, forks[f].what);
+        if (a) eg_plan_free(ctx, a);
+        if (b) eg_plan_free(ctx, b);
+    }
+    eg_ctx_free(ctx);
+
+    /* A write of an unchanged byte leaves no trace in the values, so the masks stand on pages that cannot be written: a child process launches over them. */
+    fflush(stdout);
+    const pid_t pid = fork();
+    if (pid == 0) {
+        const size_t page = (size_t)sysconf(_SC_PAGESIZE);
+        unsigned char* fixed = mmap(NULL, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (fixed == MAP_FAILED) _exit(2);
+        fixed[1] = fixed[page + 2] = 1;
+        eg_ctx* own = make_ctx();
+        eg_host_threads(own, 1);
+        memset(k[0], 0, sizeof(k[0]));
+        eg_plan* p = two_mask_plan(own, "sgr", 0x31, ta, k[0], limit, fixed, fixed + page, SGN);
+        if (p == NULL || mprotect(fixed, 2 * page, PROT_READ) != 0) _exit(3);
+        _exit(eg_launch(own, p, NULL) == EG_OK && k[0][0] != 0.0 && k[0][1] == 0.0 && k[0][2] == 0.0 ? 0 : 4);
+    }
+    int status = -1;
+    waitpid(pid, &status, 0);
+    check(pid > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+          "a segmented launch whose group marks no mask writes none: it runs over masks in read-only memory");
+}
+
 /* ---- a recorded graph over a SEGMENTED group and over cells
  * ----------------------------------------------------------------------------------------------
  */
@@ -13811,6 +13916,7 @@ int main(int argc, char** argv) {
     check_segmented_drift(ctx);
     check_slot_names(ctx);
     check_segmented_threads();
+    check_segmented_masks();
     check_recorded_segmented_and_cells();
     check_active_set(ctx);
     check_auto(ctx);
