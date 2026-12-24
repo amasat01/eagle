@@ -99,7 +99,7 @@ extern "C" {
 
 /* ---- version ------------------------------------------------------------- */
 
-#define EG_DOOR_VERSION_MAJOR 7u
+#define EG_DOOR_VERSION_MAJOR 8u
 
 /* ---- status: one value per refusal kind ---------------------------------- */
 
@@ -1001,7 +1001,9 @@ eg_status eg_plane_dlpack(eg_ctx* ctx, eg_plane* plane, struct DLManagedTensorVe
  * the finished counter) when the plan is bound.
  * Status: OK; BAD_REQUEST (partitions that
  * overlap or leave the range, the range named; EG_PLAN_SPLIT_EVENLY with arrays
- * or with n_partitions < 1); NOT_WRITTEN (DEVICE without the device group).
+ * or with n_partitions < 1); NOT_WRITTEN (DEVICE without the device group; a
+ * host structure over a unit, or a stage of a split unit, that has no host
+ * entry).
  */
 eg_status eg_plan_new(eg_ctx* ctx, const struct eg_plan_desc* desc, eg_plan** out);
 

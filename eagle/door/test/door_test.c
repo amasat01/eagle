@@ -55,7 +55,7 @@
 /* The interface, checked when this file compiles: one counter per door, no
  * minor counter, and every struct that crosses the door starts with its
  * uint32_t size word. */
-_Static_assert(EG_DOOR_VERSION_MAJOR == 7u, "the run door is major 7");
+_Static_assert(EG_DOOR_VERSION_MAJOR == 8u, "the run door is major 8");
 #define STARTS_WITH_SIZE(T)                                                    \
     _Static_assert(offsetof(struct T, struct_size) == 0                        \
             && _Generic(((struct T*)0)->struct_size, uint32_t: 1, default: 0), \
@@ -500,6 +500,35 @@ static void check_stage_partial(eg_ctx* ctx) {
     eg_unit_free(ctx, split);
     eg_unit_free(ctx, stages[0]);
     eg_unit_free(ctx, stages[1]);
+}
+
+/* ---- a plan over host memory of a unit with no host entry ------------------
+ */
+
+/* A unit that holds a device record alone has no host entry: a plan over host
+ * memory is refused when it is made, naming the unit and the way out, never
+ * when it runs. */
+static void check_plan_without_host_entry(eg_ctx* ctx)
+{
+    const eg_structure structures[2]
+        = { EG_STRUCTURE_HOST_SERIAL, EG_STRUCTURE_HOST_TEAM };
+    eg_unit* single = NULL;
+    check(load(ctx, "cuda_only", 0x76, &single) == EG_OK && single != NULL,
+        "no host entry: a unit with a device record alone loads");
+    for (int si = 0; si < 2 && single != NULL; ++si) {
+        eg_plan* p = NULL;
+        check(plan(ctx, single, structures[si], 4, 0, NULL, NULL, &p)
+                    == EG_NOT_WRITTEN
+                && p == NULL
+                && reason_has(ctx,
+                    "unit 'cuda_only' has no host entry: this backend's "
+                    "library holds none for it, "
+                    "so a plan over host memory cannot run it; build the "
+                    "kernel for the host target too, or pass device arrays"),
+            "no host entry: a host plan of a unit with a device record alone "
+            "is refused NOT_WRITTEN, naming the unit and the way out");
+    }
+    eg_unit_free(ctx, single);
 }
 
 /* ---- a vector passed between stages through a team plane ------------------ */
@@ -7624,7 +7653,8 @@ static void check_retired_names(void) {
         check(dlsym(RTLD_DEFAULT, entries[i]) == NULL, what);
     }
     check(dlsym(RTLD_DEFAULT, "eg_emulated_layout") != NULL, "eg_emulated_layout is exported");
-    check(EG_DOOR_VERSION_MAJOR == 7u && EG_META_SCHEMA_MAJOR == 6u, "the run door is major 7; the unit meta is schema major 6");
+    check(EG_DOOR_VERSION_MAJOR == 8u && EG_META_SCHEMA_MAJOR == 6u,
+        "the run door is major 8; the unit meta is schema major 6");
 }
 
 /* ---- typed uniforms: the conversion table, and the sentences around it ----
@@ -13818,6 +13848,7 @@ int main(int argc, char** argv) {
     check_fresh_load(ctx);
     check_unload_outside_lock(ctx);
     check_stage_vector(ctx);
+    check_plan_without_host_entry(ctx);
     check_split_partial(ctx);
     check_stage_winners(ctx, library_path, "uint32", 0);
     check_stage_winners(ctx, wide_library(), "uint64", 1);

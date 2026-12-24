@@ -859,8 +859,21 @@ void plan_new(Context& ctx, const eg_plan_desc* desc, eg_plan** out)
                std::to_string(most) + ", the most its " + holder + " counts");
     if (!device && d.unit->precision == EG_PRECISION_EMULATED)
         refuse(EG_NOT_WRITTEN, "unit '" + d.unit->name + "': an EMULATED unit on a host structure");
-    if (!device && d.unit->host_entry == nullptr && d.unit->stages.empty())
-        refuse(EG_NOT_WRITTEN, "unit '" + d.unit->name + "' has no host entry");
+    if (!device) {
+        // a plan over host memory runs each host entry; a unit built for the
+        // device alone has none (a split source has none of its own)
+        const std::string no_entry
+            = " has no host entry: this backend's library holds none for it, "
+              "so a plan over host memory cannot run it; "
+              "build the kernel for the host target too, or pass device arrays";
+        if (d.unit->stages.empty() && d.unit->host_entry == nullptr)
+            refuse(EG_NOT_WRITTEN, "unit '" + d.unit->name + "'" + no_entry);
+        for (const StageFacts& st : d.unit->stages)
+            if (st.unit->host_entry == nullptr)
+                refuse(EG_NOT_WRITTEN,
+                    "unit '" + d.unit->name + "' stage '" + st.ref_name + "'"
+                        + no_entry);
+    }
     if (!device) {
         for (const CompanionFacts& c : d.unit->companions)
             if (c.fold == nullptr)
