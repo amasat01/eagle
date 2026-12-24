@@ -28,6 +28,10 @@ void device_unit_free(eg_unit_s& unit) noexcept;
 void device_plan_check(const Context& ctx, const eg_unit_s& unit);
 /** @brief eg_plan_new of a routable DEVICE plan of a gemm unit, and eg_gemm_new of a device product: open cuBLAS (EG_FAULT naming the libraries tried) and make the handle of the stream in scope. */
 void device_gemm_ready(Context& ctx);
+/** @brief Refuse BAD_REQUEST, naming @p call, work queued on a device context with no recording of its own while the stream in scope is under a
+ *  caller's capture, or a capture blocks the queue that stream orders with; the capture goes on. The driver's default stream in scope is
+ *  asked about where the work is queued (OnStream). */
+void device_refuse_in_capture(const Context& ctx, const char* call);
 void device_launch(eg_plan_s& plan);
 /** @brief eg_launch of a DEVICE plan: its eagle-made finished counter zeroed on the stream, then device_launch, so the
  *  counter holds the samples this launch finished (a runner's launches go through device_launch and keep counting). */

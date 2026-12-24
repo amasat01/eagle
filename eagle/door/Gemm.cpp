@@ -120,8 +120,10 @@ void gemm_run(
     check_plane(*gemm, *c, k.c_rows, k.c_cols, true, "c");
     if (host::overlaps(c->tensor->dl_tensor, a->tensor->dl_tensor) || host::overlaps(c->tensor->dl_tensor, b->tensor->dl_tensor))
         refuse(EG_BAD_REQUEST, "eg_gemm_run: c overlaps a or b");
-    if (gemm->device) device_gemm_run(ctx, *gemm, a, b, c);
-    else if (!record_gemm(ctx, gemm, a, b, c)) host::gemm_exec(*gemm, *a, *b, *c);
+    if (gemm->device) {
+        device_refuse_in_capture(ctx, "eg_gemm_run");
+        device_gemm_run(ctx, *gemm, a, b, c);
+    } else if (!record_gemm(ctx, gemm, a, b, c)) host::gemm_exec(*gemm, *a, *b, *c);
 }
 
 void gemm_release(Context& ctx, eg_gemm_s* gemm)

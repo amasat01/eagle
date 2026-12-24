@@ -251,6 +251,9 @@ bool stream_captured(std::uint64_t stream);
 
 /** @brief Refuse (EG_BAD_REQUEST, naming the capture) while ``default_stream_blocked``. */
 void refuse_blocked_default_stream();
+/** @brief Insert the driver graph @p graph as one child node at the tip of the capture on @p stream; the driver's answer, 0 when it took
+ *  it. A refusal leaves the capture as it was and no error behind. */
+int capture_add_graph(std::uint64_t stream, std::uint64_t graph);
 
 /** @brief Refuse (EG_BAD_REQUEST, with @p why) when a CUDA stream capture is recording @p stream. */
 void refuse_recorded_stream(std::uint64_t stream, const char* why);

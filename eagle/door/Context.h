@@ -953,6 +953,12 @@ struct DeviceState {
     int clock_khz = 0, memory_clock_khz = 0, bus_bits = 0, l2_bytes = 0;   ///< the device's clocks, memory bus and L2: what its peak rates are derived from
     int fp64_ratio = 1;                       ///< FP32:FP64 throughput ratio (1 when not reported)
     std::unordered_map<void*, std::uint64_t> alloc_stream;   ///< each live device_alloc block -> the stream it was allocated on
+    /** The memory a driver graph was declared over when it was recorded as a child graph, and how many recorded nodes hold the entry. */
+    struct ChildMemory {
+        std::vector<std::pair<const void*, std::size_t>> planes;    ///< address and bytes, sorted
+        std::size_t holders = 0;
+    };
+    std::unordered_map<std::uint64_t, ChildMemory> child_graphs;     ///< the driver graphs live graphs and the open recording hold as child graphs (device/Device.cpp)
     std::unordered_map<std::uint64_t, std::uint64_t> gemm_handles;   ///< stream -> its cuBLAS handle, made when a gemm unit is planned (device/Gemm.cpp)
 };
 

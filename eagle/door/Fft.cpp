@@ -201,8 +201,10 @@ void fft_run(Context& ctx, eg_fft_s* plan, eg_plane_s* in, eg_plane_s* out)
                 ? "eg_fft_run: in and out overlap without being one range: C2C "
                   "runs in place only on the same plane"
                 : "eg_fft_run: in and out overlap: only C2C runs in place");
-    if (plan->device)
+    if (plan->device) {
+        device_refuse_in_capture(ctx, "eg_fft_run");
         device_fft_run(ctx, *plan, in, out);
+    }
     else if (!record_fft(ctx, plan, in, out))
         host::fft_exec(*plan, *in, *out, host::team_threads(ctx));
 }

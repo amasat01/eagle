@@ -131,6 +131,8 @@ public:
     bool under(int node, eg_gnode_kind kind) const;
     /** @brief The nodes that are launches of the unit, or host calls of the host node, called @p name, in recording order. */
     std::vector<int> named(const std::string& name) const;
+    /** @brief Whether a node recorded so far touches the memory of @p plane. */
+    bool touches(const eg_plane_s* plane) const;
     /** @brief Fill @p store from the nodes and return its count of levels; the description points into @p store. */
     void describe(DescribeStore& store, std::uint32_t flags, eg_graph_description& out) const;
 

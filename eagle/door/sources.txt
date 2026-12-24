@@ -27,6 +27,7 @@ host host/Record.cpp
 host host/Shape.cpp
 host host/GraphReverse.cpp
 device device/Device.cpp
+device device/ChildGraph.cpp
 device device/Gemm.cpp
 device device/VendorLibrary.cpp
 device device/Fft.cpp

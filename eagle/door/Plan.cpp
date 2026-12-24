@@ -1255,6 +1255,7 @@ void clear(Context& ctx, eg_plan_s* plan, std::int32_t n_slots,
     if (ctx.rec != nullptr || ctx.dev_rec != nullptr)
         refuse(EG_BAD_REQUEST, "eg_clear while recording (eg_record_begin .. eg_record_end): clear between launches, outside the recording");
     if (n_slots < 0 || (n_slots > 0 && slots == nullptr)) refuse(EG_BAD_REQUEST, "eg_clear: n_slots without its array");
+    if (plan->structure == EG_STRUCTURE_DEVICE) device_refuse_in_capture(ctx, "eg_clear");
     const TableRebinding rebinding(
         ctx.table_gate); // waits for the host table runs in progress
     ++plan->binds;
@@ -1353,6 +1354,7 @@ void set_count(Context& ctx, eg_plan_s* plan, std::uint32_t m)
     if (m > capacity)
         refuse(EG_BAD_REQUEST, "the index count " + std::to_string(m) + " is above the sample count's " + std::to_string(capacity) + " entries");
     const bool device = plan->structure == EG_STRUCTURE_DEVICE;
+    if (device) device_refuse_in_capture(ctx, "eg_set_count");
     const DLTensor& c = count->tensor->dl_tensor;
     void* at = static_cast<char*>(c.data) + c.byte_offset;
     if (device) device_write(ctx, at, &m, sizeof(m));
@@ -1585,6 +1587,7 @@ void launch(Context& ctx, eg_plan_s* plan, std::uint64_t* tiles)
 {
     check_handle(ctx.plans, plan, "plan");
     check_bound(*plan);
+    if (plan->structure == EG_STRUCTURE_DEVICE) device_refuse_in_capture(ctx, plan->block_override != 0 ? "eg_launch_block" : "eg_launch");
     ++plan->launches;
     if (plan->structure == EG_STRUCTURE_DEVICE) {
         if (ctx.dev_rec != nullptr) {    // captured on the stream in scope

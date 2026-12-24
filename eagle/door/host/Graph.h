@@ -32,6 +32,36 @@ bool marks_finished(const eg_unit_s& u, std::size_t slot);
 /** @brief How a launch of @p u touches the plane of its slot @p slot: 0 read, 1 write, 2 in place (graph::PlaneRef access); -1: not a plane. */
 int slot_access(const eg_unit_s& u, std::size_t slot);
 
+/** @brief A request to record a child graph (eg_record_child_graph) after every
+ * check that needs no driver has passed: the planes are live handles of the
+ *  context, each declared once, the reverse's members consistent with them. */
+struct ChildGraph {
+    std::string name;
+    std::uint32_t flags = 0;
+    std::uint64_t graph = 0,
+                  vjp
+        = 0; ///< the driver graphs the caller captured, still to be cloned
+    std::vector<eg_plane_s*> planes;
+    std::vector<std::uint32_t>
+        access; ///< per plane: EG_ACCESS_READ, EG_ACCESS_WRITE or both
+    std::vector<eg_plane_s*> vjp_planes;
+    std::vector<std::int32_t>
+        vjp_of; ///< per reverse buffer: its forward plane's index in ``planes``
+    std::vector<std::uint32_t>
+        vjp_role; ///< per reverse buffer: EG_CHILD_VALUE, EG_CHILD_COTANGENT or
+                  ///< EG_CHILD_GRADIENT
+};
+/** @brief A recorded child graph: the request, the clones the door made of its graphs (0: freed, or none) and the instance of the reverse's.
+ *  It holds the planes of the request and an entry of the context's table of child graphs until the recording or the graph drops it. */
+struct ChildNode {
+    ChildGraph request;
+    std::uint64_t graph = 0, vjp = 0;
+    std::uint64_t vjp_exec = 0;
+    std::string outside_body;   ///< the kind of its first node that no conditional or loop body holds; empty: none
+};
+/** @brief The words that name child graph @p name in a description, a race and a refusal. */
+inline std::string child_label(const std::string& name) { return "child graph '" + name + "'"; }
+
 /** @brief One recorded call, or one conditional with an arm list per arm. */
 struct Node {
     enum Kind {
@@ -46,7 +76,8 @@ struct Node {
         Scan,
         Compact,
         Order,
-        Reorder
+        Reorder,
+        Child
     } kind              = Launch;
     eg_plan_s* plan = nullptr;
     eg_runner_s* runner = nullptr;
@@ -60,6 +91,7 @@ struct Node {
     eg_host_node_s* host = nullptr;             ///< a host call's node
     std::vector<eg_plane_s*> hplanes;           ///< a host call's declared planes, in declaration order
     std::vector<std::uint32_t> haccess;         ///< and how each is declared (EG_ACCESS_READ, EG_ACCESS_WRITE or both)
+    std::shared_ptr<ChildNode> child;           ///< a child graph (a device recording's); its declared planes are ``hplanes`` and ``haccess``
     eg_plane_s* rhs = nullptr;                  ///< a product's B (its A is ``src``, its C ``dst``)
     eg_plane_s* src = nullptr;                  ///< a copy's source, a transform's input
     eg_plane_s* dst = nullptr;                  ///< a copy's target, a transform's output
@@ -151,7 +183,8 @@ struct DiffNode {
     eg_gemm_s gemm, gemm_a, gemm_b;             ///< a product, and the products that give the gradients of its A and of its B
     eg_runner_s* runner = nullptr;              ///< a run (a recorded runner: the graph's node holds its reference)
     eg_host_node_s* host = nullptr;             ///< a host call: its node (the recorded graph holds the reference)
-    std::vector<HostArg> args;                  ///< a host call: one per declared plane
+    std::shared_ptr<ChildNode> child;           ///< a child graph
+    std::vector<HostArg> args;                  ///< a host call or a child graph: one per declared plane
     std::vector<int> slots;                     ///< a run: the primal slot of each entry of ``reads``; the first ``writes.size()`` are the states it overwrites
 };
 
@@ -217,6 +250,20 @@ void node_drop(Context& ctx, const Node& n);
  *  that capture and the next; refused NOT_WRITTEN inside a conditional arm, a fork branch or a WHILE (device/Device.cpp). */
 void device_record_host_node(Context& ctx, Node&& node);
 
+/** @brief eg_record_child_graph: check the request (host/Record.cpp), then
+ * record it on a device context (device_record_child_graph) or refuse it on a
+ * host one. */
+void record_child_graph(Context& ctx, const eg_child_graph_desc* desc);
+/** @brief Refuse NOT_WRITTEN, naming child graph @p name: a host context
+ * records no driver graph. */
+[[noreturn]] void refuse_child_graph_on_host(const std::string& name);
+/** @brief Record the checked child graph @p child on the open recording of the
+ * device context @p ctx (device/Device.cpp); a library with no device group
+ * refuses it as a host context does (device/Absent.cpp). */
+void device_record_child_graph(Context& ctx, const ChildGraph& child);
+/** @brief Queue the reverse graph of @p child once on the context's stream (device/Device.cpp). */
+void device_child_reverse(Context& ctx, const ChildNode& child);
+
 /** @brief What one launch of a step graph left for its reverse: the tape's snapshots (the planes a later leaf overwrote), the windowed loops'
  *  checkpoints, the tests the launch saw and the value of every plane of the graph after it. Kept per step of a checkpoint window. */
 struct StepTape {
@@ -232,7 +279,7 @@ void step_tape_restore(Context& ctx, eg_graph_s* graph, const StepTape& tape);
 struct StepPlane {
     eg_plane_s* plane = nullptr;
     bool input = false, written = false;
-    std::string unreversed;     ///< the name of a host node that writes the plane and declares no reverse; empty if none
+    std::string unreversed;     ///< a host node or a child graph (its label) that writes the plane and declares no reverse; empty if none
 };
 std::vector<StepPlane> step_graph_planes(Context& ctx, eg_graph_s* graph);
 /** @brief A float plane with a running adjoint (@p adjoint, the plane's element count of floats of the plane's width, in the plane's own sample order). */

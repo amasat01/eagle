@@ -72,9 +72,16 @@ std::vector<int> GraphShape::named(const std::string& name) const {
     std::vector<int> found;
     for (int i = 0; i < size(); ++i) {
         const Node& nd = nodes_[static_cast<std::size_t>(i)];
-        if ((nd.kind == EG_GNODE_LAUNCH || nd.kind == EG_GNODE_HOST) && nd.unit == name) found.push_back(i);
+        if ((nd.kind == EG_GNODE_LAUNCH || nd.kind == EG_GNODE_HOST || nd.kind == EG_GNODE_CHILD) && nd.unit == name) found.push_back(i);
     }
     return found;
+}
+
+bool GraphShape::touches(const eg_plane_s* plane) const {
+    const graph::PlaneRef named = plane_ref(*plane, 0, 0);
+    return std::any_of(nodes_.begin(), nodes_.end(), [&named](const Node& n) {
+        return std::any_of(n.refs.begin(), n.refs.end(), [&named](const graph::PlaneRef& r) { return graph::detail::overlap(named, r); });
+    });
 }
 
 /** @brief Whether @p a and @p b sit in different ``through`` children (BRANCH or ARM) of one container: they never order each other by a hazard. */
@@ -96,7 +103,8 @@ int GraphShape::add(eg_gnode_kind kind, std::string label, std::string unit, std
         || kind == EG_GNODE_REDUCE || kind == EG_GNODE_SCAN
         || kind == EG_GNODE_COMPACT || kind == EG_GNODE_ORDER
         || kind == EG_GNODE_REORDER || kind == EG_GNODE_FFT
-        || kind == EG_GNODE_GEMM || kind == EG_GNODE_HOST)
+        || kind == EG_GNODE_GEMM || kind == EG_GNODE_HOST
+        || kind == EG_GNODE_CHILD)
         n.other = others_++;
     return ordinal;
 }
@@ -289,7 +297,9 @@ ReversePlan GraphShape::reverse_plan() const {
 void GraphShape::describe(DescribeStore& store, std::uint32_t flags, eg_graph_description& out) const {
     const int n = static_cast<int>(nodes_.size());
     const auto at = [](int i) { return static_cast<std::size_t>(i); };
-    const auto executes = [](eg_gnode_kind k) { return k <= EG_GNODE_GEMM || k == EG_GNODE_COND || k == EG_GNODE_HOST; };
+    const auto executes = [](eg_gnode_kind k) {    // every node but those that only give structure
+        return k != EG_GNODE_ARM && k != EG_GNODE_FORK && k != EG_GNODE_BRANCH && k != EG_GNODE_JOIN && k != EG_GNODE_WAIT;
+    };
     store = DescribeStore();
     std::vector<eg_graph_edge>& edges = store.edges;
     const auto edge = [&](int from, int to, int kind, int from_slot = -1,

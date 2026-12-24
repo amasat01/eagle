@@ -43,6 +43,7 @@ std::vector<eg_plane_s*> planes_of(const Node& n) {
         case Node::Fft: return { n.src, n.dst };
         case Node::Gemm: return { n.src, n.rhs, n.dst };
         case Node::Cond: return { n.cell, n.baseline, n.counter, n.limit, n.brk };
+        case Node::Child:
         case Node::Host: return n.hplanes;
         default: return {};
     }
@@ -161,6 +162,7 @@ std::string describe(const Node& n) {
         case Node::Gemm: return "eg_gemm_run";
         case Node::Cond: return "a conditional";
         case Node::Host: return host_node_label(n);
+        case Node::Child: return child_label(n.child->request.name);
     }
     return "a host step";
 }
@@ -223,6 +225,7 @@ std::vector<PlaneUse> uses_of(const Node& n) {
             add(n.limit, "limit", 0);
             add(n.brk, "brk", 2);
             break;
+        case Node::Child:
         case Node::Host: return host_node_uses(n);
     }
     return uses;
@@ -271,6 +274,7 @@ eg_gnode_kind gnode_kind(const Node& n) {
         case Node::Gemm: return EG_GNODE_GEMM;
         case Node::Cond: return EG_GNODE_COND;
         case Node::Host: return EG_GNODE_HOST;
+        case Node::Child: return EG_GNODE_CHILD;
     }
     return EG_GNODE_LAUNCH;
 }
@@ -425,6 +429,7 @@ void run_node(Context& ctx, const Node& n, Tape* tape)
         case Node::Fft: host::fft_exec(*n.fft, *n.src, *n.dst, host::team_threads(ctx)); break;
         case Node::Gemm: host::gemm_exec(*n.gemm, *n.src, *n.rhs, *n.dst); break;
         case Node::Host: host_node_run(ctx, n); break;
+        case Node::Child: refuse_child_graph_on_host(n.child->request.name);
         case Node::Cond: {
             // int32 or uint32: equal or not, or an arm index, reads the same bits
             const auto cell = [&] { return element(*n.cell, n.cell_index); };
@@ -1161,6 +1166,221 @@ void record_drop_all(Context& ctx)
     ctx.rec = nullptr;
     for (eg_graph_s* g : ctx.graphs) delete g;
     ctx.graphs.clear();
+}
+
+
+namespace {
+
+/** @brief Whether a node of @p nodes, or of the arms inside them, touches plane
+ * @p p. */
+bool touched_by(const std::vector<Node>& nodes, const eg_plane_s* p)
+{
+    for (const Node& n : nodes) {
+        for (const PlaneUse& use : uses_of(n))
+            if (use.plane == p)
+                return true;
+        for (const std::vector<Node>& arm : n.arms)
+            if (touched_by(arm, p))
+                return true;
+    }
+    return false;
+}
+
+bool is_float(const eg_plane_s& p)
+{
+    return p.tensor->dl_tensor.dtype.code == kDLFloat;
+}
+
+bool same_layout(const DLTensor& a, const DLTensor& b)
+{
+    return std::equal(a.shape, a.shape + a.ndim, b.shape, b.shape + b.ndim);
+}
+
+const char* role_word(std::uint32_t role)
+{
+    return role == EG_CHILD_VALUE    ? "EG_CHILD_VALUE"
+        : role == EG_CHILD_COTANGENT ? "EG_CHILD_COTANGENT"
+                                     : "EG_CHILD_GRADIENT";
+}
+
+/** @brief The planes the node declares: each a live contiguous handle of the
+ * context, declared once, with a known access, and writable where declared
+ * written. */
+void check_child_planes(Context& ctx, const ChildGraph& c)
+{
+    for (std::size_t i = 0; i < c.planes.size(); ++i) {
+        const std::string at
+            = "eg_record_child_graph: planes[" + std::to_string(i) + "]";
+        check_handle(ctx.planes, c.planes[i], at);
+        if (c.access[i] < EG_ACCESS_READ
+            || c.access[i] > (EG_ACCESS_READ | EG_ACCESS_WRITE))
+            refuse(EG_BAD_REQUEST,
+                at + ": access " + std::to_string(c.access[i])
+                    + " is not EG_ACCESS_READ (1), EG_ACCESS_WRITE (2) or both "
+                      "(3)");
+        if (!compact(c.planes[i]->tensor->dl_tensor))
+            refuse(EG_BAD_REQUEST,
+                at
+                    + ": the array must be contiguous (a host step refuses a "
+                      "strided array; pass a contiguous copy)");
+        host::check_access(
+            *c.planes[i], (c.access[i] & EG_ACCESS_WRITE) != 0, at.c_str());
+        for (std::size_t k = 0; k < i; ++k)
+            if (c.planes[k] == c.planes[i])
+                refuse(EG_BAD_REQUEST,
+                    at + " is declared twice (with planes[" + std::to_string(k)
+                        + "])");
+    }
+}
+
+/** @brief What role @p role asks of the forward plane it serves: read for VALUE
+ * and GRADIENT, written for COTANGENT, float for the last two. */
+void check_role_fits(const ChildGraph& c, std::size_t k, const std::string& at)
+{
+    const std::uint32_t role = c.vjp_role[k];
+    const std::string of     = "planes[" + std::to_string(c.vjp_of[k]) + "]";
+    const eg_plane_s& plane  = *c.planes[static_cast<std::size_t>(c.vjp_of[k])];
+    const std::uint32_t used = c.access[static_cast<std::size_t>(c.vjp_of[k])];
+    const bool needs_write   = role == EG_CHILD_COTANGENT;
+    if ((used & (needs_write ? EG_ACCESS_WRITE : EG_ACCESS_READ)) == 0)
+        refuse(EG_BAD_REQUEST,
+            at + ": " + role_word(role) + " serves " + of
+                + ", which the graph does not "
+                + (needs_write ? "write" : "read"));
+    if (role != EG_CHILD_VALUE && !is_float(plane))
+        refuse(EG_BAD_REQUEST,
+            at + ": " + role_word(role) + " serves " + of
+                + ", which is not a float plane");
+}
+
+/** @brief Reverse buffer @p k: a live contiguous handle with a known role,
+ * serving a declared plane it fits, and no other plane the recording holds. */
+void check_vjp_plane(Context& ctx, const ChildGraph& c, std::size_t k)
+{
+    const std::string at
+        = "child graph '" + c.name + "' vjp_planes[" + std::to_string(k) + "]";
+    const eg_plane_s* buffer = c.vjp_planes[k];
+    check_handle(ctx.planes, buffer, at);
+    if (!compact(buffer->tensor->dl_tensor))
+        refuse(EG_BAD_REQUEST,
+            at + ": the array must be contiguous (pass a contiguous copy)");
+    const std::uint32_t role = c.vjp_role[k];
+    if (role < EG_CHILD_VALUE || role > EG_CHILD_GRADIENT)
+        refuse(EG_BAD_REQUEST,
+            at + ": role " + std::to_string(role)
+                + " is not EG_CHILD_VALUE (1), EG_CHILD_COTANGENT (2) or "
+                  "EG_CHILD_GRADIENT (3)");
+    const std::int32_t of = c.vjp_of[k];
+    if (of < 0 || static_cast<std::size_t>(of) >= c.planes.size())
+        refuse(EG_BAD_REQUEST,
+            at + ": vjp_of " + std::to_string(of) + " is outside the "
+                + std::to_string(c.planes.size()) + " declared planes");
+    check_role_fits(c, k, at);
+    for (std::size_t m = 0; m < k; ++m)
+        if (c.vjp_of[m] == of && c.vjp_role[m] == role)
+            refuse(EG_BAD_REQUEST,
+                at + ": " + role_word(role) + " of planes[" + std::to_string(of)
+                    + "] is already served by vjp_planes[" + std::to_string(m)
+                    + "]");
+    const eg_plane_s& forward = *c.planes[static_cast<std::size_t>(of)];
+    const DLTensor& want      = forward.tensor->dl_tensor;
+    const std::string serves  = "planes[" + std::to_string(of) + "]'s";
+    if (buffer->tensor->dl_tensor.dtype.code != want.dtype.code
+        || buffer->tensor->dl_tensor.dtype.bits != want.dtype.bits
+        || buffer->tensor->dl_tensor.dtype.lanes != want.dtype.lanes)
+        refuse(
+            EG_BAD_REQUEST, at + ": the buffer's dtype differs from " + serves);
+    if (!same_layout(buffer->tensor->dl_tensor, want))
+        refuse(
+            EG_BAD_REQUEST, at + ": the buffer's shape differs from " + serves);
+    for (std::size_t j = 0; j < c.planes.size(); ++j) {
+        const bool own_read_only = role == EG_CHILD_VALUE
+            && static_cast<std::int32_t>(j) == of
+            && c.access[j] == EG_ACCESS_READ;
+        if (c.planes[j] == buffer && !own_read_only)
+            refuse(EG_BAD_REQUEST,
+                at + ": the buffer is declared plane planes["
+                    + std::to_string(j)
+                    + "]; capture the reverse over a buffer of its own");
+    }
+    if (ctx.rec != nullptr && touched_by(ctx.rec->top, buffer))
+        refuse(EG_BAD_REQUEST,
+            at
+                + ": the buffer is a plane of another node of the recording; "
+                  "capture the reverse over a buffer of its own");
+}
+
+/** @brief The request @p d, copied and checked as far as no driver is needed.
+ */
+ChildGraph check_child_graph(Context& ctx, const eg_child_graph_desc& d)
+{
+    if (d.name == nullptr || d.name[0] == '\0')
+        refuse(EG_BAD_REQUEST, "eg_child_graph_desc.name: required, not empty");
+    ChildGraph c;
+    c.name               = d.name;
+    c.flags              = d.flags;
+    c.graph              = d.graph;
+    c.vjp                = d.vjp;
+    const std::string at = "child graph '" + c.name + "'";
+    if (d.graph == 0)
+        refuse(EG_BAD_REQUEST, at + ": the graph handle is 0");
+    if (d.n_planes < 1)
+        refuse(EG_BAD_REQUEST,
+            at + ": declare at least one plane it reads or writes");
+    if (d.planes == nullptr || d.access == nullptr)
+        refuse(EG_BAD_REQUEST,
+            at + ": n_planes " + std::to_string(d.n_planes)
+                + " without planes and access");
+    c.planes.assign(d.planes, d.planes + d.n_planes);
+    c.access.assign(d.access, d.access + d.n_planes);
+    check_child_planes(ctx, c);
+    if (d.n_vjp_planes < 0)
+        refuse(EG_BAD_REQUEST,
+            at + ": n_vjp_planes " + std::to_string(d.n_vjp_planes)
+                + " is below 0");
+    if (d.n_vjp_planes > 0 && d.vjp == 0)
+        refuse(EG_BAD_REQUEST,
+            at + ": n_vjp_planes " + std::to_string(d.n_vjp_planes)
+                + " without vjp");
+    if (d.n_vjp_planes > 0
+        && (d.vjp_planes == nullptr || d.vjp_of == nullptr
+            || d.vjp_role == nullptr))
+        refuse(EG_BAD_REQUEST,
+            at + ": n_vjp_planes " + std::to_string(d.n_vjp_planes)
+                + " without vjp_planes, vjp_of and vjp_role");
+    if (d.n_vjp_planes > 0) {
+        c.vjp_planes.assign(d.vjp_planes, d.vjp_planes + d.n_vjp_planes);
+        c.vjp_of.assign(d.vjp_of, d.vjp_of + d.n_vjp_planes);
+        c.vjp_role.assign(d.vjp_role, d.vjp_role + d.n_vjp_planes);
+    }
+    for (std::size_t k = 0; k < c.vjp_planes.size(); ++k)
+        check_vjp_plane(ctx, c, k);
+    return c;
+}
+
+} // namespace
+
+void refuse_child_graph_on_host(const std::string& name)
+{
+    refuse(EG_NOT_WRITTEN,
+        "child graph '" + name
+            + "': a host context records no driver graph; a graph another "
+              "library captured is device work and runs in a recording of a "
+              "device context");
+}
+
+void record_child_graph(Context& ctx, const eg_child_graph_desc* desc)
+{
+    if (ctx.rec == nullptr && ctx.dev_rec == nullptr)
+        refuse(EG_BAD_REQUEST,
+            "eg_record_child_graph: not recording; a graph another library "
+            "captured runs only as a node of a recording (call eg_record_begin "
+            "first)");
+    const eg_child_graph_desc d = read_input(desc, "eg_child_graph_desc");
+    const ChildGraph child      = check_child_graph(ctx, d);
+    if (ctx.dev.ordinal < 0)
+        refuse_child_graph_on_host(child.name);
+    device_record_child_graph(ctx, child);
 }
 
 }  // namespace door

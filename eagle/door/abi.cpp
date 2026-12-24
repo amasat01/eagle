@@ -7,6 +7,7 @@
 // links whole.
 #include "eagle/door/Context.h"
 #include "eagle/door/device/Seam.h"
+#include "eagle/door/host/Graph.h"
 #include "eagle/door/host/Shape.h"
 
 #define EG_EXPORT extern "C" __attribute__((visibility("default")))
@@ -233,28 +234,34 @@ EG_EXPORT eg_status eg_launch(eg_ctx* ctx, eg_plan* plan, uint64_t* tiles) {
 EG_EXPORT eg_status eg_reduce(eg_ctx* ctx, const struct eg_reduce_desc* desc) {
     return door::call(ctx, [&](door::Context& c) {
         const eg_reduce_desc d = door::read_input(desc, "eg_reduce_desc");
-        if (door::device_planes(c, "eg_reduce", { d.in, d.out, d.comp, d.index }))
+        if (door::device_planes(c, "eg_reduce", { d.in, d.out, d.comp, d.index })) {
+            door::device_refuse_in_capture(c, "eg_reduce");
             door::device_reduce(c, d);
-        else
+        } else {
             door::reduce(c, desc);
+        }
     });
 }
 EG_EXPORT eg_status eg_scan(eg_ctx* ctx, const struct eg_scan_desc* desc) {
     return door::call(ctx, [&](door::Context& c) {
         const eg_scan_desc d = door::read_input(desc, "eg_scan_desc");
-        if (door::device_planes(c, "eg_scan", { d.in, d.out, d.index }))
+        if (door::device_planes(c, "eg_scan", { d.in, d.out, d.index })) {
+            door::device_refuse_in_capture(c, "eg_scan");
             door::device_scan(c, d);
-        else
+        } else {
             door::scan(c, desc);
+        }
     });
 }
 EG_EXPORT eg_status eg_compact(eg_ctx* ctx, const struct eg_compact_desc* desc) {
     return door::call(ctx, [&](door::Context& c) {
         const eg_compact_desc d = door::read_input(desc, "eg_compact_desc");
-        if (door::device_planes(c, "eg_compact", { d.keep, d.kept, d.count }))
+        if (door::device_planes(c, "eg_compact", { d.keep, d.kept, d.count })) {
+            door::device_refuse_in_capture(c, "eg_compact");
             door::device_compact(c, d);
-        else
+        } else {
             door::compact(c, desc);
+        }
     });
 }
 EG_EXPORT eg_status eg_order_by_key(
@@ -263,10 +270,12 @@ EG_EXPORT eg_status eg_order_by_key(
     return door::call(ctx, [&](door::Context& c) {
         const eg_order_desc d = door::read_input(desc, "eg_order_desc");
         if (door::device_planes(
-                c, "eg_order_by_key", { d.keys, d.order, d.starts }))
+                c, "eg_order_by_key", { d.keys, d.order, d.starts })) {
+            door::device_refuse_in_capture(c, "eg_order_by_key");
             door::device_order_by_key(c, d);
-        else
+        } else {
             door::order_by_key(c, desc);
+        }
     });
 }
 EG_EXPORT eg_status eg_reorder(eg_ctx* ctx, const struct eg_reorder_desc* desc)
@@ -283,17 +292,19 @@ EG_EXPORT eg_status eg_reorder(eg_ctx* ctx, const struct eg_reorder_desc* desc)
                 door::device_planes(
                     c, "eg_reorder", { d.planes[0], d.planes[i], d.order });
         }
-        if (device)
+        if (device) {
+            door::device_refuse_in_capture(c, "eg_reorder");
             door::device_reorder(c, d);
-        else
+        } else {
             door::reorder(c, desc);
+        }
     });
 }
 EG_EXPORT eg_status eg_copy(eg_ctx* ctx, eg_plane* src, eg_plane* dst) {
     return door::call(ctx, [&](door::Context& c) {
-        if (door::planes_cross_sides(c, src, dst)) {
-            door::device_copy(c, src, dst);
-        } else if (door::device_planes(c, "eg_copy", { src, dst }, true)) {
+        if (door::planes_cross_sides(c, src, dst)
+            || door::device_planes(c, "eg_copy", { src, dst }, true)) {
+            door::device_refuse_in_capture(c, "eg_copy");
             door::device_copy(c, src, dst);
         } else {
             door::copy(c, src, dst);
@@ -355,6 +366,12 @@ EG_EXPORT eg_status eg_host_call(eg_ctx* ctx, eg_host_node* node, int32_t n_plan
     return door::call(ctx, [&](door::Context& c) {
         door::host_call(c, node, n_planes, planes, access);
     });
+}
+EG_EXPORT eg_status eg_record_child_graph(
+    eg_ctx* ctx, const struct eg_child_graph_desc* desc)
+{
+    return door::call(
+        ctx, [desc](door::Context& c) { door::record_child_graph(c, desc); });
 }
 EG_EXPORT eg_status eg_record_begin(eg_ctx* ctx) {
     return door::call(ctx, [](door::Context& c) {
@@ -582,6 +599,8 @@ EG_EXPORT eg_status eg_run(eg_ctx* ctx, eg_runner* runner, struct eg_run_report*
         // a recorded run is kept as nodes: its fault cells are reset and read
         // by each replay, not on the host while the call is captured
         const bool recording = c.dev_rec != nullptr;
+        if (runner->dev.ctx != nullptr)
+            door::device_refuse_in_capture(c, "eg_run");
         if (!recording) door::fault_reset(c, *runner);
         if (runner->look != nullptr)
             door::look_run(c, runner, report);
@@ -604,6 +623,8 @@ EG_EXPORT eg_status eg_reverse(eg_ctx* ctx, eg_runner* runner, const struct eg_b
     return door::call(ctx, [&](door::Context& c) {
         door::check_handle(c.runners, runner, "runner");
         door::device_quiet(c, "eg_reverse", EG_NOT_WRITTEN, door::kHostWorkInGraph);
+        if (runner->dev.ctx != nullptr)
+            door::device_refuse_in_capture(c, "eg_reverse");
         door::reverse(c, runner, seeds, grads);
     });
 }

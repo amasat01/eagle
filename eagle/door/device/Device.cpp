@@ -14,6 +14,7 @@
 
 #include <atomic>
 
+#include "eagle/door/device/ChildGraph.h"
 #include "eagle/door/device/Fft.h"
 #include "eagle/door/device/Gemm.h"
 #include "eagle/door/device/Loop.h"
@@ -425,6 +426,7 @@ struct DeviceRecording {
     std::vector<std::vector<std::uint64_t>> kernels;    ///< per recorded launch (as ``plans``): the kernel nodes of its partitions
     std::map<int, std::size_t> plan_of_node;            ///< shape node of a device launch -> its index in ``plans``
     std::vector<std::unique_ptr<HostHook>> hooks;       ///< the host nodes captured so far
+    std::vector<std::shared_ptr<ChildNode>> children;   ///< the child graphs recorded, each holding its planes and clones
     std::shared_ptr<StepFailure> failure;               ///< shared by the hooks and, once recorded, the graph
     DeviceCapture* capture = nullptr;
     std::uint64_t stream = 0;                           ///< the stream captured, in scope while recording
@@ -451,6 +453,7 @@ struct DeviceGraph {
     std::vector<bool> disabled;                         ///< per recorded launch (as ``plans``): its kernel nodes are switched off (eg_graph_node_enable)
     std::unique_ptr<GraphDiff> diff;                    ///< the tape of a graph ended with EG_RECORD_DIFF
     std::vector<std::unique_ptr<HostHook>> hooks;       ///< its host nodes, each holding the references its step runs
+    std::vector<std::shared_ptr<ChildNode>> children;   ///< its child graphs, each holding its planes
     void* replayed = nullptr;                           ///< with host nodes: the mark behind its last queued replay (``queue_mark``)
     std::shared_ptr<StepFailure> failure;               ///< the first failure of a host node, kept for the next launch or sync
     std::vector<Piece> pieces;                          ///< its steps in launch order: a graph without a run has one capture
@@ -533,6 +536,56 @@ void release_hooks(
         }
     }
     hooks.clear();
+}
+
+/** @brief The bytes each declared plane of @p child spans, in address order: what the context's table compares. */
+std::vector<std::pair<const void*, std::size_t>> child_memory(const ChildGraph& child) {
+    std::vector<std::pair<const void*, std::size_t>> memory;
+    for (const eg_plane_s* p : child.planes) {
+        const DLTensor& t = p->tensor->dl_tensor;
+        memory.emplace_back(static_cast<const char*>(t.data) + t.byte_offset, static_cast<std::size_t>(elements(t)) * t.dtype.bits / 8 * t.dtype.lanes);
+    }
+    std::sort(memory.begin(), memory.end());
+    return memory;
+}
+
+/** @brief Destroy the clones of @p child, which the driver copied into every graph made from them; the instance of its reverse stays. */
+void child_drop_clones(ChildNode& child) noexcept {
+    child_graph_free(std::exchange(child.graph, 0));
+    child_graph_free(std::exchange(child.vjp, 0));
+}
+
+/** @brief Take what a recorded child graph holds: its planes and its entry of the context's table. */
+void child_hold(Context& ctx, const ChildNode& child) {
+    DeviceState::ChildMemory& entry = ctx.dev.child_graphs[child.request.graph];
+    if (entry.holders++ == 0) entry.planes = child_memory(child.request);
+    for (eg_plane_s* p : child.request.planes) ++p->refs;
+    for (eg_plane_s* p : child.request.vjp_planes) ++p->refs;
+}
+
+/** @brief Drop the driver's objects of the child graphs @p children (none in a forked child); their planes stay held. */
+void children_end(const Context& ctx, const std::vector<std::shared_ptr<ChildNode>>& children) noexcept {
+    if (children.empty() || forked(ctx)) return;
+    try {
+        Current current(ctx);
+        for (const std::shared_ptr<ChildNode>& c : children) {
+            child_drop_clones(*c);
+            child_instance_free(std::exchange(c->vjp_exec, 0));
+        }
+    } catch (...) {
+    }
+}
+
+/** @brief Drop the child graphs @p children: their driver objects, their planes and their entries of the context's table. */
+void release_children(Context& ctx, std::vector<std::shared_ptr<ChildNode>>& children) noexcept {
+    children_end(ctx, children);
+    for (const std::shared_ptr<ChildNode>& c : children) {
+        const auto entry = ctx.dev.child_graphs.find(c->request.graph);
+        if (entry != ctx.dev.child_graphs.end() && --entry->second.holders == 0) ctx.dev.child_graphs.erase(entry);
+        for (eg_plane_s* p : c->request.planes) plane_release(ctx, p);
+        for (eg_plane_s* p : c->request.vjp_planes) plane_release(ctx, p);
+    }
+    children.clear();
 }
 
 /** @brief Refuse FAULT with the first failure a host node of @p failure kept, and clear it. */
@@ -926,6 +979,7 @@ eg_gnode_kind gnode_kind_of(Node::Kind k) {
         case Node::Reorder: return EG_GNODE_REORDER;
         case Node::Fft: return EG_GNODE_FFT;
         case Node::Host: return EG_GNODE_HOST;
+        case Node::Child: return EG_GNODE_CHILD;
         default: return EG_GNODE_GEMM;
     }
 }
@@ -1547,9 +1601,6 @@ void* scan_state_for(Context& ctx, std::uint64_t stream,
 {
     DeviceState::ScanState& have = ctx.dev.scan_state[stream];
     const std::size_t bytes = (state_bytes + 15) / 16 * 16 + temp_bytes;
-    if (have.bytes < bytes || have.clean < state_bytes)    // in a caller's capture the memory would be cleared by its graph, not now
-        refuse_recorded_stream(stream, "the call prepares its working memory while a CUDA stream capture is recording the stream in "
-                                       "scope: run it once on that stream before the capture, or record it with eg_record_begin");
     if (have.bytes < bytes) {
         const std::size_t want = std::max(bytes, 2 * have.bytes);
         void* grown = scan_state_make(stream, want);
@@ -2450,12 +2501,18 @@ void device_runner_new(
     if (cap >= 0xFFFFFFFFll)
         refuse(EG_BAD_REQUEST, "max_steps " + std::to_string(d.max_steps) + ": the device loop counts launches in "
                "uint32");
-    if (!(d.flags & EG_RUN_RECORD) && d.events != EG_EVENTS_REFINE)    // a recorded or refined run launches its step graphs from the host
+    const bool looped_from_host = (d.flags & EG_RUN_RECORD) != 0 || d.events == EG_EVENTS_REFINE;    // a recorded or refined run launches its step graphs from the host
+    if (!looped_from_host)
         for (std::int32_t i = 0; i < d.n_step_graphs; ++i)
             for (const Piece& piece : reinterpret_cast<const DeviceGraph*>(d.step_graphs[i].graph)->pieces)
                 if (piece.host != nullptr)
                     refuse(EG_BAD_REQUEST, "step_graphs[" + std::to_string(i) + "]: " + host_node_label(*piece.host) + " cannot run inside the captured loop: the loop is one "
                            "device graph, and a host node runs on the calling thread between two captures");
+    for (std::int32_t i = 0; i < d.n_step_graphs; ++i)
+        for (const std::shared_ptr<ChildNode>& c : reinterpret_cast<const DeviceGraph*>(d.step_graphs[i].graph)->children)
+            if (!looped_from_host && !c->outside_body.empty())
+                refuse(EG_BAD_REQUEST, "step_graphs[" + std::to_string(i) + "]: " + child_label(c->request.name) + " holds a " + c->outside_body + " node, which cannot run inside the captured loop "
+                       "(the driver takes none in a loop's device graph)");
     auto* runner = new eg_runner_s;
     try {
         runner->plans.assign(d.plans, d.plans + d.n_plans);
@@ -2605,10 +2662,8 @@ void device_run(Context& ctx, eg_runner_s* runner, eg_run_report* report)
     for (const eg_plan_s* p : runner->plans) check_bound(*p);
     if (ctx.dev_rec != nullptr) return device_record_run(ctx, runner);    // a recorded run fills no report
     check_report(report);
-    {    // refused before the run queues anything: its work would join the caller's graph and it could not read back
-        OnStream on(ctx);
-        refuse_recorded_stream(ctx.dev.stream, "eg_run: a CUDA stream capture is recording the stream in scope; end the capture before the "
-                                               "run, or record the run with eg_record_begin");
+    {
+        const OnStream asked(ctx);    // refused before the run queues anything: its work would end the caller's capture
     }
     if (runner->record != nullptr) {    // EG_RUN_RECORD: the recording forward (host/Reverse.cpp) over device planes
         record_forward(ctx, *runner, report);
@@ -2962,6 +3017,88 @@ void device_record_host_node(Context& ctx, Node&& node)
 
 namespace {
 
+/** @brief Add the clone @p child holds as one node of the capture in progress and note it: the first capture of a recording, and the second,
+ *  which adds the same clone again behind the copies the tape keeps in front of it. A graph the driver refuses leaves nothing behind. */
+void child_leaf(Context& ctx, const std::shared_ptr<ChildNode>& child)
+{
+    DeviceRecording& rec = *ctx.dev_rec;
+    const std::string who = child_label(child->request.name);
+    Node leaf;
+    leaf.kind = Node::Child;
+    leaf.child = child;
+    leaf.hplanes = child->request.planes;
+    leaf.haccess = child->request.access;
+    Current current(ctx);
+    if (rec.dp != nullptr) diff_copies(ctx, rec, rec.dp->launches + rec.others);
+    if (const int refused = capture_add_graph(ctx.dev.stream, child->graph); refused != 0) refuse_child(who, refused);
+    note_node(ctx, EG_GNODE_CHILD, who, host_node_uses(leaf), child->request.name);
+    Op op;
+    op.kind = Op::Leaf;
+    op.leaf = std::move(leaf);
+    rec.log.push_back(std::move(op));
+    ++rec.others;
+}
+
+/** @brief Refuse a plane of @p child that is host memory: the graph runs on the context's device (a plane of another card has no handle here).
+ *  Refuse a reverse buffer over the memory of a declared plane or of another node's, whatever handle names it, but a VALUE buffer that is its own
+ *  read-only plane. */
+void check_child_memory(const Context& ctx, const ChildGraph& child)
+{
+    for (const auto& [planes, member] : { std::pair{ &child.planes, "planes" }, std::pair{ &child.vjp_planes, "vjp_planes" } })
+        for (std::size_t i = 0; i < planes->size(); ++i)
+            if ((*planes)[i]->tensor->dl_tensor.device.device_type != kDLCUDA)
+                refuse(EG_BAD_REQUEST, child_label(child.name) + " " + member + "[" + std::to_string(i) + "]: host memory; a graph another library captured is recorded over "
+                       "memory of the context's device (" + std::to_string(ctx.dev.ordinal) + ")");
+    const GraphShape& shape = ctx.dev_rec->shape;
+    for (std::size_t k = 0; k < child.vjp_planes.size(); ++k) {
+        const std::string at = child_label(child.name) + " vjp_planes[" + std::to_string(k) + "]: ";
+        const eg_plane_s& buffer = *child.vjp_planes[k];
+        const auto of = static_cast<std::size_t>(child.vjp_of[k]);
+        const bool own = child.vjp_role[k] == EG_CHILD_VALUE && child.access[of] == EG_ACCESS_READ && first_element(&buffer) == first_element(child.planes[of]);
+        for (std::size_t j = 0; j < child.planes.size(); ++j)
+            if (!(own && j == of) && host::overlaps(buffer.tensor->dl_tensor, child.planes[j]->tensor->dl_tensor))
+                refuse(EG_BAD_REQUEST, at + "the buffer is memory of the declared plane planes[" + std::to_string(j) + "]; capture the reverse over a buffer of its own");
+        if (!own && shape.touches(&buffer))    // its own plane is one of other nodes as a rule: they made its value
+            refuse(EG_BAD_REQUEST, at + "the buffer is a plane of another node of the recording; capture the reverse over a buffer of its own");
+    }
+}
+
+}  // namespace
+
+void device_child_reverse(Context& ctx, const ChildNode& child)
+{
+    OnStream on(ctx);
+    child_launch(child_label(child.request.name) + " vjp", child.vjp_exec, ctx.dev.stream);
+}
+
+void device_record_child_graph(Context& ctx, const ChildGraph& child)
+{
+    DeviceRecording& rec = *ctx.dev_rec;
+    const std::string who = child_label(child.name);
+    check_child_memory(ctx, child);
+    const auto known = ctx.dev.child_graphs.find(child.graph);
+    if (known != ctx.dev.child_graphs.end() && known->second.planes != child_memory(child))
+        refuse(EG_BAD_REQUEST, who + ": the same graph is recorded over other memory by a live graph or this recording; a captured graph keeps the arrays it was captured with: "
+               "capture it again over these, or declare the same ones");
+    auto node = std::make_shared<ChildNode>();
+    node->request = child;
+    rec.children.reserve(rec.children.size() + 1);
+    Current current(ctx);
+    try {
+        node->graph = child_clone(who, child.graph, in_conditional_body(rec));
+        if (child.vjp != 0) node->vjp = child_clone(who + " vjp", child.vjp, false);
+        node->outside_body = child_outside_body(who, node->graph);
+        child_leaf(ctx, node);
+        child_hold(ctx, *node);
+    } catch (...) {
+        child_drop_clones(*node);
+        throw;
+    }
+    rec.children.push_back(std::move(node));
+}
+
+namespace {
+
 DeviceRecording& recording_of(Context& ctx)
 {
     if (ctx.dev_rec == nullptr) refuse(EG_BAD_REQUEST, "not recording: call eg_record_begin first");
@@ -3016,6 +3153,7 @@ void abort_recording(Context& ctx) noexcept
     } catch (...) {
     }
     release_hooks(ctx, rec->hooks);
+    release_children(ctx, rec->children);
     for (eg_plan_s* p : rec->plans) plan_release(ctx, p);
     for (eg_fft_s* f : rec->ffts) fft_release(ctx, f);
 }
@@ -3253,6 +3391,7 @@ void release_recording(Context& ctx, DeviceRecording& rec)
 {
     drop_pieces(ctx, rec.pieces, true);
     release_hooks(ctx, rec.hooks);
+    release_children(ctx, rec.children);
     for (eg_plan_s* p : rec.plans) plan_release(ctx, p);
     for (eg_fft_s* f : rec.ffts) fft_release(ctx, f);
     device_free(ctx, rec.loop_cells);
@@ -3360,6 +3499,7 @@ void replay_leaf(Context& ctx, const Op& op)
         case Node::Fft: device_fft_run(ctx, *n.fft, n.src, n.dst); break;
         case Node::Run: device_record_run(ctx, n.runner); break;
         case Node::Host: device_record_host_node(ctx, Node(n)); break;
+        case Node::Child: child_leaf(ctx, n.child); break;
         case Node::Gemm: device_gemm_run(ctx, op.product, n.src, n.rhs, n.dst); break;
         case Node::Launch:
         case Node::Cond: refuse(EG_FAULT, "eg_record_end: a launch or a conditional was kept as a leaf of the recording");
@@ -3484,6 +3624,8 @@ void device_record_end(
             loop = capture_end(ended);
             second->pieces.push_back({ loop, nullptr, nullptr });
             loop = nullptr;
+            for (const std::shared_ptr<ChildNode>& c : rec->children)
+                if (c->vjp != 0) c->vjp_exec = child_instance(child_label(c->request.name) + " vjp", c->vjp);
         } catch (...) {
             const bool opened = second != nullptr && second->capture != nullptr;
             ctx.dev_rec = nullptr;
@@ -3515,6 +3657,7 @@ void device_record_end(
         device_free(ctx, rec->loop_cells);
         rec->loop_cells = nullptr;
         graph->slots = pass.slots;
+        second->children = std::move(rec->children);
         rec = std::move(second);
     }
     graph->pieces = std::move(rec->pieces);
@@ -3531,6 +3674,8 @@ void device_record_end(
     graph->bound = std::move(rec->bound);
     graph->hooks = std::move(rec->hooks);
     graph->failure = std::move(rec->failure);
+    graph->children = std::move(rec->children);
+    for (const std::shared_ptr<ChildNode>& c : graph->children) child_drop_clones(*c);    // each capture holds a copy of its own
     ctx.dev_graphs.insert(graph.get());
     *out = reinterpret_cast<eg_graph*>(graph.release());
 }
@@ -3666,7 +3811,7 @@ void device_graph_node_switch(Context& ctx, eg_graph* handle, std::int32_t node,
     } else if (graph->diff != nullptr) {
         why = "belongs to a graph ended with EG_RECORD_DIFF, which replays what it recorded for its reverse: record a plain graph to switch nodes";
     } else if (at == graph->plan_of_node.end()) {
-        why = "is not a launch of a plan on the device: a device graph switches launches (a host step, a copy, a reduce, a transform and a run are not written)";
+        why = "is not a launch of a plan on the device: a device graph switches launches (a host step, a copy, a reduce, a transform, a child graph and a run are not written)";
     } else if (graph->shape.under(node, EG_GNODE_ARM)) {
         why = "sits inside a conditional arm, whose nodes the driver's node switch does not reach";
     } else {
@@ -3704,6 +3849,7 @@ void device_graph_launch(Context& ctx, eg_graph* handle)
     device_quiet(ctx, "eg_graph_launch", EG_NOT_WRITTEN, "a graph inside a device graph is not written in this build of the door");
     const Replay replaying;    // the runners the graph holds run as its own, also after the caller freed its handles to them
     if (graph->failure) raise_step_failure(*graph->failure);    // a host node of an earlier replay failed
+    device_refuse_in_capture(ctx, "eg_graph_launch");
     OnStream on(ctx);
     reapply_bindings(*graph);
     if (graph->diff != nullptr) diff_check_launch(*graph->diff);
@@ -3767,6 +3913,7 @@ void device_graph_release(Context& ctx, eg_graph* handle)
     for (eg_plan_s* p : graph->plans) plan_release(ctx, p);
     for (eg_fft_s* f : graph->ffts) fft_release(ctx, f);
     if (graph->diff != nullptr) diff_free(ctx, *graph->diff);
+    release_children(ctx, graph->children);
     Context* c                = &ctx;
     std::vector<Piece> pieces = std::move(graph->pieces);
     for (Piece& p : pieces) {
@@ -3803,6 +3950,7 @@ void device_graphs_drop(Context& ctx) noexcept
             } catch (...) {
             }
             release_hooks(ctx, rec->hooks);
+            children_end(ctx, rec->children);
         }
     }
     for (DeviceGraph* g : ctx.dev_graphs) {
@@ -3813,6 +3961,7 @@ void device_graphs_drop(Context& ctx) noexcept
             } catch (...) {
             }
             finish_hooks(ctx, *g);
+            children_end(ctx, g->children);
         }
         delete g;
     }
@@ -3961,6 +4110,17 @@ std::int32_t device_stream_blocked(const Context& ctx)
     return default_scope ? EG_STREAM_BLOCKED : EG_STREAM_BESIDE_CAPTURE;
 }
 
+void device_refuse_in_capture(const Context& ctx, const char* call)
+{
+    if (ctx.dev_rec != nullptr || ctx.dev.ordinal < 0) return;
+    const std::uint64_t scope = ctx.dev.stream;
+    if (scope == EG_STREAM_DRIVER_DEFAULT) return;
+    Current current(ctx);
+    if (stream_captured(scope) || default_stream_blocked())
+        refuse(EG_BAD_REQUEST, std::string(call) + ": the stream in scope is being captured (or a capture blocks the queue it orders with), and work queued now would end that capture or "
+               "run outside it; end the capture first, or add the graph's driver graph to it as a child graph");
+}
+
 /** @brief Refuse BAD_REQUEST naming @p call while a device recording is open: an event is a mark of the eager level. */
 void refuse_event_in_recording(const Context& ctx, const char* call)
 {
@@ -4011,6 +4171,7 @@ void device_event_free(Context& ctx, eg_event* event)
 void device_event_record(Context& ctx, eg_event* event)
 {
     refuse_event_in_recording(ctx, "eg_event_record");
+    device_refuse_in_capture(ctx, "eg_event_record");
     event_record(ctx, event);    // the refusals of a foreign handle or a recording, and the "recorded" fact
     EG_DRIVER(cuEventRecord);
     OnStream on(ctx);
@@ -4022,6 +4183,7 @@ void device_event_record(Context& ctx, eg_event* event)
 void device_event_wait(Context& ctx, eg_event* event)
 {
     refuse_event_in_recording(ctx, "eg_event_wait");
+    device_refuse_in_capture(ctx, "eg_event_wait");
     event_wait(ctx, event);    // the refusals of a foreign handle, a recording and an event never recorded
     EG_DRIVER(cuStreamWaitEvent);
     OnStream on(ctx);

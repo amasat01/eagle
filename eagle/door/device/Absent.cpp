@@ -195,6 +195,15 @@ void device_record_run(Context&, eg_runner_s*)
 void device_record_host_node(Context&, Node&&)
 {
 }
+void device_refuse_in_capture(const Context&, const char*) { }
+void device_record_child_graph(Context&, const ChildGraph& child)
+{
+    refuse_child_graph_on_host(child.name);
+}
+void device_child_reverse(Context&, const ChildNode& child)
+{
+    refuse_child_graph_on_host(child.request.name);
+}
 void device_record_host_step(Context&, void (*)(void*, StepFailure&) noexcept,
     void*, void (*)(Context&, void*))
 {

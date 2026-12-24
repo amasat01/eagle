@@ -62,7 +62,10 @@
  *    and, per library copy, the table of open unit libraries and the list of
  *    device frees a caller's stream capture holds back (see
  *    EG_STREAM_DRIVER_DEFAULT), each under its own lock. Everything else
- *    lives in a context.
+ *    lives in a context, among it the table of child graphs: the handle of
+ *    every driver graph that a live graph or the open recording holds as a
+ *    child graph, with the memory it was declared over
+ * (``eg_record_child_graph``).
  *  - Fork: a context belongs to the process that made it. In a forked child
  *    every call on it is refused except ``eg_error`` and ``eg_ctx_free``
  *    (which then frees host memory only: no device call, no thread join).
@@ -99,7 +102,7 @@ extern "C" {
 
 /* ---- version ------------------------------------------------------------- */
 
-#define EG_DOOR_VERSION_MAJOR 9u
+#define EG_DOOR_VERSION_MAJOR 10u
 
 /* ---- status: one value per refusal kind ---------------------------------- */
 
@@ -923,7 +926,9 @@ eg_status eg_unit_free(eg_ctx* ctx, eg_unit* unit);
  */
 eg_status eg_plane_wrap(eg_ctx* ctx, struct DLManagedTensorVersioned* tensor, eg_plane** out);
 
-/** Drop the caller's reference to a plane. NULL-safe. */
+/** Drop the caller's reference to a plane. NULL-safe. A graph holds the planes
+ * of its nodes, those a child graph declares and its reverse buffers included,
+ * until ``eg_graph_free``. */
 eg_status eg_plane_free(eg_ctx* ctx, eg_plane* plane);
 
 /** Where a plane eagle makes lives (``eg_plane_desc.kind``). */
@@ -1644,6 +1649,106 @@ eg_status eg_host_node_free(eg_ctx* ctx, eg_host_node* node);
  */
 eg_status eg_host_call(eg_ctx* ctx, eg_host_node* node, int32_t n_planes, eg_plane* const* planes, const uint32_t* access);
 
+/* ---- child graphs -------------------------------------------------------- */
+
+/** ``eg_child_graph_desc.vjp_role``: how the reverse graph uses one of its
+ * buffers. */
+#define EG_CHILD_VALUE                                                         \
+    1u /**< a reverse buffer filled with the forward plane as the node read it \
+        */
+#define EG_CHILD_COTANGENT                                                     \
+    2u /**< a reverse buffer filled with the adjoint of a written float plane  \
+        */
+#define EG_CHILD_GRADIENT                                                      \
+    3u /**< a reverse buffer, zeroed, then added into the adjoint of a read    \
+          float plane */
+/** ``eg_child_graph_desc.flags``: the reverse graph is not bit-reproducible, so
+ * every gradient that flows through the node is reported not bitwise by
+ * ``eg_graph_reverse``, as for EG_HOST_NODE_NOT_BITWISE. */
+#define EG_CHILD_NOT_BITWISE (1u << 0)
+
+/** INPUT to ``eg_record_child_graph``: 80 bytes, no implicit padding (LP64, as
+ * the layout pin asserts). */
+struct eg_child_graph_desc {
+    uint32_t struct_size;
+    uint32_t flags; /**< EG_CHILD_NOT_BITWISE, or 0 */
+    uint64_t graph; /**< a CUgraph another library captured; the door clones it
+                       at the call */
+    uint64_t vjp;   /**< 0, or the CUgraph of its reverse; cloned at the call */
+    const char* name; /**< shown by ``eg_graph_describe`` and in refusals;
+                         copied; required, not empty */
+    eg_plane* const* planes; /**< ``n_planes``: the memory the graph reads or
+                                writes, as declared */
+    const uint32_t*
+        access; /**< per plane: EG_ACCESS_READ, EG_ACCESS_WRITE, or both */
+    eg_plane* const* vjp_planes; /**< ``n_vjp_planes``: the buffers the reverse
+                                    graph was captured over */
+    const int32_t* vjp_of;    /**< per vjp plane: the index in ``planes`` of the
+                                 forward plane it serves */
+    const uint32_t* vjp_role; /**< per vjp plane: EG_CHILD_VALUE,
+                                 EG_CHILD_COTANGENT or EG_CHILD_GRADIENT */
+    int32_t n_planes;         /**< at least 1 */
+    int32_t n_vjp_planes;     /**< 0 when ``vjp`` is 0 */
+};
+
+/**
+ * Record a driver graph that another library captured as ONE node of the open
+ * recording of a device context: recording only, never run now. The door clones
+ * ``graph`` (and ``vjp``) at the call and keeps the clones on the recording; it
+ * adds the clone as one child node at the capture tip of the stream being
+ * recorded (the main capture or a fork branch's): after the nodes before it in
+ * its branch, before those after it, in every replay, with no host step. A
+ * recording ended with EG_RECORD_DIFF captures twice, and the second capture
+ * adds the same clone again; the clones are freed at ``eg_record_end`` (after
+ * instantiation) or
+ * ``eg_record_abort``. The node holds each plane and vjp plane until
+ * ``eg_graph_free``. ``planes`` and ``access`` DECLARE what the captured
+ * kernels read and write: ordering, the race check of ``eg_record_fork_end``
+ * and the description follow from them, and a declaration that lies is the
+ * caller's fault, which the door cannot see. Per context the door keeps, for
+ * each graph handle recorded by a live graph or the open recording, the memory
+ * of its declared planes: the same handle recorded again over other memory is
+ * refused, because a captured graph keeps the arrays it was captured with; this
+ * table is state of the context.
+ * ``eg_graph_describe`` shows the node as EG_GNODE_CHILD, its ``unit`` the
+ * name; a child graph cannot be switched off with
+ * ``eg_graph_node_enable``.
+ * Reverse: with ``vjp`` set, the node is a leaf of the reverse of an
+ * EG_RECORD_DIFF graph. At each ``eg_graph_reverse`` the door fills every
+ * EG_CHILD_VALUE buffer with the forward plane as the node read it, every
+ * EG_CHILD_COTANGENT buffer with the adjoint of the written float plane it
+ * serves, zeroes every EG_CHILD_GRADIENT buffer, launches the reverse graph
+ * once on the context's stream, and adds each GRADIENT buffer into the adjoint
+ * of the float plane it serves (a plane declared READ|WRITE has its adjoint
+ * replaced). With no ``vjp``, a gradient that flows through the node is refused
+ * by name by ``eg_graph_reverse``. The checks run before the driver is asked,
+ * and a refusal changes nothing (the recording is as before the call, and the
+ * driver's last error is cleared):
+ * BAD_REQUEST: not recording; ``desc`` NULL or of another size; ``name`` NULL
+ * or empty; ``graph`` 0; ``n_planes`` below 1 or
+ * ``planes`` or ``access`` NULL; an access other than 1, 2 or 3; a plane NULL,
+ * freed, of another context, declared twice or not contiguous; ``vjp`` 0 with
+ * ``n_vjp_planes`` above 0; a negative ``n_vjp_planes``, or ``vjp_planes``,
+ * ``vjp_of`` or ``vjp_role`` NULL with ``n_vjp_planes`` above 0; per vjp plane:
+ * ``vjp_of`` outside ``planes``, a role other than 1, 2 or 3, VALUE of a plane
+ * the node does not read, COTANGENT of a plane it does not write or that is not
+ * float, GRADIENT of a plane it does not read or that is not float, the same
+ * (plane, role) twice, a dtype or shape different from the forward plane's, a
+ * buffer over the memory of one of ``planes`` or of a plane of another node
+ * recorded so far (except a VALUE buffer that is its own plane, declared read
+ * only: the reverse lends it the value the node read and gives it back what it
+ * holds); on a device context also a plane
+ * that is not memory of its device, a graph recorded before over other memory,
+ * and a handle the driver cannot add as a child graph (an executable graph).
+ * NOT_WRITTEN: a host context (a driver graph is device work); a graph that
+ * holds a memory allocation, a memory free or a conditional node, which the
+ * driver does not take inside a child graph; a node a conditional arm or loop
+ * body cannot hold; a node the driver does not take inside a child graph.
+ * FAULT: any other driver error.
+ */
+eg_status eg_record_child_graph(
+    eg_ctx* ctx, const struct eg_child_graph_desc* desc);
+
 /**
  * Start recording: until ``eg_record_end``, ``eg_launch``, ``eg_run``,
  * ``eg_reduce``, ``eg_copy``, ``eg_fft_run``, ``eg_gemm_run``, ``eg_host_call``
@@ -2002,6 +2107,9 @@ typedef int32_t eg_gnode_kind;
           ``starts`` */
 #define EG_GNODE_REORDER                                                       \
     16 /**< ``eg_reorder``: reads ``order``, reads and writes every plane */
+#define EG_GNODE_CHILD                                                         \
+    17 /**< ``eg_record_child_graph``: ``unit`` is its name, the planes are    \
+          the declared ones; side DEVICE */
 
 /** What an edge of a graph description is. */
 typedef int32_t eg_gedge_kind;
@@ -2209,21 +2317,38 @@ eg_status eg_device_count(eg_ctx* ctx, int32_t* count);
  * that failed after it opened). */
 eg_status eg_device_props(eg_ctx* ctx, int32_t device, struct eg_device_props* out);
 
-/** The raw stream that is the device driver's default stream (CUDA's legacy default stream, ``CU_STREAM_LEGACY``): the
- *  queue a caller means when its framework names none, and the context's own stream: what is launched with no stream in
- *  scope is ordered with the work CuPy and PyTorch queue there, with no host wait. Passed to ``eg_stream_use`` like any
- *  raw stream; 0 names the same queue.
- *  While a CUDA stream capture of a blocking stream of the device is open, by any thread, the driver takes no work on this queue
- *  and gives the capture up when work is tried: with this queue in scope, every call that queues work or waits is refused
- *  BAD_REQUEST naming the capture, before the driver is asked, and the capture goes on. A free is never refused: it is held
- *  and done by the first later call of any context that queues work once the capture has ended.
- *  Beside a capture of a non-blocking stream, or with another stream in scope, a call runs as it does with no capture open,
- *  and the capture goes on. What the door cannot do for a capture:
- *   - one that another thread opens between the door's question and the work it queues is ended by that work;
- *   - in a context that planned a matrix product, ``eg_ctx_free``, and ``eg_stream_free`` of a stream that was in scope, end
- *     a capture of a non-blocking stream: the vendor library waits for the whole device, and the driver does not show such a
- *     capture here;
- *   - a free held back does not wait for what a non-blocking stream ran before its own capture began. */
+/** The raw stream that is the device driver's default stream (CUDA's legacy
+ * default stream, ``CU_STREAM_LEGACY``): the queue a caller means when its
+ * framework names none, and the context's own stream: what is launched with no
+ * stream in scope is ordered with the work CuPy and PyTorch queue there, with
+ * no host wait. Passed to ``eg_stream_use`` like any raw stream; 0 names the
+ * same queue. While a CUDA stream capture of a blocking stream of the device is
+ * open, by any thread, the driver takes no work on this queue and gives the
+ * capture up when work is tried: with this queue in scope, every call that
+ * queues work or waits is refused BAD_REQUEST naming the capture, before the
+ * driver is asked, and the capture goes on. A free is never refused: it is held
+ *  and done by the first later call of any context that queues work once the
+ * capture has ended. A call that queues work (a launch, run, copy, reduce,
+ * scan, compaction, order, reorder, transform or product, a plan's or runner's
+ *  run, a graph's launch or reverse, a clear, an index count, an event's record
+ * or wait) on a device context with no recording of
+ * its own open is refused BAD_REQUEST, before the driver is asked, also when
+ * the stream in scope is itself captured (EG_STREAM_CAPTURED) or a capture
+ * blocks the queue it orders with (EG_STREAM_BESIDE_CAPTURE), and the capture
+ * goes on: ``<call>: the stream in scope is being captured (or a capture blocks
+ * the queue it orders with), and work queued now would end that capture or run
+ * outside it; end the capture first, or add the graph's driver graph to it as a
+ * child graph``. With no capture in the way, or one the door cannot see, a call
+ * runs as it does with no capture open, and the capture goes on. What the door
+ * cannot do for a capture:
+ *   - one that another thread opens between the door's question and the work it
+ * queues is ended by that work;
+ *   - in a context that planned a matrix product, ``eg_ctx_free``, and
+ * ``eg_stream_free`` of a stream that was in scope, end a capture of a
+ * non-blocking stream: the vendor library waits for the whole device, and the
+ * driver does not show such a capture here;
+ *   - a free held back does not wait for what a non-blocking stream ran before
+ * its own capture began. */
 #define EG_STREAM_DRIVER_DEFAULT 1
 
 /** Make ``stream`` (a raw stream of the context's device, 0: the context's
@@ -2261,7 +2386,9 @@ eg_status eg_stream_sync(eg_ctx* ctx, uint64_t stream);
 #define EG_STREAM_FREE 0           /**< no capture is in its way */
 #define EG_STREAM_BLOCKED 1        /**< it is the driver's default stream, which takes no work: a call that queues work or waits
                                       is refused (see EG_STREAM_DRIVER_DEFAULT) */
-#define EG_STREAM_CAPTURED 2       /**< it is itself under capture: work queued on it is recorded, not run */
+#define EG_STREAM_CAPTURED                                                     \
+    2 /**< it is itself under capture: a call that queues work is refused, the \
+         capture goes on */
 #define EG_STREAM_BESIDE_CAPTURE 3 /**< it takes work, but the driver's default stream does not, so its work cannot be ordered
                                       behind work queued there */
 

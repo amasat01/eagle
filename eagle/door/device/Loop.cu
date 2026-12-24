@@ -725,6 +725,26 @@ void loop_launch(DeviceLoop* loop, std::uint64_t stream) {
     EAGLE_CHECK_ALWAYS(cudaGraphLaunch(loop->exec, reinterpret_cast<cudaStream_t>(stream)));
 }
 
+int capture_add_graph(std::uint64_t stream, std::uint64_t graph) {
+    const auto s = reinterpret_cast<cudaStream_t>(stream);
+    cudaStreamCaptureStatus status = cudaStreamCaptureStatusNone;
+    unsigned long long id = 0;
+    cudaGraph_t capture = nullptr;
+    const cudaGraphNode_t* tips = nullptr;
+    const cudaGraphEdgeData* edge_data = nullptr;
+    std::size_t n_tips = 0;
+    EAGLE_CHECK_ALWAYS(cuda::detail::streamGetCaptureInfo(s, &status, &id, &capture, &tips, &edge_data, &n_tips));
+    EAGLE_ASSERT(status == cudaStreamCaptureStatusActive, "capture_add_graph: the stream is not under capture");
+    cudaGraphNode_t node = nullptr;
+    const cudaError_t added = cudaGraphAddChildGraphNode(&node, capture, tips, n_tips, reinterpret_cast<cudaGraph_t>(graph));
+    if (added != cudaSuccess) {
+        (void)cudaGetLastError();
+        return static_cast<int>(added);
+    }
+    EAGLE_CHECK_ALWAYS(cuda::detail::streamUpdateCaptureDependencies(s, &node, 1, cudaStreamSetCaptureDependencies));
+    return 0;
+}
+
 void loop_embed(DeviceLoop* loop, std::uint64_t stream) {
     cuda::captureAddChild(reinterpret_cast<cudaStream_t>(stream), loop->graph.graph(), true);
 }

@@ -1014,7 +1014,7 @@ void record_new(Context& ctx, eg_runner_s& runner, const eg_runner_desc& d)
                 if (carried || !graded) continue;
                 const Grad& g = *std::find_if(r->grads.begin(), r->grads.end(), [&](const Grad& x) { return x.primal_slot == static_cast<int>(s); });
                 if (sp.written && !sp.unreversed.empty())
-                    refuse(EG_NOT_WRITTEN, "step_graphs: host step '" + sp.unreversed + "' overwrites the plane bound to slot " + std::to_string(s) + " ('" + pu.slots[s].name +
+                    refuse(EG_NOT_WRITTEN, "step_graphs: " + sp.unreversed + " overwrites the plane bound to slot " + std::to_string(s) + " ('" + pu.slots[s].name +
                            "'), which takes a gradient in this run, and declares no reverse; declare its reverse, or ask no gradient of that plane");
                 if (runner.active && runner.act.reorder)
                     refuse(EG_NOT_WRITTEN, "step_graphs: the plane bound to slot " + std::to_string(s) + " ('" + pu.slots[s].name + "') takes a gradient the graph adds to, in a run with "

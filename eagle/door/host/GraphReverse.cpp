@@ -359,6 +359,7 @@ std::string leaf_name(const Node& n, std::size_t ordinal) {
         : n.kind == Node::Reorder                ? "eg_reorder"
         : n.kind == Node::Fft                    ? "eg_fft_run"
         : n.kind == Node::Host                   ? "eg_host_call"
+        : n.kind == Node::Child                  ? "eg_record_child_graph"
                                                  : "eg_gemm_run";
     return std::string("eg_record_end: ") + what + " (leaf " + std::to_string(ordinal) + ")";
 }
@@ -390,9 +391,11 @@ void other_leaf(const Node& n, DiffNode& dn, std::size_t ordinal,
             }
             return;
         }
+        case Node::Child:
         case Node::Host: {
             // A float plane has an adjoint: read in, written out; a plane with no adjoint is tracked only for its value (a read, kept for the vjp) or for the copy a later overwrite needs.
             dn.host = n.host;
+            dn.child = n.child;
             for (std::size_t j = 0; j < n.hplanes.size(); ++j) {
                 eg_plane_s* p = n.hplanes[j];
                 const bool reads = (n.haccess[j] & EG_ACCESS_READ) != 0, writes = (n.haccess[j] & EG_ACCESS_WRITE) != 0;
@@ -409,6 +412,11 @@ void other_leaf(const Node& n, DiffNode& dn, std::size_t ordinal,
                     if (writes && arg.plane >= 0) dn.overwrites.push_back(arg.plane);
                 }
                 dn.args.push_back(arg);
+            }
+            if (n.kind == Node::Child) {    // its reverse reads the values it was captured with a buffer for, and no other
+                for (std::size_t k = 0; k < n.child->request.vjp_planes.size(); ++k)
+                    if (n.child->request.vjp_role[k] == EG_CHILD_VALUE) dn.valued.push_back(dn.args[static_cast<std::size_t>(n.child->request.vjp_of[k])].plane);
+                return;
             }
             dn.valued = dn.reads;
             dn.valued.insert(dn.valued.end(), dn.kept_reads.begin(), dn.kept_reads.end());
@@ -575,6 +583,7 @@ std::unique_ptr<GraphDiff> diff_plan(Context& ctx,
         case Node::Compact: return n.compact.kept;
         case Node::Order: return n.order.order;
         case Node::Reorder: return n.reorder.order;
+        case Node::Child:
         case Node::Host: return n.hplanes.empty() ? nullptr : n.hplanes.front();
         default: return n.dst;
         }
@@ -631,6 +640,12 @@ std::unique_ptr<GraphDiff> diff_plan(Context& ctx,
             if (o->kind == Node::Host && o->host->vjp != nullptr)
                 for (std::size_t j = 0; j < o->hplanes.size(); ++j)
                     if (tensor(*o->hplanes[j]).dtype.code != kDLFloat && (o->haccess[j] & EG_ACCESS_READ) != 0) kept.insert(o->hplanes[j]);
+        for (const Node* o : others)    // the values the reverse of a child graph has a buffer for
+            if (o->kind == Node::Child)
+                for (std::size_t k = 0; k < o->child->request.vjp_planes.size(); ++k) {
+                    eg_plane_s* const p = o->child->request.planes[static_cast<std::size_t>(o->child->request.vjp_of[k])];
+                    if (o->child->request.vjp_role[k] == EG_CHILD_VALUE && tensor(*p).dtype.code != kDLFloat) kept.insert(p);
+                }
         for (const Node* o : others) // the order a reorder's transpose scatters
                                      // through is kept like a vjp's int planes
             if (o->kind == Node::Reorder)
@@ -743,6 +758,9 @@ std::unique_ptr<GraphDiff> diff_plan(Context& ctx,
                 if (node.kind == Node::Host)
                     refuse(EG_NOT_WRITTEN, "eg_record_end: host node '" + node.host->name + "' writes planes the tape tracks inside a WHILE body; the loop's window rebuilds its states by "
                            "re-running the body and does not call a host node again");
+                if (node.kind == Node::Child)
+                    refuse(EG_NOT_WRITTEN, "eg_record_end: " + child_label(node.child->request.name) + " writes planes the tape tracks inside a WHILE body; the loop's window rebuilds its "
+                           "states over copies of its planes, and a captured graph runs only over the arrays it was captured with");
                 // The window rebuild re-launches plans; it has no re-run of an
                 // int copy, a sort or a compaction.
                 if (node.kind != Node::Launch && !node.overwrites.empty())
@@ -916,6 +934,7 @@ void graph_reverse(Context& ctx, eg_graph_s* graph,
     if (ctx.rec != nullptr || ctx.dev_rec != nullptr) refuse(EG_BAD_REQUEST, "eg_graph_reverse while recording (eg_record_begin .. eg_record_end)");
     GraphDiff* tape = nullptr;
     if (device_graph(ctx, graph)) {
+        device_refuse_in_capture(ctx, "eg_graph_reverse");
         tape = device_graph_diff(ctx, graph);
     } else {
         check_handle(ctx.graphs, graph, "graph");
@@ -1277,8 +1296,10 @@ void graph_reverse(Context& ctx, eg_graph_s* graph,
     };
     // The adjoints @p adjoint of the planes the run, copy, sum reduce, transform or product @p node (leaf @p i) wrote, pulled back to what it read.
     const auto transpose = [&](const DiffNode& node, std::size_t i, std::vector<Bytes>& adjoint, int taint) {
-        // a host node declared not bit-reproducible taints what it passes on, as a cross-sample scatter-add does
-        const int origin = node.kind == Node::Host && node.host->not_bitwise ? d.plan.leaves[i].node : taint;
+        // a host node or a child graph declared not bit-reproducible taints what it passes on, as a cross-sample scatter-add does
+        const bool not_bitwise = (node.kind == Node::Host && node.host->not_bitwise)
+            || (node.kind == Node::Child && (node.child->request.flags & EG_CHILD_NOT_BITWISE) != 0);
+        const int origin = not_bitwise ? d.plan.leaves[i].node : taint;
         const auto give = [&](int plane, Bytes bytes) {
             Contribution c;
             c.node = static_cast<int>(i);
@@ -1315,6 +1336,46 @@ void graph_reverse(Context& ctx, eg_graph_s* graph,
             host_vjp_run(ctx, host, static_cast<std::int32_t>(n), primals.data(), adjoints_in.data(), adjoints_out.data());
             for (std::size_t j = 0; j < n; ++j)
                 if (adjoints_out[j] != nullptr) give(node.args[j].plane, std::move(grads[j]));
+            return;
+        }
+        if (node.kind == Node::Child) {
+            const ChildGraph& child = node.child->request;
+            if (node.child->vjp_exec == 0)
+                refuse(EG_BAD_REQUEST, "eg_graph_reverse: a gradient flows through " + child_label(child.name) + " (leaf " + std::to_string(d.plan.leaves[i].node) + "), which has no reverse graph");
+            // A plane that is its own value buffer holds what the forward left in it: it is lent the value the node read, and given back.
+            struct Lent {
+                char* at;
+                std::size_t bytes;
+                Bytes saved;
+            };
+            std::vector<Lent> lent;
+            for (std::size_t k = 0; k < child.vjp_planes.size(); ++k) {
+                const int plane = node.args[static_cast<std::size_t>(child.vjp_of[k])].plane;
+                char* const buffer = live(*child.vjp_planes[k]);
+                const std::size_t bytes = byte_count(*child.vjp_planes[k]);
+                if (child.vjp_role[k] == EG_CHILD_VALUE) {
+                    const char* const value = value_of(plane, i);
+                    if (value == buffer) continue;
+                    if (buffer == live(plane_of(plane))) {
+                        lent.push_back({ buffer, bytes, Bytes(bytes, D) });
+                        copy_bytes(D, lent.back().saved.data(), buffer, bytes);
+                    }
+                    copy_bytes(D, buffer, value, bytes);
+                } else if (child.vjp_role[k] == EG_CHILD_COTANGENT) {
+                    const std::size_t at = static_cast<std::size_t>(std::find(node.writes.begin(), node.writes.end(), plane) - node.writes.begin());
+                    copy_bytes(D, buffer, adjoint[at].data(), bytes);
+                } else {
+                    zero_memory(ctx, true, buffer, bytes);
+                }
+            }
+            device_child_reverse(ctx, *node.child);
+            for (const Lent& l : lent) copy_bytes(D, l.at, l.saved.data(), l.bytes);
+            for (std::size_t k = 0; k < child.vjp_planes.size(); ++k) {
+                if (child.vjp_role[k] != EG_CHILD_GRADIENT) continue;
+                Bytes grad(byte_count(*child.vjp_planes[k]), D);
+                copy_bytes(D, grad.data(), live(*child.vjp_planes[k]), byte_count(*child.vjp_planes[k]));
+                give(node.args[static_cast<std::size_t>(child.vjp_of[k])].plane, std::move(grad));
+            }
             return;
         }
         Bytes& dy = adjoint.front();
@@ -1700,6 +1761,9 @@ void graph_reverse(Context& ctx, eg_graph_s* graph,
         const std::string where = source.kind == Node::Host
             ? "the reverse of host node '" + source.host->name
                 + "', declared not bit-reproducible"
+            : source.kind == Node::Child
+            ? "the reverse of " + child_label(source.child->request.name)
+                + ", declared not bit-reproducible"
             : "a cross-sample scatter-add in the vjp of launch "
                 + std::to_string(origin) + ", whose summing order is not fixed";
         refuse(EG_BAD_REQUEST,
@@ -1842,7 +1906,8 @@ std::vector<StepPlane> step_graph_planes(Context& ctx, eg_graph_s* graph)
     for (const DiffNode& n : d.nodes)
         for (int p : n.writes) {
             out[static_cast<std::size_t>(p)].written = true;
-            if (n.kind == Node::Host && n.host->vjp == nullptr) out[static_cast<std::size_t>(p)].unreversed = n.host->name;
+            if (n.kind == Node::Host && n.host->vjp == nullptr) out[static_cast<std::size_t>(p)].unreversed = "host step '" + n.host->name + "'";
+            if (n.kind == Node::Child && n.child->vjp_exec == 0) out[static_cast<std::size_t>(p)].unreversed = child_label(n.child->request.name);
         }
     return out;
 }

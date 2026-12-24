@@ -55,7 +55,7 @@
 /* The interface, checked when this file compiles: one counter per door, no
  * minor counter, and every struct that crosses the door starts with its
  * uint32_t size word. */
-_Static_assert(EG_DOOR_VERSION_MAJOR == 9u, "the run door is major 9");
+_Static_assert(EG_DOOR_VERSION_MAJOR == 10u, "the run door is major 10");
 #define STARTS_WITH_SIZE(T)                                                    \
     _Static_assert(offsetof(struct T, struct_size) == 0                        \
             && _Generic(((struct T*)0)->struct_size, uint32_t: 1, default: 0), \
@@ -3709,6 +3709,412 @@ static void check_host_node_context_free(void) {
     struct host_log log = { 0 };
     eg_host_node* node = other != NULL ? host_node_make(other, "kept", host_scale, &log) : NULL;
     check(node != NULL && eg_ctx_free(other) == EG_OK && log.released == 1, "a host node still alive at eg_ctx_free releases its user data once");
+}
+
+/* ---- child graphs (eg_record_child_graph): the refusals that need no device
+ * ---- */
+
+/* One request to record a child graph, over the planes it declares and, for the
+ * reverse, the buffers it names. */
+struct child_request {
+    struct eg_child_graph_desc desc;
+    eg_plane* planes[3];
+    uint32_t access[3];
+    eg_plane* vjp_planes[3];
+    int32_t vjp_of[3];
+    uint32_t vjp_role[3];
+};
+
+/* A request named "kernel" over @p n planes; every pointer member points into
+ * the request itself. */
+static void child_request_init(struct child_request* r, eg_plane* const* planes,
+    const uint32_t* access, int32_t n)
+{
+    memset(r, 0, sizeof(*r));
+    for (int32_t i = 0; i < n; ++i)
+        r->planes[i] = planes[i], r->access[i] = access[i];
+    r->desc.struct_size = sizeof(r->desc);
+    r->desc.name        = "kernel";
+    r->desc.graph       = 0x1000;
+    r->desc.planes      = r->planes;
+    r->desc.access      = r->access;
+    r->desc.n_planes    = n;
+}
+
+/* Adds the reverse: its graph and n buffers, each (buffer, forward plane index,
+ * role). */
+static void child_request_vjp(struct child_request* r, int32_t n,
+    eg_plane* const* buffers, const int32_t* of, const uint32_t* roles)
+{
+    r->desc.vjp          = 0x2000;
+    r->desc.vjp_planes   = r->vjp_planes;
+    r->desc.vjp_of       = r->vjp_of;
+    r->desc.vjp_role     = r->vjp_role;
+    r->desc.n_vjp_planes = n;
+    for (int32_t k = 0; k < n; ++k)
+        r->vjp_planes[k] = buffers[k], r->vjp_of[k] = of[k],
+        r->vjp_role[k] = roles[k];
+}
+
+static int child_refused(eg_ctx* ctx, const struct eg_child_graph_desc* desc,
+    eg_status want, const char* sentence)
+{
+    const eg_status st = eg_record_child_graph(ctx, desc);
+    return st == want && reason_has(ctx, sentence);
+}
+
+static void check_child_graph_host(eg_ctx* ctx)
+{
+    double a[4] = { 1, 2, 3, 4 }, b[4] = { 0, 0, 0, 0 }, g[4] = { 0, 0, 0, 0 },
+           s[3] = { 0, 0, 0 }, foreign_data[4] = { 0, 0, 0, 0 };
+    int32_t n[4]      = { 1, 2, 3, 4 };
+    float f[4]        = { 0, 0, 0, 0 };
+    double strided[8] = { 0 }, frozen[4] = { 1, 2, 3, 4 };
+    struct tensor ta, tb, tg, ts, tn, tf, tst, tfz, tfo, tgone;
+    eg_ctx* other      = make_ctx();
+    eg_plane *pa       = wrap(ctx, &ta, a, 4, kDLFloat, 64),
+             *pb       = wrap(ctx, &tb, b, 4, kDLFloat, 64),
+             *pg       = wrap(ctx, &tg, g, 4, kDLFloat, 64);
+    eg_plane *ps       = wrap(ctx, &ts, s, 3, kDLFloat, 64),
+             *pn       = wrap(ctx, &tn, n, 4, kDLInt, 32),
+             *pf       = wrap(ctx, &tf, f, 4, kDLFloat, 32);
+    eg_plane* pgone    = wrap(ctx, &tgone, b, 4, kDLFloat, 64);
+    eg_plane* pforeign = other != NULL
+        ? wrap(other, &tfo, foreign_data, 4, kDLFloat, 64)
+        : NULL;
+    tensor_init(&tst, strided, 4, 64);
+    tst.managed.dl_tensor.dtype.code = kDLFloat;
+    int64_t stride2                  = 2;
+    tst.managed.dl_tensor.strides    = &stride2;
+    eg_plane* pst                    = NULL;
+    eg_plane* pfz                    = NULL;
+    tensor_init(&tfz, frozen, 4, 64);
+    tfz.managed.flags = DLPACK_FLAG_BITMASK_READ_ONLY;
+    if (!pa || !pb || !pg || !ps || !pn || !pf || !pgone || !pforeign
+        || eg_plane_wrap(ctx, &tst.managed, &pst) != EG_OK
+        || eg_plane_wrap(ctx, &tfz.managed, &pfz) != EG_OK
+        || eg_plane_free(ctx, pgone) != EG_OK) {
+        check(0, "child graph rows: planes made");
+        return;
+    }
+    const uint32_t rd = EG_ACCESS_READ, wr = EG_ACCESS_WRITE,
+                   rw       = EG_ACCESS_READ | EG_ACCESS_WRITE;
+    eg_plane* ab[2]         = { pa, pb };
+    const uint32_t rd_wr[2] = { rd, wr };
+    struct child_request r;
+    child_request_init(&r, ab, rd_wr, 2);
+
+    check(child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+              "eg_record_child_graph: not recording; a graph another library "
+              "captured runs only as a node of a recording (call "
+              "eg_record_begin first)")
+            && eg_record_child_graph(ctx, NULL) == EG_BAD_REQUEST
+            && reason_has(ctx, "not recording"),
+        "eg_record_child_graph: outside a recording it is refused BAD_REQUEST "
+        "by name, whatever the request holds");
+
+    check(
+        eg_record_begin(ctx) == EG_OK, "child graph rows: a recording opened");
+    check(eg_record_child_graph(NULL, &r.desc) == EG_BAD_REQUEST,
+        "eg_record_child_graph: a NULL context is refused BAD_REQUEST");
+    check(
+        child_refused(ctx, NULL, EG_BAD_REQUEST, "eg_child_graph_desc is NULL"),
+        "eg_record_child_graph: a NULL request is refused by name");
+    r.desc.struct_size = sizeof(r.desc) - 8;
+    check(child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+              "eg_child_graph_desc: size 72, this door's is 80"),
+        "eg_record_child_graph: a request of another size is refused with both "
+        "sizes");
+    r.desc.struct_size = sizeof(r.desc);
+    r.desc.name        = NULL;
+    check(child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+              "eg_child_graph_desc.name: required, not empty"),
+        "eg_record_child_graph: no name is refused by name");
+    r.desc.name = "";
+    check(child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+              "eg_child_graph_desc.name: required, not empty"),
+        "eg_record_child_graph: an empty name is refused by name");
+    r.desc.name  = "kernel";
+    r.desc.graph = 0;
+    check(child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+              "child graph 'kernel': the graph handle is 0"),
+        "eg_record_child_graph: a graph handle of 0 is refused naming the "
+        "node");
+    r.desc.graph = 0x1000;
+
+    int32_t counts[] = { 0, -1 };
+    int counts_ok    = 1;
+    for (int i = 0; i < 2; ++i) {
+        r.desc.n_planes = counts[i];
+        counts_ok       = counts_ok
+            && child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+                "child graph 'kernel': declare at least one plane it reads or "
+                "writes");
+    }
+    r.desc.n_planes = 2;
+    check(counts_ok,
+        "eg_record_child_graph: n_planes 0 and below 0 are refused: declare at "
+        "least one plane");
+    r.desc.planes       = NULL;
+    const int no_planes = child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+        "child graph 'kernel': n_planes 2 without planes and access");
+    r.desc.planes       = r.planes;
+    r.desc.access       = NULL;
+    const int no_access = child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+        "child graph 'kernel': n_planes 2 without planes and access");
+    r.desc.access       = r.access;
+    check(no_planes && no_access,
+        "eg_record_child_graph: planes or access missing is refused by name");
+
+    int access_ok = 1;
+    for (uint32_t bad = 0; bad <= 4; bad += 4) {
+        r.access[1] = bad;
+        access_ok   = access_ok
+            && child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+                bad == 0 ? "planes[1]: access 0 is not"
+                         : "planes[1]: access 4 is not");
+    }
+    r.access[1] = wr;
+    check(access_ok,
+        "eg_record_child_graph: an access other than READ, WRITE or both is "
+        "refused by name");
+    r.planes[0] = NULL;
+    const int null_plane
+        = child_refused(ctx, &r.desc, EG_BAD_REQUEST, "planes[0] is NULL");
+    r.planes[0]             = pgone;
+    const int freed_plane   = child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+        "planes[0]: plane is not a live handle of this context");
+    r.planes[0]             = pforeign;
+    const int foreign_plane = child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+        "planes[0]: plane is not a live handle of this context");
+    r.planes[0]             = pa;
+    check(null_plane && freed_plane && foreign_plane,
+        "eg_record_child_graph: a NULL, freed or foreign plane is refused by "
+        "name");
+    r.planes[1] = pa;
+    check(child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+              "planes[1] is declared twice (with planes[0])"),
+        "eg_record_child_graph: a plane declared twice is refused by name");
+    r.planes[1] = pst;
+    check(child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+              "planes[1]: the array must be contiguous"),
+        "eg_record_child_graph: a strided plane is refused by name");
+    r.planes[1] = pfz;
+    check(child_refused(
+              ctx, &r.desc, EG_BAD_REQUEST, "a read-only plane is written"),
+        "eg_record_child_graph: a read-only plane declared WRITE is refused by "
+        "name");
+    r.planes[1] = pb;
+
+    /* the reverse's members */
+    eg_plane* vb[1]         = { pg };
+    const int32_t of0[1]    = { 0 };
+    const uint32_t value[1] = { EG_CHILD_VALUE },
+                   cot[1]   = { EG_CHILD_COTANGENT },
+                   grad[1]  = { EG_CHILD_GRADIENT };
+    child_request_vjp(&r, 1, vb, of0, value);
+    r.desc.vjp = 0;
+    check(child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+              "child graph 'kernel': n_vjp_planes 1 without vjp"),
+        "eg_record_child_graph: reverse buffers with no reverse graph are "
+        "refused by name");
+    r.desc.vjp          = 0x2000;
+    r.desc.n_vjp_planes = -1;
+    const int negative  = child_refused(
+        ctx, &r.desc, EG_BAD_REQUEST, "child graph 'kernel': n_vjp_planes -1");
+    r.desc.n_vjp_planes  = 1;
+    r.desc.vjp_planes    = NULL;
+    const int no_buffers = child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+        "child graph 'kernel': n_vjp_planes 1 without vjp_planes, vjp_of and "
+        "vjp_role");
+    r.desc.vjp_planes    = r.vjp_planes;
+    r.desc.vjp_role      = NULL;
+    const int no_roles   = child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+        "child graph 'kernel': n_vjp_planes 1 without vjp_planes, vjp_of and "
+        "vjp_role");
+    r.desc.vjp_role      = r.vjp_role;
+    check(negative && no_buffers && no_roles,
+        "eg_record_child_graph: a negative count, or reverse arrays missing, "
+        "is refused by name");
+    r.vjp_of[0]       = 2;
+    const int of_high = child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+        "child graph 'kernel' vjp_planes[0]: vjp_of 2 is outside the 2 "
+        "declared planes");
+    r.vjp_of[0]       = -1;
+    const int of_low  = child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+        "child graph 'kernel' vjp_planes[0]: vjp_of -1 is outside the 2 "
+        "declared planes");
+    r.vjp_of[0]       = 0;
+    check(of_high && of_low,
+        "eg_record_child_graph: vjp_of outside the declared planes is refused "
+        "naming the buffer");
+    int roles_ok = 1;
+    for (uint32_t bad = 0; bad <= 4; bad += 4) {
+        r.vjp_role[0] = bad;
+        roles_ok      = roles_ok
+            && child_refused(
+                ctx, &r.desc, EG_BAD_REQUEST, "vjp_planes[0]: role");
+    }
+    r.vjp_role[0] = EG_CHILD_VALUE;
+    check(roles_ok,
+        "eg_record_child_graph: a role other than VALUE, COTANGENT or GRADIENT "
+        "is refused naming the buffer");
+    r.vjp_planes[0] = NULL;
+    const int null_buffer
+        = child_refused(ctx, &r.desc, EG_BAD_REQUEST, "vjp_planes[0] is NULL");
+    r.vjp_planes[0]          = pgone;
+    const int freed_buffer   = child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+        "vjp_planes[0]: plane is not a live handle of this context");
+    r.vjp_planes[0]          = pst;
+    const int strided_buffer = child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+        "vjp_planes[0]: the array must be contiguous");
+    r.vjp_planes[0]          = pg;
+    check(null_buffer && freed_buffer && strided_buffer,
+        "eg_record_child_graph: a NULL, freed or strided reverse buffer is "
+        "refused naming the buffer");
+
+    /* role against how the forward plane is declared: planes[0] = pa is READ,
+     * planes[1] = pb is WRITE */
+    r.vjp_of[0]                   = 1;
+    r.vjp_role[0]                 = EG_CHILD_VALUE;
+    const int value_unread        = child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+        "vjp_planes[0]: EG_CHILD_VALUE serves planes[1], which the graph does "
+        "not read");
+    r.vjp_of[0]                   = 0;
+    r.vjp_role[0]                 = EG_CHILD_COTANGENT;
+    const int cotangent_unwritten = child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+        "vjp_planes[0]: EG_CHILD_COTANGENT serves planes[0], which the graph "
+        "does not write");
+    r.vjp_of[0]                   = 1;
+    r.vjp_role[0]                 = EG_CHILD_GRADIENT;
+    const int gradient_unread     = child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+        "vjp_planes[0]: EG_CHILD_GRADIENT serves planes[1], which the graph "
+        "does not read");
+    check(value_unread && cotangent_unwritten && gradient_unread,
+        "eg_record_child_graph: VALUE of a plane not read, COTANGENT of one "
+        "not written, GRADIENT of one not read: refused naming the buffer");
+
+    eg_plane* an[2]         = { pa, pn };
+    const uint32_t rd_rw[2] = { rd, wr };
+    struct child_request ri;
+    child_request_init(&ri, an, rd_rw, 2);
+    eg_plane* gb[1]              = { pg };
+    const int32_t of_int_read[1] = { 1 };
+    ri.planes[1]                 = pn;
+    ri.access[1]                 = rd;
+    child_request_vjp(&ri, 1, gb, of_int_read, grad);
+    const int gradient_int  = child_refused(ctx, &ri.desc, EG_BAD_REQUEST,
+        "vjp_planes[0]: EG_CHILD_GRADIENT serves planes[1], which is not a "
+        "float plane");
+    ri.access[1]            = wr;
+    ri.vjp_role[0]          = EG_CHILD_COTANGENT;
+    const int cotangent_int = child_refused(ctx, &ri.desc, EG_BAD_REQUEST,
+        "vjp_planes[0]: EG_CHILD_COTANGENT serves planes[1], which is not a "
+        "float plane");
+    check(gradient_int && cotangent_int,
+        "eg_record_child_graph: COTANGENT or GRADIENT of a plane that is not "
+        "float is refused naming the buffer");
+
+    /* (plane, role) once: two buffers asking the same role of the same plane */
+    eg_plane* two_buffers[2]      = { pg, ps };
+    const int32_t of_a_twice[2]   = { 0, 0 };
+    const uint32_t value_twice[2] = { EG_CHILD_VALUE, EG_CHILD_VALUE };
+    child_request_vjp(&r, 2, two_buffers, of_a_twice, value_twice);
+    r.vjp_planes[1] = pb;
+    check(child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+              "vjp_planes[1]: EG_CHILD_VALUE of planes[0] is already served by "
+              "vjp_planes[0]"),
+        "eg_record_child_graph: the same plane and role twice is refused "
+        "naming the second buffer");
+
+    /* dtype and shape of the buffer against the forward plane */
+    eg_plane* odd[1] = { pf };
+    child_request_vjp(&r, 1, odd, of0, value);
+    const int dtype_differs = child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+        "vjp_planes[0]: the buffer's dtype differs from planes[0]'s");
+    odd[0]                  = ps;
+    child_request_vjp(&r, 1, odd, of0, value);
+    const int shape_differs = child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+        "vjp_planes[0]: the buffer's shape differs from planes[0]'s");
+    check(dtype_differs && shape_differs,
+        "eg_record_child_graph: a reverse buffer of another dtype or shape "
+        "than its forward plane is refused naming the buffer");
+
+    /* a buffer that is a forward plane, except a VALUE buffer that is its own
+     * read-only plane */
+    eg_plane* own[1] = { pa };
+    child_request_vjp(&r, 1, own, of0, cot);
+    r.access[0]                  = rw;
+    r.vjp_of[0]                  = 0;
+    const int cotangent_is_plane = child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+        "vjp_planes[0]: the buffer is declared plane planes[0]; capture the "
+        "reverse over a buffer of its own");
+    r.vjp_role[0]                = EG_CHILD_VALUE;
+    const int value_is_written_plane
+        = child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+            "vjp_planes[0]: the buffer is declared plane planes[0]; capture "
+            "the reverse over a buffer of its own");
+    r.access[0]                    = rd;
+    r.vjp_planes[0]                = pb;
+    r.vjp_of[0]                    = 0;
+    const int value_is_other_plane = child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+        "vjp_planes[0]: the buffer is declared plane planes[1]; capture the "
+        "reverse over a buffer of its own");
+    check(cotangent_is_plane && value_is_written_plane && value_is_other_plane,
+        "eg_record_child_graph: a reverse buffer that is a declared plane is "
+        "refused naming both, unless it is a VALUE buffer of its own plane "
+        "declared read only");
+
+    /* a buffer that another node of the recording uses */
+    struct host_log log = { 0 };
+    eg_host_node* node  = host_node_make(ctx, "earlier", host_scale, &log);
+    eg_plane* gbuf[1]   = { pg };
+    child_request_vjp(&r, 1, gbuf, of0, value);
+    const int earlier = node != NULL
+        && host_call1(ctx, node, pg, EG_ACCESS_READ) == EG_OK
+        && child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+            "vjp_planes[0]: the buffer is a plane of another node of the "
+            "recording; capture the reverse over a buffer of its own");
+    check(earlier,
+        "eg_record_child_graph: a reverse buffer that another node of the "
+        "recording uses is refused naming the buffer");
+
+    /* a request that passes every check on a host context: refused by name, and
+     * the recording is as it was */
+    eg_plane* own_read[1] = { pa };
+    child_request_init(&r, ab, rd_wr, 2);
+    child_request_vjp(&r, 1, own_read, of0, value);
+    const char* host_sentence
+        = "child graph 'kernel': a host context records no driver graph; a "
+          "graph another library captured is device work and runs in a "
+          "recording of a device context";
+    const int own_value
+        = child_refused(ctx, &r.desc, EG_NOT_WRITTEN, host_sentence);
+    child_request_init(&r, ab, rd_wr, 2);
+    const int plain
+        = child_refused(ctx, &r.desc, EG_NOT_WRITTEN, host_sentence);
+    eg_graph* graph = NULL;
+    struct eg_graph_description d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    check(own_value && plain && eg_record_end(ctx, NULL, &graph) == EG_OK
+            && eg_graph_describe(ctx, graph, &d) == EG_OK && d.n_nodes == 1
+            && d.nodes[0].kind == EG_GNODE_HOST,
+        "eg_record_child_graph: on a host context a request that passes every "
+        "check (a VALUE buffer that is its own read-only plane included) is "
+        "refused NOT_WRITTEN by name, and the recording holds only what was "
+        "recorded before");
+    check(eg_graph_free(ctx, graph) == EG_OK
+            && eg_host_node_free(ctx, node) == EG_OK && log.released == 1,
+        "child graph rows: the graph and the node released");
+
+    eg_record_abort(
+        ctx); /* a row that failed before its end leaves nothing open */
+    eg_plane_free(ctx, pa), eg_plane_free(ctx, pb), eg_plane_free(ctx, pg),
+        eg_plane_free(ctx, ps), eg_plane_free(ctx, pn), eg_plane_free(ctx, pf),
+        eg_plane_free(ctx, pst), eg_plane_free(ctx, pfz);
+    eg_plane_free(other, pforeign);
+    eg_ctx_free(other);
 }
 
 /* ---- checked units: the fault cell of the generated checks ---- */
@@ -7653,8 +8059,8 @@ static void check_retired_names(void) {
         check(dlsym(RTLD_DEFAULT, entries[i]) == NULL, what);
     }
     check(dlsym(RTLD_DEFAULT, "eg_emulated_layout") != NULL, "eg_emulated_layout is exported");
-    check(EG_DOOR_VERSION_MAJOR == 9u && EG_META_SCHEMA_MAJOR == 6u,
-        "the run door is major 9; the unit meta is schema major 6");
+    check(EG_DOOR_VERSION_MAJOR == 10u && EG_META_SCHEMA_MAJOR == 6u,
+        "the run door is major 10; the unit meta is schema major 6");
 }
 
 /* ---- typed uniforms: the conversion table, and the sentences around it ----
@@ -8870,7 +9276,7 @@ static void check_scan(eg_ctx* ctx) {
     d.struct_size = sizeof(d);
     memset(many, 0, 100 * sizeof(double));
     ok = eg_record_begin(ctx) == EG_OK && scan_do(ctx, px, pm, EG_SCAN_MAX, EG_SCAN_EXCLUSIVE) == EG_OK && eg_record_end(ctx, NULL, &g) == EG_OK &&
-         many[0] == 0.0 && eg_graph_describe(ctx, g, &d) == EG_OK && d.n_nodes == 1 && d.nodes[0].kind == EG_GNODE_SCAN &&
+         many[0] == 0.0 && eg_graph_describe(ctx, g, &d) == EG_OK && d.n_nodes == 1 && d.nodes[0].kind == EG_GNODE_SCAN && d.nodes[0].side == EG_GSIDE_HOST &&
          d.nodes[0].n_planes == 2 && d.nodes[0].planes[0] == px && d.nodes[0].access[0] == 1 && d.nodes[0].planes[1] == pm && d.nodes[0].access[1] == 2;
     x[0] = 5.0;
     x[1] = 9.0;
@@ -14034,6 +14440,7 @@ int main(int argc, char** argv) {
             check_host_node_recorded(ctx, unit);
             check_host_node_structure(ctx, unit);
             check_host_node_context_free();
+            check_child_graph_host(ctx);
             check_checked_units(ctx);
             eg_host_threads(ctx, 1);
             eg_unit_free(ctx, c1);
