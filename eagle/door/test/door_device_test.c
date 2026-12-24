@@ -3413,6 +3413,37 @@ static void step_graph_device(eg_ctx* ctx, const char* dev_lib) {
               "a device step graph holding a conditional refused NOT_WRITTEN by name (the host takes it)");
         dsteps_free(ctx, &g);
     }
+    {   /* a host node: refused by name, its function never called */
+        eg_status s = dsteps_new(ctx, plain, plain, 1, &g);
+        struct node_log log = { 0 };
+        struct eg_host_node_desc nd;
+        memset(&nd, 0, sizeof(nd));
+        nd.struct_size = sizeof(nd);
+        nd.name = "outside";
+        nd.fn = node_triple;
+        nd.user = &log;
+        eg_host_node* node = NULL;
+        eg_graph* graph = NULL;
+        const uint32_t reads = EG_ACCESS_READ;
+        int ok = s == EG_OK && eg_host_node_new(ctx, &nd, &node) == EG_OK && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, g.p2, NULL) == EG_OK &&
+                 eg_host_call(ctx, node, 1, &g.pl[0], &reads) == EG_OK && eg_record_end(ctx, NULL, &graph) == EG_OK;
+        eg_runner* r = NULL;
+        struct eg_runner_desc d;
+        memset(&d, 0, sizeof(d));
+        d.struct_size = sizeof(d);
+        d.n_plans = 1;
+        d.plans = &g.p1;
+        d.max_steps = 1000;
+        d.step_graphs
+            = &(struct eg_step_graph){ sizeof(struct eg_step_graph), 0, graph },
+            d.n_step_graphs = 1;
+        ok = ok && refused(eg_runner_new(ctx, &d, &r), EG_BAD_REQUEST, ctx, "host node 'outside' cannot run inside the captured loop") && r == NULL && log.calls == 0;
+        check(ok, "a device step graph holding a host node refused BAD_REQUEST by name, and the node's function never ran");
+        eg_runner_free(ctx, r);
+        eg_graph_free(ctx, graph);
+        eg_host_node_free(ctx, node);
+        dsteps_free(ctx, &g);
+    }
     {   /* an active set (every 4, a reorder): the graph runs ahead of each launch */
         int ok = dsteps_case(ctx, active, plain, 4, 0, 1, 1, 0, &g) && dsteps_case(ctx, plain, plain, 0, 0, 1, 0, 52, &p);
         /* the captured loop runs whole intervals of 4 launches: 13 of them to finish at step 50, so 52 steps with the graph each */

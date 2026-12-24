@@ -2374,6 +2374,12 @@ void device_runner_new(
     if (cap >= 0xFFFFFFFFll)
         refuse(EG_BAD_REQUEST, "max_steps " + std::to_string(d.max_steps) + ": the device loop counts launches in "
                "uint32");
+    if (!(d.flags & EG_RUN_RECORD) && d.events != EG_EVENTS_REFINE)    // a recorded or refined run launches its step graphs from the host
+        for (std::int32_t i = 0; i < d.n_step_graphs; ++i)
+            for (const Piece& piece : reinterpret_cast<const DeviceGraph*>(d.step_graphs[i].graph)->pieces)
+                if (piece.host != nullptr)
+                    refuse(EG_BAD_REQUEST, "step_graphs[" + std::to_string(i) + "]: " + host_node_label(*piece.host) + " cannot run inside the captured loop: the loop is one "
+                           "device graph, and a host node runs on the calling thread between two captures");
     auto* runner = new eg_runner_s;
     try {
         runner->plans.assign(d.plans, d.plans + d.n_plans);
