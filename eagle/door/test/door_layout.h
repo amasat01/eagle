@@ -666,6 +666,7 @@ static_assert((EG_CAP_COND_IF_ELSE) == ((UINT64_C(1) << 2)), "EG_CAP_COND_IF_ELS
 static_assert((EG_CAP_COND_SWITCH) == ((UINT64_C(1) << 3)), "EG_CAP_COND_SWITCH: value");
 static_assert((EG_CAP_DEVICE) == ((UINT64_C(1) << 1)), "EG_CAP_DEVICE: value");
 static_assert((EG_CAP_HOST) == ((UINT64_C(1) << 0)), "EG_CAP_HOST: value");
+static_assert((EG_CHILD_CONSTANT) == ((1u << 1)), "EG_CHILD_CONSTANT: value");
 static_assert((EG_CHILD_COTANGENT) == (2u), "EG_CHILD_COTANGENT: value");
 static_assert((EG_CHILD_GRADIENT) == (3u), "EG_CHILD_GRADIENT: value");
 static_assert((EG_CHILD_NOT_BITWISE) == ((1u << 0)), "EG_CHILD_NOT_BITWISE: value");
@@ -682,7 +683,7 @@ static_assert((EG_DISPATCH_MAX_BRANCHES) == (16), "EG_DISPATCH_MAX_BRANCHES: val
 static_assert((EG_DISPATCH_POLICY_SEGMENTED) == (1), "EG_DISPATCH_POLICY_SEGMENTED: value");
 static_assert((EG_DISPATCH_POLICY_SWITCH) == (0), "EG_DISPATCH_POLICY_SWITCH: value");
 static_assert((EG_DISPATCH_POLICY_UNPRICED) == (2), "EG_DISPATCH_POLICY_UNPRICED: value");
-static_assert((EG_DOOR_VERSION_MAJOR) == (10u), "EG_DOOR_VERSION_MAJOR: value");
+static_assert((EG_DOOR_VERSION_MAJOR) == (11u), "EG_DOOR_VERSION_MAJOR: value");
 static_assert((EG_ENTRY_CHECKED) == ((1u << 3)), "EG_ENTRY_CHECKED: value");
 static_assert((EG_ENTRY_DEVICE) == ((1u << 0)), "EG_ENTRY_DEVICE: value");
 static_assert((EG_ENTRY_GEMM) == ((1u << 2)), "EG_ENTRY_GEMM: value");

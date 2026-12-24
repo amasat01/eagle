@@ -333,6 +333,7 @@ void runner_reset(Context& ctx, eg_runner_s* runner)
     for (const eg_plan_s* p : runner->plans) check_bound(*p);
     eg_plan_s& first = *runner->plans[0];
     const bool device = first.structure == EG_STRUCTURE_DEVICE;
+    if (device) device_refuse_in_capture(ctx, "eg_runner_reset");
     ActiveState& a = runner->act;
     const DLTensor& t = first.bindings[static_cast<std::size_t>(first.unit->finish.mask_slot)].plane->tensor->dl_tensor;
     if (runner->active && a.reorder && a.reorders != a.restored_at) {    // planes of a run that left them permuted: sample order first

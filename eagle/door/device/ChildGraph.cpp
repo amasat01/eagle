@@ -24,6 +24,16 @@ void check(CUresult r, const std::string& what)
         refuse(EG_FAULT, what + " failed: " + driver_error_text(r));
 }
 
+/** @brief Refuse BAD_REQUEST the handle given for @p who, for the reason @p why. */
+[[noreturn]] void refuse_handle(const std::string& who, const std::string& why)
+{
+    refuse(EG_BAD_REQUEST,
+        who + ": the handle is not a graph the driver can add as a child ("
+            + why
+            + "); pass the captured graph (torch: "
+              "CUDAGraph(keep_graph=True).raw_cuda_graph())");
+}
+
 /** @brief The nodes of @p graph; refuses BAD_REQUEST a handle the driver knows no
  * graph by. */
 std::vector<CUgraphNode> nodes_of(const std::string& who, CUgraph graph)
@@ -32,9 +42,7 @@ std::vector<CUgraphNode> nodes_of(const std::string& who, CUgraph graph)
     std::size_t n = 0;
     if (const CUresult r = cuGraphGetNodes_(graph, nullptr, &n);
         r != CUDA_SUCCESS)
-        refuse(EG_BAD_REQUEST,
-            who + ": the driver knows no graph by the handle ("
-                + driver_error_text(r) + "); pass a CUgraph that is alive");
+        refuse_handle(who, std::string("the driver knows no graph by it: ") + driver_error_text(r));
     std::vector<CUgraphNode> nodes(n);
     if (n != 0)
         check(cuGraphGetNodes_(graph, nodes.data(), &n),
@@ -103,24 +111,21 @@ std::uint64_t child_clone(
     cuuint64_t flags = 0;
     if (cuGraphExecGetFlags_(reinterpret_cast<CUgraphExec>(graph), &flags)
         == CUDA_SUCCESS)
-        refuse(EG_BAD_REQUEST,
-            who
-                + ": the handle is an executable graph, which the driver "
-                  "cannot add to another; pass the graph it was instantiated "
-                  "from");
+        refuse_handle(who, "it is an executable graph");
     const CUgraph original = reinterpret_cast<CUgraph>(graph);
     each_type(who, original, [&](CUgraphNodeType type) {
         if (const char* kind = refused_in_child(type))
             refuse(EG_NOT_WRITTEN,
-                who + ": the graph holds a " + kind
+                who + " holds a " + kind
                     + " node, which the driver does not take inside a child "
-                      "graph; capture it over memory allocated before the "
-                      "capture, with no conditional");
+                      "graph (an array made inside the capture, or a "
+                      "capture_if or capture_while of its library); capture it "
+                      "without one");
         if (const char* kind = in_body ? refused_in_body(type) : nullptr)
             refuse(EG_NOT_WRITTEN,
-                who + ": the graph holds a " + kind
-                    + " node, which the driver does not take inside a "
-                      "conditional arm or a loop body; record it outside them");
+                who + " holds a node of type '" + kind
+                    + "', which a conditional or loop body cannot hold; record "
+                      "it outside the conditional");
     });
     CUgraph clone = nullptr;
     if (const CUresult r = cuGraphClone_(&clone, original); r != CUDA_SUCCESS)
@@ -176,18 +181,18 @@ void child_instance_free(std::uint64_t exec) noexcept
 
 void refuse_child(const std::string& who, int result)
 {
-    const auto r           = static_cast<CUresult>(result);
-    const std::string said = std::string(" (") + driver_error_text(r) + ")";
+    const auto r = static_cast<CUresult>(result);
     if (r == CUDA_ERROR_NOT_SUPPORTED)
         refuse(EG_NOT_WRITTEN,
             who
-                + ": the graph holds a node the driver does not take inside a "
-                  "child graph"
-                + said);
+                + " holds a node the driver does not take inside a child graph "
+                  "(cudaErrorNotSupported); capture it without allocations or "
+                  "conditional nodes");
     if (r == CUDA_ERROR_INVALID_VALUE || r == CUDA_ERROR_INVALID_HANDLE)
-        refuse(EG_BAD_REQUEST,
-            who + ": the driver cannot add the graph as a child graph" + said);
-    refuse(EG_FAULT, who + ": the driver did not add the child graph" + said);
+        refuse_handle(who, driver_error_text(r));
+    refuse(EG_FAULT,
+        who + ": the driver refused to add it to the capture ("
+            + driver_error_text(r) + "); the recording is as before");
 }
 
 } // namespace door

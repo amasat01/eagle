@@ -102,7 +102,7 @@ extern "C" {
 
 /* ---- version ------------------------------------------------------------- */
 
-#define EG_DOOR_VERSION_MAJOR 10u
+#define EG_DOOR_VERSION_MAJOR 11u
 
 /* ---- status: one value per refusal kind ---------------------------------- */
 
@@ -1666,12 +1666,16 @@ eg_status eg_host_call(eg_ctx* ctx, eg_host_node* node, int32_t n_planes, eg_pla
  * every gradient that flows through the node is reported not bitwise by
  * ``eg_graph_reverse``, as for EG_HOST_NODE_NOT_BITWISE. */
 #define EG_CHILD_NOT_BITWISE (1u << 0)
+/** ``eg_child_graph_desc.flags``: the node is held constant in a reverse, as a
+ * launch listed in ``eg_record_end_desc.constants`` is: ``eg_graph_reverse``
+ * skips it and no gradient passes through it. Not together with a ``vjp``. */
+#define EG_CHILD_CONSTANT (1u << 1)
 
 /** INPUT to ``eg_record_child_graph``: 80 bytes, no implicit padding (LP64, as
  * the layout pin asserts). */
 struct eg_child_graph_desc {
     uint32_t struct_size;
-    uint32_t flags; /**< EG_CHILD_NOT_BITWISE, or 0 */
+    uint32_t flags; /**< EG_CHILD_NOT_BITWISE, EG_CHILD_CONSTANT, or 0 */
     uint64_t graph; /**< a CUgraph another library captured; the door clones it
                        at the call */
     uint64_t vjp;   /**< 0, or the CUgraph of its reverse; cloned at the call */
@@ -1707,9 +1711,14 @@ struct eg_child_graph_desc {
  * and the description follow from them, and a declaration that lies is the
  * caller's fault, which the door cannot see. Per context the door keeps, for
  * each graph handle recorded by a live graph or the open recording, the memory
- * of its declared planes: the same handle recorded again over other memory is
- * refused, because a captured graph keeps the arrays it was captured with; this
- * table is state of the context.
+ * of its declared planes (for a ``vjp`` handle, of its buffers): the same handle
+ * recorded again over other memory is refused, because a captured graph keeps
+ * the arrays it was captured with; this table is state of the context. The
+ * driver may give a graph made later the handle of one the caller destroyed:
+ * such a handle can only be refused here, never taken over other memory than
+ * the entry's. A caller that meets this frees the ``eg_graph`` that holds the
+ * entry first, or keeps its captured graph alive for as long as that
+ * ``eg_graph`` lives.
  * ``eg_graph_describe`` shows the node as EG_GNODE_CHILD, its ``unit`` the
  * name; a child graph cannot be switched off with
  * ``eg_graph_node_enable``.
@@ -1721,11 +1730,16 @@ struct eg_child_graph_desc {
  * once on the context's stream, and adds each GRADIENT buffer into the adjoint
  * of the float plane it serves (a plane declared READ|WRITE has its adjoint
  * replaced). With no ``vjp``, a gradient that flows through the node is refused
- * by name by ``eg_graph_reverse``. The checks run before the driver is asked,
+ * by name by ``eg_graph_reverse``, unless EG_CHILD_CONSTANT holds it constant.
+ * The reverse buffers belong to the reverse graph alone: a node recorded later
+ * that names memory of one is refused BAD_REQUEST by name, the recording as it
+ * was. A VALUE buffer may be its own plane when the graph only reads it and no
+ * later node writes it: ``eg_record_end`` with EG_RECORD_DIFF refuses such a
+ * write NOT_WRITTEN by name, the recording left open. The checks run before the driver is asked,
  * and a refusal changes nothing (the recording is as before the call, and the
  * driver's last error is cleared):
  * BAD_REQUEST: not recording; ``desc`` NULL or of another size; ``name`` NULL
- * or empty; ``graph`` 0; ``n_planes`` below 1 or
+ * or empty; an unknown flag; EG_CHILD_CONSTANT with a ``vjp``; ``graph`` 0; ``n_planes`` below 1 or
  * ``planes`` or ``access`` NULL; an access other than 1, 2 or 3; a plane NULL,
  * freed, of another context, declared twice or not contiguous; ``vjp`` 0 with
  * ``n_vjp_planes`` above 0; a negative ``n_vjp_planes``, or ``vjp_planes``,
@@ -1734,11 +1748,11 @@ struct eg_child_graph_desc {
  * the node does not read, COTANGENT of a plane it does not write or that is not
  * float, GRADIENT of a plane it does not read or that is not float, the same
  * (plane, role) twice, a dtype or shape different from the forward plane's, a
- * buffer over the memory of one of ``planes`` or of a plane of another node
- * recorded so far (except a VALUE buffer that is its own plane, declared read
- * only: the reverse lends it the value the node read and gives it back what it
- * holds); on a device context also a plane
- * that is not memory of its device, a graph recorded before over other memory,
+ * buffer over the memory of one of ``planes``, of another reverse buffer or of a
+ * plane of another node recorded so far (except a VALUE buffer that is its own
+ * plane, declared read only); on a device context also a plane
+ * that is not memory of its device, a graph or a ``vjp`` recorded before over
+ * other memory,
  * and a handle the driver cannot add as a child graph (an executable graph).
  * NOT_WRITTEN: a host context (a driver graph is device work); a graph that
  * holds a memory allocation, a memory free or a conditional node, which the
@@ -2330,8 +2344,10 @@ eg_status eg_device_props(eg_ctx* ctx, int32_t device, struct eg_device_props* o
  *  and done by the first later call of any context that queues work once the
  * capture has ended. A call that queues work (a launch, run, copy, reduce,
  * scan, compaction, order, reorder, transform or product, a plan's or runner's
- *  run, a graph's launch or reverse, a clear, an index count, an event's record
- * or wait) on a device context with no recording of
+ *  run or reset, ``eg_reverse``, a graph's launch or reverse, a clear, an index
+ * count, a bind that makes or zeroes what a plan owns beside the array, a host
+ * call, an event's record or wait) or waits for the stream in scope
+ * (``eg_sync``, ``eg_stream_sync``) on a device context with no recording of
  * its own open is refused BAD_REQUEST, before the driver is asked, also when
  * the stream in scope is itself captured (EG_STREAM_CAPTURED) or a capture
  * blocks the queue it orders with (EG_STREAM_BESIDE_CAPTURE), and the capture

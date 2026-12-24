@@ -592,7 +592,9 @@ void host_call(Context& ctx, eg_host_node_s* node, std::int32_t n_planes,
     eg_plane_s* const* planes, const std::uint32_t* access)
 {
     Node n = host_node_check(ctx, node, n_planes, planes, access);
-    if (!record(ctx, std::move(n))) host_node_run(ctx, n);
+    if (record(ctx, std::move(n))) return;
+    if (ctx.dev.ordinal >= 0) device_refuse_in_capture(ctx, "eg_host_call");    // it waits for the stream, and its function may queue there
+    host_node_run(ctx, n);
 }
 
 void node_hold(const Node& n) { retain(n); }
@@ -1322,6 +1324,16 @@ ChildGraph check_child_graph(Context& ctx, const eg_child_graph_desc& d)
     c.graph              = d.graph;
     c.vjp                = d.vjp;
     const std::string at = "child graph '" + c.name + "'";
+    const std::uint32_t known = EG_CHILD_NOT_BITWISE | EG_CHILD_CONSTANT;
+    if ((d.flags & ~known) != 0)
+        refuse(EG_BAD_REQUEST,
+            at + ": eg_child_graph_desc.flags: unknown bits "
+                + std::to_string(d.flags & ~known));
+    if ((d.flags & EG_CHILD_CONSTANT) != 0 && d.vjp != 0)
+        refuse(EG_BAD_REQUEST,
+            at
+                + ": EG_CHILD_CONSTANT with a vjp; a child graph has a reverse "
+                  "or is held constant");
     if (d.graph == 0)
         refuse(EG_BAD_REQUEST, at + ": the graph handle is 0");
     if (d.n_planes < 1)

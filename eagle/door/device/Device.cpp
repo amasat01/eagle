@@ -411,6 +411,13 @@ struct Piece {
     std::shared_ptr<Node> host;                         ///< a host call, holding its references (node_hold) until the graph drops the step
 };
 
+/** @brief A buffer the reverse graph of a recorded child graph owns: vjp_planes[@c index] of child graph @c child. */
+struct ReverseBuffer {
+    const eg_plane_s* plane;
+    std::string child;
+    std::size_t index;
+};
+
 struct DeviceRecording {
     std::vector<Piece> pieces;                          ///< the steps closed so far: the capture in progress is the one after them
     std::vector<std::size_t> plan_piece;                ///< per recorded launch (as ``plans``): the index in ``pieces`` its capture will have
@@ -427,6 +434,7 @@ struct DeviceRecording {
     std::map<int, std::size_t> plan_of_node;            ///< shape node of a device launch -> its index in ``plans``
     std::vector<std::unique_ptr<HostHook>> hooks;       ///< the host nodes captured so far
     std::vector<std::shared_ptr<ChildNode>> children;   ///< the child graphs recorded, each holding its planes and clones
+    std::vector<ReverseBuffer> buffers;                 ///< the buffers their reverse graphs own, which no other node may name
     std::shared_ptr<StepFailure> failure;               ///< shared by the hooks and, once recorded, the graph
     DeviceCapture* capture = nullptr;
     std::uint64_t stream = 0;                           ///< the stream captured, in scope while recording
@@ -538,10 +546,12 @@ void release_hooks(
     hooks.clear();
 }
 
-/** @brief The bytes each declared plane of @p child spans, in address order: what the context's table compares. */
-std::vector<std::pair<const void*, std::size_t>> child_memory(const ChildGraph& child) {
-    std::vector<std::pair<const void*, std::size_t>> memory;
-    for (const eg_plane_s* p : child.planes) {
+using Memory = std::vector<std::pair<const void*, std::size_t>>;
+
+/** @brief The bytes each of @p planes spans, in address order: what the context's table compares. */
+Memory memory_of(const std::vector<eg_plane_s*>& planes) {
+    Memory memory;
+    for (const eg_plane_s* p : planes) {
         const DLTensor& t = p->tensor->dl_tensor;
         memory.emplace_back(static_cast<const char*>(t.data) + t.byte_offset, static_cast<std::size_t>(elements(t)) * t.dtype.bits / 8 * t.dtype.lanes);
     }
@@ -555,10 +565,20 @@ void child_drop_clones(ChildNode& child) noexcept {
     child_graph_free(std::exchange(child.vjp, 0));
 }
 
-/** @brief Take what a recorded child graph holds: its planes and its entry of the context's table. */
+/** @brief The driver graphs @p child names, its own and its reverse's when it has one, each with the planes it was captured over. */
+std::vector<std::pair<std::uint64_t, const std::vector<eg_plane_s*>*>> named_graphs(const ChildGraph& child)
+{
+    std::vector<std::pair<std::uint64_t, const std::vector<eg_plane_s*>*>> named{ { child.graph, &child.planes } };
+    if (child.vjp != 0) named.emplace_back(child.vjp, &child.vjp_planes);
+    return named;
+}
+
+/** @brief Take what a recorded child graph holds: its planes and the entries of its graphs in the context's table. */
 void child_hold(Context& ctx, const ChildNode& child) {
-    DeviceState::ChildMemory& entry = ctx.dev.child_graphs[child.request.graph];
-    if (entry.holders++ == 0) entry.planes = child_memory(child.request);
+    for (const auto& [graph, planes] : named_graphs(child.request)) {
+        DeviceState::ChildMemory& entry = ctx.dev.child_graphs[graph];
+        if (entry.holders++ == 0) entry.planes = memory_of(*planes);
+    }
     for (eg_plane_s* p : child.request.planes) ++p->refs;
     for (eg_plane_s* p : child.request.vjp_planes) ++p->refs;
 }
@@ -580,8 +600,10 @@ void children_end(const Context& ctx, const std::vector<std::shared_ptr<ChildNod
 void release_children(Context& ctx, std::vector<std::shared_ptr<ChildNode>>& children) noexcept {
     children_end(ctx, children);
     for (const std::shared_ptr<ChildNode>& c : children) {
-        const auto entry = ctx.dev.child_graphs.find(c->request.graph);
-        if (entry != ctx.dev.child_graphs.end() && --entry->second.holders == 0) ctx.dev.child_graphs.erase(entry);
+        for (const auto& named : named_graphs(c->request)) {
+            const auto entry = ctx.dev.child_graphs.find(named.first);
+            if (entry != ctx.dev.child_graphs.end() && --entry->second.holders == 0) ctx.dev.child_graphs.erase(entry);
+        }
         for (eg_plane_s* p : c->request.planes) plane_release(ctx, p);
         for (eg_plane_s* p : c->request.vjp_planes) plane_release(ctx, p);
     }
@@ -984,13 +1006,25 @@ eg_gnode_kind gnode_kind_of(Node::Kind k) {
     }
 }
 
-/** @brief Record the call of kind @p kind that touches @p uses in the shape of the recording on @p ctx (none: nothing). */
+/** @brief Refuse BAD_REQUEST @p plane, which @p what names, when it is memory of a reverse buffer of a child graph @p rec holds: the
+ *  reverse fills that buffer, so what another node stored or reads there would be another value. */
+void refuse_reverse_buffer(const DeviceRecording& rec, const eg_plane_s& plane, const std::string& what)
+{
+    for (const ReverseBuffer& b : rec.buffers)
+        if (host::overlaps(plane.tensor->dl_tensor, b.plane->tensor->dl_tensor))
+            refuse(EG_BAD_REQUEST, what + ": the array is memory of vjp_planes[" + std::to_string(b.index) + "] of " + child_label(b.child)
+                   + ", which its reverse graph alone uses; give this node an array of its own");
+}
+
+/** @brief Record the call of kind @p kind that touches @p uses in the shape of the recording on @p ctx (none: nothing). Called before the call
+ *  changes the recording or queues anything, so its refusal leaves the recording as it was. */
 int note_node(Context& ctx, eg_gnode_kind kind, const std::string& label,
     std::vector<PlaneUse> uses, const std::string& unit = "",
     NodeFacts facts = { })
 {
     if (ctx.dev_rec == nullptr) return -1;
     uses.erase(std::remove_if(uses.begin(), uses.end(), [](const PlaneUse& u) { return u.plane == nullptr || u.access < 0; }), uses.end());
+    for (const PlaneUse& u : uses) refuse_reverse_buffer(*ctx.dev_rec, *u.plane, label + " slot '" + u.name + "'");
     return ctx.dev_rec->shape.add(kind, label, unit, std::move(uses), facts);
 }
 
@@ -3017,6 +3051,13 @@ void device_record_host_node(Context& ctx, Node&& node)
 
 namespace {
 
+/** @brief Whether reverse buffer @p k of @p child is the plane it serves: a VALUE buffer of a plane the graph only reads. */
+bool own_value_buffer(const ChildGraph& child, std::size_t k)
+{
+    const auto of = static_cast<std::size_t>(child.vjp_of[k]);
+    return child.vjp_role[k] == EG_CHILD_VALUE && child.access[of] == EG_ACCESS_READ && first_element(child.vjp_planes[k]) == first_element(child.planes[of]);
+}
+
 /** @brief Add the clone @p child holds as one node of the capture in progress and note it: the first capture of a recording, and the second,
  *  which adds the same clone again behind the copies the tape keeps in front of it. A graph the driver refuses leaves nothing behind. */
 void child_leaf(Context& ctx, const std::shared_ptr<ChildNode>& child)
@@ -3032,6 +3073,8 @@ void child_leaf(Context& ctx, const std::shared_ptr<ChildNode>& child)
     if (rec.dp != nullptr) diff_copies(ctx, rec, rec.dp->launches + rec.others);
     if (const int refused = capture_add_graph(ctx.dev.stream, child->graph); refused != 0) refuse_child(who, refused);
     note_node(ctx, EG_GNODE_CHILD, who, host_node_uses(leaf), child->request.name);
+    for (std::size_t k = 0; k < child->request.vjp_planes.size(); ++k)
+        if (!own_value_buffer(child->request, k)) rec.buffers.push_back({ child->request.vjp_planes[k], child->request.name, k });
     Op op;
     op.kind = Op::Leaf;
     op.leaf = std::move(leaf);
@@ -3040,26 +3083,32 @@ void child_leaf(Context& ctx, const std::shared_ptr<ChildNode>& child)
 }
 
 /** @brief Refuse a plane of @p child that is host memory: the graph runs on the context's device (a plane of another card has no handle here).
- *  Refuse a reverse buffer over the memory of a declared plane or of another node's, whatever handle names it, but a VALUE buffer that is its own
- *  read-only plane. */
+ *  Refuse a reverse buffer over the memory of a declared plane, of another node's or of another reverse buffer, whatever handle names it, but a VALUE
+ *  buffer that is its own read-only plane; and a declared plane over a reverse buffer of a child graph recorded before. */
 void check_child_memory(const Context& ctx, const ChildGraph& child)
 {
     for (const auto& [planes, member] : { std::pair{ &child.planes, "planes" }, std::pair{ &child.vjp_planes, "vjp_planes" } })
         for (std::size_t i = 0; i < planes->size(); ++i)
             if ((*planes)[i]->tensor->dl_tensor.device.device_type != kDLCUDA)
-                refuse(EG_BAD_REQUEST, child_label(child.name) + " " + member + "[" + std::to_string(i) + "]: host memory; a graph another library captured is recorded over "
-                       "memory of the context's device (" + std::to_string(ctx.dev.ordinal) + ")");
-    const GraphShape& shape = ctx.dev_rec->shape;
+                refuse(EG_BAD_REQUEST, child_label(child.name) + ": plane '" + member + "[" + std::to_string(i) + "]' is not memory of this context's device " + std::to_string(ctx.dev.ordinal)
+                       + "; a graph another library captured works on arrays of the card it runs on");
+    const DeviceRecording& rec = *ctx.dev_rec;
+    for (std::size_t i = 0; i < child.planes.size(); ++i) refuse_reverse_buffer(rec, *child.planes[i], child_label(child.name) + " planes[" + std::to_string(i) + "]");
     for (std::size_t k = 0; k < child.vjp_planes.size(); ++k) {
         const std::string at = child_label(child.name) + " vjp_planes[" + std::to_string(k) + "]: ";
         const eg_plane_s& buffer = *child.vjp_planes[k];
         const auto of = static_cast<std::size_t>(child.vjp_of[k]);
-        const bool own = child.vjp_role[k] == EG_CHILD_VALUE && child.access[of] == EG_ACCESS_READ && first_element(&buffer) == first_element(child.planes[of]);
+        const bool own = own_value_buffer(child, k);
         for (std::size_t j = 0; j < child.planes.size(); ++j)
             if (!(own && j == of) && host::overlaps(buffer.tensor->dl_tensor, child.planes[j]->tensor->dl_tensor))
                 refuse(EG_BAD_REQUEST, at + "the buffer is memory of the declared plane planes[" + std::to_string(j) + "]; capture the reverse over a buffer of its own");
-        if (!own && shape.touches(&buffer))    // its own plane is one of other nodes as a rule: they made its value
+        if (own) continue;    // its own plane is one of other nodes as a rule: they made its value
+        for (std::size_t m = 0; m < k; ++m)
+            if (host::overlaps(buffer.tensor->dl_tensor, child.vjp_planes[m]->tensor->dl_tensor))
+                refuse(EG_BAD_REQUEST, at + "the buffer is memory of vjp_planes[" + std::to_string(m) + "]; capture the reverse over a buffer of its own");
+        if (rec.shape.touches(&buffer))
             refuse(EG_BAD_REQUEST, at + "the buffer is a plane of another node of the recording; capture the reverse over a buffer of its own");
+        refuse_reverse_buffer(rec, buffer, child_label(child.name) + " vjp_planes[" + std::to_string(k) + "]");
     }
 }
 
@@ -3076,10 +3125,15 @@ void device_record_child_graph(Context& ctx, const ChildGraph& child)
     DeviceRecording& rec = *ctx.dev_rec;
     const std::string who = child_label(child.name);
     check_child_memory(ctx, child);
-    const auto known = ctx.dev.child_graphs.find(child.graph);
-    if (known != ctx.dev.child_graphs.end() && known->second.planes != child_memory(child))
-        refuse(EG_BAD_REQUEST, who + ": the same graph is recorded over other memory by a live graph or this recording; a captured graph keeps the arrays it was captured with: "
-               "capture it again over these, or declare the same ones");
+    for (const auto& [graph, planes] : named_graphs(child)) {
+        const auto known = ctx.dev.child_graphs.find(graph);
+        if (known == ctx.dev.child_graphs.end() || known->second.planes == memory_of(*planes)) continue;
+        std::size_t moved = 0;    // the first plane that is not among the entry's, or 0 when the entry holds more
+        for (std::size_t i = planes->size(); i-- > 0;)
+            if (const Memory one = memory_of({ (*planes)[i] }); std::find(known->second.planes.begin(), known->second.planes.end(), one.front()) == known->second.planes.end()) moved = i;
+        refuse(EG_BAD_REQUEST, who + ": this graph was declared before over other arrays (" + (planes == &child.planes ? "planes[" : "vjp_planes[") + std::to_string(moved)
+               + "]); a captured graph keeps the arrays it was captured with");
+    }
     auto node = std::make_shared<ChildNode>();
     node->request = child;
     rec.children.reserve(rec.children.size() + 1);
@@ -4092,6 +4146,7 @@ void device_stream_sync(Context& ctx, std::uint64_t stream)
     }
     EG_DRIVER(cuStreamSynchronize);
     OnStream on(ctx, queue);
+    if (queue != EG_STREAM_DRIVER_DEFAULT) refuse_recorded_stream(queue, "eg_stream_sync: the stream is being captured, and a wait for it would end that capture; end the capture first");
     check(cuStreamSynchronize_(reinterpret_cast<CUstream>(queue)), "eg_stream_sync: cuStreamSynchronize");
     for (DeviceGraph* g : ctx.dev_graphs)
         if (g->failure) raise_step_failure(*g->failure);
@@ -4114,8 +4169,11 @@ void device_refuse_in_capture(const Context& ctx, const char* call)
 {
     if (ctx.dev_rec != nullptr || ctx.dev.ordinal < 0) return;
     const std::uint64_t scope = ctx.dev.stream;
-    if (scope == EG_STREAM_DRIVER_DEFAULT) return;
     Current current(ctx);
+    if (scope == EG_STREAM_DRIVER_DEFAULT) {
+        refuse_blocked_default_stream();
+        return;
+    }
     if (stream_captured(scope) || default_stream_blocked())
         refuse(EG_BAD_REQUEST, std::string(call) + ": the stream in scope is being captured (or a capture blocks the queue it orders with), and work queued now would end that capture or "
                "run outside it; end the capture first, or add the graph's driver graph to it as a child graph");
@@ -4214,6 +4272,7 @@ void device_event_elapsed(
 void device_sync(Context& ctx)
 {
     if (ctx.dev.ordinal < 0) return;
+    device_refuse_in_capture(ctx, "eg_sync");
     EG_DRIVER(cuStreamSynchronize);
     OnStream on(ctx, ctx.dev.own_stream);
     check(cuStreamSynchronize_(reinterpret_cast<CUstream>(ctx.dev.own_stream)), "eg_sync: cuStreamSynchronize");

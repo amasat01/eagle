@@ -1470,6 +1470,22 @@ std::uint64_t bound_count(const eg_plan_s& plan, int slot, const DLTensor& t) {
     return static_cast<std::uint64_t>(wide(sf) ? t.shape[t.ndim - 1] : plan.n_samples);
 }
 
+/** @brief Whether binding the slots @p d names makes or zeroes memory the plan owns beside them (``renew_owned``). */
+bool renews_owned(const eg_plan_s& plan, const eg_bind_desc& d)
+{
+    const auto named = [&d](int slot) {
+        return std::find(d.plane_slots, d.plane_slots + d.n_planes, slot)
+            != d.plane_slots + d.n_planes;
+    };
+    const eg_unit_s& u = *plan.unit;
+    return std::any_of(u.companions.begin(), u.companions.end(),
+               [&](const CompanionFacts& c) { return named(c.target); })
+        || std::any_of(u.team_planes.begin(), u.team_planes.end(),
+            [&](const TeamPlaneFacts& t) {
+                return t.unit == EG_UNIT_TARGET && named(t.target);
+            });
+}
+
 /** @brief eg_bind: check every entry, then replace the named slots. */
 void bind(Context& ctx, eg_plan_s* plan, const eg_bind_desc* desc)
 {
@@ -1478,6 +1494,8 @@ void bind(Context& ctx, eg_plan_s* plan, const eg_bind_desc* desc)
         refuse(EG_BAD_REQUEST, "eg_bind while recording (eg_record_begin .. eg_record_end): bind before recording, a recorded launch replays the planes it was recorded with");
     const eg_bind_desc d = read_input(desc, "eg_bind_desc");
     check_bind(ctx, *plan, d);
+    if (plan->structure == EG_STRUCTURE_DEVICE && renews_owned(*plan, d))
+        device_refuse_in_capture(ctx, "eg_bind"); // before a slot changes
     const TableRebinding rebinding(
         ctx.table_gate); // waits for the host table runs in progress
     ++plan->binds;

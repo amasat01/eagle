@@ -3773,14 +3773,21 @@ static eg_status record_child(eg_ctx* ctx, uint32_t flags, uint64_t graph, int n
     return eg_record_child_graph(ctx, &d);
 }
 
-enum child_case { CHILD_CHAIN, CHILD_VALUE_OVERWRITTEN, CHILD_VALUE_LENT, CHILD_NOT_BITWISE, CHILD_NO_VJP };
+/* Another handle of the context over the memory of @p plane. */
+static eg_plane* second_handle(eg_ctx* ctx, eg_plane* plane) {
+    struct DLManagedTensorVersioned* exported = NULL;
+    eg_plane* again = NULL;
+    return eg_plane_dlpack(ctx, plane, &exported) == EG_OK && eg_plane_wrap(ctx, exported, &again) == EG_OK ? again : NULL;
+}
+
+enum child_case { CHILD_CHAIN, CHILD_VALUE_OVERWRITTEN, CHILD_VALUE_ITSELF, CHILD_VALUE_ITSELF_OVERWRITTEN, CHILD_NOT_BITWISE, CHILD_NO_VJP };
 
 /* y = w x (a launch), z = y^2 (a child graph), o = z (a copy), J = sum of o: dJ/dx = 2 w^2 x and dJ/dw = 2 w sum x^2, the closed form, at two inputs.
  * The reverse is square_vjp captured over buffers of its own: VALUE of y, COTANGENT of z, GRADIENT of y. A later launch may write 0.25 x into y: the
- * reverse then reads what the node read, also when the buffer is y itself, which holds the later contents again afterwards. */
+ * reverse then reads what the node read. The buffer may be y itself when nothing writes y later; a later write is refused as the recording ends. */
 static void child_reverse_row(struct rig* r, const struct units* u, enum child_case which, const char* what) {
     eg_ctx* ctx = r->ctx;
-    const int later = which == CHILD_VALUE_OVERWRITTEN || which == CHILD_VALUE_LENT;
+    const int later = which == CHILD_VALUE_OVERWRITTEN || which == CHILD_VALUE_ITSELF_OVERWRITTEN;
     double x[N], w[1], w2[1] = { 0.25 }, y[N] = { 0 }, z[N] = { 0 }, o[N] = { 0 }, one[N], gx[N], gw[1], val[N], cot[N], grad[N], want_gx[N], want_gw[1];
     struct tensor tx, tw, tw2, ty, tz, to, t1, tgx, tgw, tval, tcot, tgrad;
     fill(x, w, 0.5);
@@ -3788,7 +3795,7 @@ static void child_reverse_row(struct rig* r, const struct units* u, enum child_c
     gw[0] = -7.0;
     eg_plane *px = mk(r, &tx, N, x), *pw = mk(r, &tw, 1, w), *pw2 = mk(r, &tw2, 1, w2), *py = mk(r, &ty, N, y), *pz = mk(r, &tz, N, z), *po = mk(r, &to, N, o), *p1 = mk(r, &t1, N, one);
     eg_plane *pgx = mk(r, &tgx, N, gx), *pgw = mk(r, &tgw, 1, gw), *pval = mk(r, &tval, N, val), *pcot = mk(r, &tcot, N, cot), *pgrad = mk(r, &tgrad, N, grad);
-    eg_plane* const value = which == CHILD_VALUE_LENT ? py : pval;
+    eg_plane* const value = which == CHILD_VALUE_ITSELF || which == CHILD_VALUE_ITSELF_OVERWRITTEN ? py : pval;
     eg_plane *a1[] = { px, pw, py }, *a2[] = { px, pw2, py }, *fwd[] = { py, pz }, *rev[] = { value, pcot, pgrad };
     eg_plan *f1 = plan_with(r, u->scale, 3, a1, NULL), *f2 = plan_with(r, u->scale, 3, a2, NULL), *square = plan_with(r, u->square, 2, fwd, NULL);
     eg_plan* square_vjp = plan_with(r, u->square_vjp, 3, rev, NULL);
@@ -3799,18 +3806,26 @@ static void child_reverse_row(struct rig* r, const struct units* u, enum child_c
     const struct eg_node_vjp vjps[] = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp }, { sizeof(struct eg_node_vjp), 1, u->scale_vjp } };
     int ok = f1 && f2 && theirs && theirs_vjp && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, f1, NULL) == EG_OK &&
              record_child(ctx, which == CHILD_NOT_BITWISE ? EG_CHILD_NOT_BITWISE : 0, graph, 2, fwd, access, which == CHILD_NO_VJP ? 0 : vjp, which == CHILD_NO_VJP ? 0 : 3, rev, of, role) == EG_OK &&
-             eg_copy(ctx, pz, po) == EG_OK && (!later || eg_launch(ctx, f2, NULL) == EG_OK) && end_diff(ctx, later ? 2 : 1, vjps, &g) == EG_OK;
+             eg_copy(ctx, pz, po) == EG_OK && (!later || eg_launch(ctx, f2, NULL) == EG_OK);
+    const int itself = which == CHILD_VALUE_ITSELF_OVERWRITTEN;
+    if (itself) {    /* refused, and the recording is left open: it ends plain */
+        ok = ok && refused(end_diff(ctx, 2, vjps, &g), EG_NOT_WRITTEN, ctx, "eg_record_end: child graph 'library' vjp_planes[0] is the forward plane 'planes[0]', which leaf 1 writes; capture the reverse over a buffer of its own") &&
+             eg_record_end(ctx, NULL, &g) == EG_OK && eg_graph_launch(ctx, g) == EG_OK;
+        verdict(r, ok, what);
+    } else {
+        ok = ok && end_diff(ctx, later ? 2 : 1, vjps, &g) == EG_OK;
+    }
     if (!ok) reason_has(ctx, "\x01"), (void)eg_record_abort(ctx);
     if (theirs) eg_graph_free(ctx, theirs);    /* the recording took its clones */
     if (theirs_vjp) eg_graph_free(ctx, theirs_vjp);
     eg_plane *in[] = { px, pw }, *gr[] = { pgx, pgw };
-    for (int round = 0; ok && round < 2; ++round) {
+    for (int round = 0; ok && !itself && round < 2; ++round) {
         want_gw[0] = 0.0;
         for (int i = 0; i < N; ++i) x[i] += 0.5 * round, want_gx[i] = 2.0 * w[0] * w[0] * x[i], want_gw[0] += 2.0 * w[0] * x[i] * x[i];
         up(r);
         ok = eg_graph_launch(ctx, g) == EG_OK;
         if (which == CHILD_NO_VJP) {
-            ok = ok && refused(reverse(ctx, g, po, p1, 2, in, gr), EG_BAD_REQUEST, ctx, "a gradient flows through child graph 'library' (leaf 1), which has no reverse graph");
+            ok = ok && refused(reverse(ctx, g, po, p1, 2, in, gr), EG_BAD_REQUEST, ctx, "a gradient flows through child graph 'library' (leaf 1), which has no vjp");
             down(r);
             ok = ok && gx[0] == -7.0 && gw[0] == -7.0;
             continue;
@@ -3831,7 +3846,7 @@ static void child_reverse_row(struct rig* r, const struct units* u, enum child_c
         ok = ok && close_to(gx, want_gx, N) && close_to(gw, want_gw, 1);
         for (int i = 0; i < N; ++i) ok = ok && o[i] == (w[0] * x[i]) * (w[0] * x[i]) && (!later || y[i] == 0.25 * x[i]);
     }
-    verdict(r, ok, what);
+    if (!itself) verdict(r, ok, what);
     if (g) eg_graph_free(ctx, g);
     eg_plan_free(ctx, f1), eg_plan_free(ctx, f2), eg_plan_free(ctx, square), eg_plan_free(ctx, square_vjp);
     release(r);
@@ -3909,21 +3924,25 @@ static void child_in_place_row(struct rig* r, const struct units* u) {
     if (g) eg_graph_free(ctx, g);
 
     /* the same array under a second handle, host memory, a plane of another node, and a body of a WHILE */
-    struct DLManagedTensorVersioned* exported = NULL;
-    eg_plane* again = NULL;
-    ok = eg_plane_dlpack(ctx, py, &exported) == EG_OK && eg_plane_wrap(ctx, exported, &again) == EG_OK;
-    eg_plane *aliased[2] = { pcot, again }, *hosted[2] = { pcot, ph }, *elsewhere[2] = { pcot, p0 };
+    eg_plane *again = second_handle(ctx, py), *p0_again = second_handle(ctx, p0);
+    ok = again && p0_again;
+    eg_plane *aliased[2] = { pcot, again }, *hosted[2] = { pcot, ph }, *elsewhere[2] = { pcot, p0_again };
     ok = ok && eg_record_begin(ctx) == EG_OK && eg_copy(ctx, p0, po) == EG_OK &&
          refused(record_child(ctx, 0, graph, 2, planes, access, vjp, 2, aliased, of, role), EG_BAD_REQUEST, ctx, "vjp_planes[1]: the buffer is memory of the declared plane planes[0]") &&
-         refused(record_child(ctx, 0, graph, 2, planes, access, vjp, 2, hosted, of, role), EG_BAD_REQUEST, ctx, "vjp_planes[1]: host memory") &&
+         refused(record_child(ctx, 0, graph, 2, planes, access, vjp, 2, hosted, of, role), EG_BAD_REQUEST, ctx, "plane 'vjp_planes[1]' is not memory of this context's device 0") &&
          refused(record_child(ctx, 0, graph, 2, planes, access, vjp, 2, elsewhere, of, role), EG_BAD_REQUEST, ctx, "vjp_planes[1]: the buffer is a plane of another node of the recording") &&
          eg_record_abort(ctx) == EG_OK;
     verdict(r, ok, "a reverse buffer that is a declared plane under another handle, host memory, or a plane of another node: each refused BAD_REQUEST by name");
     if (again) eg_plane_free(ctx, again);    /* releases the export it took */
+    if (p0_again) eg_plane_free(ctx, p0_again);
     ok = eg_record_begin(ctx) == EG_OK && cond_open(ctx, EG_COND_WHILE, 0, pc, 0, 3) == EG_OK && record_child(ctx, 0, graph, 2, planes, access, vjp, 2, buffers, of, role) == EG_OK &&
-         eg_record_cond_end(ctx) == EG_OK && refused(end_diff(ctx, 0, NULL, &g), EG_NOT_WRITTEN, ctx, "child graph 'library' writes planes the tape tracks inside a WHILE body");
+         eg_record_cond_end(ctx) == EG_OK && refused(end_diff(ctx, 0, NULL, &g), EG_NOT_WRITTEN, ctx, "child graph 'library' inside a WHILE body writes 'planes[0]', which the tape tracks; record it outside the loop");
     (void)eg_record_abort(ctx);
     verdict(r, ok, "EG_RECORD_DIFF over a child graph that writes inside a WHILE body: refused NOT_WRITTEN by name");
+    ok = eg_record_begin(ctx) == EG_OK && cond_open(ctx, EG_COND_WHILE, 0, pc, 0, 3) == EG_OK && record_child(ctx, 0, graph, 2, planes, access, 0, 0, NULL, NULL, NULL) == EG_OK &&
+         eg_record_cond_end(ctx) == EG_OK && refused(end_diff(ctx, 0, NULL, &g), EG_NOT_WRITTEN, ctx, "child graph 'library' inside a WHILE body writes 'planes[0]', which the tape tracks; record it outside the loop");
+    (void)eg_record_abort(ctx);
+    verdict(r, ok, "the same child graph with no vjp inside a WHILE body: EG_RECORD_DIFF refuses it NOT_WRITTEN by the same name");
     if (theirs) eg_graph_free(ctx, theirs);
     if (theirs_vjp) eg_graph_free(ctx, theirs_vjp);
     eg_plan_free(ctx, forward), eg_plan_free(ctx, back);
@@ -3967,10 +3986,98 @@ static void child_accumulating_row(struct rig* r, const struct units* u) {
     release(r);
 }
 
+/* The buffers of a child graph's reverse are the reverse's alone, and its handle keeps them: z = x^2 with square_vjp over buffers of its own, dJ/dx = 2 x
+ * for J = sum z after every refusal. */
+static void child_buffer_rows(struct rig* r, const struct units* u) {
+    eg_ctx* ctx = r->ctx;
+    double x[N], w[1], q[N], z[N] = { 0 }, o[N] = { 0 }, one[N], gx[N], val[N] = { 0 }, val2[N] = { 0 }, cot[N] = { 0 }, grad[N] = { 0 }, want[N];
+    struct tensor tx, tw, tq, tz, to, t1, tgx, tval, tval2, tcot, tgrad;
+    fill(x, w, 0.5);
+    for (int i = 0; i < N; ++i) one[i] = 1.0, gx[i] = -7.0, q[i] = 3.0, want[i] = 2.0 * x[i];
+    eg_plane *px = mk(r, &tx, N, x), *pw = mk(r, &tw, 1, w), *pq = mk(r, &tq, N, q), *pz = mk(r, &tz, N, z), *po = mk(r, &to, N, o), *p1 = mk(r, &t1, N, one), *pgx = mk(r, &tgx, N, gx);
+    eg_plane *pval = mk(r, &tval, N, val), *pval2 = mk(r, &tval2, N, val2), *pcot = mk(r, &tcot, N, cot), *pgrad = mk(r, &tgrad, N, grad);
+    eg_plane *grad_again = second_handle(ctx, pgrad), *fwd[2] = { px, pz }, *rev[3] = { pval, pcot, pgrad }, *moved[3] = { pval2, pcot, pgrad }, *shared[3] = { pval, pcot, pcot };
+    eg_plane *of_buffer[2] = { pval, po }, *elsewhere[2] = { pq, po }, *from_buffer[3] = { pcot, pw, po };
+    eg_plan *square = plan_with(r, u->square, 2, fwd, NULL), *back = plan_with(r, u->square_vjp, 3, rev, NULL), *second = plan_with(r, u->square, 2, elsewhere, NULL), *third = plan_with(r, u->square, 2, of_buffer, NULL);
+    eg_plan* reads_buffer = plan_with(r, u->scale, 3, from_buffer, NULL);
+    uint64_t graph = 0, vjp = 0, graph2 = 0, graph3 = 0;
+    eg_graph *theirs = foreign_graph(ctx, square, &graph), *theirs_vjp = foreign_graph(ctx, back, &vjp), *g = NULL, *g2 = NULL;
+    eg_graph *theirs2 = foreign_graph(ctx, second, &graph2), *theirs3 = foreign_graph(ctx, third, &graph3);
+    const uint32_t access[2] = { EG_ACCESS_READ, EG_ACCESS_WRITE }, role[3] = { EG_CHILD_VALUE, EG_CHILD_COTANGENT, EG_CHILD_GRADIENT };
+    const int32_t of[3] = { 0, 1, 0 };
+    up(r);
+    const int made = theirs && theirs_vjp && theirs2 && theirs3 && grad_again && reads_buffer;
+    const int open = made && eg_record_begin(ctx) == EG_OK && refused(record_child(ctx, 0, graph, 2, fwd, access, vjp, 3, shared, of, role), EG_BAD_REQUEST, ctx, "child graph 'library' vjp_planes[2]: the buffer is memory of vjp_planes[1]");
+    verdict(r, open, "one array as two reverse buffers of a child graph: refused BAD_REQUEST by name");
+    int ok = open && record_child(ctx, 0, graph, 2, fwd, access, vjp, 3, rev, of, role) == EG_OK;
+    const int write = ok && refused(eg_copy(ctx, pq, pval), EG_BAD_REQUEST, ctx, "the array is memory of vjp_planes[0] of child graph 'library', which its reverse graph alone uses");
+    const int read = ok && refused(eg_copy(ctx, grad_again, po), EG_BAD_REQUEST, ctx, "the array is memory of vjp_planes[2] of child graph 'library'");
+    const int launch = ok && refused(eg_launch(ctx, reads_buffer, NULL), EG_BAD_REQUEST, ctx, "the array is memory of vjp_planes[1] of child graph 'library'");
+    if (!(write && read && launch)) printf("      write %d, read %d, launch %d\n", write, read, launch);
+    verdict(r, write && read && launch, "a later copy into a VALUE buffer, a copy out of a GRADIENT buffer under a second handle, and a launch that reads a COTANGENT buffer: each refused BAD_REQUEST by name");
+    const int reused = ok && refused(record_child(ctx, 0, graph2, 2, elsewhere, access, vjp, 3, rev, of, role), EG_BAD_REQUEST, ctx, "child graph 'library' vjp_planes[0]: the array is memory of vjp_planes[0] of child graph 'library'");
+    const int forward = ok && refused(record_child(ctx, 0, graph3, 2, of_buffer, access, 0, 0, NULL, NULL, NULL), EG_BAD_REQUEST, ctx, "child graph 'library' planes[0]: the array is memory of vjp_planes[0] of child graph 'library'");
+    if (!(reused && forward)) printf("      reused %d, forward %d\n", reused, forward);
+    verdict(r, reused && forward, "a later child graph over the reverse buffers of an earlier one, as buffers and as a plane it reads: each refused BAD_REQUEST by name");
+    ok = ok && eg_copy(ctx, pz, po) == EG_OK && end_diff(ctx, 0, NULL, &g) == EG_OK;
+    if (!ok) reason_has(ctx, "\x01"), (void)eg_record_abort(ctx);
+    ok = ok && eg_graph_launch(ctx, g) == EG_OK && reverse(ctx, g, po, p1, 1, &px, &pgx) == EG_OK;
+    down(r);
+    verdict(r, ok && close_to(gx, want, N), "the recording those refusals left open: it replays, and dJ/dx = 2 x");
+    const int held = g && eg_record_begin(ctx) == EG_OK && refused(record_child(ctx, 0, graph, 2, fwd, access, vjp, 3, moved, of, role), EG_BAD_REQUEST, ctx,
+                                                              "child graph 'library': this graph was declared before over other arrays (vjp_planes[0]); a captured graph keeps the arrays it was captured with") && eg_record_abort(ctx) == EG_OK;
+    if (g) eg_graph_free(ctx, g);
+    const int freed = held && eg_record_begin(ctx) == EG_OK && record_child(ctx, 0, graph, 2, fwd, access, vjp, 3, moved, of, role) == EG_OK && eg_record_abort(ctx) == EG_OK;
+    verdict(r, held && freed, "a vjp handle a live graph holds, declared over other buffers: refused BAD_REQUEST by name, and taken once that graph is freed");
+    if (g2) eg_graph_free(ctx, g2);
+    eg_graph* const captured[4] = { theirs, theirs_vjp, theirs2, theirs3 };
+    for (int i = 0; i < 4; ++i)
+        if (captured[i]) eg_graph_free(ctx, captured[i]);
+    if (grad_again) eg_plane_free(ctx, grad_again);
+    eg_plan_free(ctx, square), eg_plan_free(ctx, back), eg_plan_free(ctx, second), eg_plan_free(ctx, third), eg_plan_free(ctx, reads_buffer);
+    release(r);
+}
+
+/* y = w x (a launch), z = y^2 (a child graph held constant), o = z and p = y (copies): the gradient of sum o is zero, that of sum p is w. */
+static void child_constant_row(struct rig* r, const struct units* u) {
+    eg_ctx* ctx = r->ctx;
+    double x[N], w[1], y[N] = { 0 }, z[N] = { 0 }, o[N] = { 0 }, p[N] = { 0 }, one[N], gx[N], gp[N], want[N], none[N] = { 0 }, cot[N] = { 0 };
+    struct tensor tx, tw, ty, tz, to, tp, t1, tgx, tgp, tcot;
+    fill(x, w, 0.5);
+    for (int i = 0; i < N; ++i) one[i] = 1.0, gx[i] = gp[i] = -7.0, want[i] = w[0];
+    eg_plane *px = mk(r, &tx, N, x), *pw = mk(r, &tw, 1, w), *py = mk(r, &ty, N, y), *pz = mk(r, &tz, N, z), *po = mk(r, &to, N, o), *pp = mk(r, &tp, N, p), *p1 = mk(r, &t1, N, one);
+    eg_plane *pgx = mk(r, &tgx, N, gx), *pgp = mk(r, &tgp, N, gp), *pcot = mk(r, &tcot, N, cot);
+    eg_plane *a1[] = { px, pw, py }, *fwd[] = { py, pz };
+    eg_plan *f1 = plan_with(r, u->scale, 3, a1, NULL), *square = plan_with(r, u->square, 2, fwd, NULL);
+    uint64_t graph = 0;
+    eg_graph *theirs = foreign_graph(ctx, square, &graph), *g = NULL;
+    const uint32_t access[2] = { EG_ACCESS_READ, EG_ACCESS_WRITE }, role[1] = { EG_CHILD_COTANGENT };
+    const int32_t of[1] = { 1 };
+    const struct eg_node_vjp vjps[] = { { sizeof(struct eg_node_vjp), 0, u->scale_vjp } };
+    up(r);
+    int ok = theirs && eg_record_begin(ctx) == EG_OK && refused(record_child(ctx, EG_CHILD_CONSTANT, graph, 2, fwd, access, graph, 1, &pcot, of, role), EG_BAD_REQUEST, ctx, "child graph 'library': EG_CHILD_CONSTANT with a vjp") &&
+             refused(record_child(ctx, 4u, graph, 2, fwd, access, 0, 0, NULL, NULL, NULL), EG_BAD_REQUEST, ctx, "child graph 'library': eg_child_graph_desc.flags: unknown bits 4");
+    verdict(r, ok, "a child graph with EG_CHILD_CONSTANT and a vjp, and one with an unknown flag: each refused BAD_REQUEST by name");
+    ok = ok && eg_launch(ctx, f1, NULL) == EG_OK && record_child(ctx, EG_CHILD_CONSTANT, graph, 2, fwd, access, 0, 0, NULL, NULL, NULL) == EG_OK && eg_copy(ctx, pz, po) == EG_OK && eg_copy(ctx, py, pp) == EG_OK &&
+         end_diff(ctx, 1, vjps, &g) == EG_OK;
+    if (!ok) reason_has(ctx, "\x01"), (void)eg_record_abort(ctx);
+    ok = ok && eg_graph_launch(ctx, g) == EG_OK && reverse(ctx, g, po, p1, 1, &px, &pgx) == EG_OK && reverse(ctx, g, pp, p1, 1, &px, &pgp) == EG_OK;
+    down(r);
+    verdict(r, ok && o[1] == (w[0] * x[1]) * (w[0] * x[1]) && close_to(gx, none, N) && close_to(gp, want, N),
+            "a child graph held constant: it runs, a gradient that arrives at it ends there as zero, and the one beside it is w");
+    if (g) eg_graph_free(ctx, g);
+    if (theirs) eg_graph_free(ctx, theirs);
+    eg_plan_free(ctx, f1), eg_plan_free(ctx, square);
+    release(r);
+}
+
 static void child_reverse_rows(struct rig* r, const struct units* u) {
     child_reverse_row(r, u, CHILD_CHAIN, "eg_graph_reverse through a launch, a child graph and a copy: dJ/dx = 2 w^2 x and dJ/dw match the closed form at two inputs");
     child_reverse_row(r, u, CHILD_VALUE_OVERWRITTEN, "a later launch overwrites what the child graph read: its reverse reads the value the node read");
-    child_reverse_row(r, u, CHILD_VALUE_LENT, "the same with the plane as its own VALUE buffer: the gradients match, and the plane holds the later contents again");
+    child_reverse_row(r, u, CHILD_VALUE_ITSELF, "a plane that is its own VALUE buffer and is not written later: the gradients match the closed form");
+    child_reverse_row(r, u, CHILD_VALUE_ITSELF_OVERWRITTEN, "a plane that is its own VALUE buffer and a later launch writes: EG_RECORD_DIFF refuses it NOT_WRITTEN by name, and the recording ends plain and replays");
+    child_buffer_rows(r, u);
+    child_constant_row(r, u);
     child_reverse_row(r, u, CHILD_NOT_BITWISE, "a child graph with EG_CHILD_NOT_BITWISE: its gradients are right and reported not bitwise, and EG_REVERSE_STRICT refuses them naming it");
     child_reverse_row(r, u, CHILD_NO_VJP, "a gradient through a child graph with no reverse graph: refused BAD_REQUEST by name, and no gradient is written");
     child_int_value_row(r, u);

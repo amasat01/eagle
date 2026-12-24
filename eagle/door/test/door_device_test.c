@@ -1231,11 +1231,11 @@ static void child_graph_refusals(struct child_rig* r) {
     ok = ok && cudaGraphAddNode(&node, conditional, NULL, 0, &p) == cudaSuccess && cudaGraphCreate(&empty, 0) == cudaSuccess && cudaGraphDestroy(empty) == cudaSuccess;
     check(ok, "child graph refusals: an executable graph and graphs with an allocation, a free, a conditional, a host node and a destroyed one are made");
     const struct { const void* graph; eg_status status; const char *reason, *what; } rows[5] = {
-        { exec, EG_BAD_REQUEST, "child graph 'library': the handle is an executable graph", "a child graph given as its executable graph: BAD_REQUEST by name" },
-        { allocs, EG_NOT_WRITTEN, "child graph 'library': the graph holds a memory allocation node", "a child graph that allocates: NOT_WRITTEN naming the node" },
-        { frees, EG_NOT_WRITTEN, "child graph 'library': the graph holds a memory free node", "a child graph that frees: NOT_WRITTEN naming the node" },
-        { conditional, EG_NOT_WRITTEN, "child graph 'library': the graph holds a conditional node", "a child graph with a conditional: NOT_WRITTEN naming the node" },
-        { empty, EG_BAD_REQUEST, "child graph 'library': the driver knows no graph by the handle", "a child graph that was destroyed: BAD_REQUEST by name" } };
+        { exec, EG_BAD_REQUEST, "child graph 'library': the handle is not a graph the driver can add as a child (it is an executable graph); pass the captured graph", "a child graph given as its executable graph: BAD_REQUEST by name" },
+        { allocs, EG_NOT_WRITTEN, "child graph 'library' holds a memory allocation node, which the driver does not take inside a child graph", "a child graph that allocates: NOT_WRITTEN naming the node" },
+        { frees, EG_NOT_WRITTEN, "child graph 'library' holds a memory free node, which the driver does not take inside a child graph", "a child graph that frees: NOT_WRITTEN naming the node" },
+        { conditional, EG_NOT_WRITTEN, "child graph 'library' holds a conditional node, which the driver does not take inside a child graph", "a child graph with a conditional: NOT_WRITTEN naming the node" },
+        { empty, EG_BAD_REQUEST, "child graph 'library': the handle is not a graph the driver can add as a child (the driver knows no graph by it", "a child graph that was destroyed: BAD_REQUEST by name" } };
     for (int i = 0; i < 5; ++i) {
         eg_graph* g = NULL;
         struct eg_graph_description d;
@@ -1254,7 +1254,7 @@ static void child_graph_refusals(struct child_rig* r) {
     c.struct_size = sizeof(c), c.kind = EG_COND_IF, c.cell = r->pf;
     eg_graph* g = NULL;
     ok = eg_record_begin(ctx) == EG_OK && eg_record_cond_begin(ctx, &c) == EG_OK && eg_launch(ctx, r->a, NULL) == EG_OK &&
-         refused(record_child(ctx, host, "library", r->py, r->pz), EG_NOT_WRITTEN, ctx, "child graph 'library': the graph holds a host node, which the driver does not take inside a conditional arm or a loop body") &&
+         refused(record_child(ctx, host, "library", r->py, r->pz), EG_NOT_WRITTEN, ctx, "child graph 'library' holds a node of type 'host', which a conditional or loop body cannot hold; record it outside the conditional") &&
          eg_record_cond_end(ctx) == EG_OK && record_child(ctx, host, "library", r->py, r->pz) == EG_OK && eg_launch(ctx, r->b, NULL) == EG_OK && eg_record_end(ctx, NULL, &g) == EG_OK;
     if (g == NULL) (void)eg_record_abort(ctx);
     check(ok && child_wrong(r, g, 3, 4.0, 3.0) == 0, "a child graph with a host node: refused NOT_WRITTEN inside a conditional arm, and it runs recorded after the arm");
@@ -1262,7 +1262,7 @@ static void child_graph_refusals(struct child_rig* r) {
     double plain[CN] = { 0 };
     struct tensor th;
     eg_plane* ph = wrap(ctx, &th, plain, 1, CN, 0, 0, 0);
-    ok = ph && eg_record_begin(ctx) == EG_OK && refused(record_child(ctx, copy, "library", r->py, ph), EG_BAD_REQUEST, ctx, "child graph 'library' planes[1]: host memory") && eg_record_abort(ctx) == EG_OK;
+    ok = ph && eg_record_begin(ctx) == EG_OK && refused(record_child(ctx, copy, "library", r->py, ph), EG_BAD_REQUEST, ctx, "child graph 'library': plane 'planes[1]' is not memory of this context's device 0; a graph another library captured works on arrays of the card it runs on") && eg_record_abort(ctx) == EG_OK;
     check(ok, "a child graph declared over host memory: BAD_REQUEST naming the plane");
     eg_plane_free(ctx, ph);
     cudaGraphExecDestroy(exec);
@@ -1271,7 +1271,7 @@ static void child_graph_refusals(struct child_rig* r) {
 
 /* One handle, one set of memory, for as long as a live graph or the open recording holds it; and the planes a node holds. */
 static void child_graph_memory(struct child_rig* r) {
-    static const char* const moved = "child graph 'library': the same graph is recorded over other memory by a live graph or this recording; a captured graph keeps the arrays it was captured with";
+    static const char* const moved = "child graph 'library': this graph was declared before over other arrays (planes[";
     eg_ctx* ctx = r->ctx;
     cudaGraph_t copy = captured_copy(r, r->dz, r->dy);
     eg_graph* g = NULL;
@@ -5418,6 +5418,8 @@ struct capture_env {
     eg_fft* fft;
     eg_gemm* gemm;
     eg_event* event;
+    eg_host_node* step;
+    eg_plane *sums, *x;
     uint64_t stream;
     eg_unit* units[3];
     struct tensor t[20];
@@ -5462,6 +5464,11 @@ static eg_status real_fft(eg_ctx* ctx, eg_fft** out) {
     return eg_fft_new(ctx, &d, out);
 }
 
+static int32_t env_step(void* user, int32_t n, struct DLManagedTensorVersioned* const* planes) {
+    (void)user, (void)n, (void)planes;
+    return 0;
+}
+
 static int env_make(eg_ctx* ctx, const char* dev_lib, struct capture_env* v) {
     memset(v, 0, sizeof(*v));
     v->ctx = ctx;
@@ -5480,6 +5487,11 @@ static int env_make(eg_ctx* ctx, const char* dev_lib, struct capture_env* v) {
     for (int i = 0; i < DN; ++i) v->run.limit[i] = 3.0;
     ok = ok && cudaMemset(v->run.dk, 0, sizeof(v->run.k)) == cudaSuccess && cudaMemset(v->run.dm, 0, sizeof(v->run.mask)) == cudaSuccess &&
          cudaMemcpy(v->run.dl, v->run.limit, sizeof(v->run.limit), cudaMemcpyHostToDevice) == cudaSuccess;
+    v->sums = sums, v->x = x;
+    struct eg_host_node_desc hd;
+    memset(&hd, 0, sizeof(hd));
+    hd.struct_size = sizeof(hd), hd.name = "step", hd.fn = env_step;
+    ok = ok && eg_host_node_new(ctx, &hd, &v->step) == EG_OK;
     v->one = env_plane(v, 1, 1, kDLFloat, 64);
     v->keep = env_plane(v, 1, 16, kDLBool, 8);
     v->kept = env_plane(v, 1, 16, kDLInt, 32);
@@ -5503,6 +5515,7 @@ static int env_make(eg_ctx* ctx, const char* dev_lib, struct capture_env* v) {
 
 static void env_free(struct capture_env* v) {
     eg_graph_free(v->ctx, v->graph);
+    eg_host_node_free(v->ctx, v->step);
     eg_event_free(v->ctx, v->event);
     eg_gemm_free(v->ctx, v->gemm);
     eg_fft_free(v->ctx, v->fft);
@@ -5564,6 +5577,17 @@ static eg_status on_run(struct capture_env* v) {
     memset(&rep, 0, sizeof(rep));
     rep.struct_size = sizeof(rep);
     return eg_run(v->ctx, v->run.runner, &rep);
+}
+static eg_status on_runner_reset(struct capture_env* v) { return eg_runner_reset(v->ctx, v->run.runner); }
+/* the target of a compensated sum, whose companion the bind zeroes */
+static eg_status on_bind(struct capture_env* v) {
+    const int32_t slots[2] = { 0, 2 };
+    eg_plane* planes[2] = { v->sums, v->x };
+    return bind_planes(v->ctx, v->keyed, 2, slots, planes);
+}
+static eg_status on_host_call(struct capture_env* v) {
+    const uint32_t access = EG_ACCESS_READ;
+    return eg_host_call(v->ctx, v->step, 1, &v->x, &access);
 }
 static eg_status on_graph(struct capture_env* v) { return eg_graph_launch(v->ctx, v->graph); }
 static eg_status on_event_record(struct capture_env* v) { return eg_event_record(v->ctx, v->event); }
@@ -5645,7 +5669,7 @@ static void open_capture_entries(eg_ctx* ctx, const char* dev_lib) {
     } entries[] = { { "eg_launch", on_launch }, { "eg_launch_block", on_launch_block }, { "eg_clear", on_clear }, { "eg_set_count", on_set_count },
                     { "eg_copy", on_copy }, { "eg_reduce", on_reduce }, { "eg_scan", on_scan }, { "eg_compact", on_compact }, { "eg_order_by_key", on_order },
                     { "eg_reorder", on_reorder }, { "eg_fft_run", on_fft }, { "eg_gemm_run", on_gemm }, { "eg_run", on_run }, { "eg_graph_launch", on_graph },
-                    { "eg_event_record", on_event_record }, { "eg_event_wait", on_event_wait }, { "eg_sync", on_sync }, { "eg_stream_sync", on_stream_sync },
+                    { "eg_event_record", on_event_record }, { "eg_event_wait", on_event_wait }, { "eg_runner_reset", on_runner_reset }, { "eg_bind", on_bind }, { "eg_host_call", on_host_call }, { "eg_sync", on_sync }, { "eg_stream_sync", on_stream_sync },
                     { "eg_stream_free", on_stream_free }, { "eg_plane_new", on_plane_new }, { "eg_record_begin", on_record } };
     struct capture_env v;
     const int made = env_make(ctx, dev_lib, &v);
@@ -5742,7 +5766,7 @@ static void open_capture_scopes(eg_ctx* ctx, const char* dev_lib) {
     } entries[] = { { "eg_launch", on_launch }, { "eg_launch_block", on_launch_block }, { "eg_clear", on_clear }, { "eg_set_count", on_set_count }, { "eg_copy", on_copy },
                     { "eg_reduce", on_reduce }, { "eg_scan", on_scan }, { "eg_compact", on_compact }, { "eg_order_by_key", on_order }, { "eg_reorder", on_reorder },
                     { "eg_fft_run", on_fft }, { "eg_gemm_run", on_gemm }, { "eg_run", on_run }, { "eg_graph_launch", on_graph }, { "eg_event_record", on_event_record },
-                    { "eg_event_wait", on_event_wait } };
+                    { "eg_event_wait", on_event_wait }, { "eg_runner_reset", on_runner_reset }, { "eg_bind", on_bind }, { "eg_host_call", on_host_call }, { "eg_sync", on_sync } };
     static const struct { int beside; unsigned flags; const char* what; } scopes[] = {
         { 0, cudaStreamDefault, "with the captured blocking stream in scope" },
         { 0, cudaStreamNonBlocking, "with the captured non-blocking stream in scope" },
@@ -5772,6 +5796,13 @@ static void open_capture_scopes(eg_ctx* ctx, const char* dev_lib) {
         if (!named) (void)eg_record_abort(ctx);
         ok = eg_stream_use(ctx, 0) == EG_OK && ok;
         check(ok && named && capture_whole(&c), "eg_record_begin with the captured stream in scope: BAD_REQUEST naming it, and the capture ends with what it recorded");
+    }
+    for (int k = 0; k < 2; ++k) {
+        struct caller_capture c;
+        int ok = made && capture_open(&c, k == 0 ? cudaStreamDefault : cudaStreamNonBlocking) && eg_stream_use(ctx, (uint64_t)(uintptr_t)c.stream) == EG_OK && eg_stream_use(ctx, 0) == EG_OK;
+        const int named = refused(eg_stream_sync(ctx, (uint64_t)(uintptr_t)c.stream), EG_BAD_REQUEST, ctx, "eg_stream_sync: the stream is being captured, and a wait for it would end that capture");
+        check(ok && named && capture_whole(&c), k == 0 ? "eg_stream_sync of a captured blocking stream: BAD_REQUEST by name, and the capture ends with what it recorded"
+                                                      : "eg_stream_sync of a captured non-blocking stream: BAD_REQUEST by name, and the capture ends with what it recorded");
     }
     eg_stream_free(ctx, library);
     env_free(&v);

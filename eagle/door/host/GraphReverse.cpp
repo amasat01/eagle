@@ -364,6 +364,14 @@ std::string leaf_name(const Node& n, std::size_t ordinal) {
     return std::string("eg_record_end: ") + what + " (leaf " + std::to_string(ordinal) + ")";
 }
 
+/** @brief The first declared plane of the child graph @p node that it writes and the tape tracks, as the caller's array names it. */
+std::string tracked_write(const DiffNode& node)
+{
+    std::size_t j = 0;
+    while (node.args[j].plane < 0 || (node.args[j].access & EG_ACCESS_WRITE) == 0) ++j;
+    return "planes[" + std::to_string(j) + "]";
+}
+
 /** @brief What the non-launch leaf @p n reads and writes, and what reverses it, into @p dn. @p ordinal is its place among those leaves.
  *  Only a float plane has an adjoint: a call with none is left with no accesses; a reduce that is not a 1-D sum has no gradient to pull back. */
 void other_leaf(const Node& n, DiffNode& dn, std::size_t ordinal,
@@ -396,14 +404,16 @@ void other_leaf(const Node& n, DiffNode& dn, std::size_t ordinal,
             // A float plane has an adjoint: read in, written out; a plane with no adjoint is tracked only for its value (a read, kept for the vjp) or for the copy a later overwrite needs.
             dn.host = n.host;
             dn.child = n.child;
+            // a child graph held constant is not reversed: what it reads is neither tracked nor kept, only what it writes is
+            dn.constant = n.kind == Node::Child && (n.child->request.flags & EG_CHILD_CONSTANT) != 0;
             for (std::size_t j = 0; j < n.hplanes.size(); ++j) {
                 eg_plane_s* p = n.hplanes[j];
-                const bool reads = (n.haccess[j] & EG_ACCESS_READ) != 0, writes = (n.haccess[j] & EG_ACCESS_WRITE) != 0;
+                const bool reads = !dn.constant && (n.haccess[j] & EG_ACCESS_READ) != 0, writes = (n.haccess[j] & EG_ACCESS_WRITE) != 0;
                 const std::string who = at + " planes[" + std::to_string(j) + "]";
                 HostArg arg;
                 arg.access = n.haccess[j];
                 arg.real = floats(p);
-                if (arg.real || reads || (writes && kept.count(p) != 0)) arg.plane = track(p, writes, who, who);
+                if ((arg.real && (reads || writes)) || reads || (writes && kept.count(p) != 0)) arg.plane = track(p, writes, who, who);
                 if (arg.real) {
                     if (reads) dn.reads.push_back(arg.plane);
                     if (writes) dn.writes.push_back(arg.plane);
@@ -759,8 +769,8 @@ std::unique_ptr<GraphDiff> diff_plan(Context& ctx,
                     refuse(EG_NOT_WRITTEN, "eg_record_end: host node '" + node.host->name + "' writes planes the tape tracks inside a WHILE body; the loop's window rebuilds its states by "
                            "re-running the body and does not call a host node again");
                 if (node.kind == Node::Child)
-                    refuse(EG_NOT_WRITTEN, "eg_record_end: " + child_label(node.child->request.name) + " writes planes the tape tracks inside a WHILE body; the loop's window rebuilds its "
-                           "states over copies of its planes, and a captured graph runs only over the arrays it was captured with");
+                    refuse(EG_NOT_WRITTEN, "eg_record_end: " + child_label(node.child->request.name) + " inside a WHILE body writes '" + tracked_write(node)
+                           + "', which the tape tracks; record it outside the loop");
                 // The window rebuild re-launches plans; it has no re-run of an
                 // int copy, a sort or a compaction.
                 if (node.kind != Node::Launch && !node.overwrites.empty())
@@ -801,6 +811,19 @@ std::unique_ptr<GraphDiff> diff_plan(Context& ctx,
             const DiffNode& n = diff->nodes[static_cast<std::size_t>(l.node)];
             return std::find(n.writes.begin(), n.writes.end(), p) != n.writes.end() || std::find(n.overwrites.begin(), n.overwrites.end(), p) != n.overwrites.end();
         };
+        for (std::size_t i = 0; i < plan.leaves.size(); ++i) {    // a value buffer that is its own plane keeps no copy of what the graph read
+            const DiffNode& node = diff->nodes[static_cast<std::size_t>(plan.leaves[i].node)];
+            if (node.kind != Node::Child) continue;
+            const ChildGraph& child = node.child->request;
+            for (std::size_t k = 0; k < child.vjp_planes.size(); ++k) {
+                const auto of = static_cast<std::size_t>(child.vjp_of[k]);
+                if (child.vjp_role[k] != EG_CHILD_VALUE || live(*child.vjp_planes[k]) != live(*child.planes[of])) continue;
+                for (std::size_t m = i + 1; m < plan.leaves.size(); ++m)
+                    if (writes(plan.leaves[m], node.args[of].plane))
+                        refuse(EG_NOT_WRITTEN, "eg_record_end: " + child_label(child.name) + " vjp_planes[" + std::to_string(k) + "] is the forward plane 'planes[" + std::to_string(of)
+                               + "]', which leaf " + std::to_string(plan.leaves[m].node) + " writes; capture the reverse over a buffer of its own");
+            }
+        }
         const std::function<int(std::size_t, int)> snapshot_of = [&](std::size_t m, int p) {
             for (std::size_t k = 0; k < diff->snapshots.size(); ++k)
                 if (diff->snapshots[k].node == m && diff->snapshots[k].plane == p) return static_cast<int>(k);
@@ -1341,26 +1364,14 @@ void graph_reverse(Context& ctx, eg_graph_s* graph,
         if (node.kind == Node::Child) {
             const ChildGraph& child = node.child->request;
             if (node.child->vjp_exec == 0)
-                refuse(EG_BAD_REQUEST, "eg_graph_reverse: a gradient flows through " + child_label(child.name) + " (leaf " + std::to_string(d.plan.leaves[i].node) + "), which has no reverse graph");
-            // A plane that is its own value buffer holds what the forward left in it: it is lent the value the node read, and given back.
-            struct Lent {
-                char* at;
-                std::size_t bytes;
-                Bytes saved;
-            };
-            std::vector<Lent> lent;
+                refuse(EG_BAD_REQUEST, "eg_graph_reverse: a gradient flows through " + child_label(child.name) + " (leaf " + std::to_string(d.plan.leaves[i].node) + "), which has no vjp");
             for (std::size_t k = 0; k < child.vjp_planes.size(); ++k) {
                 const int plane = node.args[static_cast<std::size_t>(child.vjp_of[k])].plane;
                 char* const buffer = live(*child.vjp_planes[k]);
                 const std::size_t bytes = byte_count(*child.vjp_planes[k]);
                 if (child.vjp_role[k] == EG_CHILD_VALUE) {
-                    const char* const value = value_of(plane, i);
-                    if (value == buffer) continue;
-                    if (buffer == live(plane_of(plane))) {
-                        lent.push_back({ buffer, bytes, Bytes(bytes, D) });
-                        copy_bytes(D, lent.back().saved.data(), buffer, bytes);
-                    }
-                    copy_bytes(D, buffer, value, bytes);
+                    // a buffer that is its own plane holds the value: no later node writes it (eg_record_end)
+                    if (buffer != live(plane_of(plane))) copy_bytes(D, buffer, value_of(plane, i), bytes);
                 } else if (child.vjp_role[k] == EG_CHILD_COTANGENT) {
                     const std::size_t at = static_cast<std::size_t>(std::find(node.writes.begin(), node.writes.end(), plane) - node.writes.begin());
                     copy_bytes(D, buffer, adjoint[at].data(), bytes);
@@ -1369,7 +1380,6 @@ void graph_reverse(Context& ctx, eg_graph_s* graph,
                 }
             }
             device_child_reverse(ctx, *node.child);
-            for (const Lent& l : lent) copy_bytes(D, l.at, l.saved.data(), l.bytes);
             for (std::size_t k = 0; k < child.vjp_planes.size(); ++k) {
                 if (child.vjp_role[k] != EG_CHILD_GRADIENT) continue;
                 Bytes grad(byte_count(*child.vjp_planes[k]), D);
@@ -1615,7 +1625,7 @@ void graph_reverse(Context& ctx, eg_graph_s* graph,
             if (incoming < 0) incoming = origin;
         }
         if (node.kind != Node::Launch) {
-            if (flows && upstream_asked(i)) transpose(node, i, adjoint, incoming);
+            if (!node.constant && flows && upstream_asked(i)) transpose(node, i, adjoint, incoming);
             continue;
         }
         const eg_plan_s& primal = *node.plan;
@@ -1907,7 +1917,7 @@ std::vector<StepPlane> step_graph_planes(Context& ctx, eg_graph_s* graph)
         for (int p : n.writes) {
             out[static_cast<std::size_t>(p)].written = true;
             if (n.kind == Node::Host && n.host->vjp == nullptr) out[static_cast<std::size_t>(p)].unreversed = "host step '" + n.host->name + "'";
-            if (n.kind == Node::Child && n.child->vjp_exec == 0) out[static_cast<std::size_t>(p)].unreversed = child_label(n.child->request.name);
+            if (n.kind == Node::Child && n.child->vjp_exec == 0 && !n.constant) out[static_cast<std::size_t>(p)].unreversed = child_label(n.child->request.name);
         }
     return out;
 }
