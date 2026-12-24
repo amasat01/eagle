@@ -10,5 +10,5 @@
 extern "C" eg_status gemm_route_rows_set(eg_ctx* ctx, int (*rows)[5], int count) {
     std::vector<eagle::policy::GemmRouteRow> table;
     for (int i = 0; i < count; ++i) table.push_back({ rows[i][0], rows[i][1], rows[i][2], rows[i][3], rows[i][4] });
-    return eagle::door::call(ctx, [&](eg_ctx& c) { eagle::door::resolve_gemm_routes(c, table.data(), count); });
+    return eagle::door::call(ctx, [&](eagle::door::Context& c) { eagle::door::resolve_gemm_routes(c, table.data(), count); });
 }

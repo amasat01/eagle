@@ -119,17 +119,21 @@ inline void expected_layout_sizes(std::uint64_t out[kEagleLayoutFieldCount]) {
 
 // Compare an artifact's exported sizes against this host's, refusing the FIRST
 // disagreement by name. `what` names the artifact and its level, exactly like
-// `check_aether_abi`'s.
-inline void check_layout_sizes(const std::uint64_t* got, const std::string& what) {
+// `check_aether_abi`'s. The index field is compared with `index_bytes`: the
+// artifact's own address width where the loader serves both widths (the run
+// door passes the unit's), else this build's.
+inline void check_layout_sizes(const std::uint64_t* got, const std::string& what,
+                               std::uint64_t index_bytes = sizeof(EAGLE_ABI_INDEX_T)) {
     if (got == nullptr)
         throw std::runtime_error(what + ": aether-abi/2 requires the exported '" +
             std::string(kEagleLayoutSymbol) + "' layout self-check symbol, which "
             "this artifact does not export; rebuild the plugin");
     std::uint64_t want[kEagleLayoutFieldCount];
     expected_layout_sizes(want);
+    want[3] = index_bytes;
     for (std::size_t i = 0; i < kEagleLayoutFieldCount; ++i)
         if (got[i] != want[i])
-            throw std::runtime_error(what + ": aether-abi/2 layout mismatch in " +
+            throw std::runtime_error(what + ": layout mismatch in " +
                 layout_field_name(i) + ": the artifact was built with " +
                 std::to_string(got[i]) + " bytes, this host has " +
                 std::to_string(want[i]) + "; rebuild the plugin against this "

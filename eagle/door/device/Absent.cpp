@@ -115,8 +115,12 @@ void device_launch_prefix(eg_plan_s&, std::int64_t, std::int64_t)
 {
 }
 void device_mask_count(
-    Context&, const void*, std::int64_t, unsigned, std::uint64_t)
+    Context&, const eg_plan_s&, const void*, std::int64_t, unsigned)
 {
+}
+std::int64_t device_finished(Context&, const eg_plan_s&)
+{
+    refuse(EG_NOT_WRITTEN, "structure DEVICE: the device group is not built");
 }
 void device_pair_sum(Context&, bool, const void*, std::int64_t, void*, void*)
 {
@@ -190,6 +194,10 @@ void device_record_run(Context&, eg_runner_s*)
 }
 void device_record_host_node(Context&, Node&&)
 {
+}
+void device_record_child_graph(Context&, const ChildGraph& child)
+{
+    refuse_child_graph_on_host(child.name);
 }
 void device_record_host_step(Context&, void (*)(void*, StepFailure&) noexcept,
     void*, void (*)(Context&, void*))
@@ -296,6 +304,10 @@ void device_stream_free(Context&, std::uint64_t)
 void device_stream_sync(Context&, std::uint64_t)
 {
     device_group_check("eg_stream_sync");
+}
+std::int32_t device_stream_blocked(const Context&)
+{
+    return EG_STREAM_FREE;
 }
 void device_event_new(Context&, eg_event**)
 {

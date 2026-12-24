@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // The device stable sort by integer key behind ``eg_order_by_key`` (nvcc only; included by the door's device/Loop.cu). The
-// lanes are ordered by least-significant-digit radix passes over the bits a key bound needs. One read of the keys counts the
-// digits of every pass (and the keys outside [0, bound)); each pass then scatters the lanes of a tile to their places, ranking the
-// lanes of a tile that share a digit in lane order and finding the lanes of the tiles before it by a look-back over their counts,
+// samples are ordered by least-significant-digit radix passes over the bits a key bound needs. One read of the keys counts the
+// digits of every pass (and the keys outside [0, bound)); each pass then scatters the samples of a tile to their places, ranking the
+// samples of a tile that share a digit in sample order and finding the samples of the tiles before it by a look-back over their counts,
 // so every pass is stable and the result is one value on every run. The first place of each key (``starts``) is the digit's first
-// place for a single pass, and a binary search of the sorted keys over the most significant digit's lanes for more.
+// place for a single pass, and a binary search of the sorted keys over the most significant digit's samples for more.
 #pragma once
 
 #include <cstddef>
@@ -20,15 +20,15 @@ namespace order {
 
 constexpr int kBlock = 256;                                  ///< threads of a tile: eight warps
 constexpr int kWarps = kBlock / scan::kWarp;
-constexpr int kItems = 16;                                   ///< lanes per thread
+constexpr int kItems = 16;                                   ///< samples per thread
 constexpr long long kTile = static_cast<long long>(kBlock) * kItems;
 constexpr unsigned kMaxWidth = 8;                            ///< bits of a digit: at most 256 bins
 constexpr unsigned kMaxPasses = 4;                           ///< passes over a 32-bit key
 constexpr int kHistogramBlocks = 64;                          ///< blocks that count the digits, each over several tiles
-constexpr long long kFewKeys = 16;                             ///< a bound this many times below the lanes gets ``first_places``
+constexpr long long kFewKeys = 16;                             ///< a bound this many times below the samples gets ``first_places``
 constexpr long long kShortStretch = 8;                       ///< keys a lane writes alone in ``fill_starts``
 
-/** @brief What a sort of ``n`` lanes with the key bound ``bound`` does: the bits its keys need, the passes over them and the tiles. */
+/** @brief What a sort of ``n`` samples with the key bound ``bound`` does: the bits its keys need, the passes over them and the tiles. */
 struct Shape {
     long long n;
     long long bound;
@@ -59,12 +59,12 @@ struct Layout {
 
 inline Layout layout_of(const Shape& s) {
     Layout l;
-    const std::size_t lanes = up16(static_cast<std::size_t>(s.n) * 4);
+    const std::size_t samples = up16(static_cast<std::size_t>(s.n) * 4);
     l.key_a = 32;
-    l.idx_a = l.key_a + lanes;
-    l.key_b = l.idx_a + lanes;
-    l.idx_b = l.key_b + lanes;
-    l.digits = l.idx_b + lanes;                                                            // kMaxPasses * 256 words
+    l.idx_a = l.key_a + samples;
+    l.key_b = l.idx_a + samples;
+    l.idx_b = l.key_b + samples;
+    l.digits = l.idx_b + samples;                                                          // kMaxPasses * 256 words
     l.ticket = l.digits + kMaxPasses * (1u << kMaxWidth) * 4;                              // 16 bytes, then the status
     l.status = l.ticket + 16;
     l.bytes = l.status + up16(static_cast<std::size_t>(s.bins) * static_cast<std::size_t>(s.tiles) * 8);
@@ -93,7 +93,7 @@ __host__ __device__ constexpr unsigned digit_bits(unsigned pass, unsigned passes
     return pass + 1 == passes ? bits - pass * width : width;
 }
 
-/** @brief ``digits[pass * 256 + d]`` counts the lanes whose digit of that pass is ``d``, for every pass in one read of the typed keys,
+/** @brief ``digits[pass * 256 + d]`` counts the samples whose digit of that pass is ``d``, for every pass in one read of the typed keys,
  *  and ``bad`` counts the keys outside [0, bound). The blocks take the tiles in turn, so that few of them add their counts to the
  *  global ones. */
 template <class Key>
@@ -126,7 +126,7 @@ __global__ void __launch_bounds__(kBlock) histogram(const Key* typed, long long 
             if (local[p][d] != 0) atomicAdd(&digits[p * (1u << kMaxWidth) + d], local[p][d]);
 }
 
-/** @brief One block per pass: ``digits`` of the pass becomes its exclusive scan, the first place of every digit in the lanes sorted by
+/** @brief One block per pass: ``digits`` of the pass becomes its exclusive scan, the first place of every digit in the samples sorted by
  *  that pass. A single pass is also the sort's ``starts`` (``bound + 1`` words), as the keys are the digits. */
 __global__ void __launch_bounds__(kBlock) digit_bases(std::uint32_t* digits, unsigned passes, unsigned width, unsigned bits, long long n,
                                                       long long bound, std::uint32_t* starts) {
@@ -158,19 +158,19 @@ __global__ void __launch_bounds__(kBlock) digit_bases(std::uint32_t* digits, uns
 constexpr unsigned long long kAggregate = 1ull << 32;
 constexpr unsigned long long kInclusive = 2ull << 32;
 
-/** @brief Place every lane of a tile at its sorted place for this digit: the digit's first place (``bases``) plus the lanes of the
- *  tiles before it with the same digit (found by a look-back over their counts, ``status``) plus the lanes of the tile before it with
+/** @brief Place every sample of a tile at its sorted place for this digit: the digit's first place (``bases``) plus the samples of the
+ *  tiles before it with the same digit (found by a look-back over their counts, ``status``) plus the samples of the tile before it with
  *  the same digit. Tiles are taken in order from ``ticket``, so the tiles looked back at have all begun. The first pass reads the typed
- *  keys and numbers the lanes itself; later passes read the 32-bit keys and lane numbers of the pass before. */
+ *  keys and numbers the samples itself; later passes read the 32-bit keys and sample numbers of the pass before. */
 template <class Key, bool First>
-__global__ void __launch_bounds__(kBlock) scatter(const Key* typed, const std::uint32_t* keys, const std::uint32_t* lanes, long long n, unsigned shift,
+__global__ void __launch_bounds__(kBlock) scatter(const Key* typed, const std::uint32_t* keys, const std::uint32_t* samples, long long n, unsigned shift,
                                                   unsigned width, unsigned bins, const std::uint32_t* bases, unsigned long long* status,
-                                                  std::uint32_t* ticket, std::uint32_t* out_keys, std::uint32_t* out_lanes) {
+                                                  std::uint32_t* ticket, std::uint32_t* out_keys, std::uint32_t* out_samples) {
     __shared__ unsigned warp_count[kWarps][1u << kMaxWidth];
     __shared__ unsigned tile_offset[1u << kMaxWidth];
     __shared__ unsigned digit_start[1u << kMaxWidth];
     __shared__ unsigned warp_total[kWarps];
-    __shared__ std::uint32_t stage_key[kTile], stage_lane[kTile];
+    __shared__ std::uint32_t stage_key[kTile], stage_sample[kTile];
     __shared__ unsigned taken;
     if (threadIdx.x == 0) taken = atomicAdd(ticket, 1u);
     for (unsigned d = threadIdx.x; d < bins; d += kBlock)
@@ -193,7 +193,7 @@ __global__ void __launch_bounds__(kBlock) scatter(const Key* typed, const std::u
                 number[j] = static_cast<std::uint32_t>(at);
             } else {
                 key[j] = keys[at];
-                number[j] = lanes[at];
+                number[j] = samples[at];
             }
         }
         digit[j] = (key[j] >> shift) & mask;
@@ -236,7 +236,7 @@ __global__ void __launch_bounds__(kBlock) scatter(const Key* typed, const std::u
     for (int w = 0; w < warp; ++w) before += warp_total[w];
     if (threadIdx.x < bins) {
         digit_start[threadIdx.x] = before + inclusive - total;
-        // The lanes of the tiles before this one with this digit: the counts of the tiles back to one that knows its inclusive count.
+        // The samples of the tiles before this one with this digit: the counts of the tiles back to one that knows its inclusive count.
         unsigned running = 0;
         for (long long t = tile - 1; t >= 0; --t) {
             unsigned long long word;
@@ -255,7 +255,7 @@ __global__ void __launch_bounds__(kBlock) scatter(const Key* typed, const std::u
         if (at < n) {
             const unsigned local = digit_start[digit[j]] + warp_count[warp][digit[j]] + rank[j];
             stage_key[local] = key[j];
-            stage_lane[local] = number[j];
+            stage_sample[local] = number[j];
         }
     }
     __syncthreads();
@@ -266,13 +266,13 @@ __global__ void __launch_bounds__(kBlock) scatter(const Key* typed, const std::u
         const unsigned d = (sorted_key >> shift) & mask;
         const unsigned place = tile_offset[d] + static_cast<unsigned>(at) - digit_start[d];
         out_keys[place] = sorted_key;
-        out_lanes[place] = stage_lane[at];
+        out_samples[place] = stage_sample[at];
     }
 }
 
 /** @brief ``starts[key]`` is the first place of ``key`` in the sorted keys, for ``key`` in [0, bound]: a binary search of the sorted
- *  keys, over the lanes of the key's most significant digit, whose first places are ``top_bases``. It serves the bounds that are few
- *  beside the lanes, where one thread a key is cheaper than one thread a lane. */
+ *  keys, over the samples of the key's most significant digit, whose first places are ``top_bases``. It serves the bounds that are few
+ *  beside the samples, where one thread a key is cheaper than one thread a sample. */
 __global__ void first_places(const std::uint32_t* sorted, long long n, long long bound, unsigned top_shift, unsigned top_bins,
                              const std::uint32_t* top_bases, std::uint32_t* starts) {
     for (long long k = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x; k <= bound; k += static_cast<long long>(gridDim.x) * blockDim.x) {
@@ -315,7 +315,7 @@ __global__ void fill_starts(const std::uint32_t* sorted, long long n, long long 
     }
 }
 
-/** @brief A bound of 1: ``order`` is the lanes in order and the keys outside [0, 1) are counted. */
+/** @brief A bound of 1: ``order`` is the samples in order and the keys outside [0, 1) are counted. */
 template <class Key>
 __global__ void single_key(const Key* typed, long long n, std::uint32_t* order, std::uint32_t* bad) {
     const int lane = threadIdx.x % scan::kWarp;
@@ -339,7 +339,7 @@ __global__ void single_starts(long long n, std::uint32_t* starts) {
 
 inline unsigned grid_of(long long n) { return static_cast<unsigned>(n / 256 + 1 < 65535ll * 4 ? n / 256 + 1 : 65535ll * 4); }
 
-/** @brief Queue the sort of the ``n`` (above 0) lanes whose keys are ``typed`` into ``order`` and ``starts`` on ``stream``.
+/** @brief Queue the sort of the ``n`` (above 0) samples whose keys are ``typed`` into ``order`` and ``starts`` on ``stream``.
  *  ``temp`` is ``layout_of(shape).bytes`` of memory in any state.
  *  The number of keys outside [0, bound) is left in the 32-bit word at ``temp`` (a count that is 0 when every key is in range). */
 template <class Key>
@@ -354,7 +354,7 @@ inline void queue(cudaStream_t stream, const Key* typed, const Shape& s, std::ui
         return;
     }
     std::uint32_t* keys[2] = { reinterpret_cast<std::uint32_t*>(t + at.key_a), reinterpret_cast<std::uint32_t*>(t + at.key_b) };
-    std::uint32_t* lanes[2] = { reinterpret_cast<std::uint32_t*>(t + at.idx_a), reinterpret_cast<std::uint32_t*>(t + at.idx_b) };
+    std::uint32_t* samples[2] = { reinterpret_cast<std::uint32_t*>(t + at.idx_a), reinterpret_cast<std::uint32_t*>(t + at.idx_b) };
     auto* digits = reinterpret_cast<std::uint32_t*>(t + at.digits);
     auto* ticket = reinterpret_cast<std::uint32_t*>(t + at.ticket);
     auto* status = reinterpret_cast<unsigned long long*>(t + at.status);
@@ -366,13 +366,13 @@ inline void queue(cudaStream_t stream, const Key* typed, const Shape& s, std::ui
     for (unsigned p = 0; p < s.passes; ++p, shift += s.width) {
         const unsigned width = digit_bits(p, s.passes, s.width, s.bits);
         const std::uint32_t* in_keys = keys[(p + 1) & 1];
-        const std::uint32_t* in_lanes = lanes[(p + 1) & 1];
+        const std::uint32_t* in_samples = samples[(p + 1) & 1];
         std::uint32_t* out_keys = keys[p & 1];
-        std::uint32_t* out_lanes = p + 1 == s.passes ? order : lanes[p & 1];
+        std::uint32_t* out_samples = p + 1 == s.passes ? order : samples[p & 1];
         cudaMemsetAsync(ticket, 0, 16 + status_bytes, stream);  // the ticket and the status that follows it
         const std::uint32_t* bases = digits + p * (1u << kMaxWidth);
-        if (p == 0) scatter<Key, true><<<s.tiles, kBlock, 0, stream>>>(typed, nullptr, nullptr, s.n, shift, width, 1u << width, bases, status, ticket, out_keys, out_lanes);
-        else scatter<Key, false><<<s.tiles, kBlock, 0, stream>>>(nullptr, in_keys, in_lanes, s.n, shift, width, 1u << width, bases, status, ticket, out_keys, out_lanes);
+        if (p == 0) scatter<Key, true><<<s.tiles, kBlock, 0, stream>>>(typed, nullptr, nullptr, s.n, shift, width, 1u << width, bases, status, ticket, out_keys, out_samples);
+        else scatter<Key, false><<<s.tiles, kBlock, 0, stream>>>(nullptr, in_keys, in_samples, s.n, shift, width, 1u << width, bases, status, ticket, out_keys, out_samples);
     }
     if (s.passes > 1) {
         const unsigned top = s.passes - 1;

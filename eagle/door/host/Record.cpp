@@ -15,6 +15,7 @@
 #include "eagle/door/host/Shape.h"
 #include "eagle/exec/HostTable.h"
 
+#include <algorithm>
 #include <cstring>
 #include <functional>
 #include <memory>
@@ -90,6 +91,41 @@ struct eg_recording_s {
 namespace eagle {
 namespace door {
 
+bool marks_finished(const eg_unit_s& u, std::size_t slot)
+{
+    if (u.slots[slot].role != EG_ROLE_TERMINATED)
+        return false;
+    if (u.finish.present
+        && u.finish.mask_slot == static_cast<std::int32_t>(slot))
+        return true;
+    if (!u.seg.present)
+        return false;
+    // a member's own finish record names a slot of the member: joined, it is a
+    // slot of the group (the branches first, then the classify or sweep unit)
+    const auto marks = [&](const eg_unit_s* m, std::size_t member) {
+        return m != nullptr && m->finish.present
+            && u.seg.join[member][static_cast<std::size_t>(m->finish.mask_slot)]
+            == static_cast<std::int32_t>(slot);
+    };
+    const std::size_t k = u.seg.branches.size();
+    for (std::size_t j = 0; j < k; ++j)
+        if (marks(u.seg.branches[j], j))
+            return true;
+    return marks(u.seg.dynamic ? u.seg.sweep : u.seg.classify, k);
+}
+
+int slot_access(const eg_unit_s& u, std::size_t slot)
+{
+    const std::int32_t role = u.slots[slot].role;
+    if (role == EG_ROLE_TERMINATED)
+        return marks_finished(u, slot) ? 2 : 0;
+    if (role == EG_ROLE_MUTABLE)
+        return 2;
+    if (reads_role(role))
+        return 0;
+    return writes_role(role) ? 1 : -1;
+}
+
 namespace {
 
 /** @brief What a replay of an EG_RECORD_DIFF graph keeps for the reverse: the copies before each leaf and what each test saw. */
@@ -129,13 +165,6 @@ std::string describe(const Node& n) {
     return "a host step";
 }
 
-/** @brief How a slot of role @p role touches its plane: 0 read, 1 write, 2 in place (graph::PlaneRef access); -1: not a plane. */
-int slot_access(std::int32_t role) {
-    if (role == EG_ROLE_MUTABLE || role == EG_ROLE_TERMINATED) return 2;
-    if (reads_role(role)) return 0;
-    return writes_role(role) ? 1 : -1;
-}
-
 /** @brief The planes @p n touches: one per bound plane of each launch, and the named planes of the other calls. */
 std::vector<PlaneUse> uses_of(const Node& n) {
     std::vector<PlaneUse> uses;
@@ -144,7 +173,7 @@ std::vector<PlaneUse> uses_of(const Node& n) {
     };
     const auto add_plan = [&](const eg_plan_s& plan) {
         for (std::size_t s = 0; s < plan.bindings.size(); ++s)
-            add(plan.bindings[s].plane, plan.unit->slots[s].name.c_str(), slot_access(plan.unit->slots[s].role), static_cast<int>(s));
+            add(plan.bindings[s].plane, plan.unit->slots[s].name.c_str(), slot_access(*plan.unit, s), static_cast<int>(s));
     };
     switch (n.kind) {
         case Node::Launch: add_plan(*n.plan); break;
@@ -218,9 +247,9 @@ NodeFacts facts_of(const Node& n) {
         f.counter = n.counter;
     } else if (n.kind == Node::Run) {
         f.n_plans = static_cast<std::int32_t>(n.runner->plans.size());
-        f.lanes = n.runner->plans.front()->n_samples;
+        f.n_samples = n.runner->plans.front()->n_samples;
     } else if (n.kind == Node::Launch) {
-        f.lanes = n.plan->n_samples;
+        f.n_samples = n.plan->n_samples;
     }
     return f;
 }
@@ -820,29 +849,103 @@ void graph_node_switch(Context& ctx, eg_graph_s* graph, std::int32_t node,
 
 namespace {
 
-/** @brief The launches of a host graph as plain data, for another runtime to run from its own OpenMP region (``eagle_host_table``). */
+/** @brief What a host table runs: its launches as plain data, and what the
+ * range rule decided when it was made. */
+struct TableBody {
+    std::vector<exec::HostBranch>
+        stage; // one branch of every launch in
+               // recording order: a barrier after each
+    std::vector<std::pair<const eg_plan_s*, std::uint64_t>>
+        bound; // each plan and its count of binds when the table was made
+    std::int64_t n_samples
+        = 0; // the one sample count every partition of every node counts
+    bool range_ok = false; // decided once when the table is made
+                           // (range_rule): a range may run on its own
+
+    bool stale() const
+    {
+        for (const auto& [plan, binds] : bound)
+            if (plan->binds != binds)
+                return true;
+        return false;
+    }
+    /** @brief Whether [@p base, @p base + @p count) is whole granules inside
+     * the samples; no sum is formed, so no signed overflow at the largest
+     * counts. */
+    bool range_fits(long long base, long long count) const
+    {
+        const long long granule = exec::detail::LANE_PACKET;
+        if (base < 0 || count < 0 || base > n_samples
+            || count > n_samples - base || base % granule != 0)
+            return false;
+        return count % granule == 0 || count == n_samples - base;
+    }
+};
+
+/** @brief The launches of a host graph as plain data, for another runtime to
+ * run from its own threads (``eagle_host_table``). A stale table keeps only
+ * this head once a newer table of its graph is made: a caller may still hold
+ * its pointer, and it answers STALE while the graph lives. */
 struct GraphTable {
-    eagle_host_table head{ &GraphTable::run };    // first member: the handle is the table's address
-    std::vector<exec::HostBranch> stage;           // one branch of every launch in recording order: a barrier after each
-    std::vector<std::pair<const eg_plan_s*, std::uint64_t>> bound;    // each plan and its count of binds when the table was made
+    eagle_host_table head{ &GraphTable::run, &GraphTable::run_range,
+        &GraphTable::range_granule }; // first member: the handle is the
+                                      // table's address
     TableGate* gate = nullptr; // the context's: keeps eg_bind and eg_clear off
                                // the plans while a run is inside (the graph,
                                // and so the context, outlives the table)
+    std::unique_ptr<TableBody> body; // null once stale and freed: the dead
+                                     // mark; set and cleared only while the
+                                     // gate is closed with no run inside
 
-    bool stale() const {
-        for (const auto& [plan, binds] : bound)
-            if (plan->binds != binds) return true;
-        return false;
+    /** @brief The body of a table that may run, read after entering the gate (a
+     * rebinding cannot start now, and one that finished has moved a count):
+     * null when the table is dead or stale. */
+    const TableBody* live() const
+    {
+        const TableBody* b = body.get();
+        return b != nullptr && !b->stale() ? b : nullptr;
     }
+    /** @brief Run the samples [@p base, @p base + @p count) on the calling
+     * thread; refused when the table's rule does not admit a range
+     * (EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL) or the range does not fit
+     * (EAGLE_HOST_TABLE_BAD_RANGE). */
+    static int run_range(
+        const eagle_host_table* table, long long base, long long count) noexcept
+    {
+        const auto* self = reinterpret_cast<const GraphTable*>(table);
+        if (!self->gate->enter())
+            return EAGLE_HOST_TABLE_STALE;
+        const TableBody* b = self->live();
+        int status;
+        if (b == nullptr)
+            status = EAGLE_HOST_TABLE_STALE;
+        else if (!b->range_ok)
+            status = EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL;
+        else if (!b->range_fits(base, count))
+            status = EAGLE_HOST_TABLE_BAD_RANGE;
+        else if (count == 0)
+            status = EAGLE_HOST_TABLE_OK;
+        else {
+            try {
+                exec::runHostStageRange(b->stage, base, count);
+                status = EAGLE_HOST_TABLE_OK;
+            } catch (...) {
+                status = EAGLE_HOST_TABLE_FAILED;
+            }
+        }
+        self->gate->leave();
+        return status;
+    }
+    /** @brief The granule a range aligns to, in samples: the pool's packet, the same for every table. */
+    static long long range_granule(const eagle_host_table*) noexcept { return exec::detail::LANE_PACKET; }
     static int run(const eagle_host_table* table) noexcept {
         const auto* self = reinterpret_cast<const GraphTable*>(table);
         if (!self->gate->enter())
             return EAGLE_HOST_TABLE_STALE;
         int status = EAGLE_HOST_TABLE_STALE;
-        if (!self->stale()) { // read after entering: a rebinding cannot start
-                              // now, and one that finished has moved a count
+        if (const TableBody* b = self->live()) {
             try {
-                exec::runHostStageShared(self->stage);
+                exec::runHostStageShared(b->stage);
                 status = EAGLE_HOST_TABLE_OK;
             } catch (...) {
                 status = EAGLE_HOST_TABLE_FAILED;
@@ -852,6 +955,83 @@ struct GraphTable {
         return status;
     }
 };
+
+/** @brief One plane a launch of a table binds, as the range rule reads it. */
+struct BoundPlane {
+    const DLTensor* tensor;
+    bool written;    // the unit writes it (MUTABLE, OUT, PLANE_OUT, TERMINATED)
+    bool per_sample; // read or written only at the launch's own sample rows:
+                     // MUTABLE, PLANE_IN, PLANE_OUT, OUT with no flag
+};
+
+/** @brief Whether slot @p s reads or writes only the rows of the samples it
+ * runs. A LOOKUP or WIDE_IN slot is read at a computed index, and a SHARED,
+ * PARAM_PLANE, GATHER or ZEROED slot is read or written at rows that are not
+ * the sample's. */
+bool per_sample_slot(const SlotFacts& s)
+{
+    const bool own_rows = s.role == EG_ROLE_MUTABLE
+        || s.role == EG_ROLE_PLANE_IN || s.role == EG_ROLE_PLANE_OUT
+        || s.role == EG_ROLE_OUT;
+    return own_rows && !s.shared && !s.param_plane && !s.gathered && !s.zeroed;
+}
+
+/** @brief Whether the bound planes of @p a and @p b, both bound in a table, can
+ * make two disjoint ranges race: they share memory, one is written, and they
+ * are not one view (base, shape and element; every bound plane is compact) read
+ * and written only at each sample's own rows. A written plane under a
+ * computed-index or flagged slot is never per sample, so it always races. */
+bool planes_race(const BoundPlane& a, const BoundPlane& b)
+{
+    if (!(a.written || b.written) || !host::overlaps(*a.tensor, *b.tensor))
+        return false;
+    if (!a.per_sample || !b.per_sample)
+        return true;
+    const DLTensor &ta = *a.tensor, &tb = *b.tensor;
+    if (ta.data != tb.data || ta.byte_offset != tb.byte_offset
+        || ta.dtype.bits != tb.dtype.bits || ta.dtype.lanes != tb.dtype.lanes
+        || ta.ndim != tb.ndim)
+        return true;
+    return !std::equal(ta.shape, ta.shape + ta.ndim, tb.shape);
+}
+
+/** @brief Whether the launches @p plans of a table may run a sample range on
+ * each caller's thread: no unit writes other samples' rows (CROSS_SAMPLE_WRITE)
+ * or accumulates (a ZEROED slot), no two bound planes race (planes_race), and
+ * every partition counts the one sample count @p n_samples. The unit's access
+ * class only refuses: it never admits a plane. */
+bool range_rule(
+    const std::vector<const eg_plan_s*>& plans, std::int64_t& n_samples)
+{
+    std::vector<BoundPlane> planes;
+    bool counted = false;
+    for (const eg_plan_s* plan : plans) {
+        const eg_unit_s& u = *plan->unit;
+        if (u.access == EG_ACCESS_CROSS_SAMPLE_WRITE)
+            return false;
+        for (std::size_t s = 0; s < u.slots.size(); ++s) {
+            const SlotFacts& slot = u.slots[s];
+            if (slot.zeroed)
+                return false;
+            const eg_plane_s* plane = plan->bindings[s].plane;
+            const int access        = slot_access(u, s);
+            if (plane != nullptr && access >= 0)
+                planes.push_back({ &plane->tensor->dl_tensor, access >= 1,
+                    per_sample_slot(slot) });
+        }
+        for (const exec::Partition& part : plan->parts) {
+            if (counted && part.nSamples != n_samples)
+                return false;
+            n_samples = part.nSamples;
+            counted   = true;
+        }
+    }
+    for (std::size_t i = 0; i < planes.size(); ++i)
+        for (std::size_t j = i + 1; j < planes.size(); ++j)
+            if (planes_race(planes[i], planes[j]))
+                return false;
+    return true;
+}
 
 /** @brief Why @p plan is not a launch a table can run (empty: it is): the table runs the unit's host entry over the plan's partitions, nothing
  *  of what a launch adds around it (counters, folds, scratch, a live count). */
@@ -869,6 +1049,22 @@ std::string table_refusal(const eg_plan_s& plan) {
     return "";
 }
 
+/** @brief Free the body of every stale table of @p graph that still has one,
+ * keeping its head: the gate is closed the way a rebinding closes it, so no run
+ * is inside any table while the bodies go. A table is only ever made when the
+ * newest one is stale, so every table of the graph is stale here. */
+void free_stale_bodies(Context& ctx, eg_graph_s& graph)
+{
+    const auto holds_body = [](const std::shared_ptr<void>& t) {
+        return static_cast<const GraphTable*>(t.get())->body != nullptr;
+    };
+    if (std::none_of(graph.tables.begin(), graph.tables.end(), holds_body))
+        return;
+    const TableRebinding closed(ctx.table_gate);
+    for (const std::shared_ptr<void>& t : graph.tables)
+        static_cast<GraphTable*>(t.get())->body.reset();
+}
+
 }  // namespace
 
 void graph_host_table(Context& ctx, eg_graph_s* graph, const void** out)
@@ -877,22 +1073,32 @@ void graph_host_table(Context& ctx, eg_graph_s* graph, const void** out)
     if (out == nullptr) refuse(EG_BAD_REQUEST, "eg_graph_host_table: the table pointer is NULL");
     if (graph->diff != nullptr)
         refuse(EG_NOT_WRITTEN, "eg_graph_host_table: the graph was ended with EG_RECORD_DIFF, which replays what it recorded for its reverse");
-    if (!graph->tables.empty() && !static_cast<const GraphTable*>(graph->tables.back().get())->stale()) {
-        *out = &static_cast<const GraphTable*>(graph->tables.back().get())->head;
-        return;
+    if (!graph->tables.empty()) {
+        const auto* newest
+            = static_cast<const GraphTable*>(graph->tables.back().get());
+        if (newest->body != nullptr && !newest->body->stale()) {
+            *out = &newest->head;
+            return;
+        }
     }
     auto table = std::make_shared<GraphTable>();
     table->gate = &ctx.table_gate;
+    table->body     = std::make_unique<TableBody>();
+    TableBody& body = *table->body;
     exec::HostBranch branch;
+    std::vector<const eg_plan_s*> plans;
     for (std::size_t i = 0; i < graph->nodes.size(); ++i) {
         const Node& n = graph->nodes[i];
         const std::string why = n.kind == Node::Launch ? table_refusal(*n.plan) : "it is not a launch of a plan";
         if (!why.empty()) refuse(EG_NOT_WRITTEN, "eg_graph_host_table: node " + std::to_string(i) + " (" + describe(n) + ") cannot be in a table: " + why +
                                  "; a table holds the launches of HOST_TEAM plans of plain units");
         branch.push_back({ n.plan->unit->host_entry, n.plan->params, n.plan->parts });
-        table->bound.emplace_back(n.plan, n.plan->binds);
+        body.bound.emplace_back(n.plan, n.plan->binds);
+        plans.push_back(n.plan);
     }
-    table->stage.push_back(std::move(branch));
+    body.stage.push_back(std::move(branch));
+    body.range_ok = range_rule(plans, body.n_samples);
+    free_stale_bodies(ctx, *graph);
     graph->tables.push_back(table);
     *out = &table->head;
 }
@@ -957,5 +1163,228 @@ void record_drop_all(Context& ctx)
     ctx.graphs.clear();
 }
 
+
+namespace {
+
+/** @brief Whether a node of @p nodes, or of the arms inside them, touches plane
+ * @p p. */
+bool touched_by(const std::vector<Node>& nodes, const eg_plane_s* p)
+{
+    for (const Node& n : nodes) {
+        for (const PlaneUse& use : uses_of(n))
+            if (use.plane == p)
+                return true;
+        for (const std::vector<Node>& arm : n.arms)
+            if (touched_by(arm, p))
+                return true;
+    }
+    return false;
+}
+
+bool is_float(const eg_plane_s& p)
+{
+    return p.tensor->dl_tensor.dtype.code == kDLFloat;
+}
+
+bool same_layout(const DLTensor& a, const DLTensor& b)
+{
+    return std::equal(a.shape, a.shape + a.ndim, b.shape, b.shape + b.ndim);
+}
+
+const char* role_word(std::uint32_t role)
+{
+    return role == EG_CHILD_VALUE    ? "EG_CHILD_VALUE"
+        : role == EG_CHILD_COTANGENT ? "EG_CHILD_COTANGENT"
+                                     : "EG_CHILD_GRADIENT";
+}
+
+/** @brief The planes the node declares: each a live contiguous handle of the
+ * context, declared once, with a known access, and writable where declared
+ * written. */
+void check_child_planes(Context& ctx, const ChildGraph& c)
+{
+    for (std::size_t i = 0; i < c.planes.size(); ++i) {
+        const std::string at
+            = "eg_record_child_graph: planes[" + std::to_string(i) + "]";
+        check_handle(ctx.planes, c.planes[i], at);
+        if (c.access[i] < EG_ACCESS_READ
+            || c.access[i] > (EG_ACCESS_READ | EG_ACCESS_WRITE))
+            refuse(EG_BAD_REQUEST,
+                at + ": access " + std::to_string(c.access[i])
+                    + " is not EG_ACCESS_READ (1), EG_ACCESS_WRITE (2) or both "
+                      "(3)");
+        if (!compact(c.planes[i]->tensor->dl_tensor))
+            refuse(EG_BAD_REQUEST,
+                at
+                    + ": the array must be contiguous (a host step refuses a "
+                      "strided array; pass a contiguous copy)");
+        host::check_access(
+            *c.planes[i], (c.access[i] & EG_ACCESS_WRITE) != 0, at.c_str());
+        for (std::size_t k = 0; k < i; ++k)
+            if (c.planes[k] == c.planes[i])
+                refuse(EG_BAD_REQUEST,
+                    at + " is declared twice (with planes[" + std::to_string(k)
+                        + "])");
+    }
+}
+
+/** @brief What role @p role asks of the forward plane it serves: read for VALUE
+ * and GRADIENT, written for COTANGENT, float for the last two. */
+void check_role_fits(const ChildGraph& c, std::size_t k, const std::string& at)
+{
+    const std::uint32_t role = c.vjp_role[k];
+    const std::string of     = "planes[" + std::to_string(c.vjp_of[k]) + "]";
+    const eg_plane_s& plane  = *c.planes[static_cast<std::size_t>(c.vjp_of[k])];
+    const std::uint32_t used = c.access[static_cast<std::size_t>(c.vjp_of[k])];
+    const bool needs_write   = role == EG_CHILD_COTANGENT;
+    if ((used & (needs_write ? EG_ACCESS_WRITE : EG_ACCESS_READ)) == 0)
+        refuse(EG_BAD_REQUEST,
+            at + ": " + role_word(role) + " serves " + of
+                + ", which the graph does not "
+                + (needs_write ? "write" : "read"));
+    if (role != EG_CHILD_VALUE && !is_float(plane))
+        refuse(EG_BAD_REQUEST,
+            at + ": " + role_word(role) + " serves " + of
+                + ", which is not a float plane");
+}
+
+/** @brief Reverse buffer @p k: a live contiguous handle with a known role,
+ * serving a declared plane it fits, and no other plane the recording holds. */
+void check_vjp_plane(Context& ctx, const ChildGraph& c, std::size_t k)
+{
+    const std::string at
+        = "child graph '" + c.name + "' vjp_planes[" + std::to_string(k) + "]";
+    const eg_plane_s* buffer = c.vjp_planes[k];
+    check_handle(ctx.planes, buffer, at);
+    if (!compact(buffer->tensor->dl_tensor))
+        refuse(EG_BAD_REQUEST,
+            at + ": the array must be contiguous (pass a contiguous copy)");
+    const std::uint32_t role = c.vjp_role[k];
+    if (role < EG_CHILD_VALUE || role > EG_CHILD_GRADIENT)
+        refuse(EG_BAD_REQUEST,
+            at + ": role " + std::to_string(role)
+                + " is not EG_CHILD_VALUE (1), EG_CHILD_COTANGENT (2) or "
+                  "EG_CHILD_GRADIENT (3)");
+    const std::int32_t of = c.vjp_of[k];
+    if (of < 0 || static_cast<std::size_t>(of) >= c.planes.size())
+        refuse(EG_BAD_REQUEST,
+            at + ": vjp_of " + std::to_string(of) + " is outside the "
+                + std::to_string(c.planes.size()) + " declared planes");
+    check_role_fits(c, k, at);
+    for (std::size_t m = 0; m < k; ++m)
+        if (c.vjp_of[m] == of && c.vjp_role[m] == role)
+            refuse(EG_BAD_REQUEST,
+                at + ": " + role_word(role) + " of planes[" + std::to_string(of)
+                    + "] is already served by vjp_planes[" + std::to_string(m)
+                    + "]");
+    const eg_plane_s& forward = *c.planes[static_cast<std::size_t>(of)];
+    const DLTensor& want      = forward.tensor->dl_tensor;
+    const std::string serves  = "planes[" + std::to_string(of) + "]'s";
+    if (buffer->tensor->dl_tensor.dtype.code != want.dtype.code
+        || buffer->tensor->dl_tensor.dtype.bits != want.dtype.bits
+        || buffer->tensor->dl_tensor.dtype.lanes != want.dtype.lanes)
+        refuse(
+            EG_BAD_REQUEST, at + ": the buffer's dtype differs from " + serves);
+    if (!same_layout(buffer->tensor->dl_tensor, want))
+        refuse(
+            EG_BAD_REQUEST, at + ": the buffer's shape differs from " + serves);
+    for (std::size_t j = 0; j < c.planes.size(); ++j) {
+        const bool own_read_only = role == EG_CHILD_VALUE
+            && static_cast<std::int32_t>(j) == of
+            && c.access[j] == EG_ACCESS_READ;
+        if (c.planes[j] == buffer && !own_read_only)
+            refuse(EG_BAD_REQUEST,
+                at + ": the buffer is declared plane planes["
+                    + std::to_string(j)
+                    + "]; capture the reverse over a buffer of its own");
+    }
+    if (ctx.rec != nullptr && touched_by(ctx.rec->top, buffer))
+        refuse(EG_BAD_REQUEST,
+            at
+                + ": the buffer is a plane of another node of the recording; "
+                  "capture the reverse over a buffer of its own");
+}
+
+/** @brief The request @p d, copied and checked as far as no driver is needed.
+ */
+ChildGraph check_child_graph(Context& ctx, const eg_child_graph_desc& d)
+{
+    if (d.name == nullptr || d.name[0] == '\0')
+        refuse(EG_BAD_REQUEST, "eg_child_graph_desc.name: required, not empty");
+    ChildGraph c;
+    c.name               = d.name;
+    c.flags              = d.flags;
+    c.graph              = d.graph;
+    c.vjp                = d.vjp;
+    const std::string at = "child graph '" + c.name + "'";
+    if (d.graph == 0)
+        refuse(EG_BAD_REQUEST, at + ": the graph handle is 0");
+    if (d.n_planes < 1)
+        refuse(EG_BAD_REQUEST,
+            at + ": declare at least one plane it reads or writes");
+    if (d.planes == nullptr || d.access == nullptr)
+        refuse(EG_BAD_REQUEST,
+            at + ": n_planes " + std::to_string(d.n_planes)
+                + " without planes and access");
+    c.planes.assign(d.planes, d.planes + d.n_planes);
+    c.access.assign(d.access, d.access + d.n_planes);
+    check_child_planes(ctx, c);
+    if (d.n_vjp_planes < 0)
+        refuse(EG_BAD_REQUEST,
+            at + ": n_vjp_planes " + std::to_string(d.n_vjp_planes)
+                + " is below 0");
+    if (d.n_vjp_planes > 0 && d.vjp == 0)
+        refuse(EG_BAD_REQUEST,
+            at + ": n_vjp_planes " + std::to_string(d.n_vjp_planes)
+                + " without vjp");
+    if (d.n_vjp_planes > 0
+        && (d.vjp_planes == nullptr || d.vjp_of == nullptr
+            || d.vjp_role == nullptr))
+        refuse(EG_BAD_REQUEST,
+            at + ": n_vjp_planes " + std::to_string(d.n_vjp_planes)
+                + " without vjp_planes, vjp_of and vjp_role");
+    if (d.n_vjp_planes > 0) {
+        c.vjp_planes.assign(d.vjp_planes, d.vjp_planes + d.n_vjp_planes);
+        c.vjp_of.assign(d.vjp_of, d.vjp_of + d.n_vjp_planes);
+        c.vjp_role.assign(d.vjp_role, d.vjp_role + d.n_vjp_planes);
+    }
+    for (std::size_t k = 0; k < c.vjp_planes.size(); ++k)
+        check_vjp_plane(ctx, c, k);
+    return c;
+}
+
+} // namespace
+
+void refuse_child_graph_on_host(const std::string& name)
+{
+    refuse(EG_NOT_WRITTEN,
+        "child graph '" + name
+            + "': a host context records no driver graph; a graph another "
+              "library captured is device work and runs in a recording of a "
+              "device context");
+}
+
+void record_child_graph(Context& ctx, const eg_child_graph_desc* desc)
+{
+    if (ctx.rec == nullptr && ctx.dev_rec == nullptr)
+        refuse(EG_BAD_REQUEST,
+            "eg_record_child_graph: not recording; a graph another library "
+            "captured runs only as a node of a recording (call eg_record_begin "
+            "first)");
+    const eg_child_graph_desc d = read_input(desc, "eg_child_graph_desc");
+    const ChildGraph child      = check_child_graph(ctx, d);
+    if (ctx.dev.ordinal < 0)
+        refuse_child_graph_on_host(child.name);
+    device_record_child_graph(ctx, child);
+}
+
 }  // namespace door
 }  // namespace eagle
+
+extern "C" __attribute__((visibility("default"))) eg_status
+eg_record_child_graph(eg_ctx* ctx, const struct eg_child_graph_desc* desc)
+{
+    return eagle::door::call(ctx, [desc](eagle::door::Context& c) {
+        eagle::door::record_child_graph(c, desc);
+    });
+}

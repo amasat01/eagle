@@ -815,7 +815,7 @@ inline void restoreHost(const ReorderPlane* planes, std::uint32_t nPlanes,
     });
 }
 
-/** @brief Bytes of staging @ref permuteHost needs for @p n samples of planes
+/** @brief Bytes of staging ``permuteHost`` needs for @p n samples of planes
  *  whose widest element is @p maxElemBytes. */
 inline std::size_t permuteStageBytes(std::int64_t n, std::uint32_t maxElemBytes)
 {

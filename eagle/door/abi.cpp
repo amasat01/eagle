@@ -64,8 +64,10 @@ EG_EXPORT eg_status eg_host_threads(eg_ctx* ctx, int32_t threads) {
 // ---- units, planes, plans --------------------------------------------------
 
 EG_EXPORT eg_status eg_unit_load(eg_ctx* ctx, const struct eg_unit_load_desc* desc, eg_unit** out) {
+    door::LibraryOpening opening(ctx, desc,
+        out); // before the context's lock, closed after it if not taken
     return door::call(
-        ctx, [&](door::Context& c) { door::unit_load(c, desc, out); });
+        ctx, [&](door::Context& c) { door::unit_load(c, desc, out, opening); });
 }
 
 EG_EXPORT eg_status eg_unit_made_slots(
@@ -161,19 +163,24 @@ EG_EXPORT eg_status eg_set_count(eg_ctx* ctx, eg_plan* plan, uint32_t m) {
         ctx, [&](door::Context& c) { door::set_count(c, plan, m); });
 }
 
-EG_EXPORT eg_status eg_banded_pack(eg_ctx* ctx, const double* in, uint64_t* out, uint64_t n) {
+EG_EXPORT eg_status eg_emulated_layout(eg_ctx* ctx, uint32_t* cell_bytes, uint32_t* partial_bytes) {
     return door::call(
-        ctx, [&](door::Context& c) { door::banded_pack(c, in, out, n); });
+        ctx, [&](door::Context& c) { door::emulated_layout(c, cell_bytes, partial_bytes); });
 }
 
-EG_EXPORT eg_status eg_banded_unpack(eg_ctx* ctx, const uint64_t* in, double* out, uint64_t n) {
+EG_EXPORT eg_status eg_emulated_pack(eg_ctx* ctx, const double* in, uint64_t n, void* out, uint64_t out_bytes) {
     return door::call(
-        ctx, [&](door::Context& c) { door::banded_unpack(c, in, out, n); });
+        ctx, [&](door::Context& c) { door::emulated_pack(c, in, n, out, out_bytes); });
 }
 
-EG_EXPORT eg_status eg_banded_pack_scalar(eg_ctx* ctx, double x, uint64_t* out) {
+EG_EXPORT eg_status eg_emulated_unpack(eg_ctx* ctx, const void* in, uint64_t in_bytes, double* out, uint64_t n) {
     return door::call(
-        ctx, [&](door::Context& c) { door::banded_pack_scalar(c, x, out); });
+        ctx, [&](door::Context& c) { door::emulated_unpack(c, in, in_bytes, out, n); });
+}
+
+EG_EXPORT eg_status eg_emulated_pack_scalar(eg_ctx* ctx, double x, void* out, uint64_t out_bytes) {
+    return door::call(
+        ctx, [&](door::Context& c) { door::emulated_pack_scalar(c, x, out, out_bytes); });
 }
 
 EG_EXPORT eg_status eg_plan_entry_figures(eg_ctx* ctx, const eg_plan* plan, struct eg_entry_figures* out) {
@@ -572,7 +579,10 @@ EG_EXPORT eg_status eg_runner_reset(eg_ctx* ctx, eg_runner* runner) {
 EG_EXPORT eg_status eg_run(eg_ctx* ctx, eg_runner* runner, struct eg_run_report* report) {
     return door::call(ctx, [&](door::Context& c) {
         door::check_handle(c.runners, runner, "runner");
-        door::fault_reset(c, *runner);
+        // a recorded run is kept as nodes: its fault cells are reset and read
+        // by each replay, not on the host while the call is captured
+        const bool recording = c.dev_rec != nullptr;
+        if (!recording) door::fault_reset(c, *runner);
         if (runner->look != nullptr)
             door::look_run(c, runner, report);
         else if (runner->dev.ctx != nullptr)
@@ -580,7 +590,7 @@ EG_EXPORT eg_status eg_run(eg_ctx* ctx, eg_runner* runner, struct eg_run_report*
         else {
             door::run(c, runner, report);
         }
-        door::fault_check(c, *runner);
+        if (!recording) door::fault_check(c, *runner);
     });
 }
 
@@ -632,6 +642,12 @@ EG_EXPORT eg_status eg_stream_sync(eg_ctx* ctx, uint64_t stream) {
     return door::call(ctx, [stream](door::Context& c) {
         refuse_host_queue(c, "eg_stream_sync");
         door::device_stream_sync(c, stream);
+    });
+}
+EG_EXPORT eg_status eg_stream_blocked(eg_ctx* ctx, int32_t* blocked) {
+    return door::call(ctx, [blocked](door::Context& c) {
+        if (blocked == nullptr) door::refuse(EG_BAD_REQUEST, "eg_stream_blocked: blocked is NULL");
+        *blocked = c.dev.ordinal >= 0 ? door::device_stream_blocked(c) : EG_STREAM_FREE;
     });
 }
 

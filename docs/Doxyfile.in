@@ -131,7 +131,7 @@ FILE_PATTERNS          = *.h *.cuh *.cpp *.cu
 RECURSIVE              = YES
 EXCLUDE                =
 EXCLUDE_SYMLINKS       = NO
-EXCLUDE_PATTERNS       = */detail/* */detail/*.*
+EXCLUDE_PATTERNS       = */detail/* */detail/*.* */door/*
 EXCLUDE_SYMBOLS        = eagle::graph::detail eagle::diff::detail eagle::cuda::NativeNode eagle::cpu::NativeNode *::addNative
 EXAMPLE_PATH           =
 EXAMPLE_PATTERNS       =
@@ -156,10 +156,6 @@ REFERENCES_LINK_SOURCE = YES
 SOURCE_TOOLTIPS        = YES
 USE_HTAGS              = NO
 VERBATIM_HEADERS       = NO
-CLANG_ASSISTED_PARSING = NO
-CLANG_ADD_INC_PATHS    = YES
-CLANG_OPTIONS          =
-CLANG_DATABASE_PATH    =
 
 #---------------------------------------------------------------------------
 # Alphabetical index options
@@ -225,7 +221,9 @@ PREDEFINED             = __device__= \
                          AETHER_NOINLINE(...)= \
                          AETHER_KERNEL(...)= \
                          AETHER_GRID_CONSTANT(...)=const \
-                         AETHER_SHARED(...)=
+                         AETHER_SHARED(...)= \
+                         EAGLE_EVENTS_HD= \
+                         EAGLE_ARRAY_HD=
 EXPAND_AS_DEFINED      =
 SKIP_FUNCTION_MACROS   = YES
 

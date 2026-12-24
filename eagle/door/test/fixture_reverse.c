@@ -69,7 +69,7 @@ void lin3_host(void* const* params, int64_t base, int64_t count, int64_t n) {
 
 /* slots: applied_steps, x, t, tape (window * 2 rows: t, x), T, finished_count, terminated, a, b, tape_on */
 static void lin_tape(void* const* params, int64_t base, int64_t count, int64_t window) {
-    int64_t* steps = H(0, int64_t);
+    eg_test_index* steps = H(0, eg_test_index);
     double* x = H(1, double);
     double* t = H(2, double);
     const struct mirror* tape = (const struct mirror*)params[3];
@@ -77,7 +77,7 @@ static void lin_tape(void* const* params, int64_t base, int64_t count, int64_t w
     uint32_t* finished = H(5, uint32_t);
     uint8_t* done = H(6, uint8_t);
     const double a = U(7, double), b = U(8, double);
-    const int64_t on = U(9, int64_t);
+    const int64_t on = U(9, eg_test_index);
     for (int64_t i = base; i < base + count; ++i) {
         if (done[i]) continue;
         if (on != 0) {
@@ -143,7 +143,7 @@ void linc_host(void* const* params, int64_t base, int64_t count, int64_t n) {
 }
 /* slots: applied_steps, x, t, tape (2 rows), T, finished_count, terminated, a, b, tape_on, c */
 void linc_tape_host(void* const* params, int64_t base, int64_t count, int64_t n) {
-    int64_t* steps = H(0, int64_t);
+    eg_test_index* steps = H(0, eg_test_index);
     double* x = H(1, double);
     double* t = H(2, double);
     const struct mirror* tape = (const struct mirror*)params[3];
@@ -151,7 +151,7 @@ void linc_tape_host(void* const* params, int64_t base, int64_t count, int64_t n)
     uint32_t* finished = H(5, uint32_t);
     uint8_t* done = H(6, uint8_t);
     const double a = U(7, double), b = U(8, double);
-    const int64_t on = U(9, int64_t);
+    const int64_t on = U(9, eg_test_index);
     const double* c = H(10, double);
     (void)n;
     for (int64_t i = base; i < base + count; ++i) {
@@ -179,7 +179,7 @@ void linc_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n) 
 /* The taping twin of lina (library unit 33): lin_tape1 over the live samples of the active map. slots: as the twin, then active_map, active_count */
 void lina_tape_host(void* const* params, int64_t base, int64_t count, int64_t n) {
     const int32_t* map = H(10, int32_t);
-    int64_t* steps = H(0, int64_t);
+    eg_test_index* steps = H(0, eg_test_index);
     double* x = H(1, double);
     double* t = H(2, double);
     const struct mirror* tape = (const struct mirror*)params[3];
@@ -187,7 +187,7 @@ void lina_tape_host(void* const* params, int64_t base, int64_t count, int64_t n)
     uint32_t* finished = H(5, uint32_t);
     uint8_t* done = H(6, uint8_t);
     const double a = U(7, double), b = U(8, double);
-    const int64_t on = U(9, int64_t);
+    const int64_t on = U(9, eg_test_index);
     (void)n;
     for (int64_t k = base; k < base + count; ++k) {
         const int64_t i = map[k];
@@ -207,9 +207,7 @@ void lina_tape_host(void* const* params, int64_t base, int64_t count, int64_t n)
 }
 
 /* ---- the size block ---- */
-EXPORT extern const char eagle_abi_tag[];
 EXPORT extern const uint64_t eagle_layout_sizes[5];
-const char eagle_abi_tag[] = "aether-abi/2";
 const uint64_t eagle_layout_sizes[5] = { 40, sizeof(struct handle), 32, 4, 3 * sizeof(int64_t) };
 
 /* ---- the meta ---- */
@@ -226,8 +224,8 @@ SLOT(s_fin, EG_ROLE_LOOKUP, EG_DTYPE_UINT32, "finished_count");
 SLOT(s_T, EG_ROLE_PLANE_IN, EG_DTYPE_REAL, "T");
 SLOT(s_a, EG_ROLE_UNIFORM, EG_DTYPE_REAL, "a");
 SLOT(s_b, EG_ROLE_UNIFORM, EG_DTYPE_REAL, "b");
-SLOT(s_steps, EG_ROLE_MUTABLE, EG_DTYPE_INT64, "applied_steps");
-SLOT(s_on, EG_ROLE_UNIFORM, EG_DTYPE_INT64, "tape_on");
+SLOT(s_steps, EG_ROLE_MUTABLE, EG_TEST_INDEX_DTYPE, "applied_steps");
+SLOT(s_on, EG_ROLE_UNIFORM, EG_TEST_INDEX_DTYPE, "tape_on");
 SLOT(s_map, EG_ROLE_LOOKUP, EG_DTYPE_INT32, "active_map");
 SLOT(s_live, EG_ROLE_LOOKUP, EG_DTYPE_UINT32, "active_count");
 static const int64_t tape1_shape[] = { 2 }, tape3_shape[] = { 6 }, tape16_shape[] = { 32 };
@@ -271,7 +269,7 @@ BODY(tw_lina_body, tw_lina_slots, 12);
 BODY(vjp_c_body, vjp_c_slots, 10);
 
 #define LAUNCH(var, map_, live_)                                                                               \
-    static const struct eg_unit_launch var = { .struct_size = sizeof(struct eg_unit_launch), .n_lane_axes = 0, \
+    static const struct eg_unit_launch var = { .struct_size = sizeof(struct eg_unit_launch), .n_sample_axes = 0, \
                                                .block = 0, .active_map_slot = map_, .active_count_slot = live_, \
                                                .index_map_slot = -1, .index_count_slot = -1, .n_plane_axes = 0, .group = 1 }
 LAUNCH(launch, -1, -1);
@@ -386,8 +384,8 @@ static const double res_lo[] = { 0.0 }, res_hi[] = { 1.0 };
 #define STEPS_TABLE(var, regime_, n_, lo_, hi_)                                                                     \
     static const struct eg_unit_steps_table var = { .struct_size = sizeof(struct eg_unit_steps_table), .regime = regime_, \
                                                     .n_rows = n_, .widths = row_widths, .ks = row_ks, .lo = lo_, .hi = hi_ }
-STEPS_TABLE(table_in, EG_REGIME_LANES, 2, in_lo, in_hi);
-STEPS_TABLE(table_out, EG_REGIME_LANES, 2, out_lo, out_hi);
+STEPS_TABLE(table_in, EG_REGIME_SAMPLES, 2, in_lo, in_hi);
+STEPS_TABLE(table_out, EG_REGIME_SAMPLES, 2, out_lo, out_hi);
 STEPS_TABLE(table_res, EG_REGIME_PER_RESIDENT, 1, res_lo, res_hi);
 #define FINISH3(var)                                                                                    \
     static const struct eg_unit_finish var = { .struct_size = sizeof(struct eg_unit_finish), .flags = 0,        \
@@ -428,7 +426,7 @@ static const struct eg_unit_derived d_fused_vjp = { .struct_size = sizeof(struct
 #define UNIT_OF(var, name_, byte, targets_, body_, launch_, finish_, derived_)                                       \
     static const struct eg_unit_meta var = { .struct_size = sizeof(struct eg_unit_meta), .name = name_,             \
                                              .digest = DIGEST(byte), .pattern = EG_PATTERN_PURE,                    \
-                                             .scalar_type = EG_SCALAR_FLOAT64, targets_,                            \
+                                             .precision = EG_PRECISION_FLOAT64, targets_,                            \
                                              .body = &body_, .launch = &launch_, .finish = finish_, .derived = derived_ }
 #define UNIT_IMAGE(var, name_, byte, symbol_, body_, launch_, finish_, derived_, function_) \
     UNIT_OF(var, name_, byte, UNIT_TARGETS(symbol_, function_), body_, launch_, finish_, derived_)

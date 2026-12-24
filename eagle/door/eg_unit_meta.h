@@ -3,7 +3,7 @@
 /**
  * @file eg_unit_meta.h
  * @brief The unit meta: the constant data every unit library carries and the
- *        runtime reads when it loads a unit (EG_META_SCHEMA_MAJOR 2). The
+ *        runtime reads when it loads a unit (EG_META_SCHEMA_MAJOR 6). The
  *        library tree, the unit, its stages, body, launch, finish, team,
  *        group, derived, gemm and target records, and every closed set they
  *        need. This header stands alone: a unit library's meta source includes
@@ -47,8 +47,8 @@
  *    ``eg_unit_stage`` cells are. ``eg_unit_load`` resolves every such name
  *    ONCE into index maps (source slot -> stage slot, per stage); no name is
  *    looked up after the load call returns.
- *  - EG_SCALAR_BANDED on a host structure is refused by ``eg_plan_new`` with
- *    EG_NOT_WRITTEN.
+ *  - EG_PRECISION_EMULATED on a host structure is refused by ``eg_plan_new``
+ *    with EG_NOT_WRITTEN.
  *  - Names are NUL-terminated ASCII. Flags are 0 / 1. Absence is NULL, -1 or a
  *    count of 0 as each member states; never a text.
  *  - Contradictions inside the tree (an index out of range, a slot of the
@@ -74,7 +74,7 @@ extern "C" {
 /* ---- version and the exported symbol --------------------------------------
  */
 
-#define EG_META_SCHEMA_MAJOR 2u
+#define EG_META_SCHEMA_MAJOR 6u
 #define EG_UNIT_LIBRARY_META_SYMBOL "eg_unit_library_meta"
 /** Bytes of a unit digest. The unit's builder defines what it hashes; the
  * runtime only compares. */
@@ -146,11 +146,11 @@ typedef int32_t eg_derived_role;
 typedef int32_t eg_unit_pattern;
 #define EG_PATTERN_PURE 0 /**< the serial v2 entry over samples (the one pattern written) */
 
-/** ``eg_unit_meta.scalar_type``: what Real is on the wire. */
-typedef int32_t eg_scalar_type;
-#define EG_SCALAR_FLOAT64 0
-#define EG_SCALAR_FLOAT32 1
-#define EG_SCALAR_BANDED 2 /**< banded accumulators: every REAL slot is an 8-byte cell crossing as unsigned 64-bit, made with eg_banded_pack; a host structure refuses it as EG_NOT_WRITTEN */
+/** ``eg_unit_meta.precision``: what Real is on the wire. */
+typedef int32_t eg_precision;
+#define EG_PRECISION_FLOAT64 0
+#define EG_PRECISION_FLOAT32 1
+#define EG_PRECISION_EMULATED 2 /**< emulated: every REAL slot is one cell of ``cell_bytes`` (eg_emulated_layout) crossing as one unsigned integer of that width, made with eg_emulated_pack; a host structure refuses it as EG_NOT_WRITTEN */
 
 /** ``eg_unit_fact.kind``: which member of a fact holds its value. */
 #define EG_FACT_TEXT 0   /**< ``text`` holds the value; ``number`` is 0 */
@@ -163,7 +163,7 @@ typedef int32_t eg_slot_role;
 #define EG_ROLE_LOOKUP 3      /**< a table indexed at run time; its length is the caller's */
 #define EG_ROLE_PLANE_OUT 4   /**< a plane the unit writes; runtime length. Without EG_SLOT_ZEROED the caller's plane is any compact plane of one dimension or more and its handle carries the trailing extent; with it the plane is an accumulate target (see EG_SLOT_ZEROED) */
 #define EG_ROLE_UNIFORM 5     /**< one value for all samples, by value */
-#define EG_ROLE_TERMINATED 8  /**< the mask that marks a sample finished */
+#define EG_ROLE_TERMINATED 8  /**< the mask that marks a sample finished: read at entry, and written only by a unit whose finish record names it (``eg_unit_finish.mask_slot``) */
 #define EG_ROLE_WIDE_IN 9     /**< several values per sample in; runtime length: as a PLANE_OUT slot that is not zeroed, a read clamps to the trailing extent */
 #define EG_ROLE_NSAMPLES 10   /**< the sample count, by value; eagle passes it */
 #define EG_ROLE_OUT 11        /**< a plain output plane */
@@ -173,12 +173,14 @@ typedef int32_t eg_slot_role;
  *  binds, not the IR leaf's (what eg_bind checks a plane's dtype against; a
  *  uniform's value is read at it; an index-set map is 32 or 64 bits by it). */
 typedef int32_t eg_wire_dtype;
-#define EG_DTYPE_REAL 0         /**< the unit's scalar_type: f64, f32, or in a banded unit an 8-byte cell crossing as unsigned 64-bit (eg_banded_pack) */
+#define EG_DTYPE_REAL 0         /**< the unit's precision: f64, f32, or in an emulated unit one cell crossing as one unsigned integer of its width (eg_emulated_pack) */
 #define EG_DTYPE_INT64 1        /**< signed 64-bit, and nothing else */
 #define EG_DTYPE_INT32 2        /**< signed 32-bit, and nothing else */
-#define EG_DTYPE_UINT32 3       /**< unsigned 32-bit (the finished counter, a mix counter) */
+#define EG_DTYPE_UINT32 3       /**< unsigned 32-bit (a mix counter; the NSAMPLES value of a 4-byte unit; a finished counter of any unit) */
 #define EG_DTYPE_BOOL 4
-#define EG_DTYPE_BAND_PARTIAL 5 /**< 16 bytes: a partial sum of a BANDED unit's team plane */
+#define EG_DTYPE_EMULATED_PARTIAL 5 /**< ``partial_bytes`` (eg_emulated_layout): one partial sum of an EMULATED unit's team plane */
+#define EG_DTYPE_UINT64 6       /**< unsigned 64-bit, a unit of 8-byte addresses only: its NSAMPLES value and a plane of its sample
+                                     numbers (a winner plane, all ones where no sample won), its finished counter; not a uniform or a mask */
 
 /** How a unit's loads and stores relate samples (eg_plan_new's structure check). */
 typedef int32_t eg_access;
@@ -190,12 +192,12 @@ typedef int32_t eg_access;
 typedef int32_t eg_team_grid;
 #define EG_GRID_LANES 0   /**< blocks = ceil(n / (lanes * warps)) */
 #define EG_GRID_KEYS 1    /**< blocks = keys of ``keyed`` * groups */
-#define EG_GRID_CHUNKS 2  /**< blocks = lane chunks of an ordered scatter into ``of_slot`` */
+#define EG_GRID_CHUNKS 2  /**< blocks = sample chunks of an ordered scatter into ``of_slot`` */
 #define EG_GRID_TARGETS 3 /**< blocks = the cells of ``of_slot`` */
 
-/** What one ``per_lane`` slice of a team plane stands for. */
+/** What one slice (``size`` elements) of a team plane stands for. */
 typedef int32_t eg_plane_unit;
-#define EG_UNIT_LANE 0   /**< one slice per lane */
+#define EG_UNIT_SAMPLE 0 /**< one slice per sample */
 #define EG_UNIT_KEY 1    /**< one per key of ``keyed`` */
 #define EG_UNIT_TARGET 2 /**< chunks * cells of ``target_slot`` (an ordered scatter's partial sums) */
 #define EG_UNIT_ONCE 3   /**< one slice for the whole launch */
@@ -203,13 +205,13 @@ typedef int32_t eg_plane_unit;
 /** ``eg_unit_group.membership``: which lanes make up one group. */
 typedef int32_t eg_group_membership;
 #define EG_GROUP_COUNT 0 /**< ``count`` consecutive lanes */
-#define EG_GROUP_AXES 1  /**< the lanes along the lane axes ``axes`` names */
+#define EG_GROUP_AXES 1  /**< the lanes along the sample axes ``axes`` names */
 #define EG_GROUP_KEY 2   /**< the lanes of equal ``key_slot`` value */
 
 /** The SHAPE of a plane eagle makes. */
 typedef int32_t eg_plane_layout;
-#define EG_LAYOUT_FLAT 0        /**< (per_lane * units,) */
-#define EG_LAYOUT_PLANE_MAJOR 1 /**< (per_lane, units), (units,) when per_lane is 1 */
+#define EG_LAYOUT_FLAT 0        /**< (size * units,) */
+#define EG_LAYOUT_PLANE_MAJOR 1 /**< (size, units), (units,) when size is 1 */
 
 /** Whether a plane holds a placed wide value, and the UNIT COUNT that follows. Value 1 is not a layout (every scratch
  *  plane a placement makes is tiled by warp) and is refused. */
@@ -226,7 +228,7 @@ typedef int32_t eg_dispatch_strategy;
 
 /** The batch a steps_reverse row is measured in. */
 typedef int32_t eg_steps_regime;
-#define EG_REGIME_LANES 0        /**< plain sample count n (host rows) */
+#define EG_REGIME_SAMPLES 0      /**< plain sample count n (host rows) */
 #define EG_REGIME_PER_RESIDENT 1 /**< n / (SMs * resident threads per SM) (device rows) */
 
 /* ---- flags --------------------------------------------------------------- */
@@ -240,14 +242,14 @@ typedef int32_t eg_steps_regime;
 #define EG_SLOT_PARAM_PLANE (1u << 1) /**< a LOOKUP slot that is a parameter read at index 0 only: its gradient is the sum over
                                           samples into that one cell; eg_reverse of such a slot is not written in this build and is
                                           refused by name */
-#define EG_SLOT_GATHER (1u << 2)      /**< compact along the lane axes ``gather`` keeps (m = the product of their extents):
+#define EG_SLOT_GATHER (1u << 2)      /**< compact along the sample axes ``gather`` keeps (m = the product of their extents):
                                           a rank-2 PLANE_IN is bound as (rows, cols, m); a LOOKUP, read flat by the kernel's
                                           index over the kept axes, holds product(shape) x m elements */
-#define EG_SLOT_SHARED (1u << 3)      /**< a parameter plane with NO lane axis: one value for every lane, bound flat (eg_bind sizes it by its shape, not by lanes) */
+#define EG_SLOT_SHARED (1u << 3)      /**< a parameter plane with NO sample axis: one value for every sample, bound flat (eg_bind sizes it by its shape, not by samples) */
 #define EG_SLOT_ZEROED (1u << 4)     /**< a PLANE_OUT slot whose writes only accumulate: a plane the runtime makes for an output
                                           the caller leaves out is made zeroed, a plane the caller binds keeps its content and the
                                           writes fold into it; addressed by key, so its handle counts the plane's own elements,
-                                          whatever the lane count; refused on any other role */
+                                          whatever the sample count; refused on any other role */
 
 #define EG_FINISH_ENTRY_COUNTS (1u << 0) /**< the fast entries count samples finished on entry: the runner zeroes the counter, it does not count the mask */
 
@@ -271,10 +273,10 @@ struct eg_unit_slot {
     eg_wire_dtype dtype;      /**< read by eg_bind (dtype check; a uniform's value width) and eg_launch (Real vs Int handles) */
     int32_t rank;             /**< the length of shape: the rank of the per-sample component; eg_bind and eg_launch */
     int32_t like_slot;        /**< an adjoint plane sized like this LOOKUP slot (eg_bind shape: the planes bound to the two slots have the same ndim and extents), -1: none */
-    int32_t n_gather;         /**< entries of ``gather``: the launch's n_lane_axes for a GATHER slot of a launch with lane axes, else 0 */
+    int32_t n_gather;         /**< entries of ``gather``: the launch's n_sample_axes for a GATHER slot of a launch with sample axes, else 0 */
     int32_t reserved0;
-    const int64_t* shape;     /**< ``rank`` extents, NULL when rank is 0; the plane is (*shape, lanes) unless the role has a runtime length */
-    const uint8_t* gather;    /**< with EG_SLOT_GATHER: 1 for each lane axis the compact plane varies along (m, the count eg_bind checks); required, with ``n_gather`` equal to ``n_lane_axes``, on a unit whose launch has lane axes */
+    const int64_t* shape;     /**< ``rank`` extents, NULL when rank is 0; the plane is (*shape, samples) unless the role has a runtime length */
+    const uint8_t* gather;    /**< with EG_SLOT_GATHER: 1 for each sample axis the compact plane varies along (m, the count eg_bind checks); required, with ``n_gather`` equal to ``n_sample_axes``, on a unit whose launch has sample axes */
     const char* name;         /**< the declared name: the caller resolves names to slots; eagle's reasons quote it; joins a stage slot */
 };
 
@@ -289,8 +291,8 @@ struct eg_unit_companion {
 
 /** A cell: a reduction over samples kept in rows of ``cell_row`` samples, folded
  *  into the cell between launches (eg_bind makes the rows; eg_launch folds). A launch
- *  writes the cell as the reduction over the lanes it RAN: the rows those lanes lie in
- *  (an index or prefix set: its positions below the live count) fold, and over no lane
+ *  writes the cell as the reduction over the samples it RAN: the rows those samples lie in
+ *  (an index or prefix set: its positions below the live count) fold, and over no sample
  *  the cell takes the op's identity (sum 0, min +inf, max -inf, ALL true), never what it
  *  held. Partitions that leave a gap between them are folded over their span. */
 struct eg_unit_cell {
@@ -302,14 +304,14 @@ struct eg_unit_cell {
     const int32_t* slots;     /**< ``columns`` row-plane slots in THIS unit, NULL: this unit binds none (a source unit's internal cell) */
     const char* name;         /**< joins eg_unit_stage cells_in / cells_out; reasons */
     const int32_t* comp_slots; /**< ``columns`` row-plane slots of a SUM cell's compensation in THIS unit, NULL: none. A MAX or MIN cell names here the rows
-                                    *   of the lane that won each row (a real holding a whole number), and then folds pairs (value, lane): the larger (smaller)
-                                    *   value wins, equal values go to the lower lane, a NaN never wins, and no winner has the lane ``nSamples``. */
-    uint32_t position;        /**< 1: the cell takes the lane of the winner instead of its value (needs ``comp_slots``; MAX and MIN only) */
+                                    *   of the index of the winning sample of each row (a real holding a whole number), and then folds pairs (value, index): the
+                                    *   larger (smaller) value wins, equal values go to the lower index, a NaN never wins, and no winner has the index ``nSamples``. */
+    uint32_t position;        /**< 1: the cell takes the index of the winning sample instead of its value (needs ``comp_slots``; MAX and MIN only) */
     uint32_t reserved0;
 };
 
-/** A plane keyed by kept lane axes, owned by eagle between stages (eg_bind sizes
- *  it width * product of the axes; a runtime axis is as long as the first lane axis). */
+/** A plane keyed by kept sample axes, owned by eagle between stages (eg_bind sizes
+ *  it width * product of the axes; a runtime axis is as long as the first sample axis). */
 struct eg_unit_keyed {
     uint32_t struct_size;
     int32_t n_axes;
@@ -322,19 +324,22 @@ struct eg_unit_keyed {
     const char* name;                /**< joins the stage slot of that name; reasons */
 };
 
-/** A scratch plane eagle makes once per kernel and lane count (eg_bind) and
+/** A scratch plane eagle makes once per kernel and sample count (eg_bind) and
  *  every stage unit binds by name. */
 struct eg_unit_team_plane {
     uint32_t struct_size;
-    eg_wire_dtype dtype;      /**< REAL, INT32 or BAND_PARTIAL */
+    eg_wire_dtype dtype;      /**< REAL, INT32, EMULATED_PARTIAL, UINT32 or UINT64 (a unit of 8-byte addresses only): an unsigned plane holds sample numbers */
     eg_plane_unit unit;       /**< what a slice stands for */
     eg_plane_layout layout;   /**< the plane's own shape */
     eg_wide_layout wide;      /**< wide placement: the unit count and whether it is filled */
     int32_t keyed;            /**< unit KEY: index in this body's keyed table, else -1 */
     int32_t target_slot;      /**< unit TARGET: the slot whose cells the slices stand for, else -1 */
     int32_t reserved0;
-    int64_t per_lane;         /**< elements of one slice */
-    int64_t fill;             /**< value at the start of every run; read only when ``fill_promised`` is 1 and ``wide`` is NONE */
+    int64_t size;             /**< size: the elements of one slice (a slice per sample, key, target or launch, as
+                                   `unit` states); the plane holds size times the slice count. Not `struct_size`, which counts
+                                   the bytes of this record. */
+    int64_t fill;             /**< value at the start of every run; read only when ``fill_promised`` is 1 and ``wide`` is NONE; on an unsigned
+                                   plane -1 is all ones and any other value is one of the plane's width */
     const char* name;         /**< joins the stage slot of that name; reasons (the scratch byte refusal) */
     int32_t target_stage;     /**< unit TARGET: index in the kernel's stages of the unit whose body holds ``target_slot``; -1: this unit */
     int32_t fill_promised;    /**< 1: ``fill`` is promised at the start of every run; 0: no fill is promised and ``fill`` is not read */
@@ -356,14 +361,15 @@ struct eg_unit_team_plane {
  *  unit's, then each other unit's slot no earlier slot names, in order (branches, then the classify or sweep unit): the group's caller slots
  *  are joined by name, and the planes the records name are eagle's.
  *  One launch of the plan is one step: the classify unit runs (static selector), the samples are sorted stably by (live, class) (live: the
- *  TERMINATED slot of the branch unit reads zero; no such slot: every sample is live), branch j runs over the first run-length-of-class-j threads
+ *  mask a finish record of the group's units names reads zero; no such record: every sample is live, and a unit applies its own guard), branch j runs over the first run-length-of-class-j threads
  *  and reads its run from the offsets, and a dynamic selector's sweep runs over the stale LIVE samples (the active set eagle fills each step); the
  *  sort is redone when more stale samples than 5% of the live ones remain. The caller's planes are in sample order before and after the launch. */
 struct eg_unit_dispatch {
     uint32_t struct_size;
     eg_dispatch_strategy strategy;
     int32_t mix_slot;         /**< AUTO: the uint32 branch-mix counters eagle makes (unless the caller binds some) and the kernel fills, else -1 */
-    int32_t class_slot;       /**< a classify unit: its per-sample class plane; a dynamic branch unit: the class plane eagle makes; else -1 */
+    int32_t class_slot;       /**< a classify unit: its per-sample class plane; a dynamic branch unit: the class plane eagle makes; else -1.
+                                   INT32 or INT64, the width the unit states (one width for the group's units) */
     int32_t stale_slot;       /**< SEGMENTED with a dynamic selector: per-sample stale mask eagle makes, else -1 */
     int32_t offsets_slot;     /**< a branch unit: the K+1 run offsets eagle makes, else -1 */
     const struct eg_unit_ref* classify; /**< a static-selector branch unit: the classify unit (passed in deps), NULL: none */
@@ -396,7 +402,7 @@ struct eg_branch_cost {
     uint32_t flags;           /**< EG_BRANCH_* */
     double arith32, arith64;  /**< arithmetic operations at 32 and 64 bits */
     double special32, special64; /**< special functions (exp, sin, ...) at 32 and 64 bits */
-    double loads, gathers;    /**< plane reads at the lane index, and reads at a computed index */
+    double loads, gathers;    /**< plane reads at the sample index, and reads at a computed index */
     double chain32, chain64;  /**< the longest dependent arithmetic chain at 32 and 64 bits */
     double chain_special32, chain_special64; /**< the special functions on that chain */
     double stores;            /**< plane writes; read only with EG_BRANCH_HAS_STORES */
@@ -429,17 +435,17 @@ struct eg_unit_plane_axes {
     int32_t slot;
     int32_t n_axes;
     int32_t reserved0;
-    const char* const* labels;   /**< n_axes labels: a lane axis's label shares its extent; another is a free extent the caller states */
+    const char* const* labels;   /**< n_axes labels: a sample axis's label shares its extent; another is a free extent the caller states */
     const int64_t* extents;      /**< n_axes extents, -1: runtime */
     const int32_t*
         extent_slots; /**< n_axes slots, NULL: none; for a runtime axis the
                          EG_ROLE_EXTENT slot eagle fills with that axis's extent
                          at eg_bind, -1 for a static axis or a runtime axis that
-                         shares a lane axis's extent */
+                         shares a sample axis's extent */
 };
 
 /** A thread box: each thread serves ``t`` samples ``stride`` apart; a launch of
- *  n lanes runs ceil(n / (t * stride)) * stride threads, and base / count count threads. */
+ *  n samples runs ceil(n / (t * stride)) * stride threads, and base / count count threads. */
 struct eg_unit_box {
     uint32_t struct_size;
     int32_t axis;             /**< the sample axis the box runs along, >= 0 */
@@ -450,16 +456,16 @@ struct eg_unit_box {
 /** The launch shape of a unit. */
 struct eg_unit_launch {
     uint32_t struct_size;
-    int32_t n_lane_axes;              /**< 0: one unlabelled runtime axis */
+    int32_t n_sample_axes;            /**< 0: one unlabelled runtime axis */
     int32_t block;                    /**< device threads per block a launch must use (emit-fixed tile or launch bounds), 0: eagle's choice */
     int32_t active_map_slot;          /**< the guard is an active set: the map eagle compacts (makes), -1: none */
-    int32_t active_count_slot;        /**< its live-lane count (eagle-made), -1: none */
+    int32_t active_count_slot;        /**< its live-sample count (eagle-made), -1: none */
     int32_t index_map_slot;           /**< the caller's index set map (eg_bind range- and duplicate-checks it; width = its dtype), -1: none */
     int32_t index_count_slot;         /**< the caller's prefix count; set without a map slot: a prefix set, -1: none */
     int32_t n_plane_axes;
     int64_t group;                    /**< lanes per compaction group (eg_runner_new), >= 1 */
-    const char* const* lane_labels;   /**< n_lane_axes labels, an entry NULL: unlabelled; the caller maps label=extent to n_samples */
-    const int64_t* lane_extents;      /**< n_lane_axes extents, -1: runtime (the first axis only) */
+    const char* const* sample_labels; /**< n_sample_axes labels, an entry NULL: unlabelled; the caller maps label=extent to n_samples */
+    const int64_t* sample_extents;    /**< n_sample_axes extents, -1: runtime (the first axis only) */
     const struct eg_unit_plane_axes* const* plane_axes; /**< eg_bind's shape check of named-axis sinks */
 };
 
@@ -486,8 +492,9 @@ struct eg_unit_finish {
     uint32_t struct_size;
     uint32_t flags;           /**< EG_FINISH_* */
     int32_t mask_slot;        /**< the TERMINATED slot it marks (the plan carrying the finish) */
-    int32_t counter_slot;     /**< the uint32 LOOKUP cell it counts newly finished samples into (eagle-made) */
-    int32_t steps_slot;       /**< steps AUTO: the one-cell int64 LOOKUP word the runner sets per launch (eagle makes it unless the caller binds a plane there), else -1 */
+    int32_t counter_slot;     /**< the LOOKUP cell it counts newly finished samples into (eagle-made), of the unit's address type:
+                                   UINT32 at 4 bytes, UINT64 at 8 */
+    int32_t steps_slot;       /**< steps AUTO: the one-cell INT32 or INT64 LOOKUP word the runner sets per launch at that width (eagle makes it unless the caller binds a plane there), else -1 */
     int32_t reserved0;
     int64_t steps;            /**< steps one launch takes, >= 1; EG_STEPS_AUTO; 0 (absent) is refused, EG_BAD_REQUEST */
     int64_t steps_max;        /**< AUTO: the most steps one launch takes, >= 1; else 0 */
@@ -537,7 +544,7 @@ typedef int32_t eg_scratch_kind;
 struct eg_unit_group_scratch {
     uint32_t struct_size;
     eg_wire_dtype dtype; /**< REAL, INT64, INT32 or BOOL: the type of one scalar
-                            of a value (a unit's scratch is never a BAND_PARTIAL
+                            of a value (a unit's scratch is never an EMULATED_PARTIAL
                             or UINT32 plane) */
     int32_t rank;        /**< the length of ``shape``: 0 for a scalar value */
     int32_t reserved0;
@@ -546,7 +553,7 @@ struct eg_unit_group_scratch {
     int64_t elements; /**< scalars per group: the group's size bound times the
                          product of ``shape``, >= 1 */
     int64_t bytes;    /**< bytes per group: ``elements`` times the width of
-                         ``dtype`` (REAL is the unit's ``scalar_type``: 4 bytes for
+                         ``dtype`` (REAL is the unit's ``precision``: 4 bytes for
                          FLOAT32, else 8; INT64 8; INT32 4; BOOL 1) */
     const char* name; /**< the declared name; reasons quote it */
     int32_t slot; /**< the unit's LOOKUP slot of this entry's element type that
@@ -569,16 +576,16 @@ struct eg_unit_group_scratch {
  * between two barriers, and that read and write the scratch planes of their
  * group. The record says WHAT a group is and what one costs; how many threads
  * serve it and where its scratch lives are the backend's choice at launch and
- * are not stated. The lane axes ``axes`` indexes are the unit's launch lane
- * axes (``eg_unit_launch.lane_labels`` and ``lane_extents``). A unit that
+ * are not stated. The sample axes ``axes`` indexes are the unit's launch sample
+ * axes (``eg_unit_launch.sample_labels`` and ``sample_extents``). A unit that
  * states a group is a plain unit: it states no stages, derived role, gemm,
  * finish, dispatch group, active or index set or thread box. */
 struct eg_unit_group {
     uint32_t struct_size;
     eg_group_membership membership;
     int32_t phases; /**< the phases of the body, >= 1 */
-    int32_t n_axes; /**< AXES: the lane axes that span a group, >= 1, else 0 */
-    int32_t key_slot; /**< KEY: the slot of the per-lane key (a rank-0 INT32 or
+    int32_t n_axes; /**< AXES: the sample axes that span a group, >= 1, else 0 */
+    int32_t key_slot; /**< KEY: the slot of the per-sample key (a rank-0 INT32 or
                          INT64 PLANE_IN slot of this unit), else -1 */
     int32_t n_scratch;
     int64_t count; /**< COUNT: the lanes of a group, >= 1, else 0 */
@@ -587,12 +594,12 @@ struct eg_unit_group {
                      for AXES the product of the extents of the spanned axes, -1
                      when one is a run-time extent; for KEY the stated bound,
                      -1: not stated. A scratch plane needs a bound */
-    int64_t key_bound; /**< KEY: the bound of the keys, every key of a lane lies
+    int64_t key_bound; /**< KEY: the bound of the keys, every key of a sample lies
                           in [0, key_bound), >= 1; else 0 */
     int64_t scratch_bytes; /**< the bytes of all scratch entries of one group,
                               local and held by the runtime alike: the sum of
                               the entries' ``bytes``, 0 without scratch */
-    const int32_t* axes; /**< AXES: ``n_axes`` distinct indices into the lane
+    const int32_t* axes; /**< AXES: ``n_axes`` distinct indices into the sample
                             axes, in the order they span the group, else NULL */
     const struct eg_unit_group_scratch* const*
         scratch; /**< ``n_scratch`` planes with distinct names, NULL when 0 */
@@ -606,8 +613,8 @@ struct eg_unit_group {
     int32_t n_distinct;            /**< the length of ``distinct_slots`` */
     int32_t reserved1;
     int32_t order_slot; /**< KEY: the slot of the INT32 LOOKUP plane eagle makes
-                           to hold the lanes of the launch in the stable order
-                           of their keys (one place per lane), else -1 */
+                           to hold the samples of the launch in the stable order
+                           of their keys (one place per sample), else -1 */
     int32_t starts_slot; /**< KEY: the slot of the INT32 LOOKUP plane eagle
                             makes to hold the first place of each key in
                             ``order`` (``key_bound + 1`` places: the group of
@@ -753,12 +760,12 @@ struct eg_unit_derived {
     int32_t tape_slot;
     int32_t n_taped;
     int32_t tape_rows;        /**< rows per recorded step: the sum of the taped rows */
-    int32_t steps_slot;       /**< applied steps, int64 per sample */
-    int32_t tape_on_slot;
+    int32_t steps_slot;       /**< applied steps per sample, INT32 or INT64 */
+    int32_t tape_on_slot;     /**< the tape switch: a uniform, INT32 or INT64 */
     int32_t time0_slot;       /**< the time plane's start copy */
-    int32_t fused_steps_slot; /**< the int64 word of steps a fused launch fuses, set by the runner, on any derived unit
+    int32_t fused_steps_slot; /**< the word of steps a fused launch fuses, set by the runner, on any derived unit
                                    that reads one (the K-step twin; the K-step reverse unit if it reads one); a LOOKUP
-                                   int64 with no link. A launch takes at most the twin's finish.steps_max when its
+                                   INT32 or INT64 with no link. A launch takes at most the twin's finish.steps_max when its
                                    finish.steps is AUTO, else finish.steps. A FUSED_VJP compiles K in: steps_reverse
                                    FUSED needs the primal's finish.steps equal to the record window (K) */
     int32_t n_links;
@@ -783,8 +790,8 @@ struct eg_unit_derived {
  * ``eg_plan_entry_figures``; a DEVICE runner launches the kernel. cuBLAS is
  * opened at run time (libcublas.so.13, then .12), never linked; a routable
  * DEVICE plan whose cuBLAS cannot be opened is EG_FAULT naming the files tried,
- * never a silent fall back to the kernel. Both widths run (``scalar_type``
- * float32: S, float64: D); a banded unit (EG_SCALAR_BANDED) with the member is
+ * never a silent fall back to the kernel. Both widths run (``precision``
+ * float32: S, float64: D); an emulated unit (EG_PRECISION_EMULATED) with the member is
  * refused EG_NOT_WRITTEN at ``eg_unit_load``, and the library never states one.
  *
  * Every plane is one dense row-major matrix view of its slot: rows as stated,
@@ -796,11 +803,11 @@ struct eg_unit_derived {
  * role that takes no plane, ``c_slot`` not a written role, a slot whose dtype
  * is not the unit's scalar (EG_BAD_REQUEST); an unknown flag bit
  * (EG_NOT_WRITTEN);
- * ``n_calls`` < 1, an extent < 1 that is not EG_GEMM_PER_LANE, EG_GEMM_PER_LANE
- * with ``lane_fanin`` 0 (EG_BAD_REQUEST).
+ * ``n_calls`` < 1, an extent < 1 that is not EG_GEMM_PER_SAMPLE, EG_GEMM_PER_SAMPLE
+ * with ``sample_fanin`` 0 (EG_BAD_REQUEST).
  * ``eg_plan_new``: the contracted extents disagree, C's stored shape is not the
  * product's (or its transpose), an extent that does not resolve to 1 or more or
- * ``n_samples`` not divisible by ``lane_fanin``, an extent or stride beyond
+ * ``n_samples`` not divisible by ``sample_fanin``, an extent or stride beyond
  * 2^31 - 1 (EG_BAD_REQUEST); cuBLAS missing on a routable DEVICE plan
  * (EG_FAULT).
  * ``eg_bind``: a plane whose element count is not a multiple of the rows, or
@@ -812,8 +819,8 @@ struct eg_unit_derived {
  * ``eg_launch`` never makes one, so a gemm is legal in a recording.
  */
 
-/** An extent that is ``n_samples / eg_unit_gemm.lane_fanin``, resolved at ``eg_plan_new``. */
-#define EG_GEMM_PER_LANE (-1)
+/** An extent that is ``n_samples / eg_unit_gemm.sample_fanin``, resolved at ``eg_plan_new``. */
+#define EG_GEMM_PER_SAMPLE (-1)
 
 
 /** One matrix product ``C = op(A) * op(B)`` over three slots of the unit; op(A) is (m, k), op(B) is (k, n). */
@@ -822,14 +829,14 @@ struct eg_unit_gemm_call {
     uint32_t flags;                /**< EG_GEMM_*; other bits are refused */
     int32_t a_slot, b_slot, c_slot; /**< slots of ``eg_unit_body.slots``; ``c_slot`` is a written role */
     int32_t reserved0;
-    int64_t a_rows, a_cols, b_rows, b_cols, c_rows, c_cols; /**< the STORED shapes: each >= 1 or EG_GEMM_PER_LANE */
+    int64_t a_rows, a_cols, b_rows, b_cols, c_rows, c_cols; /**< the STORED shapes: each >= 1 or EG_GEMM_PER_SAMPLE */
 };
 
 /** The record of ``eg_unit_meta.gemm`` (NULL there: none): a forward unit states 1 call, an adjoint unit 2. */
 struct eg_unit_gemm {
     uint32_t struct_size;
     int32_t n_calls;                              /**< >= 1 */
-    int64_t lane_fanin;                           /**< the other operand's free extent: a PER_LANE extent is n_samples / it; 0: none */
+    int64_t sample_fanin;                         /**< the other operand's free extent: a PER_SAMPLE extent is n_samples / it; 0: none */
     const struct eg_unit_gemm_call* const* calls; /**< n_calls records, run in order */
 };
 
@@ -903,7 +910,7 @@ struct eg_unit_target {
 /* ---- the unit and the library -------------------------------------------- */
 
 /** What the unit of a stage ranges over (``eg_unit_stage.space``). */
-#define EG_STAGE_LANES 0 /**< the lanes of the launch */
+#define EG_STAGE_SAMPLES 0 /**< the samples of the launch */
 #define EG_STAGE_RUN                                                           \
     1 /**< the run: one call, after the stages before it folded their cells    \
          (no team) */
@@ -935,10 +942,11 @@ struct eg_unit_meta {
     const char* name;
     uint8_t digest[EG_DIGEST_BYTES];
     eg_unit_pattern pattern;
-    eg_scalar_type scalar_type; /**< FLOAT64, FLOAT32, or BANDED: a REAL slot is
-                                   an 8-byte cell crossing as unsigned 64-bit,
-                                   made with eg_banded_pack (refused on a host
-                                   structure as not written) */
+    eg_precision precision;     /**< FLOAT64, FLOAT32, or EMULATED: a REAL slot
+                                   is one cell crossing as one unsigned integer
+                                   of its width, made with eg_emulated_pack
+                                   (refused on a host structure as not
+                                   written) */
     int32_t n_stages;           /**< 0: not a split unit */
     int32_t reserved1;
     const struct eg_unit_stage* const* stages;
@@ -954,12 +962,14 @@ struct eg_unit_meta {
                            not read without the flag */
     int32_t reserved2;
     const struct eg_unit_group* group; /**< NULL: the unit has no group; else
-                                          the set of lanes its body runs over */
+                                          the set of samples its body runs over */
     int32_t address_bytes; /**< 4 or 8: the width of the unit's addresses
-                              (the index width of its build);
-                              ``eg_unit_load`` refuses a value other than the
-                              one the library's
-                                ``eagle_layout_sizes`` states */
+                              (the index width of its build), its own and not
+                              the runtime's: units of both widths load side by
+                              side. ``eg_unit_load`` refuses any other value and
+                              a value other than the one the library's
+                              ``eagle_layout_sizes`` states. Its NSAMPLES slot
+                              is its address type: UINT32 at 4, UINT64 at 8 */
     int32_t n_targets;
     const struct eg_unit_target* const*
         targets; /**< ``n_targets`` records sorted by key, keys unique (TARGET

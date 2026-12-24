@@ -7,6 +7,7 @@
 // (``repeat_while`` under ``GraphPipeline.build``).
 #include "eagle/door/Refusal.h"
 #include "eagle/door/device/Loop.h"
+#include "aether/emulated.h"
 #include "eagle/cuda/KeyedSort.cuh"
 #include "eagle/cuda/ScanKernels.cuh"
 
@@ -14,7 +15,6 @@
 #include "eagle/cuda/CaptureConditional.h"
 #include "eagle/cuda/CapturedGraph.h"
 #include "eagle/cuda/StreamCapturer.h"
-#include "eagle/cuda/WarpShuffle.h"
 #include "eagle/filtering/Compact.h"
 #include "eagle/reduce/canonical.h"
 
@@ -81,12 +81,13 @@ __global__ void staleLiveKernel(unsigned char* stale, const unsigned char* dead,
 
 __global__ void reorderCountKernel(const unsigned* fire, unsigned* reorders) { *reorders += *fire != 0 ? 1u : 0u; }
 
-__global__ void maskCountKernel(const unsigned char* mask, long long n, unsigned width, unsigned* counter) {
+template <typename CountT>
+__global__ void maskCountKernel(const unsigned char* mask, long long n, unsigned width, CountT* counter) {
     for (long long i = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x; i < n;
          i += static_cast<long long>(gridDim.x) * blockDim.x) {
         bool set = false;
         for (unsigned b = 0; b < width; ++b) set = set || mask[i * width + b] != 0;
-        if (set) atomicAdd(counter, 1u);
+        if (set) atomicAdd(counter, static_cast<CountT>(1));
     }
 }
 
@@ -139,6 +140,63 @@ void free_async(std::uint64_t alloc_stream, std::uint64_t current, void* data) n
     (void)cudaFreeAsync(data, freed_on);
 }
 
+RelaxedCapture::RelaxedCapture() noexcept {
+    cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
+    (void)cudaThreadExchangeStreamCaptureMode(&mode);
+    outer_ = static_cast<int>(mode);
+}
+
+RelaxedCapture::~RelaxedCapture() {
+    auto mode = static_cast<cudaStreamCaptureMode>(outer_);
+    (void)cudaThreadExchangeStreamCaptureMode(&mode);
+}
+
+bool free_or_hold(std::uint64_t alloc_stream, std::uint64_t current, void* data, HeldFree& held) noexcept {
+    const auto blocked = [](std::uint64_t stream) {
+        const auto s = reinterpret_cast<cudaStream_t>(stream);
+        if (s == cudaStreamLegacy) return default_stream_blocked();
+        cudaStreamCaptureStatus capturing = cudaStreamCaptureStatusNone;
+        return cudaStreamIsCapturing(s, &capturing) == cudaSuccess && capturing != cudaStreamCaptureStatusNone;
+    };
+    const std::uint64_t streams[2] = { alloc_stream, current };
+    const bool closed[2] = { blocked(alloc_stream), blocked(current) };
+    if (!closed[0] && !closed[1]) {
+        free_async(alloc_stream, current, data);
+        return true;
+    }
+    held = HeldFree{ data, { nullptr, nullptr } };
+    for (int i = 0; i < 2; ++i) {    // a queue that takes work is marked here; the default stream orders itself with a blocking one
+        cudaEvent_t mark = nullptr;
+        if (closed[i] || cudaEventCreateWithFlags(&mark, cudaEventDisableTiming) != cudaSuccess) continue;
+        (void)cudaEventRecord(mark, reinterpret_cast<cudaStream_t>(streams[i]));
+        held.after[i] = mark;
+    }
+    return false;
+}
+
+void free_held(const HeldFree& held) noexcept {
+    for (void* mark : held.after) {
+        if (mark == nullptr) continue;
+        (void)cudaStreamWaitEvent(cudaStreamLegacy, static_cast<cudaEvent_t>(mark), 0);
+        (void)cudaEventDestroy(static_cast<cudaEvent_t>(mark));
+    }
+    (void)cudaFreeAsync(held.data, cudaStreamLegacy);
+}
+
+void queue_mark(std::uint64_t stream, void*& mark) {
+    if (stream_captured(stream)) return;
+    auto event = static_cast<cudaEvent_t>(mark);
+    if (event == nullptr) EAGLE_CHECK_ALWAYS(cudaEventCreateWithFlags(&event, cudaEventDisableTiming));
+    mark = event;
+    EAGLE_CHECK_ALWAYS(cudaEventRecord(event, reinterpret_cast<cudaStream_t>(stream)));
+}
+
+void wait_mark(void* mark) noexcept {
+    if (mark == nullptr) return;
+    (void)cudaEventSynchronize(static_cast<cudaEvent_t>(mark));
+    (void)cudaEventDestroy(static_cast<cudaEvent_t>(mark));
+}
+
 void cells_write(std::uint64_t stream, std::uint64_t cells, const unsigned* values, unsigned count) {
     EAGLE_CHECK_ALWAYS(cudaMemcpyAsync(reinterpret_cast<void*>(cells), values, count * sizeof(unsigned),
                                        cudaMemcpyHostToDevice, reinterpret_cast<cudaStream_t>(stream)));
@@ -151,13 +209,17 @@ void cells_read(std::uint64_t stream, std::uint64_t cells, unsigned* values, uns
     stream_wait(stream);
 }
 
-void mask_count(std::uint64_t stream, const void* mask, std::int64_t n, unsigned width, unsigned* counter) {
+void mask_count(std::uint64_t stream, const void* mask, std::int64_t n, unsigned width, void* counter,
+                std::size_t counter_bytes) {
     const auto s = reinterpret_cast<cudaStream_t>(stream);
-    EAGLE_CHECK_ALWAYS(cudaMemsetAsync(counter, 0, sizeof(unsigned), s));
+    EAGLE_CHECK_ALWAYS(cudaMemsetAsync(counter, 0, counter_bytes, s));
     if (n <= 0) return;
-    const long long blocks = (n + 255) / 256 < 1024 ? (n + 255) / 256 : 1024;
-    maskCountKernel<<<static_cast<unsigned>(blocks), 256, 0, s>>>(static_cast<const unsigned char*>(mask), n, width,
-                                                                   counter);
+    const auto blocks = static_cast<unsigned>((n + 255) / 256 < 1024 ? (n + 255) / 256 : 1024);
+    const auto* bytes = static_cast<const unsigned char*>(mask);
+    if (counter_bytes == 8)
+        maskCountKernel<<<blocks, 256, 0, s>>>(bytes, n, width, static_cast<unsigned long long*>(counter));
+    else
+        maskCountKernel<<<blocks, 256, 0, s>>>(bytes, n, width, static_cast<unsigned*>(counter));
     EAGLE_CHECK_ALWAYS(cudaGetLastError());
 }
 
@@ -311,10 +373,10 @@ std::size_t scan_state_bytes(unsigned bits, std::int64_t n) {
     return bits == 64 ? cuda::scan::state_bytes<double>(n) : cuda::scan::state_bytes<float>(n);
 }
 
-void* scan_state_make(std::size_t bytes) {
+void* scan_state_make(std::uint64_t stream, std::size_t bytes) {
     void* state = nullptr;
     EAGLE_CHECK_ALWAYS(cudaMalloc(&state, bytes));
-    const cudaError_t cleared = cudaMemset(state, 0, bytes);    // a scan needs it zero and leaves it zero
+    const cudaError_t cleared = cudaMemsetAsync(state, 0, bytes, reinterpret_cast<cudaStream_t>(stream));    // a scan needs it zero and leaves it zero
     if (cleared != cudaSuccess) {
         (void)cudaFree(state);
         EAGLE_CHECK_ALWAYS(cleared);
@@ -507,77 +569,54 @@ std::int64_t free_bytes() {
 
 namespace {
 
-/** @brief The rows of a banded sum: whole accumulators, combined in lane order so that every run takes the same tree. */
-struct BandedSumRows {
-    using Row = aether::banded::BandPartial;
-    using Value = aether::banded::BandAccum;
-    static __device__ Value empty() { return Value{}; }
-    static __device__ Value lift(const Row& r) { return Value::fromPartial(r); }
-    static __device__ void join(Value& low, const Value& high) { low.combine(high); }
-    static __device__ Row keep(const Value& v) { return v.partial(); }
-    static __device__ aether::banded::BandedReal cell(const Value& v) { return v.toBandedReal(); }
-};
-
-/** @brief The rows of a banded maximum (@p MAX) or minimum: 8-byte cells under the banded compare. */
-template <bool MAX>
-struct BandedExtremeRows {
-    using Row = aether::banded::BandedReal;
-    using Value = aether::banded::Band;
-    static __device__ Value empty() { return Value(MAX ? -__builtin_inff() : __builtin_inff(), 0.0f, 0.0f); }
-    static __device__ Value lift(const Row& r) { return Value(r); }
-    static __device__ void join(Value& low, const Value& high) {
-        low = MAX ? aether::banded::detail::fmax(low, high) : aether::banded::detail::fmin(low, high);
-    }
-    static __device__ Row keep(const Value& v) { return Row(v); }
-    static __device__ Row cell(const Value& v) { return Row(v); }
-};
-
-/** @brief The warp's value of rows [32 w, 32 w + 32) of @p in (rows past @p n are empty), the same in every lane. */
-template <class Rows>
-__device__ typename Rows::Value banded_warp(const typename Rows::Row* in, long long n, long long w) {
+/** @brief The value of fold @p Fold over rows [32 w, 32 w + 32) of @p in (rows past @p n are empty), the same in every lane.
+ *  The lanes join in a fixed butterfly order, so every run takes the same tree and gives the same bits. */
+template <class Fold>
+__device__ typename Fold::Value emulated_warp(const typename Fold::Row* in, long long n, long long w) {
     const int lane = static_cast<int>(threadIdx.x);
     const long long i = 32 * w + lane;
-    typename Rows::Value mine = i < n ? Rows::lift(in[i]) : Rows::empty();
+    typename Fold::Value mine = i < n ? Fold::lift(in[i]) : Fold::empty();
     for (int m = 16; m > 0; m >>= 1) {
-        typename Rows::Value other = cuda::shflXor(0xffffffffu, mine, m);
+        typename Fold::Value other = Fold::shuffle_xor(0xffffffffu, mine, m);
         if (lane & m) {
-            Rows::join(other, mine);
+            Fold::join(other, mine);
             mine = other;
         } else {
-            Rows::join(mine, other);
+            Fold::join(mine, other);
         }
     }
     return mine;
 }
 
-/** @brief One level of a banded fold: block w writes the value of its 32 rows of @p in to ``out[w]``. */
-template <class Rows>
-__global__ void banded_level(const typename Rows::Row* in, long long n, typename Rows::Row* out) {
-    const auto value = banded_warp<Rows>(in, n, blockIdx.x);
-    if (threadIdx.x == 0) out[blockIdx.x] = Rows::keep(value);
+/** @brief One level of an emulated fold: block w writes the value of its 32 rows of @p in to ``out[w]``. */
+template <class Fold>
+__global__ void emulated_level(const typename Fold::Row* in, long long n, typename Fold::Row* out) {
+    const auto value = emulated_warp<Fold>(in, n, blockIdx.x);
+    if (threadIdx.x == 0) out[blockIdx.x] = Fold::keep(value);
 }
 
 /** @brief The last level: the value of the at most 32 rows of @p in, written as the cell. */
-template <class Rows>
-__global__ void banded_cell(const typename Rows::Row* in, long long n, aether::banded::BandedReal* out) {
-    const auto value = banded_warp<Rows>(in, n, 0);
-    if (threadIdx.x == 0) *out = Rows::cell(value);
+template <class Fold>
+__global__ void emulated_cell(const typename Fold::Row* in, long long n, aether::emulated::Cell* out) {
+    const auto value = emulated_warp<Fold>(in, n, 0);
+    if (threadIdx.x == 0) *out = Fold::cell(value);
 }
 
-template <class Rows>
-void fold_banded(cudaStream_t stream, const void* in, std::int64_t rows, void* out, void* wa, void* wb) {
-    using Row = typename Rows::Row;
+/** @brief Fold @p rows rows of @p in to the one cell at @p out, 32 rows a block per level, levels ping-ponging @p wa and @p wb. */
+template <class Fold>
+void fold_emulated(cudaStream_t stream, const void* in, std::int64_t rows, void* out, void* wa, void* wb) {
+    using Row = typename Fold::Row;
     const Row* from = static_cast<const Row*>(in);
     Row* to = static_cast<Row*>(wa);
     long long n = rows;
     while (n > 32) {
         const long long blocks = (n + 31) / 32;
-        banded_level<Rows><<<static_cast<unsigned>(blocks), 32, 0, stream>>>(from, n, to);
+        emulated_level<Fold><<<static_cast<unsigned>(blocks), 32, 0, stream>>>(from, n, to);
         from = to;
         to = static_cast<Row*>(to == wa ? wb : wa);
         n = blocks;
     }
-    banded_cell<Rows><<<1, 32, 0, stream>>>(from, n, static_cast<aether::banded::BandedReal*>(out));
+    emulated_cell<Fold><<<1, 32, 0, stream>>>(from, n, static_cast<aether::emulated::Cell*>(out));
 }
 
 template <class T, class OP>
@@ -603,7 +642,7 @@ void fold_floats(cudaStream_t s, const void* in, const void* comp, std::int64_t 
 }  // namespace
 
 std::int64_t cell_work_elems(CellElement element, std::int64_t rows) {
-    if (element == CellElement::BandedSum || element == CellElement::BandedValue) return (rows + 31) / 32;
+    if (element == CellElement::EmulatedSum || element == CellElement::EmulatedValue) return (rows + 31) / 32;
     return static_cast<std::int64_t>(reduce::canonical::deviceWorkElems(static_cast<idx_t>(rows)));
 }
 
@@ -613,19 +652,38 @@ void cell_fold(std::uint64_t stream, CellElement element, const void* in, const 
     switch (element) {
         case CellElement::Float32: fold_floats<float>(s, in, comp, rows, op, out, wa, wb); break;
         case CellElement::Float64: fold_floats<double>(s, in, comp, rows, op, out, wa, wb); break;
-        case CellElement::BandedSum: fold_banded<BandedSumRows>(s, in, rows, out, wa, wb); break;
-        case CellElement::BandedValue:
-            if (op == 1) fold_banded<BandedExtremeRows<true>>(s, in, rows, out, wa, wb);
-            else fold_banded<BandedExtremeRows<false>>(s, in, rows, out, wa, wb);
+        case CellElement::EmulatedSum: fold_emulated<aether::emulated::SumFold>(s, in, rows, out, wa, wb); break;
+        case CellElement::EmulatedValue:
+            if (op == 1) fold_emulated<aether::emulated::MaxFold>(s, in, rows, out, wa, wb);
+            else fold_emulated<aether::emulated::MinFold>(s, in, rows, out, wa, wb);
             break;
     }
     EAGLE_CHECK_ALWAYS(cudaGetLastError());
 }
 
-void refuse_recorded_stream(std::uint64_t stream, const char* why) {
+bool default_stream_blocked() noexcept {
+    // asked, the driver leaves the capture as it is; work queued there would end it, whichever thread opened it
+    cudaStreamCaptureStatus capturing = cudaStreamCaptureStatusNone;
+    if (cudaStreamIsCapturing(cudaStreamLegacy, &capturing) != cudaErrorStreamCaptureImplicit) return false;
+    (void)cudaGetLastError();
+    return true;
+}
+
+void refuse_blocked_default_stream() {
+    if (default_stream_blocked())
+        refuse(EG_BAD_REQUEST, "a CUDA stream capture is open and the driver's default stream, on which this call works, cannot take "
+                               "work before it ends: end the capture, or put the captured stream in scope");
+}
+
+bool stream_captured(std::uint64_t stream) {
     cudaStreamCaptureStatus capturing = cudaStreamCaptureStatusNone;
     EAGLE_CHECK_ALWAYS(cudaStreamIsCapturing(reinterpret_cast<cudaStream_t>(stream), &capturing));
-    if (capturing != cudaStreamCaptureStatusNone) refuse(EG_BAD_REQUEST, why);
+    return capturing != cudaStreamCaptureStatusNone;
+}
+
+void refuse_recorded_stream(std::uint64_t stream, const char* why) {
+    if (reinterpret_cast<cudaStream_t>(stream) == cudaStreamLegacy) refuse_blocked_default_stream();
+    if (stream_captured(stream)) refuse(EG_BAD_REQUEST, why);
 }
 
 void stream_wait(std::uint64_t stream) {

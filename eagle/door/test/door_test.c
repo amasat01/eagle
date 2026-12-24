@@ -7,8 +7,9 @@
  * here and to each other; then the refusals. Prints PASS/FAIL per check and
  * exits non-zero on any failure.
  *
- * Usage: door_test <fixture> <fixture: wrong size> <fixture: no size block> <fixture: v1 tag>
- * The alternate fixture library (libfixture_alt.so) is read from the directory of <fixture>.
+ * Usage: door_test <fixture> <fixture: wrong size> <fixture: no size block>
+ * The alternate fixture library (libfixture_alt.so) and the wide one (libfixture_wide.so, the fixture unit library built at
+ * an address width of 8 bytes) are read from the directory of <fixture>.
  */
 #define _POSIX_C_SOURCE 200809L
 /* macOS hides dlopen's RTLD_NOLOAD under a strict POSIX request unless its own extensions are asked for too */
@@ -27,10 +28,17 @@
 #endif
 
 #include <dlfcn.h>
+#ifdef __APPLE__
+#include <malloc/malloc.h>
+#else
+#include <malloc.h>
+#endif
 #ifdef __linux__
 #include <dirent.h>
 #include <link.h>
 #endif
+#include <ctype.h>
+#include <limits.h>
 #include <math.h>
 #include <pthread.h>
 #include <sched.h>
@@ -47,7 +55,7 @@
 /* The interface, checked when this file compiles: one counter per door, no
  * minor counter, and every struct that crosses the door starts with its
  * uint32_t size word. */
-_Static_assert(EG_DOOR_VERSION_MAJOR == 3u, "the run door is major 3");
+_Static_assert(EG_DOOR_VERSION_MAJOR == 10u, "the run door is major 10");
 #define STARTS_WITH_SIZE(T)                                                    \
     _Static_assert(offsetof(struct T, struct_size) == 0                        \
             && _Generic(((struct T*)0)->struct_size, uint32_t: 1, default: 0), \
@@ -91,9 +99,14 @@ static int failures = 0;
  * refuses a device context for want of a device, where a door without it refuses them NOT_WRITTEN. */
 static int device_group = 0;
 static const char* library_path = NULL;
+/* The bits of the control planes (steps word, class plane) of the units of library_path: 64, or 32 over the index32 library. */
+static int index_bits = 64;
+
+/* Opens every row's name while the rows run a second time over another library (empty otherwise). */
+static const char* row_prefix = "";
 
 static void check(int ok, const char* what) {
-    printf("%s  %s\n", ok ? "PASS" : "FAIL", what);
+    printf("%s  %s%s\n", ok ? "PASS" : "FAIL", row_prefix, what);
     if (!ok) ++failures;
 }
 
@@ -174,6 +187,24 @@ static eg_status load(
     eg_ctx* ctx, const char* name, uint8_t digest_byte, eg_unit** out)
 {
     return load_from(ctx, library_path, name, digest_byte, out);
+}
+
+/* The path of the wide fixture library: the fixture unit library built at an address width of 8 bytes, beside <fixture>. */
+static const char* wide_library(void) {
+    static char path[4096];
+    const char* slash = strrchr(library_path, '/');
+    const size_t head = slash ? (size_t)(slash - library_path) + 1 : 0;
+    snprintf(path, sizeof(path), "%.*slibfixture_wide.so", (int)head, library_path);
+    return path;
+}
+
+/* The path of the index32 fixture library: the fixture unit library whose control planes are int32, beside <fixture>. */
+static const char* index32_library(void) {
+    static char path[4096];
+    const char* slash = strrchr(library_path, '/');
+    const size_t head = slash ? (size_t)(slash - library_path) + 1 : 0;
+    snprintf(path, sizeof(path), "%.*slibfixture_index32.so", (int)head, library_path);
+    return path;
 }
 
 static eg_status plan(eg_ctx* ctx, eg_unit* unit, eg_structure structure, int64_t n,
@@ -441,9 +472,9 @@ static void check_fresh_load(eg_ctx* ctx) {
     rmdir(dir);
 }
 
-/* ---- a banded partial sum passed between stages through a team plane ------- */
+/* ---- an emulated partial sum passed between stages through a team plane ---- */
 
-/* "bsplit" passes a 16-byte partial sum between two stages. A banded unit runs on a device alone, so the values are proven there;
+/* "bsplit" passes a 16-byte partial sum between two stages. An emulated unit runs on a device alone, so the values are proven there;
  * here the load: the unit and its stages are taken, the same split stated by a float64 unit is not. */
 static void check_stage_partial(eg_ctx* ctx) {
     eg_unit *stages[2] = { NULL, NULL }, *split = NULL, *wrong = NULL;
@@ -461,14 +492,43 @@ static void check_stage_partial(eg_ctx* ctx) {
     d.n_deps = 2;
     check(load(ctx, "partw", 0x51, &stages[0]) == EG_OK && load(ctx, "partr", 0x52, &stages[1]) == EG_OK &&
               eg_unit_load(ctx, &d, &split) == EG_OK && split != NULL,
-          "stage partial: a banded split unit with a partial-sum team plane loads, as do its stages with their partial-sum slots");
+          "stage partial: an emulated split unit with a partial-sum team plane loads, as do its stages with their partial-sum slots");
     ref.name = "bsplit64";
     memset(ref.digest, 0x54, EG_DIGEST_BYTES);
-    check(eg_unit_load(ctx, &d, &wrong) == EG_BAD_REQUEST && wrong == NULL && reason_has(ctx, "which only a banded unit has"),
-          "stage partial: a partial-sum team plane in a unit that is not banded is refused by name");
+    check(eg_unit_load(ctx, &d, &wrong) == EG_BAD_REQUEST && wrong == NULL && reason_has(ctx, "which only an emulated unit has"),
+          "stage partial: a partial-sum team plane in a unit that is not emulated is refused by name");
     eg_unit_free(ctx, split);
     eg_unit_free(ctx, stages[0]);
     eg_unit_free(ctx, stages[1]);
+}
+
+/* ---- a plan over host memory of a unit with no host entry ------------------
+ */
+
+/* A unit that holds a device record alone has no host entry: a plan over host
+ * memory is refused when it is made, naming the unit and the way out, never
+ * when it runs. */
+static void check_plan_without_host_entry(eg_ctx* ctx)
+{
+    const eg_structure structures[2]
+        = { EG_STRUCTURE_HOST_SERIAL, EG_STRUCTURE_HOST_TEAM };
+    eg_unit* single = NULL;
+    check(load(ctx, "cuda_only", 0x76, &single) == EG_OK && single != NULL,
+        "no host entry: a unit with a device record alone loads");
+    for (int si = 0; si < 2 && single != NULL; ++si) {
+        eg_plan* p = NULL;
+        check(plan(ctx, single, structures[si], 4, 0, NULL, NULL, &p)
+                    == EG_NOT_WRITTEN
+                && p == NULL
+                && reason_has(ctx,
+                    "unit 'cuda_only' has no host entry: this backend's "
+                    "library holds none for it, "
+                    "so a plan over host memory cannot run it; build the "
+                    "kernel for the host target too, or pass device arrays"),
+            "no host entry: a host plan of a unit with a device record alone "
+            "is refused NOT_WRITTEN, naming the unit and the way out");
+    }
+    eg_unit_free(ctx, single);
 }
 
 /* ---- a vector passed between stages through a team plane ------------------ */
@@ -525,7 +585,7 @@ static void check_stage_vector(eg_ctx* ctx) {
             if (s == EG_OK) s = eg_bind(ctx, p, &b);
             if (s == EG_OK) s = eg_launch(ctx, p, &tiles);
             char what[160];
-            snprintf(what, sizeof(what), "stage vector: %s n=%lld: every lane of the passed vector, bitwise",
+            snprintf(what, sizeof(what), "stage vector: %s n=%lld: every sample of the passed vector, bitwise",
                      structures[si] == EG_STRUCTURE_HOST_SERIAL ? "HOST_SERIAL" : "HOST_TEAM", (long long)n);
             check(s == EG_OK && memcmp(y, want, sizeof(double) * (size_t)n) == 0, what);
             eg_plane_free(ctx, px);
@@ -535,6 +595,180 @@ static void check_stage_vector(eg_ctx* ctx) {
         }
     check(eg_unit_free(ctx, split) == EG_OK && eg_unit_free(ctx, stages[0]) == EG_OK && eg_unit_free(ctx, stages[1]) == EG_OK,
           "stage vector: the split unit and its stages freed");
+}
+
+/* ---- an unsigned winner team plane -------------------------------------- */
+
+/* The oracle of "winsplit": y[i] is the least sample number j with key(x[j]) == i % 4, or -1 when no sample has that key. */
+static void winners_oracle(const double* x, int64_t n, double* want) {
+    for (int64_t i = 0; i < n; ++i) {
+        want[i] = -1.0;
+        for (int64_t j = 0; j < n; ++j)
+            if ((int64_t)x[j] == i % 4) { want[i] = (double)j; break; }
+    }
+}
+
+/* "winsplit" from the library at @p path, whose team plane is the unsigned sample number type @p word: the plane is filled all ones before
+ * every run (the second run's least numbers are larger than the first's), the team stage scatters the least sample number per key and the
+ * sample stage reads it back at the plane's width; equal to the oracle bitwise. "winfill" (fill -2) is refused at load, and "win64" in the
+ * library of 4-byte addresses. */
+static void check_stage_winners(eg_ctx* ctx, const char* path, const char* word, int wide_library) {
+    eg_unit *stages[2] = { NULL, NULL }, *split = NULL, *bad = NULL;
+    struct eg_unit_ref ref;
+    memset(&ref, 0, sizeof(ref));
+    ref.struct_size = sizeof(ref);
+    struct eg_unit_load_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.path = path;
+    d.unit = &ref;
+    d.deps = stages;
+    d.n_deps = 2;
+    char what[200];
+    ref.name = "winsplit";
+    memset(ref.digest, 0xDA, EG_DIGEST_BYTES);
+    snprintf(what, sizeof(what), "stage winners: the split unit with a %s team plane filled all ones loads with its stages in deps", word);
+    check(load_from(ctx, path, "winw", 0xD8, &stages[0]) == EG_OK && load_from(ctx, path, "winr", 0xD9, &stages[1]) == EG_OK &&
+              eg_unit_load(ctx, &d, &split) == EG_OK && split != NULL,
+          what);
+    ref.name = "winfill";
+    memset(ref.digest, 0xDB, EG_DIGEST_BYTES);
+    snprintf(what, sizeof(what), "stage winners: a %s team plane whose fill is -2 (neither all ones nor a %s) is refused by name", word, word);
+    check(eg_unit_load(ctx, &d, &bad) == EG_BAD_REQUEST && bad == NULL && reason_has(ctx, "fill -2"), what);
+    ref.name = "win64";
+    memset(ref.digest, 0xDC, EG_DIGEST_BYTES);
+    if (wide_library) {
+        check(eg_unit_load(ctx, &d, &bad) == EG_OK && bad != NULL && eg_unit_free(ctx, bad) == EG_OK,
+              "stage winners: a uint64 team plane loads in a unit of 8-byte addresses");
+    } else {
+        check(eg_unit_load(ctx, &d, &bad) == EG_BAD_REQUEST && bad == NULL && reason_has(ctx, "8-byte addresses"),
+              "stage winners: a uint64 team plane in a unit of 4-byte addresses is refused by name");
+    }
+    if (split == NULL) return;
+    const eg_structure structures[2] = { EG_STRUCTURE_HOST_SERIAL, EG_STRUCTURE_HOST_TEAM };
+    const int64_t n = 301;
+    for (int si = 0; si < 2; ++si) {
+        double* x = malloc(sizeof(double) * (size_t)n);
+        double* y = calloc((size_t)n, sizeof(double));
+        double* want = malloc(sizeof(double) * (size_t)n);
+        struct tensor tx, ty;
+        tensor_init(&tx, x, n, 64);
+        tensor_init(&ty, y, n, 64);
+        eg_plane *px = NULL, *py = NULL;
+        eg_plan* p = NULL;
+        const int32_t plane_slots[2] = { 0, 1 };
+        eg_status s = eg_plane_wrap(ctx, &tx.managed, &px);
+        if (s == EG_OK) s = eg_plane_wrap(ctx, &ty.managed, &py);
+        if (s == EG_OK) s = plan(ctx, split, structures[si], n, 0, NULL, NULL, &p);
+        eg_plane* const bound[2] = { py, px };
+        struct eg_bind_desc b;
+        memset(&b, 0, sizeof(b));
+        b.struct_size = sizeof(b);
+        b.n_planes = 2;
+        b.plane_slots = plane_slots;
+        b.planes = bound;
+        if (s == EG_OK) s = eg_bind(ctx, p, &b);
+        for (int run = 0; run < 2; ++run) {
+            /* run 0: keys 0, 1, 2 from sample 5 on, key 3 never; run 1: key 0 only from sample 200 on, keys 1 and 2 never */
+            for (int64_t i = 0; i < n; ++i)
+                x[i] = run == 0 ? (i < 5 ? -1.0 : (double)((i * 7) % 3)) : (i < 200 ? (double)(3 + i % 2) : 0.0);
+            winners_oracle(x, n, want);
+            uint64_t tiles = 0;
+            if (s == EG_OK) s = eg_launch(ctx, p, &tiles);
+            snprintf(what, sizeof(what), "stage winners: %s %s run %d: the least sample number per key, all ones where none won, bitwise",
+                     structures[si] == EG_STRUCTURE_HOST_SERIAL ? "HOST_SERIAL" : "HOST_TEAM", word, run);
+            check(s == EG_OK && memcmp(y, want, sizeof(double) * (size_t)n) == 0, what);
+        }
+        eg_plane_free(ctx, px);
+        eg_plane_free(ctx, py);
+        eg_plan_free(ctx, p);
+        free(x), free(y), free(want);
+    }
+    check(eg_unit_free(ctx, split) == EG_OK && eg_unit_free(ctx, stages[0]) == EG_OK && eg_unit_free(ctx, stages[1]) == EG_OK,
+          "stage winners: the split unit and its stages freed");
+}
+
+/* ---- a split unit over part of the range -------------------------------- */
+
+/* Loads the split unit @p name (digest @p byte) with its two stages in deps. */
+static eg_unit* load_split(eg_ctx* ctx, const char* name, uint8_t byte, const char* s0, uint8_t b0, const char* s1, uint8_t b1, eg_unit* stages[2]) {
+    eg_unit* split = NULL;
+    struct eg_unit_ref ref;
+    memset(&ref, 0, sizeof(ref));
+    ref.struct_size = sizeof(ref);
+    ref.name = name;
+    memset(ref.digest, byte, EG_DIGEST_BYTES);
+    struct eg_unit_load_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.path = library_path;
+    d.unit = &ref;
+    d.deps = stages;
+    d.n_deps = 2;
+    if (load(ctx, s0, b0, &stages[0]) != EG_OK || load(ctx, s1, b1, &stages[1]) != EG_OK || eg_unit_load(ctx, &d, &split) != EG_OK) return NULL;
+    return split;
+}
+
+static void free_split(eg_ctx* ctx, eg_unit* split, eg_unit* stages[2]) {
+    eg_unit_free(ctx, split), eg_unit_free(ctx, stages[0]), eg_unit_free(ctx, stages[1]);
+}
+
+/* A split unit one of whose stages reads values of every sample (a team, a stage over the run or the keys, a cell, a scratch plane
+ * shared across samples) runs only over the whole range: a plan of part of it is refused naming the unit, the stage and the way out.
+ * A split unit whose stages pass per-sample values only ("vecsplit") runs over part of the range as an unstaged unit does. */
+static void check_split_partial(eg_ctx* ctx) {
+    const int64_t base[2] = { 0, 100 }, count[2] = { 50, 60 };
+    struct { const char *name, *s0, *s1; uint8_t byte, b0, b1; const char* stage; } refused[3] = {
+        { "winsplit", "winw", "winr", 0xDA, 0xD8, 0xD9, "winw" },
+        { "oncesplit", "oncea", "onceb", 0xC3, 0xC1, 0xC2, "onceb" },
+        { "keyssplit", "oncea", "keysb", 0xCB, 0xC1, 0xCA, "keysb" } };
+    for (int u = 0; u < 3; ++u) {
+        eg_unit* stages[2] = { NULL, NULL };
+        eg_unit* split = load_split(ctx, refused[u].name, refused[u].byte, refused[u].s0, refused[u].b0, refused[u].s1, refused[u].b1, stages);
+        eg_plan* p = NULL;
+        char what[200];
+        snprintf(what, sizeof(what), "split partial: a plan of '%s' over part of the range is refused BAD_REQUEST naming its stage '%s' and the whole range",
+                 refused[u].name, refused[u].stage);
+        check(split != NULL && plan(ctx, split, EG_STRUCTURE_HOST_TEAM, 200, 1, &base[1], &count[1], &p) == EG_BAD_REQUEST && p == NULL &&
+                  reason_has(ctx, refused[u].name) && reason_has(ctx, refused[u].stage) && reason_has(ctx, "plan the whole range [0, 200)"),
+              what);
+        if (p != NULL) eg_plan_free(ctx, p);
+        snprintf(what, sizeof(what), "split partial: a plan of '%s' over the whole range in one partition is made", refused[u].name);
+        check(split != NULL && plan(ctx, split, EG_STRUCTURE_HOST_TEAM, 200, 0, NULL, NULL, &p) == EG_OK && eg_plan_free(ctx, p) == EG_OK, what);
+        free_split(ctx, split, stages);
+    }
+    eg_unit* stages[2] = { NULL, NULL };
+    eg_unit* split = load_split(ctx, "vecsplit", 0xE3, "vecw", 0xE1, "vecr", 0xE2, stages);
+    static double x[200], y[200];
+    for (int i = 0; i < 200; ++i) x[i] = (double)i / 7.0 - 3.0, y[i] = -5.0;
+    struct tensor tx, ty;
+    tensor_init(&tx, x, 200, 64);
+    tensor_init(&ty, y, 200, 64);
+    eg_plane *px = NULL, *py = NULL;
+    eg_plan* p = NULL;
+    const int32_t plane_slots[2] = { 0, 1 };
+    eg_status st = split != NULL ? eg_plane_wrap(ctx, &tx.managed, &px) : EG_FAULT;
+    if (st == EG_OK) st = eg_plane_wrap(ctx, &ty.managed, &py);
+    if (st == EG_OK) st = plan(ctx, split, EG_STRUCTURE_HOST_TEAM, 200, 2, base, count, &p);
+    eg_plane* const bound[2] = { py, px };
+    struct eg_bind_desc b;
+    memset(&b, 0, sizeof(b));
+    b.struct_size = sizeof(b);
+    b.n_planes = 2;
+    b.plane_slots = plane_slots;
+    b.planes = bound;
+    if (st == EG_OK) st = eg_bind(ctx, p, &b);
+    if (st == EG_OK) st = eg_launch(ctx, p, NULL);
+    int ok = st == EG_OK;
+    for (int i = 0; ok && i < 200; ++i) {
+        double want = 0.0;
+        for (int j = 0; j < 4; ++j) want += (double)(j + 1) * ((double)(j + 1) * x[i] + (double)j);
+        ok = (i < 50 || (i >= 100 && i < 160)) ? y[i] == want : y[i] == -5.0;
+    }
+    check(ok, "split partial: a split unit passing per-sample values runs two partitions of the range, every sample outside them untouched");
+    eg_plan_free(ctx, p);
+    eg_plane_free(ctx, px), eg_plane_free(ctx, py);
+    free_split(ctx, split, stages);
 }
 
 /* ---- a stage that runs once per run -------------------------------------- */
@@ -603,7 +837,7 @@ static void check_stage_once(eg_ctx* ctx) {
             int doubled = 1;
             for (int64_t i = 0; i < n; ++i) doubled = doubled && y[i] == 2.0 * x[i];
             char what[160];
-            snprintf(what, sizeof(what), "stage once: %s n=%lld: the sample stage ran over the lanes and the once stage stored once",
+            snprintf(what, sizeof(what), "stage once: %s n=%lld: the sample stage ran over the samples and the once stage stored once",
                      structures[si] == EG_STRUCTURE_HOST_SERIAL ? "HOST_SERIAL" : "HOST_TEAM", (long long)n);
             check(s == EG_OK && doubled && t[0] == (double)n + 100.0, what);
             eg_plane_free(ctx, px);
@@ -682,7 +916,7 @@ static void check_stage_keys(eg_ctx* ctx) {
             int doubled = 1;
             for (int64_t i = 0; i < n; ++i) doubled = doubled && y[i] == 2.0 * x[i];
             char what[160];
-            snprintf(what, sizeof(what), "stage keys: %s n=%lld: the sample stage ran over the lanes and the stage over keys stored each key",
+            snprintf(what, sizeof(what), "stage keys: %s n=%lld: the sample stage ran over the samples and the stage over keys stored each key",
                      structures[si] == EG_STRUCTURE_HOST_SERIAL ? "HOST_SERIAL" : "HOST_TEAM", (long long)n);
             check(s == EG_OK && doubled && t[0] == 4.0 && t[1] == 14.0 && t[2] == 24.0 && t[3] == 34.0, what);
             eg_plane_free(ctx, px);
@@ -905,10 +1139,33 @@ static int refused_with(eg_ctx* ctx, const char* path, const char* need1, const 
 static void check_size_block(eg_ctx* ctx, char** paths) {
     check(refused_with(ctx, paths[0], "sizeof(ScalarHandle)", "48"),
           "a wrong sizeof(ScalarHandle) in eagle_layout_sizes refused BAD_REQUEST, naming field and values");
-    check(refused_with(ctx, paths[1], "eagle_abi_tag", "does not export"),
+    check(refused_with(ctx, paths[1], "eagle_layout_sizes", "does not export"),
           "a library exporting no size block refused BAD_REQUEST, naming the symbol");
-    check(refused_with(ctx, paths[2], "aether-abi/1", "aether-abi/2"),
-          "a v1 eagle_abi_tag refused BAD_REQUEST, naming both tags");
+}
+
+/* The default budget reads OMP_NUM_THREADS once (eg_host_threads): a context made after the variable changes keeps the
+ * budget the first read gave. Runs before any row starts a thread, so the setenv races no reader. */
+static void check_default_budget_read_once(void)
+{
+    struct eg_ctx_info before, after;
+    memset(&before, 0, sizeof(before));
+    before.struct_size = sizeof(before);
+    after = before;
+    eg_ctx* first = make_ctx();
+    const int read = first != NULL && eg_ctx_info(first, &before) == EG_OK;
+    const char* old = getenv("OMP_NUM_THREADS");
+    char* kept = old ? strdup(old) : NULL;
+    char changed[16];
+    snprintf(changed, sizeof(changed), "%d", before.host_threads + 3);
+    setenv("OMP_NUM_THREADS", changed, 1);
+    eg_ctx* second = make_ctx();
+    const int ok = read && second != NULL && eg_ctx_info(second, &after) == EG_OK && after.host_threads == before.host_threads;
+    if (kept) setenv("OMP_NUM_THREADS", kept, 1);
+    else unsetenv("OMP_NUM_THREADS");
+    free(kept);
+    if (first) eg_ctx_free(first);
+    if (second) eg_ctx_free(second);
+    check(ok, "the default host budget reads OMP_NUM_THREADS once: a context made after it changes keeps the first budget");
 }
 
 /* eg_library_info answers without a context: the major the door's macro
@@ -1474,6 +1731,16 @@ static void check_reduce(eg_ctx* ctx) {
     all = all && reduce_do(ctx, NULL, po, NULL, EG_REDUCE_SUM, EG_REDUCE_COMPENSATED, 0) == EG_BAD_REQUEST;
     check(all, "eg_reduce refuses each op/dtype/policy pair the host does not serve NOT_WRITTEN and each "
                "shape, dtype, flag or handle fault BAD_REQUEST, by name");
+    uint64_t u64[3] = { ((uint64_t)1 << 40) + 7, ((uint64_t)1 << 33) + 1, ((uint64_t)1 << 63) + 5 }, u64_min = 0, u64_max = 0;
+    struct tensor t64, t64_min, t64_max;
+    eg_plane *p64 = wrap(ctx, &t64, u64, 3, kDLUInt, 64), *p64_min = wrap(ctx, &t64_min, &u64_min, 1, kDLUInt, 64),
+             *p64_max = wrap(ctx, &t64_max, &u64_max, 1, kDLUInt, 64);
+    check(p64 && p64_min && p64_max && reduce_do(ctx, p64, p64_min, NULL, EG_REDUCE_MIN, EG_REDUCE_COMPENSATED, 0) == EG_OK && u64_min == u64[1]
+            && reduce_do(ctx, p64, p64_max, NULL, EG_REDUCE_MAX, EG_REDUCE_COMPENSATED, 0) == EG_OK && u64_max == u64[2],
+        "eg_reduce uint64 min and max over values above 2^32 give the smallest and the largest element");
+    eg_plane_free(ctx, p64);
+    eg_plane_free(ctx, p64_min);
+    eg_plane_free(ctx, p64_max);
 
     /* copy */
     static double src[K], dst[K];
@@ -2360,9 +2627,9 @@ static void check_fork_join(eg_ctx* ctx) {
     check(ok && eg_graph_free(ctx, g) == EG_OK, "a uint32 cell tests like an int32 one; a cell index outside the plane is refused by name");
 
     /* D8: the test reads cell[cell_index] against baseline[baseline_index]; oracle: the comparison written out by hand */
-    int32_t lanes[4] = { 0, 0, 0, 0 }, count[1] = { 3 }, base[2] = { 0, 3 };
+    int32_t samples[4] = { 0, 0, 0, 0 }, count[1] = { 3 }, base[2] = { 0, 3 };
     struct tensor tl, tn, tbs;
-    eg_plane *pl = wrap(ctx, &tl, lanes, 4, kDLInt, 32), *pn = wrap(ctx, &tn, count, 1, kDLInt, 32), *pbs = wrap(ctx, &tbs, base, 2, kDLInt, 32);
+    eg_plane *pl = wrap(ctx, &tl, samples, 4, kDLInt, 32), *pn = wrap(ctx, &tn, count, 1, kDLInt, 32), *pbs = wrap(ctx, &tbs, base, 2, kDLInt, 32);
     memset(&d, 0, sizeof(d));
     d.struct_size = sizeof(d);
     d.kind = EG_COND_IF;
@@ -2371,11 +2638,11 @@ static void check_fork_join(eg_ctx* ctx) {
     ok = pl && pn && pbs && eg_record_begin(ctx) == EG_OK && eg_record_cond_begin(ctx, &d) == EG_OK && eg_copy(ctx, s1, d1) == EG_OK &&
          eg_record_cond_end(ctx) == EG_OK && eg_record_end(ctx, NULL, &g) == EG_OK;
     v[2] = 0;
-    lanes[0] = lanes[1] = lanes[3] = 9;
+    samples[0] = samples[1] = samples[3] = 9;
     ok = ok && eg_graph_launch(ctx, g) == EG_OK && v[2] == 0;
-    lanes[2] = 1;
+    samples[2] = 1;
     ok = ok && eg_graph_launch(ctx, g) == EG_OK && v[2] == 11;
-    check(ok && eg_graph_free(ctx, g) == EG_OK, "an IF on lane 2 of a 4-lane flag array reads that lane at each replay, whatever the other lanes hold");
+    check(ok && eg_graph_free(ctx, g) == EG_OK, "an IF on sample 2 of a 4-sample flag array reads that sample at each replay, whatever the other samples hold");
     for (int negate = 0; negate < 2; ++negate) {
         d.cell = pn;
         d.cell_index = 0;
@@ -2616,7 +2883,7 @@ static void check_graph_describe(eg_ctx* ctx) {
     check(ok, "the same description: the WAIT edge carries the plane, the joins and orders are there, the resolved race and the exclusive arms give no hazard edge");
     ok = ok && d.nodes[2].n_planes == 2 && strcmp(d.nodes[2].plane_names[0], "src") == 0 && strcmp(d.nodes[2].plane_names[1], "dst") == 0 &&
          d.nodes[2].plane_dtype[0] == (kDLInt | 32u << 8 | 1u << 16) && d.nodes[2].plane_ndim[1] == 1 && d.nodes[2].plane_shape[1][0] == 1 &&
-         d.nodes[2].side == EG_GSIDE_HOST && d.nodes[2].lanes == 0 && d.nodes[0].side == EG_GSIDE_NONE && d.nodes[1].side == EG_GSIDE_NONE &&
+         d.nodes[2].side == EG_GSIDE_HOST && d.nodes[2].n_samples == 0 && d.nodes[0].side == EG_GSIDE_NONE && d.nodes[1].side == EG_GSIDE_NONE &&
          d.nodes[7].side == EG_GSIDE_HOST && d.nodes[7].plane_names[0] != NULL && strcmp(d.nodes[7].plane_names[0], "cell") == 0 && d.nodes[8].side == EG_GSIDE_NONE;
     check(ok, "the same description: each node's planes name their part and carry dtype and shape; a host copy and a conditional test run on the host, a fork, branch or arm only gives structure");
     struct eg_graph_description small = d;
@@ -2641,9 +2908,9 @@ static void check_graph_describe(eg_ctx* ctx) {
     ok = eg_record_begin(ctx) == EG_OK && eg_record_end(ctx, NULL, &g) == EG_OK && eg_graph_describe(ctx, g, &d) == EG_OK && d.n_nodes == 0 && d.n_levels == 0;
     check(ok && eg_graph_free(ctx, g) == EG_OK, "an empty graph describes with no nodes and no levels");
     /* a COND node reports what its test was opened with */
-    int32_t lanes[4] = { 0, 0, 3, 0 }, base[1] = { 3 };
+    int32_t samples[4] = { 0, 0, 3, 0 }, base[1] = { 3 };
     struct tensor tl, tb;
-    eg_plane *pl = wrap(ctx, &tl, lanes, 4, kDLInt, 32), *pb = wrap(ctx, &tb, base, 1, kDLInt, 32);
+    eg_plane *pl = wrap(ctx, &tl, samples, 4, kDLInt, 32), *pb = wrap(ctx, &tb, base, 1, kDLInt, 32);
     cd.kind = EG_COND_WHILE;
     cd.flags = EG_COND_NEGATE;
     cd.max_iters = 3;
@@ -2662,7 +2929,7 @@ static void check_graph_describe(eg_ctx* ctx) {
          d.nodes[0].has_baseline == 0 && d.nodes[0].cell_index == 0 && d.nodes[3].kind == EG_GNODE_COND && d.nodes[3].cond_flags == 0 &&
          d.nodes[3].max_iters == 0 && d.nodes[3].has_baseline == 1 && d.nodes[3].cell_index == 2 && d.nodes[3].n_planes == 2 &&
          d.nodes[3].planes[0] == pl && d.nodes[3].planes[1] == pb;
-    check(ok && eg_graph_free(ctx, g) == EG_OK, "COND nodes report their flags, cap, cell index and baseline: a negated WHILE capped at 3, an IF on lane 2 against a baseline");
+    check(ok && eg_graph_free(ctx, g) == EG_OK, "COND nodes report their flags, cap, cell index and baseline: a negated WHILE capped at 3, an IF on sample 2 against a baseline");
     eg_plane_free(ctx, pl);
     eg_plane_free(ctx, pb);
     for (int i = 0; i < 5; ++i) eg_plane_free(ctx, p[i]);
@@ -2716,6 +2983,8 @@ static void check_host_table(eg_ctx* ctx, eg_unit* axpb) {
          eg_graph_host_table(ctx, g, &table) == EG_OK && table != NULL;
     ok = ok && eagle_host_table_run((const eagle_host_table*)table) == EAGLE_HOST_TABLE_OK && y[0] == 2.5 && y[K - 1] == 2.5;
     check(ok, "the host table of two launches of a HOST_TEAM plan, run through eagle_host_table_run outside a region, applies a*y + b twice (4 -> 2.5)");
+    check(eagle_host_table_range_granule((const eagle_host_table*)table) == 8,
+        "a door table's range granule is 8 samples");
     const void* again = NULL;
     ok = ok && eg_graph_host_table(ctx, g, &again) == EG_OK && again == table;
     check(ok, "a second eg_graph_host_table of an unchanged graph gives the same table");
@@ -3082,6 +3351,47 @@ static void check_host_node_eager(eg_ctx* ctx) {
     eg_plane_free(ctx, py);
 }
 
+/* A strided array is refused by a host step, read-only or writable, eager or in a recording (the reverse replays only what a recording holds);
+ * a contiguous array of the same values still runs. */
+static void check_host_node_strided(eg_ctx* ctx) {
+    double x[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+    int64_t stride[1] = { 2 };
+    struct tensor ts;
+    tensor_init(&ts, x, 4, 64);
+    ts.managed.dl_tensor.strides = stride;
+    eg_plane* ps = NULL;
+    struct host_log scale = { 0 };
+    scale.factor          = 2.0;
+    eg_host_node* nsc     = host_node_make(ctx, "scale", host_scale, &scale);
+    const char* sentence  = "eg_host_call: planes[0]: the array must be contiguous (a host step refuses a strided array; pass a contiguous copy)";
+    int ok                = nsc && eg_plane_wrap(ctx, &ts.managed, &ps) == EG_OK;
+    ok = ok && host_call1(ctx, nsc, ps, EG_ACCESS_READ) == EG_BAD_REQUEST && reason_has(ctx, sentence);
+    ok = ok && host_call1(ctx, nsc, ps, EG_ACCESS_READ | EG_ACCESS_WRITE) == EG_BAD_REQUEST && reason_has(ctx, sentence);
+    ok = ok && eg_record_begin(ctx) == EG_OK && host_call1(ctx, nsc, ps, EG_ACCESS_WRITE) == EG_BAD_REQUEST && reason_has(ctx, sentence)
+         && eg_record_abort(ctx) == EG_OK;
+    check(ok && scale.calls == 0 && x[0] == 1.0 && x[2] == 3.0,
+          "eg_host_call: a strided array, read-only or writable, eager or in a recording, is refused BAD_REQUEST by name with a copy as the remedy; the callback never runs");
+    double dense[4] = { 1, 2, 3, 4 };
+    struct tensor td;
+    eg_plane* pd = wrap(ctx, &td, dense, 4, kDLFloat, 64);
+    check(pd && nsc && host_call1(ctx, nsc, pd, EG_ACCESS_READ | EG_ACCESS_WRITE) == EG_OK && scale.calls == 1 && dense[3] == 8.0,
+          "eg_host_call: a contiguous array still runs and is written");
+    int64_t empty_strides[2] = { 6, 2 };
+    struct tensor te;
+    eg_plane* pe                 = wrap(ctx, &te, dense, 0, kDLFloat, 64);
+    te.managed.dl_tensor.ndim    = 2;
+    te.managed.dl_tensor.strides = empty_strides;
+    te.shape[0]                  = 0;
+    te.shape[1]                  = 3;
+    check(pe && nsc && host_call1(ctx, nsc, pe, EG_ACCESS_READ) == EG_OK,
+        "eg_host_call: a zero-size array with non-compact strides is accepted "
+        "(it holds nothing)");
+    eg_plane_free(ctx, pe);
+    eg_host_node_free(ctx, nsc);
+    eg_plane_free(ctx, ps);
+    eg_plane_free(ctx, pd);
+}
+
 /* launch (y = a y + b) -> host node (y *= 3) -> launch, recorded and replayed twice, against the same work done eagerly (bitwise); the description
  * names the node and its hazard edges; a free while the graph holds the node is deferred and the release runs once, at the graph's free. */
 static void check_host_node_recorded(eg_ctx* ctx, eg_unit* axpb) {
@@ -3401,6 +3711,412 @@ static void check_host_node_context_free(void) {
     check(node != NULL && eg_ctx_free(other) == EG_OK && log.released == 1, "a host node still alive at eg_ctx_free releases its user data once");
 }
 
+/* ---- child graphs (eg_record_child_graph): the refusals that need no device
+ * ---- */
+
+/* One request to record a child graph, over the planes it declares and, for the
+ * reverse, the buffers it names. */
+struct child_request {
+    struct eg_child_graph_desc desc;
+    eg_plane* planes[3];
+    uint32_t access[3];
+    eg_plane* vjp_planes[3];
+    int32_t vjp_of[3];
+    uint32_t vjp_role[3];
+};
+
+/* A request named "kernel" over @p n planes; every pointer member points into
+ * the request itself. */
+static void child_request_init(struct child_request* r, eg_plane* const* planes,
+    const uint32_t* access, int32_t n)
+{
+    memset(r, 0, sizeof(*r));
+    for (int32_t i = 0; i < n; ++i)
+        r->planes[i] = planes[i], r->access[i] = access[i];
+    r->desc.struct_size = sizeof(r->desc);
+    r->desc.name        = "kernel";
+    r->desc.graph       = 0x1000;
+    r->desc.planes      = r->planes;
+    r->desc.access      = r->access;
+    r->desc.n_planes    = n;
+}
+
+/* Adds the reverse: its graph and n buffers, each (buffer, forward plane index,
+ * role). */
+static void child_request_vjp(struct child_request* r, int32_t n,
+    eg_plane* const* buffers, const int32_t* of, const uint32_t* roles)
+{
+    r->desc.vjp          = 0x2000;
+    r->desc.vjp_planes   = r->vjp_planes;
+    r->desc.vjp_of       = r->vjp_of;
+    r->desc.vjp_role     = r->vjp_role;
+    r->desc.n_vjp_planes = n;
+    for (int32_t k = 0; k < n; ++k)
+        r->vjp_planes[k] = buffers[k], r->vjp_of[k] = of[k],
+        r->vjp_role[k] = roles[k];
+}
+
+static int child_refused(eg_ctx* ctx, const struct eg_child_graph_desc* desc,
+    eg_status want, const char* sentence)
+{
+    const eg_status st = eg_record_child_graph(ctx, desc);
+    return st == want && reason_has(ctx, sentence);
+}
+
+static void check_child_graph_host(eg_ctx* ctx)
+{
+    double a[4] = { 1, 2, 3, 4 }, b[4] = { 0, 0, 0, 0 }, g[4] = { 0, 0, 0, 0 },
+           s[3] = { 0, 0, 0 }, foreign_data[4] = { 0, 0, 0, 0 };
+    int32_t n[4]      = { 1, 2, 3, 4 };
+    float f[4]        = { 0, 0, 0, 0 };
+    double strided[8] = { 0 }, frozen[4] = { 1, 2, 3, 4 };
+    struct tensor ta, tb, tg, ts, tn, tf, tst, tfz, tfo, tgone;
+    eg_ctx* other      = make_ctx();
+    eg_plane *pa       = wrap(ctx, &ta, a, 4, kDLFloat, 64),
+             *pb       = wrap(ctx, &tb, b, 4, kDLFloat, 64),
+             *pg       = wrap(ctx, &tg, g, 4, kDLFloat, 64);
+    eg_plane *ps       = wrap(ctx, &ts, s, 3, kDLFloat, 64),
+             *pn       = wrap(ctx, &tn, n, 4, kDLInt, 32),
+             *pf       = wrap(ctx, &tf, f, 4, kDLFloat, 32);
+    eg_plane* pgone    = wrap(ctx, &tgone, b, 4, kDLFloat, 64);
+    eg_plane* pforeign = other != NULL
+        ? wrap(other, &tfo, foreign_data, 4, kDLFloat, 64)
+        : NULL;
+    tensor_init(&tst, strided, 4, 64);
+    tst.managed.dl_tensor.dtype.code = kDLFloat;
+    int64_t stride2                  = 2;
+    tst.managed.dl_tensor.strides    = &stride2;
+    eg_plane* pst                    = NULL;
+    eg_plane* pfz                    = NULL;
+    tensor_init(&tfz, frozen, 4, 64);
+    tfz.managed.flags = DLPACK_FLAG_BITMASK_READ_ONLY;
+    if (!pa || !pb || !pg || !ps || !pn || !pf || !pgone || !pforeign
+        || eg_plane_wrap(ctx, &tst.managed, &pst) != EG_OK
+        || eg_plane_wrap(ctx, &tfz.managed, &pfz) != EG_OK
+        || eg_plane_free(ctx, pgone) != EG_OK) {
+        check(0, "child graph rows: planes made");
+        return;
+    }
+    const uint32_t rd = EG_ACCESS_READ, wr = EG_ACCESS_WRITE,
+                   rw       = EG_ACCESS_READ | EG_ACCESS_WRITE;
+    eg_plane* ab[2]         = { pa, pb };
+    const uint32_t rd_wr[2] = { rd, wr };
+    struct child_request r;
+    child_request_init(&r, ab, rd_wr, 2);
+
+    check(child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+              "eg_record_child_graph: not recording; a graph another library "
+              "captured runs only as a node of a recording (call "
+              "eg_record_begin first)")
+            && eg_record_child_graph(ctx, NULL) == EG_BAD_REQUEST
+            && reason_has(ctx, "not recording"),
+        "eg_record_child_graph: outside a recording it is refused BAD_REQUEST "
+        "by name, whatever the request holds");
+
+    check(
+        eg_record_begin(ctx) == EG_OK, "child graph rows: a recording opened");
+    check(eg_record_child_graph(NULL, &r.desc) == EG_BAD_REQUEST,
+        "eg_record_child_graph: a NULL context is refused BAD_REQUEST");
+    check(
+        child_refused(ctx, NULL, EG_BAD_REQUEST, "eg_child_graph_desc is NULL"),
+        "eg_record_child_graph: a NULL request is refused by name");
+    r.desc.struct_size = sizeof(r.desc) - 8;
+    check(child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+              "eg_child_graph_desc: size 72, this door's is 80"),
+        "eg_record_child_graph: a request of another size is refused with both "
+        "sizes");
+    r.desc.struct_size = sizeof(r.desc);
+    r.desc.name        = NULL;
+    check(child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+              "eg_child_graph_desc.name: required, not empty"),
+        "eg_record_child_graph: no name is refused by name");
+    r.desc.name = "";
+    check(child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+              "eg_child_graph_desc.name: required, not empty"),
+        "eg_record_child_graph: an empty name is refused by name");
+    r.desc.name  = "kernel";
+    r.desc.graph = 0;
+    check(child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+              "child graph 'kernel': the graph handle is 0"),
+        "eg_record_child_graph: a graph handle of 0 is refused naming the "
+        "node");
+    r.desc.graph = 0x1000;
+
+    int32_t counts[] = { 0, -1 };
+    int counts_ok    = 1;
+    for (int i = 0; i < 2; ++i) {
+        r.desc.n_planes = counts[i];
+        counts_ok       = counts_ok
+            && child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+                "child graph 'kernel': declare at least one plane it reads or "
+                "writes");
+    }
+    r.desc.n_planes = 2;
+    check(counts_ok,
+        "eg_record_child_graph: n_planes 0 and below 0 are refused: declare at "
+        "least one plane");
+    r.desc.planes       = NULL;
+    const int no_planes = child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+        "child graph 'kernel': n_planes 2 without planes and access");
+    r.desc.planes       = r.planes;
+    r.desc.access       = NULL;
+    const int no_access = child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+        "child graph 'kernel': n_planes 2 without planes and access");
+    r.desc.access       = r.access;
+    check(no_planes && no_access,
+        "eg_record_child_graph: planes or access missing is refused by name");
+
+    int access_ok = 1;
+    for (uint32_t bad = 0; bad <= 4; bad += 4) {
+        r.access[1] = bad;
+        access_ok   = access_ok
+            && child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+                bad == 0 ? "planes[1]: access 0 is not"
+                         : "planes[1]: access 4 is not");
+    }
+    r.access[1] = wr;
+    check(access_ok,
+        "eg_record_child_graph: an access other than READ, WRITE or both is "
+        "refused by name");
+    r.planes[0] = NULL;
+    const int null_plane
+        = child_refused(ctx, &r.desc, EG_BAD_REQUEST, "planes[0] is NULL");
+    r.planes[0]             = pgone;
+    const int freed_plane   = child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+        "planes[0]: plane is not a live handle of this context");
+    r.planes[0]             = pforeign;
+    const int foreign_plane = child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+        "planes[0]: plane is not a live handle of this context");
+    r.planes[0]             = pa;
+    check(null_plane && freed_plane && foreign_plane,
+        "eg_record_child_graph: a NULL, freed or foreign plane is refused by "
+        "name");
+    r.planes[1] = pa;
+    check(child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+              "planes[1] is declared twice (with planes[0])"),
+        "eg_record_child_graph: a plane declared twice is refused by name");
+    r.planes[1] = pst;
+    check(child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+              "planes[1]: the array must be contiguous"),
+        "eg_record_child_graph: a strided plane is refused by name");
+    r.planes[1] = pfz;
+    check(child_refused(
+              ctx, &r.desc, EG_BAD_REQUEST, "a read-only plane is written"),
+        "eg_record_child_graph: a read-only plane declared WRITE is refused by "
+        "name");
+    r.planes[1] = pb;
+
+    /* the reverse's members */
+    eg_plane* vb[1]         = { pg };
+    const int32_t of0[1]    = { 0 };
+    const uint32_t value[1] = { EG_CHILD_VALUE },
+                   cot[1]   = { EG_CHILD_COTANGENT },
+                   grad[1]  = { EG_CHILD_GRADIENT };
+    child_request_vjp(&r, 1, vb, of0, value);
+    r.desc.vjp = 0;
+    check(child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+              "child graph 'kernel': n_vjp_planes 1 without vjp"),
+        "eg_record_child_graph: reverse buffers with no reverse graph are "
+        "refused by name");
+    r.desc.vjp          = 0x2000;
+    r.desc.n_vjp_planes = -1;
+    const int negative  = child_refused(
+        ctx, &r.desc, EG_BAD_REQUEST, "child graph 'kernel': n_vjp_planes -1");
+    r.desc.n_vjp_planes  = 1;
+    r.desc.vjp_planes    = NULL;
+    const int no_buffers = child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+        "child graph 'kernel': n_vjp_planes 1 without vjp_planes, vjp_of and "
+        "vjp_role");
+    r.desc.vjp_planes    = r.vjp_planes;
+    r.desc.vjp_role      = NULL;
+    const int no_roles   = child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+        "child graph 'kernel': n_vjp_planes 1 without vjp_planes, vjp_of and "
+        "vjp_role");
+    r.desc.vjp_role      = r.vjp_role;
+    check(negative && no_buffers && no_roles,
+        "eg_record_child_graph: a negative count, or reverse arrays missing, "
+        "is refused by name");
+    r.vjp_of[0]       = 2;
+    const int of_high = child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+        "child graph 'kernel' vjp_planes[0]: vjp_of 2 is outside the 2 "
+        "declared planes");
+    r.vjp_of[0]       = -1;
+    const int of_low  = child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+        "child graph 'kernel' vjp_planes[0]: vjp_of -1 is outside the 2 "
+        "declared planes");
+    r.vjp_of[0]       = 0;
+    check(of_high && of_low,
+        "eg_record_child_graph: vjp_of outside the declared planes is refused "
+        "naming the buffer");
+    int roles_ok = 1;
+    for (uint32_t bad = 0; bad <= 4; bad += 4) {
+        r.vjp_role[0] = bad;
+        roles_ok      = roles_ok
+            && child_refused(
+                ctx, &r.desc, EG_BAD_REQUEST, "vjp_planes[0]: role");
+    }
+    r.vjp_role[0] = EG_CHILD_VALUE;
+    check(roles_ok,
+        "eg_record_child_graph: a role other than VALUE, COTANGENT or GRADIENT "
+        "is refused naming the buffer");
+    r.vjp_planes[0] = NULL;
+    const int null_buffer
+        = child_refused(ctx, &r.desc, EG_BAD_REQUEST, "vjp_planes[0] is NULL");
+    r.vjp_planes[0]          = pgone;
+    const int freed_buffer   = child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+        "vjp_planes[0]: plane is not a live handle of this context");
+    r.vjp_planes[0]          = pst;
+    const int strided_buffer = child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+        "vjp_planes[0]: the array must be contiguous");
+    r.vjp_planes[0]          = pg;
+    check(null_buffer && freed_buffer && strided_buffer,
+        "eg_record_child_graph: a NULL, freed or strided reverse buffer is "
+        "refused naming the buffer");
+
+    /* role against how the forward plane is declared: planes[0] = pa is READ,
+     * planes[1] = pb is WRITE */
+    r.vjp_of[0]                   = 1;
+    r.vjp_role[0]                 = EG_CHILD_VALUE;
+    const int value_unread        = child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+        "vjp_planes[0]: EG_CHILD_VALUE serves planes[1], which the graph does "
+        "not read");
+    r.vjp_of[0]                   = 0;
+    r.vjp_role[0]                 = EG_CHILD_COTANGENT;
+    const int cotangent_unwritten = child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+        "vjp_planes[0]: EG_CHILD_COTANGENT serves planes[0], which the graph "
+        "does not write");
+    r.vjp_of[0]                   = 1;
+    r.vjp_role[0]                 = EG_CHILD_GRADIENT;
+    const int gradient_unread     = child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+        "vjp_planes[0]: EG_CHILD_GRADIENT serves planes[1], which the graph "
+        "does not read");
+    check(value_unread && cotangent_unwritten && gradient_unread,
+        "eg_record_child_graph: VALUE of a plane not read, COTANGENT of one "
+        "not written, GRADIENT of one not read: refused naming the buffer");
+
+    eg_plane* an[2]         = { pa, pn };
+    const uint32_t rd_rw[2] = { rd, wr };
+    struct child_request ri;
+    child_request_init(&ri, an, rd_rw, 2);
+    eg_plane* gb[1]              = { pg };
+    const int32_t of_int_read[1] = { 1 };
+    ri.planes[1]                 = pn;
+    ri.access[1]                 = rd;
+    child_request_vjp(&ri, 1, gb, of_int_read, grad);
+    const int gradient_int  = child_refused(ctx, &ri.desc, EG_BAD_REQUEST,
+        "vjp_planes[0]: EG_CHILD_GRADIENT serves planes[1], which is not a "
+        "float plane");
+    ri.access[1]            = wr;
+    ri.vjp_role[0]          = EG_CHILD_COTANGENT;
+    const int cotangent_int = child_refused(ctx, &ri.desc, EG_BAD_REQUEST,
+        "vjp_planes[0]: EG_CHILD_COTANGENT serves planes[1], which is not a "
+        "float plane");
+    check(gradient_int && cotangent_int,
+        "eg_record_child_graph: COTANGENT or GRADIENT of a plane that is not "
+        "float is refused naming the buffer");
+
+    /* (plane, role) once: two buffers asking the same role of the same plane */
+    eg_plane* two_buffers[2]      = { pg, ps };
+    const int32_t of_a_twice[2]   = { 0, 0 };
+    const uint32_t value_twice[2] = { EG_CHILD_VALUE, EG_CHILD_VALUE };
+    child_request_vjp(&r, 2, two_buffers, of_a_twice, value_twice);
+    r.vjp_planes[1] = pb;
+    check(child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+              "vjp_planes[1]: EG_CHILD_VALUE of planes[0] is already served by "
+              "vjp_planes[0]"),
+        "eg_record_child_graph: the same plane and role twice is refused "
+        "naming the second buffer");
+
+    /* dtype and shape of the buffer against the forward plane */
+    eg_plane* odd[1] = { pf };
+    child_request_vjp(&r, 1, odd, of0, value);
+    const int dtype_differs = child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+        "vjp_planes[0]: the buffer's dtype differs from planes[0]'s");
+    odd[0]                  = ps;
+    child_request_vjp(&r, 1, odd, of0, value);
+    const int shape_differs = child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+        "vjp_planes[0]: the buffer's shape differs from planes[0]'s");
+    check(dtype_differs && shape_differs,
+        "eg_record_child_graph: a reverse buffer of another dtype or shape "
+        "than its forward plane is refused naming the buffer");
+
+    /* a buffer that is a forward plane, except a VALUE buffer that is its own
+     * read-only plane */
+    eg_plane* own[1] = { pa };
+    child_request_vjp(&r, 1, own, of0, cot);
+    r.access[0]                  = rw;
+    r.vjp_of[0]                  = 0;
+    const int cotangent_is_plane = child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+        "vjp_planes[0]: the buffer is declared plane planes[0]; capture the "
+        "reverse over a buffer of its own");
+    r.vjp_role[0]                = EG_CHILD_VALUE;
+    const int value_is_written_plane
+        = child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+            "vjp_planes[0]: the buffer is declared plane planes[0]; capture "
+            "the reverse over a buffer of its own");
+    r.access[0]                    = rd;
+    r.vjp_planes[0]                = pb;
+    r.vjp_of[0]                    = 0;
+    const int value_is_other_plane = child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+        "vjp_planes[0]: the buffer is declared plane planes[1]; capture the "
+        "reverse over a buffer of its own");
+    check(cotangent_is_plane && value_is_written_plane && value_is_other_plane,
+        "eg_record_child_graph: a reverse buffer that is a declared plane is "
+        "refused naming both, unless it is a VALUE buffer of its own plane "
+        "declared read only");
+
+    /* a buffer that another node of the recording uses */
+    struct host_log log = { 0 };
+    eg_host_node* node  = host_node_make(ctx, "earlier", host_scale, &log);
+    eg_plane* gbuf[1]   = { pg };
+    child_request_vjp(&r, 1, gbuf, of0, value);
+    const int earlier = node != NULL
+        && host_call1(ctx, node, pg, EG_ACCESS_READ) == EG_OK
+        && child_refused(ctx, &r.desc, EG_BAD_REQUEST,
+            "vjp_planes[0]: the buffer is a plane of another node of the "
+            "recording; capture the reverse over a buffer of its own");
+    check(earlier,
+        "eg_record_child_graph: a reverse buffer that another node of the "
+        "recording uses is refused naming the buffer");
+
+    /* a request that passes every check on a host context: refused by name, and
+     * the recording is as it was */
+    eg_plane* own_read[1] = { pa };
+    child_request_init(&r, ab, rd_wr, 2);
+    child_request_vjp(&r, 1, own_read, of0, value);
+    const char* host_sentence
+        = "child graph 'kernel': a host context records no driver graph; a "
+          "graph another library captured is device work and runs in a "
+          "recording of a device context";
+    const int own_value
+        = child_refused(ctx, &r.desc, EG_NOT_WRITTEN, host_sentence);
+    child_request_init(&r, ab, rd_wr, 2);
+    const int plain
+        = child_refused(ctx, &r.desc, EG_NOT_WRITTEN, host_sentence);
+    eg_graph* graph = NULL;
+    struct eg_graph_description d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    check(own_value && plain && eg_record_end(ctx, NULL, &graph) == EG_OK
+            && eg_graph_describe(ctx, graph, &d) == EG_OK && d.n_nodes == 1
+            && d.nodes[0].kind == EG_GNODE_HOST,
+        "eg_record_child_graph: on a host context a request that passes every "
+        "check (a VALUE buffer that is its own read-only plane included) is "
+        "refused NOT_WRITTEN by name, and the recording holds only what was "
+        "recorded before");
+    check(eg_graph_free(ctx, graph) == EG_OK
+            && eg_host_node_free(ctx, node) == EG_OK && log.released == 1,
+        "child graph rows: the graph and the node released");
+
+    eg_record_abort(
+        ctx); /* a row that failed before its end leaves nothing open */
+    eg_plane_free(ctx, pa), eg_plane_free(ctx, pb), eg_plane_free(ctx, pg),
+        eg_plane_free(ctx, ps), eg_plane_free(ctx, pn), eg_plane_free(ctx, pf),
+        eg_plane_free(ctx, pst), eg_plane_free(ctx, pfz);
+    eg_plane_free(other, pforeign);
+    eg_ctx_free(other);
+}
+
 /* ---- checked units: the fault cell of the generated checks ---- */
 
 enum { SC_N = 16, SC_LEN = 8, SC_GUARD = 2 };
@@ -3484,7 +4200,7 @@ static void check_checked_units(eg_ctx* ctx) {
           "in range: the checked unit's plane is bitwise the unchecked unit's");
 
     int64_t* seen = (int64_t*)dlsym(dlopen(library_path, RTLD_NOW | RTLD_NOLOAD), "fixture_acc_samples");
-    check(seen != NULL && *seen == SC_LEN && SC_LEN != SC_N, "an unchecked zeroed PLANE_OUT unit whose plane (8 elements) is shorter than the lane count (16) sees the plane length in its handle");
+    check(seen != NULL && *seen == SC_LEN && SC_LEN != SC_N, "an unchecked zeroed PLANE_OUT unit whose plane (8 elements) is shorter than the sample count (16) sees the plane length in its handle");
     long long slot = -1, index = -1;
     scat_reset(&c, SC_N);
     c.idx[7] = 100;
@@ -3547,7 +4263,7 @@ static void check_checked_units(eg_ctx* ctx) {
     scat_free(ctx, &run_rig);
     eg_unit_free(ctx, c1);
 
-    /* many lanes violate at once: the reported slot and index belong to one violation (even lanes break acc, odd lanes break tbl) */
+    /* many samples violate at once: the reported slot and index belong to one violation (even samples break acc, odd samples break tbl) */
     struct scat_rig m;
     eg_host_threads(ctx, 4);
     ok = scat_make(ctx, &m, checked, EG_STRUCTURE_HOST_TEAM, 64);
@@ -3563,7 +4279,7 @@ static void check_checked_units(eg_ctx* ctx) {
         consistent = consistent && faulted && ((slot == 3 && index >= 1000 && index < 1064 && index % 2 == 0) || (slot == 4 && index >= 4000 && index < 4064 && index % 2 == 1)) &&
                      scat_guards_hold(&m);
     }
-    check(consistent, "40 launches where every lane violates (even lanes the write, odd lanes the table): the reported slot and index are always of one violation");
+    check(consistent, "40 launches where every sample violates (even samples the write, odd samples the table): the reported slot and index are always of one violation");
     eg_host_threads(ctx, 1);
     scat_free(ctx, &m);
 
@@ -3714,24 +4430,14 @@ static void check_wrap_limits(eg_ctx* ctx)
 
 static eg_unit* seg_group(eg_ctx* ctx, int dynamic);
 
-/* A plan counts what the structures it will use hold, by the facts of its unit: a unit with a 64-bit index map runs over more than
- * 2^31 - 1 lanes; a 32-bit holder (index map, active map, segment permutation, a cell's position, the finished counter, the NSAMPLES
- * uniform) refuses a count above it by name, and accepts the count at it. The refusals come before any allocation. */
-static void check_sample_limits(eg_ctx* ctx) {
-    const int64_t wide_n = ((int64_t)1 << 31) + 8, most32 = INT32_MAX, most_u32 = UINT32_MAX;
-    eg_unit *lanes64 = NULL, *lanes = NULL, *active = NULL, *finish = NULL, *vecs = NULL, *cellpos = NULL;
-    check(load(ctx, "lanes64", 0x93, &lanes64) == EG_OK && load(ctx, "lanes", 0x91, &lanes) == EG_OK && load(ctx, "count1a", 0xE1, &active) == EG_OK &&
-              load(ctx, "count1i", 0x81, &finish) == EG_OK && load(ctx, "vecs", 0x71, &vecs) == EG_OK && load(ctx, "cellpos", 0xF1, &cellpos) == EG_OK,
-          "sample limits: eg_unit_load lanes64, lanes, count1a, count1i, vecs and cellpos");
-    if (!lanes64 || !lanes || !active || !finish || !vecs || !cellpos) return;
-    /* a 64-bit index map: a plan over 2^31 + 8 lanes runs the four lanes of its map, some past 2^31 - 1, each result 2 * lane + 1 (the
-     * plane out holds one result per map entry) */
+/* Plan @p unit (samples64: an index set with a 64-bit map) over @p n samples on a host structure and run the four samples @p sample_of of its
+ * map; 1 when each result is 2 * sample + 1 (the plane out holds one result per map entry, so no plane of n samples is made). */
+static int run_samples64(eg_ctx* ctx, eg_unit* unit, int64_t n, const int64_t sample_of[4]) {
     static double out[4];
     static int64_t map[4];
     static uint32_t count = 4;
-    const int64_t lane_of[4] = { 3, ((int64_t)1 << 31) + 1, most32, wide_n - 1 };
     struct tensor tout, tm, tc;
-    memcpy(map, lane_of, sizeof(map));
+    memcpy(map, sample_of, sizeof(map));
     eg_plane *pout = wrap(ctx, &tout, out, 4, kDLFloat, 64), *pm = wrap(ctx, &tm, map, 4, kDLInt, 64), *pc = wrap(ctx, &tc, &count, 1, kDLUInt, 32);
     eg_plane* planes[3] = { pout, pm, pc };
     const int32_t slots[3] = { 0, 1, 2 };
@@ -3742,15 +4448,47 @@ static void check_sample_limits(eg_ctx* ctx) {
     bd.plane_slots = slots;
     bd.planes = planes;
     eg_plan* p = NULL;
-    int ok = pout && pm && pc && plan(ctx, lanes64, EG_STRUCTURE_HOST_TEAM, wide_n, 0, NULL, NULL, &p) == EG_OK && eg_bind(ctx, p, &bd) == EG_OK &&
+    int ok = unit && pout && pm && pc && plan(ctx, unit, EG_STRUCTURE_HOST_TEAM, n, 0, NULL, NULL, &p) == EG_OK && eg_bind(ctx, p, &bd) == EG_OK &&
              eg_launch(ctx, p, NULL) == EG_OK;
-    for (int i = 0; ok && i < 4; ++i) ok = out[i] == 2.0 * (double)lane_of[i] + 1.0;
-    check(ok, "eg_plan_new: a unit with a 64-bit index map plans 2^31 + 8 lanes on a host structure and runs a four-entry map over lanes past 2^31 - 1, each result 2 * lane + 1");
+    for (int i = 0; ok && i < 4; ++i) ok = out[i] == 2.0 * (double)sample_of[i] + 1.0;
     eg_plan_free(ctx, p);
     eg_plane_free(ctx, pout), eg_plane_free(ctx, pm), eg_plane_free(ctx, pc);
+    return ok;
+}
+
+/* A plan counts what the structures it will use hold, by the facts of its unit: a unit with a 64-bit index map runs over more than
+ * 2^31 - 1 samples; a 32-bit holder (index map, active map, segment permutation, a cell's position, the finished counter, the NSAMPLES
+ * uniform) refuses a count above it by name, and accepts the count at it. The refusals come before any allocation. */
+static void check_sample_limits(eg_ctx* ctx) {
+    const int64_t wide_n = ((int64_t)1 << 31) + 8, most32 = INT32_MAX, most_u32 = UINT32_MAX;
+    eg_unit *samples64 = NULL, *samples = NULL, *active = NULL, *finish = NULL, *vecs = NULL, *cellpos = NULL;
+    check(load(ctx, "samples64", 0x93, &samples64) == EG_OK && load(ctx, "samples", 0x91, &samples) == EG_OK && load(ctx, "count1a", 0xE1, &active) == EG_OK &&
+              load(ctx, "count1i", 0x81, &finish) == EG_OK && load(ctx, "vecs", 0x71, &vecs) == EG_OK && load(ctx, "cellpos", 0xF1, &cellpos) == EG_OK,
+          "sample limits: eg_unit_load samples64, samples, count1a, count1i, vecs and cellpos");
+    if (!samples64 || !samples || !active || !finish || !vecs || !cellpos) return;
+    /* a 64-bit index map: a plan over 2^31 + 8 samples runs the four samples of its map, some past 2^31 - 1, each result 2 * sample + 1 */
+    const int64_t sample_of[4] = { 3, ((int64_t)1 << 31) + 1, most32, wide_n - 1 };
+    check(run_samples64(ctx, samples64, wide_n, sample_of),
+          "eg_plan_new: a unit with a 64-bit index map plans 2^31 + 8 samples on a host structure and runs a four-entry map over samples past 2^31 - 1, each result 2 * sample + 1");
+    eg_plan* p = NULL;
+    /* the unit's own address type: a unit of 4-byte addresses counts at most 2^32 - 1 samples with no other holder, the same unit built
+     * at 8 bytes plans past it and runs its map over samples past 2^32 - 1 */
+    const int64_t past_u32 = most_u32 + 1;
+    for (int si = 0; si < 2; ++si) {
+        const eg_structure st = si ? EG_STRUCTURE_HOST_SERIAL : EG_STRUCTURE_HOST_TEAM;
+        check(plan(ctx, samples64, st, past_u32, 0, NULL, NULL, &p) == EG_BAD_REQUEST && p == NULL && reason_has(ctx, "the most its 32-bit address counts"),
+              "eg_plan_new: n_samples of 2^32 on a unit of 4-byte addresses with no sample-count slot and no 32-bit holder is refused BAD_REQUEST naming its 32-bit address");
+    }
+    check(plan(ctx, samples64, EG_STRUCTURE_HOST_TEAM, most_u32, 0, NULL, NULL, &p) == EG_OK && eg_plan_free(ctx, p) == EG_OK,
+          "eg_plan_new: n_samples of 2^32 - 1 on a unit of 4-byte addresses is accepted");
+    eg_unit* wide64 = NULL;
+    const int64_t wide_sample_of[4] = { 3, past_u32 + 1, most_u32, past_u32 + 7 };
+    check(load_from(ctx, wide_library(), "samples64", 0x93, &wide64) == EG_OK && run_samples64(ctx, wide64, past_u32 + 8, wide_sample_of),
+          "eg_plan_new: the same unit built at 8-byte addresses plans 2^32 + 8 samples and runs a four-entry map over samples past 2^32 - 1, each result 2 * sample + 1");
+    eg_unit_free(ctx, wide64);
     /* each narrow holder: refused above its limit by name on either host structure, accepted at it */
     const struct { eg_unit* unit; int64_t most; const char* holder; } narrow[5] = {
-        { lanes, most32, "32-bit index map" }, { active, most32, "32-bit active map" }, { cellpos, most32, "32-bit lane of a cell's position" },
+        { samples, most32, "32-bit index map" }, { active, most32, "32-bit active map" }, { cellpos, most32, "32-bit sample of a cell's position" },
         { finish, most_u32, "32-bit finished counter" }, { vecs, most_u32, "32-bit NSAMPLES uniform" } };
     for (int i = 0; i < 5; ++i)
         for (int si = 0; si < 2; ++si) {
@@ -3760,7 +4498,7 @@ static void check_sample_limits(eg_ctx* ctx) {
             check(plan(ctx, narrow[i].unit, st, INT64_MAX, 0, NULL, NULL, &p) == EG_BAD_REQUEST && p == NULL && reason_has(ctx, narrow[i].holder),
                   "eg_plan_new: n_samples INT64_MAX is refused naming the same holder");
         }
-    check(plan(ctx, lanes, EG_STRUCTURE_HOST_TEAM, most32, 0, NULL, NULL, &p) == EG_OK && eg_plan_free(ctx, p) == EG_OK,
+    check(plan(ctx, samples, EG_STRUCTURE_HOST_TEAM, most32, 0, NULL, NULL, &p) == EG_OK && eg_plan_free(ctx, p) == EG_OK,
           "eg_plan_new: n_samples of 2^31 - 1 on a 32-bit index map is accepted");
     check(plan(ctx, vecs, EG_STRUCTURE_HOST_TEAM, most_u32, 0, NULL, NULL, &p) == EG_OK && eg_plan_free(ctx, p) == EG_OK,
           "eg_plan_new: n_samples of 2^32 - 1 on a unit with an NSAMPLES uniform is accepted");
@@ -3768,7 +4506,7 @@ static void check_sample_limits(eg_ctx* ctx) {
     check(group != NULL && plan(ctx, group, EG_STRUCTURE_HOST_TEAM, most32 + 1, 0, NULL, NULL, &p) == EG_BAD_REQUEST && p == NULL &&
               reason_has(ctx, "32-bit segment permutation"),
           "eg_plan_new: n_samples above 2^31 - 1 on a segmented group is refused naming its 32-bit segment permutation");
-    eg_unit_free(ctx, lanes64), eg_unit_free(ctx, lanes), eg_unit_free(ctx, active), eg_unit_free(ctx, finish), eg_unit_free(ctx, vecs),
+    eg_unit_free(ctx, samples64), eg_unit_free(ctx, samples), eg_unit_free(ctx, active), eg_unit_free(ctx, finish), eg_unit_free(ctx, vecs),
         eg_unit_free(ctx, cellpos);
 }
 
@@ -4208,8 +4946,13 @@ static void release_under_callers_lock(void* user) {
     pthread_mutex_unlock(&callers_lock);
 }
 
+/* The hand-over between the two threads: the main thread opens round r by storing turn = r, and the caller thread answers
+ * each round with one door call under its lock, then stores done = r. Each round thus has one call of the caller thread,
+ * made while the main thread is inside its own door calls, and neither thread can keep the lock from the other. */
 struct lock_order {
     eg_ctx* ctx;
+    int turn;
+    int done;
     int stop;
     int failed;
 };
@@ -4217,7 +4960,12 @@ struct lock_order {
 /* A caller thread that keeps its own lock across every door call, as a Python thread keeps the interpreter lock. */
 static void* call_door_holding_callers_lock(void* arg) {
     struct lock_order* s = arg;
-    while (!__atomic_load_n(&s->stop, __ATOMIC_ACQUIRE)) {
+    int answered = 0;
+    for (;;) {
+        int turn;
+        while ((turn = __atomic_load_n(&s->turn, __ATOMIC_ACQUIRE)) == answered && !__atomic_load_n(&s->stop, __ATOMIC_ACQUIRE))
+            sched_yield();
+        if (turn == answered) return NULL;
         struct eg_ctx_info info;
         memset(&info, 0, sizeof(info));
         info.struct_size = sizeof(info);
@@ -4225,9 +4973,9 @@ static void* call_door_holding_callers_lock(void* arg) {
         if (eg_ctx_info(s->ctx, &info) != EG_OK)
             __atomic_store_n(&s->failed, 1, __ATOMIC_RELEASE);
         pthread_mutex_unlock(&callers_lock);
-        sched_yield();
+        answered = turn;
+        __atomic_store_n(&s->done, turn, __ATOMIC_RELEASE);
     }
-    return NULL;
 }
 
 /* The deleter of a plane and the release of a host node take a lock that another thread holds while it waits for the context:
@@ -4237,13 +4985,14 @@ static void check_callers_code_runs_outside_the_lock(void) {
     static double v = 1.0;
     struct tensor t;
     struct host_log log = { 0 };
-    struct lock_order order = { make_ctx(), 0, 0 };
+    struct lock_order order = { make_ctx(), 0, 0, 0, 0 };
     pthread_t thread;
     int ok = order.ctx != NULL
         && start_thread(&thread, call_door_holding_callers_lock, &order) == 0;
     const int started = ok;
     alarm(60);
     for (int i = 0; ok && i < ROUNDS; ++i) {
+        __atomic_store_n(&order.turn, i + 1, __ATOMIC_RELEASE);
         eg_plane* plane = wrap(order.ctx, &t, &v, 1, kDLFloat, 64);
         struct eg_host_node_desc d;
         memset(&d, 0, sizeof(d));
@@ -4256,6 +5005,8 @@ static void check_callers_code_runs_outside_the_lock(void) {
         t.managed.deleter = delete_under_callers_lock;
         ok = plane != NULL && eg_host_node_new(order.ctx, &d, &node) == EG_OK && eg_plane_free(order.ctx, plane) == EG_OK && t.deleted == 1 &&
              eg_host_node_free(order.ctx, node) == EG_OK && log.released == i + 1;
+        while (__atomic_load_n(&order.done, __ATOMIC_ACQUIRE) != i + 1)
+            sched_yield();
     }
     alarm(0);
     __atomic_store_n(&order.stop, 1, __ATOMIC_RELEASE);
@@ -4697,6 +5448,7 @@ static void check_auto_several_active(eg_ctx* ctx) {
     static unsigned char mask[RN], mask0[RN];
     struct tensor t[3], tw;
     count_inputs(k, limit, mask);
+    memset(w, 0, sizeof(w));    /* the plain plan adds into w: each run of the row starts from zero */
     memcpy(mask0, mask, RN);
     int64_t launches = 0, finished = 0;
     count_oracle(limit, mask0, 1, 100000, want_k, &launches, &finished);
@@ -4776,7 +5528,7 @@ static void check_auto_several(eg_ctx* ctx, eg_unit* ua) {
     /* a steps word the caller bound is refused: the runner owns it here */
     static double word[1];
     struct tensor tw;
-    eg_plane* pw = wrap(ctx, &tw, word, 1, kDLInt, 64);
+    eg_plane* pw = wrap(ctx, &tw, word, 1, kDLInt, (uint8_t)index_bits);
     eg_plan* pb = count_plan(ctx, ua, EG_STRUCTURE_HOST_TEAM, k, limit, mask, tb);
     const int32_t steps_slot = 4;
     struct eg_bind_desc bd;
@@ -4860,7 +5612,8 @@ static eg_plane* wrap_nd(eg_ctx* ctx, struct tensor* t, void* data, uint8_t code
     return eg_plane_wrap(ctx, &t->managed, &p) == EG_OK ? p : NULL;
 }
 
-static void check_slot_kinds(eg_ctx* ctx) {
+/* "vecs" of the library at @p path (a unit of 4-byte addresses, or of 8-byte addresses whose sample count is 64-bit). */
+static void check_slot_kinds(eg_ctx* ctx, const char* path) {
     enum { M = 1000, TL = 7 };
     static double v[3 * M], v0[3 * M], w[3 * M], mm[4 * M], o[M], table[TL];
     static int32_t idx[M];
@@ -4876,7 +5629,7 @@ static void check_slot_kinds(eg_ctx* ctx) {
     eg_plane *pv = wrap_nd(ctx, &tv, v, kDLFloat, 64, 2, 3, M, 0), *pw = wrap_nd(ctx, &tw, w, kDLFloat, 64, 2, 3, M, 0),
              *pmm = wrap_nd(ctx, &tmm, mm, kDLFloat, 64, 3, 2, 2, M), *pi = wrap_nd(ctx, &ti, idx, kDLInt, 32, 1, M, 0, 0),
              *pt = wrap_nd(ctx, &tt, table, kDLFloat, 64, 1, TL, 0, 0), *po = wrap_nd(ctx, &to, o, kDLFloat, 64, 1, M, 0, 0);
-    int ok = pv && pw && pmm && pi && pt && po && load(ctx, "vecs", 0x71, &unit) == EG_OK;
+    int ok = pv && pw && pmm && pi && pt && po && load_from(ctx, path, "vecs", 0x71, &unit) == EG_OK;
     if (!ok) {
         check(0, "vecs: unit and planes made");
         return;
@@ -4952,6 +5705,17 @@ static void check_slot_kinds(eg_ctx* ctx) {
     all = all && eg_launch(ctx, p, NULL) == EG_BAD_REQUEST && reason_has(ctx, "unbound");
     check(all, "vecs refusals: a plane of the wrong rank or shape, a wrong dtype, binding the sample count, an unbound "
                "slot, each BAD_REQUEST by name");
+    /* an array holding nothing is contiguous whatever its strides */
+    int64_t empty_strides[2] = { 6, 2 };
+    struct tensor tempty;
+    eg_plane* pempty = wrap_nd(ctx, &tempty, table, kDLFloat, 64, 2, 0, 3, 0);
+    tempty.managed.dl_tensor.strides = empty_strides;
+    b1.plane_slots                   = tab_slot;
+    b1.planes                        = &pempty;
+    check(pempty && eg_bind(ctx, p, &b1) == EG_OK,
+        "eg_bind: a zero-size table with non-compact strides is accepted (it "
+        "holds nothing)");
+    eg_plane_free(ctx, pempty);
     ok = eg_plan_free(ctx, p) == EG_OK && eg_unit_free(ctx, unit) == EG_OK;
     for (int i = 0; i < 6; ++i) ok = ok && eg_plane_free(ctx, planes[i]) == EG_OK;
     check(ok, "vecs plan, planes and unit freed");
@@ -5050,12 +5814,12 @@ static void check_index_sets(eg_ctx* ctx) {
     static int64_t map64[CAP];
     uint32_t count = 0;
     eg_unit *ul = NULL, *up = NULL;
-    check(load(ctx, "lanes", 0x91, &ul) == EG_OK && load(ctx, "prefix", 0x92, &up) == EG_OK,
-          "eg_unit_load lanes (an index map and count) and prefix (a count only)");
+    check(load(ctx, "samples", 0x91, &ul) == EG_OK && load(ctx, "prefix", 0x92, &up) == EG_OK,
+          "eg_unit_load samples (an index map and count) and prefix (a count only)");
     if (ul == NULL || up == NULL) return;
     for (int i = 0; i < M; ++i) x[i] = (double)i * 0.25 - 7.0;
     for (int i = 0; i < CAP; ++i) map[i] = (int32_t)((i * 7919 + 13) % M), map64[i] = map[i];
-    /* 7919 is prime to 1000: the first 400 lanes are distinct */
+    /* 7919 is prime to 1000: the first 400 samples are distinct */
     struct tensor ty, tx, tm, tc, tm64;
     eg_plane *py = wrap(ctx, &ty, y, M, kDLFloat, 64), *px = wrap(ctx, &tx, x, M, kDLFloat, 64),
              *pm = wrap(ctx, &tm, map, CAP, kDLInt, 32), *pm64 = wrap(ctx, &tm64, map64, CAP, kDLInt, 64),
@@ -5092,9 +5856,9 @@ static void check_index_sets(eg_ctx* ctx) {
             eg_plan_free(ctx, p);
         }
     check(all,
-        "an index set runs exactly the lanes map[0..count) (count 0, 1, 137, "
+        "an index set runs exactly the samples map[0..count) (count 0, 1, 137, "
         "400; read at each launch) and leaves "
-        "every other lane alone, equal to the plain loop on SERIAL and TEAM, 1 "
+        "every other sample alone, equal to the plain loop on SERIAL and TEAM, 1 "
         "and 3 threads");
     {
         eg_plan* p             = NULL;
@@ -5124,7 +5888,7 @@ static void check_index_sets(eg_ctx* ctx) {
                           bind */
         check(eg_launch(ctx, p, NULL) == EG_FAULT
                 && reason_has(ctx,
-                    "unit 'lanes': slot 2 ('index_map'): index map entry 5000 "
+                    "unit 'samples': slot 2 ('index_map'): index map entry 5000 "
                     "names no sample of the plan's 1000"),
             "an index map entry past the plan's samples is a FAULT naming the "
             "unit, the map slot and the entry");
@@ -5132,14 +5896,14 @@ static void check_index_sets(eg_ctx* ctx) {
         eg_unit* stray        = NULL;
         eg_plan* ps           = NULL;
         count                 = 3;
-        const int stray_bound = load(ctx, "lanes_stray", 0x95, &stray) == EG_OK
+        const int stray_bound = load(ctx, "samples_stray", 0x95, &stray) == EG_OK
             && plan(ctx, stray, EG_STRUCTURE_HOST_TEAM, M, 0, NULL, NULL, &ps)
                 == EG_OK
             && eg_bind(ctx, ps, &bd) == EG_OK;
         map[1] = 5000;
         check(stray_bound && eg_launch(ctx, ps, NULL) == EG_FAULT
                 && reason_has(ctx,
-                    "unit 'lanes_stray': the fault cell names slot 7, which "
+                    "unit 'samples_stray': the fault cell names slot 7, which "
                     "the unit does not have"),
             "a fault cell that names a slot the unit does not have is a FAULT "
             "naming the unit and the slot");
@@ -5148,8 +5912,8 @@ static void check_index_sets(eg_ctx* ctx) {
         map[1] = kept;
         eg_plan_free(ctx, p);
     }
-    check(all, "an index set runs exactly the lanes map[0..count) (count 0, 1, 137, 400; read at each launch) and leaves "
-               "every other lane alone, equal to the plain loop on SERIAL and TEAM, 1 and 3 threads");
+    check(all, "an index set runs exactly the samples map[0..count) (count 0, 1, 137, 400; read at each launch) and leaves "
+               "every other sample alone, equal to the plain loop on SERIAL and TEAM, 1 and 3 threads");
     /* one partition is a range of POSITIONS of the set, cut at the live count: it runs map[base .. min(base + count, live)) and equals the whole run restricted to them */
     {
         const struct { int64_t base, count; } ranges[4] = { { 0, 60 }, { 50, 150 }, { 137, 50 }, { 300, 100 } };
@@ -5184,7 +5948,7 @@ static void check_index_sets(eg_ctx* ctx) {
               "an index set partition leaving [0, n) refused BAD_REQUEST");
     }
 
-    /* a prefix set: lanes [0, count) */
+    /* a prefix set: samples [0, count) */
     all = 1;
     for (int si = 0; si < 2; ++si) {
         eg_plan* p = NULL;
@@ -5207,7 +5971,7 @@ static void check_index_sets(eg_ctx* ctx) {
         all &= eg_launch(ctx, p, NULL) == EG_BAD_REQUEST && reason_has(ctx, "above the sample count's");
         eg_plan_free(ctx, p);
     }
-    check(all, "a prefix set runs lanes [0, count) equal to the plain loop, and a count above the sample count is "
+    check(all, "a prefix set runs samples [0, count) equal to the plain loop, and a count above the sample count is "
                "refused BAD_REQUEST at launch");
 
     /* refusals at bind and launch */
@@ -5229,7 +5993,7 @@ static void check_index_sets(eg_ctx* ctx) {
     one[0] = pm;
     all = all && eg_bind(ctx, p, &b1) == EG_BAD_REQUEST && reason_has(ctx, "repeats an earlier entry");
     map[1] = M;
-    all = all && eg_bind(ctx, p, &b1) == EG_BAD_REQUEST && reason_has(ctx, "is outside the dense lanes");
+    all = all && eg_bind(ctx, p, &b1) == EG_BAD_REQUEST && reason_has(ctx, "is outside the dense samples");
     map[1] = 5;
     count = CAP + 1;
     all = all && eg_bind(ctx, p, &b1) == EG_BAD_REQUEST && reason_has(ctx, "the index map holds");
@@ -5243,7 +6007,7 @@ static void check_index_sets(eg_ctx* ctx) {
     eg_plan* pp = NULL;
     all = all && plan(ctx, ul, EG_STRUCTURE_HOST_TEAM, M, 2, part_base, part_count, &pp) == EG_BAD_REQUEST &&
           reason_has(ctx, "one partition (positions of the set)");
-    check(all, "index set refusals by name: a map of the wrong width, a repeated lane, a lane outside the dense lanes, a "
+    check(all, "index set refusals by name: a map of the wrong width, a repeated sample, a sample outside the dense samples, a "
                "count above the map (at bind and at launch), a wrong plane in the count slot, two partitions");
     eg_plan_free(ctx, p);
     ok = eg_plane_free(ctx, py) == EG_OK && eg_plane_free(ctx, px) == EG_OK && eg_plane_free(ctx, pm) == EG_OK &&
@@ -5253,7 +6017,7 @@ static void check_index_sets(eg_ctx* ctx) {
     eg_host_threads(ctx, 1);
 }
 
-/* ---- an active set over groups of lanes, and the wide roles -------------------- */
+/* ---- an active set over groups of samples, and the wide roles -------------------- */
 
 /* The old group rule on a plain model: a launch lowers `left` by one for each live lane of a live group; a
  * compaction (when the finished count moved) keeps a group while any lane of it is live and launches
@@ -5465,8 +6229,8 @@ static void check_gather(eg_ctx* ctx) {
     static const struct { const char* name; uint8_t byte; int64_t cols; } units[2] = {
         { "gathb", 0x61, 4 }, { "gatha", 0x62, 10 } };   /* m: b (4), a (n / 4) */
     eg_unit* unmasked = NULL;
-    check(load(ctx, "gathn", 0x63, &unmasked) == EG_BAD_REQUEST && reason_has(ctx, "gathered without its lane mask") && reason_has(ctx, "slot 1 ('M')"),
-          "gather: a GATHER slot of a launch with lane axes that states no mask is refused at load, naming the unit and the slot");
+    check(load(ctx, "gathn", 0x63, &unmasked) == EG_BAD_REQUEST && reason_has(ctx, "gathered without its sample mask") && reason_has(ctx, "slot 1 ('M')"),
+          "gather: a GATHER slot of a launch with sample axes that states no mask is refused at load, naming the unit and the slot");
     for (int ui = 0; ui < 2; ++ui) {
         eg_unit* unit = NULL;
         const int64_t cols = units[ui].cols;
@@ -5491,7 +6255,7 @@ static void check_gather(eg_ctx* ctx) {
         int ok = py && pm && load(ctx, units[ui].name, units[ui].byte, &unit) == EG_OK &&
                  plan(ctx, unit, EG_STRUCTURE_HOST_TEAM, N, 0, NULL, NULL, &p) == EG_OK && eg_bind(ctx, p, &bd) == EG_OK &&
                  eg_launch(ctx, p, NULL) == EG_OK && memcmp(y, want, sizeof(y)) == 0;
-        check(ok, "gather: a compact (2, 2, m) matrix is read at column lane % m, m the columns of the lane axes it varies along "
+        check(ok, "gather: a compact (2, 2, m) matrix is read at column sample % m, m the columns of the sample axes it varies along "
                   "(static axis or runtime axis), equal the plain loop (bitwise)");
         {   /* a column count other than the pattern's */
             eg_plane* pbad = wrap_nd(ctx, &tbad, m, kDLFloat, 64, 3, 2, 2, cols + 1);
@@ -5501,7 +6265,7 @@ static void check_gather(eg_ctx* ctx) {
             bd.plane_slots = one;
             bd.planes = bad;
             check(pbad && eg_bind(ctx, p, &bd) == EG_BAD_REQUEST && reason_has(ctx, "is expected (m: the columns"),
-                  "gather: a column count other than the lane axes' product refused BAD_REQUEST by name");
+                  "gather: a column count other than the sample axes' product refused BAD_REQUEST by name");
             eg_plane_free(ctx, pbad);
         }
         eg_plan_free(ctx, p);
@@ -5511,7 +6275,7 @@ static void check_gather(eg_ctx* ctx) {
     }
 }
 
-/* A broadcast vector read flat over both kept lane axes (3 x 6) is a table of 18 values: 6 are refused at bind and at the rebind of
+/* A broadcast vector read flat over both kept sample axes (3 x 6) is a table of 18 values: 6 are refused at bind and at the rebind of
    a bound plan, naming the count; a GATHER table that is also SHARED is refused at load. */
 static void check_gather_table(eg_ctx* ctx) {
     enum { N = 36 };
@@ -5546,7 +6310,7 @@ static void check_gather_table(eg_ctx* ctx) {
     eg_plane_free(ctx, p6);
     eg_unit_free(ctx, unit);
     unit = NULL;
-    check(load(ctx, "gathls", 0xEC, &unit) == EG_BAD_REQUEST && reason_has(ctx, "is GATHER (it varies along lane axes) and SHARED"),
+    check(load(ctx, "gathls", 0xEC, &unit) == EG_BAD_REQUEST && reason_has(ctx, "is GATHER (it varies along sample axes) and SHARED"),
           "gather: a GATHER table that is also SHARED contradicts itself and is refused at load");
     eg_unit_free(ctx, unit);
 }
@@ -5608,7 +6372,7 @@ static void check_shared(eg_ctx* ctx) {
              plan(ctx, unit, EG_STRUCTURE_HOST_TEAM, N, 0, NULL, NULL, &p) == EG_OK && eg_bind(ctx, p, &bd) == EG_OK &&
              eg_launch(ctx, p, NULL) == EG_OK;
     for (int i = 0; ok && i < N; ++i) ok = y[i] == x[i] * a[0] + a[3];
-    check(ok, "shared: a (2, 2) parameter plane with no lane axis is read flat by every lane (bitwise, N != its extent)");
+    check(ok, "shared: a (2, 2) parameter plane with no sample axis is read flat by every sample (bitwise, N != its extent)");
     struct tensor tb;
     const int32_t two[1] = { 2 };
     int all = 1;
@@ -5629,6 +6393,751 @@ static void check_shared(eg_ctx* ctx) {
     eg_plane_free(ctx, px);
     eg_plane_free(ctx, pa);
     eg_unit_free(ctx, unit);
+}
+
+/* ---- a host table's sample range: the rule decided when the table is made,
+ * and the range checks ---- */
+
+/* The host table of a graph of one launch of each of the @p n plans @p plans,
+ * the graph in @p g; NULL when either is refused. */
+static const eagle_host_table* table_of_launches(
+    eg_ctx* ctx, eg_plan* const* plans, int n, eg_graph** g)
+{
+    const void* table = NULL;
+    *g                = NULL;
+    if (eg_record_begin(ctx) != EG_OK)
+        return NULL;
+    int ok = 1;
+    for (int i = 0; ok && i < n; ++i)
+        ok = eg_launch(ctx, plans[i], NULL) == EG_OK;
+    if (eg_record_end(ctx, NULL, g) != EG_OK || !ok)
+        return NULL;
+    return eg_graph_host_table(ctx, *g, &table) == EG_OK
+        ? (const eagle_host_table*)table
+        : NULL;
+}
+
+/* What a range of the first granule of @p table answers; -1 when there is no
+ * table. */
+static int first_granule(const eagle_host_table* table)
+{
+    return table != NULL ? eagle_host_table_run_range(
+                               table, 0, eagle_host_table_range_granule(table))
+                         : -1;
+}
+
+/* An axpb plan of @p n samples over @p y in place (y = 0.5 y + 1), HOST_TEAM;
+ * NULL when refused. */
+static eg_plan* axpb_in_place(
+    eg_ctx* ctx, eg_unit* axpb, eg_plane* y, int64_t n)
+{
+    static const double a = 0.5, b = 1.0;
+    eg_plan* p = NULL;
+    if (y == NULL
+        || plan(ctx, axpb, EG_STRUCTURE_HOST_TEAM, n, 0, NULL, NULL, &p)
+            != EG_OK)
+        return NULL;
+    if (bind(ctx, p, y, y, &a, &b) != EG_OK) {
+        eg_plan_free(ctx, p);
+        return NULL;
+    }
+    return p;
+}
+
+/* Bind the planes @p planes to the slots 0 .. @p n - 1 of @p p. */
+static eg_status bind_planes(
+    eg_ctx* ctx, eg_plan* p, eg_plane* const* planes, int n)
+{
+    const int32_t slots[8] = { 0, 1, 2, 3, 4, 5, 6, 7 };
+    struct eg_bind_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.n_planes    = n;
+    d.plane_slots = slots;
+    d.planes      = planes;
+    return eg_bind(ctx, p, &d);
+}
+
+/* A table of own-row launches runs a range; the range checks refuse what is not
+ * whole granules inside the samples. */
+static void check_table_range_plain(eg_ctx* ctx, eg_unit* axpb)
+{
+    enum { K = RN };
+    static double whole[K], ranged[K], before[K];
+    struct tensor tw, tr;
+    for (int i = 0; i < K; ++i)
+        whole[i] = ranged[i] = 0.25 * i - 7.0;
+    eg_plane *pw = wrap(ctx, &tw, whole, K, kDLFloat, 64),
+             *pr = wrap(ctx, &tr, ranged, K, kDLFloat, 64);
+    eg_plan *plans_w[2], *plans_r[2];
+    plans_w[0] = plans_w[1] = axpb_in_place(ctx, axpb, pw, K);
+    plans_r[0] = plans_r[1] = axpb_in_place(ctx, axpb, pr, K);
+    eg_graph *gw = NULL, *gr = NULL;
+    const eagle_host_table *tw_
+        = plans_w[0] ? table_of_launches(ctx, plans_w, 2, &gw) : NULL,
+        *tr_ = plans_r[0] ? table_of_launches(ctx, plans_r, 2, &gr) : NULL;
+    if (tw_ == NULL || tr_ == NULL) {
+        check(0,
+            "range: the tables of two launches of an in-place axpb plan are "
+            "made");
+        return;
+    }
+    /* the whole run and the same table run as four ranges, the last one ending
+     * at the samples' end (4099 is no multiple of 8) */
+    const long long cuts[5] = { 0, 8, 2048, 4096, K };
+    int ok                  = eagle_host_table_run(tw_) == EAGLE_HOST_TABLE_OK;
+    for (int k = 0; k < 4; ++k)
+        ok = ok
+            && eagle_host_table_run_range(tr_, cuts[k], cuts[k + 1] - cuts[k])
+                == EAGLE_HOST_TABLE_OK;
+    check(ok && memcmp(whole, ranged, sizeof(whole)) == 0
+            && whole[0] == 0.5 * (0.5 * -7.0 + 1.0) + 1.0,
+        "a table of two in-place axpb launches run as the ranges [0, 8), [8, "
+        "2048), [2048, 4096), [4096, 4099) equals its whole run "
+        "(the same compiled entry per sample: bitwise)");
+    memcpy(before, ranged, sizeof(before));
+    check(eagle_host_table_run_range(tr_, 0, 0) == EAGLE_HOST_TABLE_OK
+            && eagle_host_table_run_range(tr_, 4096, 0) == EAGLE_HOST_TABLE_OK
+            && memcmp(before, ranged, sizeof(before)) == 0,
+        "a range of count 0 at a granule edge inside the samples is OK and "
+        "runs nothing");
+    const long long off[][2] = { { 4, 8 }, { 0, 12 }, { 4096, 2 }, { -8, 8 },
+        { 0, -1 }, { 4104, 0 }, { 0, K + 1 }, { 4099, 0 } };
+    int refused              = 1;
+    for (size_t k = 0; k < sizeof(off) / sizeof(off[0]); ++k)
+        refused = refused
+            && eagle_host_table_run_range(tr_, off[k][0], off[k][1])
+                == EAGLE_HOST_TABLE_BAD_RANGE;
+    check(refused && memcmp(before, ranged, sizeof(before)) == 0,
+        "a range off the granule (base 4, end 12, end 4098), negative, past "
+        "the samples or starting at the last sample (not a "
+        "granule edge) is refused BAD_RANGE and runs nothing");
+    check(eagle_host_table_run_range(tr_, 8, LLONG_MAX - 7)
+                == EAGLE_HOST_TABLE_BAD_RANGE
+            && eagle_host_table_run_range(tr_, LLONG_MAX - 7, 8)
+                == EAGLE_HOST_TABLE_BAD_RANGE
+            && memcmp(before, ranged, sizeof(before)) == 0,
+        "a count past the samples near the largest long long (base + count "
+        "overflows) is refused BAD_RANGE and runs nothing");
+    eg_graph_free(ctx, gw);
+    eg_graph_free(ctx, gr);
+    eg_plan_free(ctx, plans_w[0]);
+    eg_plan_free(ctx, plans_r[0]);
+    eg_plane_free(ctx, pw);
+    eg_plane_free(ctx, pr);
+}
+
+/* The rule refuses a range, NOT_SAMPLE_LOCAL, for a table whose launches would
+ * race or count other samples' rows. */
+static void check_table_range_refused(eg_ctx* ctx, eg_unit* axpb)
+{
+    enum { K = 64, N = 40 };
+    static double buf[K + 1], other[K], x[K];
+    static uint32_t win[4];
+    struct tensor tb, ts1, ts2, to, tx, tw;
+    for (int i = 0; i < K; ++i)
+        buf[i] = other[i] = x[i] = 0.5 * i;
+    eg_graph* g       = NULL;
+    eg_plan* plans[2] = { NULL, NULL };
+
+    eg_unit* winw           = NULL;
+    eg_plane *px            = wrap(ctx, &tx, x, K, kDLFloat, 64),
+             *pwin          = wrap(ctx, &tw, win, 4, kDLUInt, 32);
+    eg_plane* win_planes[2] = { px, pwin };
+    int ok                  = load(ctx, "winw", 0xD8, &winw) == EG_OK
+        && plan(ctx, winw, EG_STRUCTURE_HOST_TEAM, K, 0, NULL, NULL, &plans[0])
+            == EG_OK
+        && bind_planes(ctx, plans[0], win_planes, 2) == EG_OK;
+    check(ok
+            && first_granule(table_of_launches(ctx, plans, 1, &g))
+                == EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL,
+        "a table of a unit whose record says CROSS_SAMPLE_WRITE refuses a "
+        "range NOT_SAMPLE_LOCAL");
+    eg_graph_free(ctx, g);
+    eg_plan_free(ctx, plans[0]);
+    eg_plane_free(ctx, pwin);
+    eg_unit_free(ctx, winw);
+
+    eg_unit* scatp = NULL;
+    static struct scat_rig rig;
+    ok = load(ctx, "scatp", 0x72, &scatp) == EG_OK
+        && scat_make(ctx, &rig, scatp, EG_STRUCTURE_HOST_TEAM, K);
+    plans[0] = rig.plan;
+    check(ok
+            && first_granule(table_of_launches(ctx, plans, 1, &g))
+                == EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL,
+        "a table of a unit with a ZEROED slot (an accumulate target) refuses a "
+        "range NOT_SAMPLE_LOCAL");
+    eg_graph_free(ctx, g);
+    scat_free(ctx, &rig);
+    eg_unit_free(ctx, scatp);
+
+    /* the first node writes buf in place; the second binds an overlapping plane
+     * to a slot that is not read at the sample's row */
+    eg_plane* pbuf = wrap(ctx, &tb, buf, K, kDLFloat, 64);
+    plans[0]       = axpb_in_place(ctx, axpb, pbuf, K);
+    eg_unit *tick = NULL, *widesum = NULL, *shr = NULL;
+    eg_plane* cell = wrap(ctx, &ts1, buf, 1, kDLInt,
+        64); /* the first eight bytes of buf, as tick's int64 cell */
+    ok             = plans[0] && cell && load(ctx, "tick", 0xB8, &tick) == EG_OK
+        && plan(ctx, tick, EG_STRUCTURE_HOST_TEAM, K, 0, NULL, NULL, &plans[1])
+            == EG_OK
+        && bind_planes(ctx, plans[1], &cell, 1) == EG_OK;
+    check(ok
+            && first_granule(table_of_launches(ctx, plans, 2, &g))
+                == EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL,
+        "a table whose second node reads, through a LOOKUP slot, memory its "
+        "first node writes refuses a range NOT_SAMPLE_LOCAL");
+    eg_graph_free(ctx, g);
+    eg_plan_free(ctx, plans[1]);
+    eg_plane_free(ctx, cell);
+    eg_unit_free(ctx, tick);
+
+    eg_plane* py             = wrap(ctx, &to, other, K, kDLFloat, 64);
+    eg_plane* wide_planes[2] = {
+        py, pbuf
+    }; /* y, and wi: the very plane the first node writes, the same view */
+    ok = plans[0] && py && load(ctx, "widesum", 0xBB, &widesum) == EG_OK
+        && plan(ctx, widesum, EG_STRUCTURE_HOST_TEAM, K, 0, NULL, NULL,
+               &plans[1])
+            == EG_OK
+        && bind_planes(ctx, plans[1], wide_planes, 2) == EG_OK;
+    check(ok
+            && first_granule(table_of_launches(ctx, plans, 2, &g))
+                == EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL,
+        "a table whose second node reads, through a WIDE_IN slot, the plane "
+        "its first node writes (the same view) refuses a range "
+        "NOT_SAMPLE_LOCAL");
+    eg_graph_free(ctx, g);
+    eg_plan_free(ctx, plans[1]);
+    eg_unit_free(ctx, widesum);
+
+    eg_plane* pa            = wrap_nd(ctx, &ts2, buf + 4, kDLFloat, 64, 2, 2, 2,
+        0); /* a (2, 2) shared parameter inside buf */
+    eg_plane* shr_planes[3] = { py, px, pa };
+    ok = plans[0] && pa && load(ctx, "shr", 0x66, &shr) == EG_OK
+        && plan(ctx, shr, EG_STRUCTURE_HOST_TEAM, K, 0, NULL, NULL, &plans[1])
+            == EG_OK
+        && bind_planes(ctx, plans[1], shr_planes, 3) == EG_OK;
+    check(ok
+            && first_granule(table_of_launches(ctx, plans, 2, &g))
+                == EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL,
+        "a table whose second node reads, through a SHARED slot, memory its "
+        "first node writes refuses a range NOT_SAMPLE_LOCAL");
+    eg_graph_free(ctx, g);
+    eg_plan_free(ctx, plans[1]);
+    eg_plane_free(ctx, pa);
+    eg_unit_free(ctx, shr);
+    eg_plan_free(ctx, plans[0]);
+
+    /* GATHER: the matrix a gathb launch reads at column sample % 4 lies inside
+     * the plane the first node writes */
+    eg_unit* gathb = NULL;
+    struct tensor tn, tm, tyn;
+    eg_plane *pn  = wrap(ctx, &tn, buf, N, kDLFloat, 64),
+             *pm  = wrap_nd(ctx, &tm, buf + 8, kDLFloat, 64, 3, 2, 2, 4),
+             *pyn = wrap(ctx, &tyn, other, N, kDLFloat, 64);
+    eg_plane* gath_planes[2] = { pyn, pm };
+    plans[0]                 = axpb_in_place(ctx, axpb, pn, N);
+    ok = plans[0] && pm && load(ctx, "gathb", 0x61, &gathb) == EG_OK
+        && plan(ctx, gathb, EG_STRUCTURE_HOST_TEAM, N, 0, NULL, NULL, &plans[1])
+            == EG_OK
+        && bind_planes(ctx, plans[1], gath_planes, 2) == EG_OK;
+    check(ok
+            && first_granule(table_of_launches(ctx, plans, 2, &g))
+                == EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL,
+        "a table whose second node reads, through a GATHER slot, memory its "
+        "first node writes refuses a range NOT_SAMPLE_LOCAL");
+    eg_graph_free(ctx, g);
+    eg_plan_free(ctx, plans[0]);
+    eg_plan_free(ctx, plans[1]);
+    eg_plane_free(ctx, pn);
+    eg_plane_free(ctx, pm);
+    eg_plane_free(ctx, pyn);
+    eg_unit_free(ctx, gathb);
+
+    /* two shifted views of one buffer: the first node writes buf[1:], the
+     * second reads buf[:-1] into other */
+    static const double a = 0.5, b = 1.0;
+    struct tensor th, tl;
+    eg_plane *high = wrap(ctx, &th, buf + 1, K, kDLFloat, 64),
+             *low  = wrap(ctx, &tl, buf, K, kDLFloat, 64);
+    plans[0]       = axpb_in_place(ctx, axpb, high, K);
+    ok             = plans[0] && low
+        && plan(ctx, axpb, EG_STRUCTURE_HOST_TEAM, K, 0, NULL, NULL, &plans[1])
+            == EG_OK
+        && bind(ctx, plans[1], py, low, &a, &b) == EG_OK;
+    check(ok
+            && first_granule(table_of_launches(ctx, plans, 2, &g))
+                == EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL,
+        "a table where one node writes buf[1:] and another reads buf[:-1] "
+        "refuses a range NOT_SAMPLE_LOCAL");
+    eg_graph_free(ctx, g);
+    eg_plan_free(ctx, plans[0]);
+    eg_plan_free(ctx, plans[1]);
+    eg_plane_free(ctx, high);
+    eg_plane_free(ctx, low);
+
+    /* nodes that count different samples: K and K - 8 */
+    struct tensor tk;
+    eg_plane* shorter = wrap(ctx, &tk, other, K - 8, kDLFloat, 64);
+    plans[0]          = axpb_in_place(ctx, axpb, pbuf, K);
+    plans[1]          = axpb_in_place(ctx, axpb, shorter, K - 8);
+    check(plans[0] && plans[1]
+            && first_granule(table_of_launches(ctx, plans, 2, &g))
+                == EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL,
+        "a table whose nodes count different samples (64 and 56) refuses a "
+        "range NOT_SAMPLE_LOCAL");
+    eg_graph_free(ctx, g);
+    eg_plan_free(ctx, plans[0]);
+    eg_plan_free(ctx, plans[1]);
+    eg_plane_free(ctx, shorter);
+    eg_plane_free(ctx, pbuf);
+    eg_plane_free(ctx, py);
+    eg_plane_free(ctx, px);
+}
+
+/* One caller's thread that runs one range of a table once. */
+struct range_once {
+    const eagle_host_table* table;
+    long long base, count;
+    int status;
+};
+
+static void* run_range_once(void* arg)
+{
+    struct range_once* r = (struct range_once*)arg;
+    r->status = eagle_host_table_run_range(r->table, r->base, r->count);
+    return NULL;
+}
+
+static double seconds_now(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec;
+}
+
+/* One caller's thread that runs its range of a table until told to stop or
+ * until its deadline (so that a rebinding starved by the loop returns at the
+ * deadline instead of never), counting how each run ended. */
+struct range_loop {
+    const eagle_host_table* table;
+    atomic_int stop;
+    double deadline;
+    long long base, count;
+    atomic_long ran;
+    long stale, other;
+};
+
+static void* run_range_until_stopped(void* arg)
+{
+    struct range_loop* r = (struct range_loop*)arg;
+    while (!atomic_load(&r->stop) && seconds_now() < r->deadline) {
+        const int status
+            = eagle_host_table_run_range(r->table, r->base, r->count);
+        if (status == EAGLE_HOST_TABLE_OK)
+            atomic_fetch_add(&r->ran, 1);
+        else if (status == EAGLE_HOST_TABLE_STALE)
+            ++r->stale;
+        else
+            ++r->other;
+    }
+    return NULL;
+}
+
+/* Ranges of one table from several caller threads at once: they equal the whole
+ * run, and a rebinding is not starved by them. */
+static void check_table_range_threads(eg_ctx* ctx, eg_unit* axpb)
+{
+    enum { K = RN, THREADS = 4, LOOPERS = 8, BINDS = 50, BIG = 1 << 20 };
+    static double whole[K], ranged[K], big[BIG];
+    struct tensor tw, tr;
+    for (int i = 0; i < K; ++i)
+        whole[i] = ranged[i] = 0.125 * i + 3.0;
+    eg_plane *pw = wrap(ctx, &tw, whole, K, kDLFloat, 64),
+             *pr = wrap(ctx, &tr, ranged, K, kDLFloat, 64);
+    eg_plan *plans_w[2], *plans_r[2];
+    plans_w[0] = plans_w[1] = axpb_in_place(ctx, axpb, pw, K);
+    plans_r[0] = plans_r[1] = axpb_in_place(ctx, axpb, pr, K);
+    eg_graph *gw = NULL, *gr = NULL;
+    const eagle_host_table *tw_
+        = plans_w[0] ? table_of_launches(ctx, plans_w, 2, &gw) : NULL,
+        *tr_ = plans_r[0] ? table_of_launches(ctx, plans_r, 2, &gr) : NULL;
+    if (tw_ == NULL || tr_ == NULL) {
+        check(0,
+            "range threads: the tables of two launches of an in-place axpb "
+            "plan are made");
+        return;
+    }
+    /* four threads, each one quarter cut on the granule (the last one ends at
+     * the samples' end) */
+    struct range_once once[THREADS];
+    pthread_t threads[LOOPERS];
+    int ok = eagle_host_table_run(tw_) == EAGLE_HOST_TABLE_OK;
+    for (int k = 0; k < THREADS; ++k) {
+        once[k].table = tr_;
+        once[k].base  = (long long)k * 1024;
+        once[k].count = k + 1 < THREADS ? 1024 : K - (long long)k * 1024;
+        ok = ok && start_thread(&threads[k], run_range_once, &once[k]) == 0;
+    }
+    for (int k = 0; k < THREADS; ++k)
+        ok = pthread_join(threads[k], NULL) == 0 && ok
+            && once[k].status == EAGLE_HOST_TABLE_OK;
+    check(ok && memcmp(whole, ranged, sizeof(whole)) == 0,
+        "a table of own-row launches run by four threads at once on disjoint "
+        "ranges equals its whole run (bitwise)");
+
+    /* eight threads loop over their eighth of the table while another plan of
+       the context is bound again and again: each eg_bind closes the context's
+       gate to new runs (they answer STALE and the table stays good) and waits
+       only for the runs already inside, so it returns within a bound far below
+       what waiting for an idle moment takes */
+    static struct range_loop loop[LOOPERS];
+    struct tensor tbig;
+    for (int i = 0; i < BIG; ++i)
+        big[i] = 1.0;
+    eg_plane* pbig        = wrap(ctx, &tbig, big, BIG, kDLFloat, 64);
+    eg_plan* plans_big[1] = { axpb_in_place(ctx, axpb, pbig, BIG) };
+    eg_graph* gbig        = NULL;
+    const eagle_host_table* tbig_
+        = plans_big[0] ? table_of_launches(ctx, plans_big, 1, &gbig) : NULL;
+    ok = tbig_ != NULL;
+    for (int k = 0; k < LOOPERS; ++k) {
+        memset(&loop[k], 0, sizeof(loop[k]));
+        loop[k].table    = tbig_;
+        loop[k].deadline = seconds_now() + 5.0;
+        loop[k].base     = (long long)k * (BIG / LOOPERS);
+        loop[k].count    = BIG / LOOPERS;
+        ok               = ok
+            && start_thread(&threads[k], run_range_until_stopped, &loop[k])
+                == 0;
+    }
+    /* the binds start once every thread runs its range in a steady loop */
+    for (int k = 0; ok && k < LOOPERS; ++k)
+        while (
+            atomic_load(&loop[k].ran) < 100 && seconds_now() < loop[k].deadline)
+            sched_yield();
+    static const double a = 0.5, b = 1.0;
+    double slowest = 0.0;
+    for (int i = 0; ok && i < BINDS; ++i) {
+        const double t0   = seconds_now();
+        ok                = bind(ctx, plans_w[0], pw, pw, &a, &b) == EG_OK;
+        const double took = seconds_now() - t0;
+        slowest           = took > slowest ? took : slowest;
+    }
+    long ran = 0, other = 0;
+    for (int k = 0; k < LOOPERS; ++k)
+        atomic_store(&loop[k].stop, 1);
+    for (int k = 0; k < LOOPERS; ++k) {
+        ok = pthread_join(threads[k], NULL) == 0 && ok;
+        ran += atomic_load(&loop[k].ran);
+        other += loop[k].other;
+    }
+    printf("      %d eg_bind calls behind %d looping range threads: the "
+           "slowest took %.3f ms; %ld ranges ran\n",
+        BINDS, LOOPERS, slowest * 1e3, ran);
+    check(ok && other == 0 && ran > 0 && slowest < 0.25,
+        "eight threads looping range runs do not starve eg_bind: each of 50 "
+        "binds returns within 250 ms, every run ends OK or "
+        "STALE");
+    eg_graph_free(ctx, gw);
+    eg_graph_free(ctx, gr);
+    eg_graph_free(ctx, gbig);
+    eg_plan_free(ctx, plans_w[0]);
+    eg_plan_free(ctx, plans_r[0]);
+    eg_plan_free(ctx, plans_big[0]);
+    eg_plane_free(ctx, pw);
+    eg_plane_free(ctx, pr);
+    eg_plane_free(ctx, pbig);
+}
+
+/* The bytes the process's heap holds in use, or -1 where the system gives no
+ * such count. */
+static long long heap_in_use(void)
+{
+#if defined(__APPLE__)
+    malloc_statistics_t stats;
+    malloc_zone_statistics(NULL, &stats);
+    return (long long)stats.size_in_use;
+#elif defined(__GLIBC__)                                                       \
+    && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 33))
+    return (long long)mallinfo2().uordblks;
+#else
+    return -1;
+#endif
+}
+
+/* A "vecs" plan of @p n samples over v (3, n), w (3, n), mm (2, 2, n), idx,
+ * table and o, with s = 0.75; NULL when refused. */
+static eg_plan* vecs_plan(
+    eg_ctx* ctx, eg_unit* vecs, int64_t n, eg_plane* const planes[6])
+{
+    const int32_t plane_slots[6]  = { 0, 1, 2, 3, 4, 6 };
+    const int32_t uslot           = 7;
+    const eg_value_kind ukinds[1] = { EG_VALUE_REAL };
+    const eg_value uvals[1]       = { { .r = 0.75 } };
+    struct eg_bind_desc bd;
+    memset(&bd, 0, sizeof(bd));
+    bd.struct_size    = sizeof(bd);
+    bd.n_planes       = 6;
+    bd.plane_slots    = plane_slots;
+    bd.planes         = (eg_plane**)planes;
+    bd.n_uniforms     = 1;
+    bd.uniform_slots  = &uslot;
+    bd.uniform_kinds  = ukinds;
+    bd.uniform_values = uvals;
+    eg_plan* p        = NULL;
+    for (int k = 0; k < 6; ++k)
+        if (planes[k] == NULL)
+            return NULL;
+    if (plan(ctx, vecs, EG_STRUCTURE_HOST_TEAM, n, 0, NULL, NULL, &p) != EG_OK)
+        return NULL;
+    if (eg_bind(ctx, p, &bd) != EG_OK) {
+        eg_plan_free(ctx, p);
+        return NULL;
+    }
+    return p;
+}
+
+/* What the rule refuses when the views of a written plane match in part, what
+ * it admits when no node writes a shared read, and what a refused or stale
+ * table still does. */
+static void check_table_range_views(eg_ctx* ctx, eg_unit* axpb)
+{
+    enum { K = 64, N = 40 };
+    static double v[3 * K], w[3 * K], mm[4 * K], o[K], buf[3 * K],
+        before[3 * K];
+    static int32_t idx[K];
+    for (int i = 0; i < K; ++i)
+        idx[i] = i % 5;
+    for (int i = 0; i < 3 * K; ++i)
+        v[i] = w[i] = buf[i] = 0.25 * i;
+    for (int i = 0; i < 4 * K; ++i)
+        mm[i] = 0.5;
+    struct tensor tv, tw, tmm, ti, to, tb, tw3;
+    eg_plane *pv      = wrap_nd(ctx, &tv, v, kDLFloat, 64, 2, 3, K, 0),
+             *pw      = wrap_nd(ctx, &tw, w, kDLFloat, 64, 2, 3, K, 0),
+             *pmm     = wrap_nd(ctx, &tmm, mm, kDLFloat, 64, 3, 2, 2, K),
+             *pi      = wrap_nd(ctx, &ti, idx, kDLInt, 32, 1, K, 0, 0),
+             *po      = wrap_nd(ctx, &to, o, kDLFloat, 64, 1, K, 0, 0);
+    eg_unit* vecs     = NULL;
+    eg_graph* g       = NULL;
+    eg_plan* plans[2] = { NULL, NULL };
+    if (load(ctx, "vecs", 0x71, &vecs) != EG_OK) {
+        check(0, "range views: the vecs unit loads");
+        return;
+    }
+    /* one launch whose LOOKUP table is the very plane it writes as its output
+     * o: the same view, read at a computed index */
+    eg_plane* same[6] = { pv, pw, pmm, pi, po, po };
+    plans[0]          = vecs_plan(ctx, vecs, K, same);
+    check(plans[0]
+            && first_granule(table_of_launches(ctx, plans, 1, &g))
+                == EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL,
+        "a table whose LOOKUP slot is bound to the same view its node writes "
+        "refuses a range NOT_SAMPLE_LOCAL");
+    eg_graph_free(ctx, g);
+    eg_plan_free(ctx, plans[0]);
+
+    /* the first node writes buf as (64,); the second reads buf from the same
+     * base as its (3, 64) per-sample input w */
+    eg_plane *pb         = wrap(ctx, &tb, buf, K, kDLFloat, 64),
+             *pw3        = wrap_nd(ctx, &tw3, buf, kDLFloat, 64, 2, 3, K, 0);
+    eg_plane* shifted[6] = { pv, pw3, pmm, pi, NULL, po };
+    struct tensor tt;
+    static double table[7];
+    shifted[4] = wrap_nd(ctx, &tt, table, kDLFloat, 64, 1, 7, 0, 0);
+    plans[0]   = axpb_in_place(ctx, axpb, pb, K);
+    plans[1]   = vecs_plan(ctx, vecs, K, shifted);
+    check(plans[0] && plans[1]
+            && first_granule(table_of_launches(ctx, plans, 2, &g))
+                == EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL,
+        "a table where one node writes a (64,) plane and another reads a (3, "
+        "64) plane from the same base refuses a range "
+        "NOT_SAMPLE_LOCAL");
+    eg_graph_free(ctx, g);
+    eg_plan_free(ctx, plans[1]);
+    eg_plane_free(ctx, shifted[4]);
+    eg_plane_free(ctx, pw3);
+
+    /* the table of the first row's refusal kind still runs whole: axpb in
+     * place, then widesum reading it at e * 3 + c */
+    eg_unit* widesum = NULL;
+    struct tensor ty;
+    static double y[K];
+    eg_plane* py             = wrap(ctx, &ty, y, K, kDLFloat, 64);
+    eg_plane* wide_planes[2] = { py, pb };
+    int ok = plans[0] && py && load(ctx, "widesum", 0xBB, &widesum) == EG_OK
+        && plan(ctx, widesum, EG_STRUCTURE_HOST_TEAM, K, 0, NULL, NULL,
+               &plans[1])
+            == EG_OK
+        && bind_planes(ctx, plans[1], wide_planes, 2) == EG_OK;
+    const eagle_host_table* refused
+        = ok ? table_of_launches(ctx, plans, 2, &g) : NULL;
+    ok = first_granule(refused) == EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL
+        && eagle_host_table_run(refused) == EAGLE_HOST_TABLE_OK;
+    for (int e = 0; ok && e < K; ++e) {
+        double want = 0.0, scale = 1.0;
+        for (int c = 0; c < 3; ++c, scale *= 10.0) {
+            const int at = 3 * e + c < K ? 3 * e + c : K - 1;
+            want += scale * (0.5 * (0.25 * at) + 1.0);
+        }
+        ok = y[e] == want && buf[e] == 0.5 * (0.25 * e) + 1.0;
+    }
+    check(ok,
+        "after a range is refused NOT_SAMPLE_LOCAL, the whole run of the same "
+        "table runs and gives the plain loop's values "
+        "(axpb, then widesum reading it, bitwise)");
+    eg_graph_free(ctx, g);
+    eg_plan_free(ctx, plans[1]);
+    eg_unit_free(ctx, widesum);
+
+    /* a stale table's range runs nothing */
+    const eagle_host_table* stale = table_of_launches(ctx, plans, 1, &g);
+    static const double a = 0.5, b = 1.0;
+    ok = stale != NULL && first_granule(stale) == EAGLE_HOST_TABLE_OK
+        && bind(ctx, plans[0], pb, pb, &a, &b) == EG_OK;
+    memcpy(before, buf, sizeof(buf));
+    check(ok
+            && eagle_host_table_run_range(stale, 0, K) == EAGLE_HOST_TABLE_STALE
+            && memcmp(before, buf, sizeof(buf)) == 0,
+        "a range of a stale table answers STALE and leaves its plane "
+        "unchanged");
+    eg_graph_free(ctx, g);
+    eg_plan_free(ctx, plans[0]);
+
+    /* (8, -8): base on a granule edge, a negative count whose end would be a
+     * granule edge */
+    plans[0] = axpb_in_place(ctx, axpb, pb, K);
+    const eagle_host_table* plain
+        = plans[0] ? table_of_launches(ctx, plans, 1, &g) : NULL;
+    memcpy(before, buf, sizeof(buf));
+    check(plain
+            && eagle_host_table_run_range(plain, 8, -8)
+                == EAGLE_HOST_TABLE_BAD_RANGE
+            && memcmp(before, buf, sizeof(buf)) == 0,
+        "a range (8, -8) is refused BAD_RANGE and runs nothing");
+    eg_graph_free(ctx, g);
+    eg_plan_free(ctx, plans[0]);
+    eg_plane_free(ctx, pb);
+    eg_plane_free(ctx, py);
+
+    /* two launches reading one GATHER matrix no node writes: the range runs and
+     * equals the whole run */
+    eg_unit* gathb = NULL;
+    static double ya[N], yr[N], m[16];
+    for (int i = 0; i < 16; ++i)
+        m[i] = 0.125 * i - 0.5;
+    struct tensor tya, tyr, tm;
+    eg_plane *pya             = wrap(ctx, &tya, ya, N, kDLFloat, 64),
+             *pyr             = wrap(ctx, &tyr, yr, N, kDLFloat, 64),
+             *pm              = wrap_nd(ctx, &tm, m, kDLFloat, 64, 3, 2, 2, 4);
+    eg_plane *whole_planes[2] = { pya, pm }, *ranged_planes[2] = { pyr, pm };
+    eg_plan *pa = NULL, *pr = NULL;
+    ok = pya && pyr && pm && load(ctx, "gathb", 0x61, &gathb) == EG_OK
+        && plan(ctx, gathb, EG_STRUCTURE_HOST_TEAM, N, 0, NULL, NULL, &pa)
+            == EG_OK
+        && plan(ctx, gathb, EG_STRUCTURE_HOST_TEAM, N, 0, NULL, NULL, &pr)
+            == EG_OK
+        && bind_planes(ctx, pa, whole_planes, 2) == EG_OK
+        && bind_planes(ctx, pr, ranged_planes, 2) == EG_OK;
+    eg_plan *twice_a[2] = { pa, pa }, *twice_r[2] = { pr, pr };
+    eg_graph *ga = NULL, *gr = NULL;
+    const eagle_host_table *ta
+        = ok ? table_of_launches(ctx, twice_a, 2, &ga) : NULL,
+        *tr = ok ? table_of_launches(ctx, twice_r, 2, &gr) : NULL;
+    ok      = ta && tr && eagle_host_table_run(ta) == EAGLE_HOST_TABLE_OK
+        && eagle_host_table_run_range(tr, 0, 8) == EAGLE_HOST_TABLE_OK
+        && eagle_host_table_run_range(tr, 8, N - 8) == EAGLE_HOST_TABLE_OK;
+    check(ok && memcmp(ya, yr, sizeof(ya)) == 0 && ya[1] != 0.0,
+        "a table of two launches reading one GATHER matrix that no node writes "
+        "runs the ranges [0, 8), [8, 40) and equals its "
+        "whole run (bitwise)");
+    eg_graph_free(ctx, ga);
+    eg_graph_free(ctx, gr);
+    eg_plan_free(ctx, pa);
+    eg_plan_free(ctx, pr);
+    eg_plane_free(ctx, pya);
+    eg_plane_free(ctx, pyr);
+    eg_plane_free(ctx, pm);
+    eg_unit_free(ctx, gathb);
+    eg_plane_free(ctx, pv);
+    eg_plane_free(ctx, pw);
+    eg_plane_free(ctx, pmm);
+    eg_plane_free(ctx, pi);
+    eg_plane_free(ctx, po);
+    eg_unit_free(ctx, vecs);
+}
+
+/* Whether heap_in_use sees an allocation (a sanitizer's own allocator may count
+ * none). */
+static int heap_counts_allocations(void)
+{
+    const long long before = heap_in_use();
+    char* volatile block   = (char*)malloc(1 << 20);
+    const int counted
+        = before >= 0 && block != NULL && heap_in_use() - before >= (1 << 20);
+    free(block);
+    return counted;
+}
+
+/* A graph rebound and tabled again and again keeps one live table and, of every
+ * stale one, only its head. */
+static void check_table_stale_heads(eg_ctx* ctx, eg_unit* axpb)
+{
+    enum { K = 64, LAUNCHES = 64, REBUILDS = 1000 };
+    static double y[K];
+    struct tensor ty;
+    for (int i = 0; i < K; ++i)
+        y[i] = 1.0;
+    eg_plane* py = wrap(ctx, &ty, y, K, kDLFloat, 64);
+    eg_plan* p   = axpb_in_place(ctx, axpb, py, K);
+    eg_plan* plans[LAUNCHES];
+    for (int i = 0; i < LAUNCHES; ++i)
+        plans[i] = p;
+    eg_graph* g = NULL;
+    const eagle_host_table* first
+        = p ? table_of_launches(ctx, plans, LAUNCHES, &g) : NULL;
+    if (first == NULL) {
+        check(0, "stale heads: the table of 64 launches is made");
+        return;
+    }
+    static const double a = 0.5, b = 1.0;
+    /* one rebuild first, so that the vector of heads and the context's own
+     * records have grown before the count starts */
+    const void* fresh = NULL;
+    int ok            = bind(ctx, p, py, py, &a, &b) == EG_OK
+        && eg_graph_host_table(ctx, g, &fresh) == EG_OK;
+    const long long before = heap_in_use();
+    for (int i = 0; ok && i < REBUILDS; ++i)
+        ok = bind(ctx, p, py, py, &a, &b) == EG_OK
+            && eg_graph_host_table(ctx, g, &fresh) == EG_OK;
+    const long long grown = heap_in_use() - before;
+    check(ok && eagle_host_table_run(first) == EAGLE_HOST_TABLE_STALE
+            && eagle_host_table_run_range(first, 0, 8) == EAGLE_HOST_TABLE_STALE
+            && eagle_host_table_run((const eagle_host_table*)fresh)
+                == EAGLE_HOST_TABLE_OK,
+        "after a thousand rebinds and rebuilds the first table's pointer still "
+        "answers STALE to run and run_range, and the newest "
+        "table runs");
+    if (!heap_counts_allocations()) {
+        printf("SKIP  stale heads: this build gives no count of the heap in "
+               "use, so the freed arrays are not measured\n");
+    } else {
+        printf("      %d rebuilds of a table of %d launches grew the heap by "
+               "%lld bytes\n",
+            REBUILDS, LAUNCHES, grown);
+        /* a table of 64 launches holds several kilobytes of arrays; a head is a
+         * few dozen bytes and a pointer */
+        check(ok && grown < (long long)REBUILDS * 256,
+            "a graph rebound and tabled a thousand times keeps one live table "
+            "and a thousand heads: a rebuilt table frees the old "
+            "table's arrays (the heap grows by less than 256 bytes a rebuild)");
+    }
+    eg_graph_free(ctx, g);
+    eg_plan_free(ctx, p);
+    eg_plane_free(ctx, py);
 }
 
 /* The box unit over n = 100 lanes (27 threads) under @p desc: y, or NULL when the plan is refused. */
@@ -5818,22 +7327,22 @@ static void check_box(eg_ctx* ctx) {
     eg_unit_free(ctx, unit);
 }
 
-/* the sequential loop: the first lane of the smallest non-NaN value; lane n and NaN when none */
-static void pos_oracle(const double* x, int64_t n, double* value, int64_t* lane) {
+/* the sequential loop: the first sample of the smallest non-NaN value; sample n and NaN when none */
+static void pos_oracle(const double* x, int64_t n, double* value, int64_t* sample) {
     *value = 0.0 / 0.0;
-    *lane = n;
+    *sample = n;
     for (int64_t i = 0; i < n; ++i)
-        if (x[i] == x[i] && (*lane == n || x[i] < *value)) *value = x[i], *lane = i;
+        if (x[i] == x[i] && (*sample == n || x[i] < *value)) *value = x[i], *sample = i;
 }
 
-/* a minimum cell and the cell of its position, folded from rows of 4 samples that carry (value, lane): equal to the sequential loop */
+/* a minimum cell and the cell of its position, folded from rows of 4 samples that carry (value, sample): equal to the sequential loop */
 static void check_cell_position(eg_ctx* ctx) {
     static double x[20000];
     eg_unit* unit = NULL;
     check(load(ctx, "cellpos", 0xF1, &unit) == EG_OK, "eg_unit_load a unit with a minimum cell and its position cell");
     if (unit == NULL) return;
     static const int64_t sizes[] = { 1, 4, 5, 10, 1000, 16384, 20000 };
-    static const char* const words[] = { "ties", "a NaN in every third lane", "all NaN" };
+    static const char* const words[] = { "ties", "a NaN in every third sample", "all NaN" };
     const int threads[3] = { 1, 4, 0 };
     for (int kind = 0; kind < 3; ++kind) {
         int ok = 1;
@@ -5842,8 +7351,8 @@ static void check_cell_position(eg_ctx* ctx) {
             for (int64_t i = 0; i < n; ++i)
                 x[i] = kind == 2 ? 0.0 / 0.0 : (kind == 1 && i % 3 == 0 ? 0.0 / 0.0 : (double)((i * 37) % 11) + 2.0);
             double want;
-            int64_t lane;
-            pos_oracle(x, n, &want, &lane);
+            int64_t sample;
+            pos_oracle(x, n, &want, &sample);
             for (int t = 0; t < 3; ++t) {
                 double lo = -1.0, at = -1.0;
                 struct tensor tx, tl, ta;
@@ -5858,7 +7367,7 @@ static void check_cell_position(eg_ctx* ctx) {
                 eg_plan* p = NULL;
                 eg_host_threads(ctx, threads[t]);
                 ok = ok && planes[0] && planes[1] && planes[2] && plan(ctx, unit, EG_STRUCTURE_HOST_TEAM, n, 0, NULL, NULL, &p) == EG_OK &&
-                     eg_bind(ctx, p, &bd) == EG_OK && eg_launch(ctx, p, NULL) == EG_OK && at == (double)lane &&
+                     eg_bind(ctx, p, &bd) == EG_OK && eg_launch(ctx, p, NULL) == EG_OK && at == (double)sample &&
                      (want != want ? lo != lo : lo == want);
                 eg_host_threads(ctx, 0);
                 eg_plan_free(ctx, p);
@@ -5912,6 +7421,40 @@ static void check_made(eg_ctx* ctx) {
     }
     check(all, "cells: rows of 4 samples folded into the cells by their op after each launch (MIN 1, MAX 10; "
                "again 2 and 20; SERIAL and TEAM)");
+    {    /* the caller frees its references once the plan holds the planes: the folds read the plan's own cell planes */
+        eg_plane *px = wrap(ctx, &tx, x, 10, kDLFloat, 64), *pt = wrap(ctx, &tt, tot, 1, kDLFloat, 64), *pm = wrap(ctx, &tm, mx, 1, kDLFloat, 64);
+        const int32_t slots[3] = { 2, 0, 1 };
+        eg_plane* planes[3] = { px, pt, pm };
+        struct eg_bind_desc bd;
+        memset(&bd, 0, sizeof(bd));
+        bd.struct_size = sizeof(bd);
+        bd.n_planes = 3;
+        bd.plane_slots = slots;
+        bd.planes = planes;
+        eg_plan *p = NULL, *other = NULL;
+        tot[0] = mx[0] = -1.0;
+        for (int i = 0; i < 10; ++i) x[i] = (double)(i + 1);
+        int ok = px && pt && pm && plan(ctx, cells, EG_STRUCTURE_HOST_TEAM, 10, 0, NULL, NULL, &p) == EG_OK && eg_bind(ctx, p, &bd) == EG_OK &&
+                 eg_plane_free(ctx, px) == EG_OK && eg_plane_free(ctx, pt) == EG_OK && eg_plane_free(ctx, pm) == EG_OK;
+        const eg_status first = ok ? eg_launch(ctx, p, NULL) : EG_FAULT;
+        if (ok && first != EG_OK) {
+            char buf[512];
+            size_t len = 0;
+            if (eg_error(ctx, buf, sizeof(buf), &len) == EG_OK) printf("      eg_launch: %s\n", buf);
+        }
+        ok = ok && first == EG_OK && tot[0] == 1.0 && mx[0] == 10.0;
+        for (int i = 0; i < 10; ++i) x[i] = (double)(2 * i + 2);
+        ok = ok && eg_launch(ctx, p, NULL) == EG_OK && tot[0] == 2.0 && mx[0] == 20.0;
+        check(ok && tx.deleted + tt.deleted + tm.deleted == 0,
+              "cells: a plan whose caller freed its references to the bound planes folds its cells into them (MIN 1, MAX 10; again 2 and "
+              "20); no deleter has run");
+        check(plan(ctx, cells, EG_STRUCTURE_HOST_TEAM, 10, 0, NULL, NULL, &other) == EG_OK && eg_bind(ctx, other, &bd) == EG_BAD_REQUEST &&
+                  reason_has(ctx, "freed by the caller"),
+              "cells: the caller's eg_bind of a plane it freed is still refused BAD_REQUEST by name while another plan holds it");
+        eg_plan_free(ctx, other);
+        eg_plan_free(ctx, p);
+        check(tx.deleted == 1 && tt.deleted == 1 && tm.deleted == 1, "cells: eg_plan_free runs each freed plane's deleter once");
+    }
     {
         double two[2] = { 0.0, 0.0 };
         eg_plane *px = wrap(ctx, &tx, x, 10, kDLFloat, 64), *pt = wrap(ctx, &tt, tot, 1, kDLFloat, 64),
@@ -6011,7 +7554,7 @@ static void check_made(eg_ctx* ctx) {
         eg_plan* p = NULL;
         check(px && pa && plan(ctx, keyed, EG_STRUCTURE_HOST_TEAM, 12, 0, NULL, NULL, &p) == EG_OK && eg_bind(ctx, p, &bd) == EG_BAD_REQUEST &&
                   reason_has(ctx, "the unit's named axis has 3"),
-              "companion: a plane whose key axis is not the lane axis's extent (4, not 12 / 4) refused BAD_REQUEST by name");
+              "companion: a plane whose key axis is not the sample axis's extent (4, not 12 / 4) refused BAD_REQUEST by name");
         eg_plan_free(ctx, p);
         eg_plane_free(ctx, px);
         eg_plane_free(ctx, pa);
@@ -6089,7 +7632,7 @@ static void check_clear(eg_ctx* ctx, eg_unit* axpb) {
     eg_unit_free(ctx, keyed);
 }
 
-/* eg_set_count: a prefix set and a lookup set; the lanes below the count take the new values, the others keep theirs. */
+/* eg_set_count: a prefix set and a lookup set; the samples below the count take the new values, the others keep theirs. */
 static void check_set_count(eg_ctx* ctx, eg_unit* axpb) {
     enum { SM = 64, SCAP = 16 };
     static double y[SM], x[SM], want[SM];
@@ -6097,7 +7640,7 @@ static void check_set_count(eg_ctx* ctx, eg_unit* axpb) {
     static uint32_t count;
     struct tensor ty, tx, tm, tc;
     eg_unit *up = NULL, *ul = NULL;
-    check(load(ctx, "prefix", 0x92, &up) == EG_OK && load(ctx, "lanes", 0x91, &ul) == EG_OK, "eg_unit_load prefix and lanes for eg_set_count");
+    check(load(ctx, "prefix", 0x92, &up) == EG_OK && load(ctx, "samples", 0x91, &ul) == EG_OK, "eg_unit_load prefix and samples for eg_set_count");
     if (up == NULL || ul == NULL) return;
     for (int i = 0; i < SM; ++i) x[i] = (double)i * 0.5 - 3.0;
     for (int i = 0; i < SCAP; ++i) map[i] = (i * 5 + 3) % SM;
@@ -6126,7 +7669,7 @@ static void check_set_count(eg_ctx* ctx, eg_unit* axpb) {
         all &= memcmp(y, want, sizeof(y)) == 0;
         for (int i = 0; i < SM; ++i) x[i] = -x[i] - 7.0;
         all &= eg_set_count(ctx, p, 21) == EG_OK && count == 21 && eg_launch(ctx, p, NULL) == EG_OK;
-        for (int i = 0; i < 21; ++i) want[i] = 2.0 * x[i] + 1.0;    /* the lanes from 21 keep the first launch's values */
+        for (int i = 0; i < 21; ++i) want[i] = 2.0 * x[i] + 1.0;    /* the samples from 21 keep the first launch's values */
         all &= memcmp(y, want, sizeof(y)) == 0;
         for (int i = 0; i < SM; ++i) x[i] += 100.0;
         all &= eg_set_count(ctx, p, 0) == EG_OK && count == 0 && eg_launch(ctx, p, NULL) == EG_OK && memcmp(y, want, sizeof(y)) == 0;
@@ -6134,7 +7677,7 @@ static void check_set_count(eg_ctx* ctx, eg_unit* axpb) {
         eg_plan_free(ctx, p);
         for (int i = 0; i < SM; ++i) x[i] = (double)i * 0.5 - 3.0;
     }
-    check(all, "eg_set_count on a prefix set: lanes below the count take the new values, the others keep theirs bitwise, 0 runs nothing, "
+    check(all, "eg_set_count on a prefix set: samples below the count take the new values, the others keep theirs bitwise, 0 runs nothing, "
                "a count above the sample count is refused BAD_REQUEST and leaves the cell (SERIAL and TEAM)");
     all = 1;
     for (int si = 0; si < 2; ++si) {    /* a list recorded at one count replays at each later count: the kernel reads the count plane at replay */
@@ -6165,9 +7708,9 @@ static void check_set_count(eg_ctx* ctx, eg_unit* axpb) {
                "with no new recording, bitwise == the plain-C values (SERIAL and TEAM)");
     {
         eg_plan *p = NULL, *q = NULL, *r = NULL, *l = NULL;
-        const int32_t s_part[3] = { 0, 1, 3 }, s_lane[4] = { 0, 1, 2, 3 };
+        const int32_t s_part[3] = { 0, 1, 3 }, s_whole[4] = { 0, 1, 2, 3 };
         eg_plane* part[3] = { py, px, pc };
-        eg_plane* lane[4] = { py, px, pm, pc };
+        eg_plane* whole[4] = { py, px, pm, pc };
         struct eg_bind_desc bd;
         memset(&bd, 0, sizeof(bd));
         bd.struct_size = sizeof(bd);
@@ -6178,8 +7721,8 @@ static void check_set_count(eg_ctx* ctx, eg_unit* axpb) {
         int ok = plan(ctx, ul, EG_STRUCTURE_HOST_TEAM, SM, 0, NULL, NULL, &q) == EG_OK;
         ok = ok && eg_set_count(ctx, q, 1) == EG_BAD_REQUEST && reason_has(ctx, "is a lookup set");
         bd.n_planes = 4;
-        bd.plane_slots = s_lane;
-        bd.planes = lane;
+        bd.plane_slots = s_whole;
+        bd.planes = whole;
         ok = ok && plan(ctx, ul, EG_STRUCTURE_HOST_TEAM, SM, 0, NULL, NULL, &l) == EG_OK && eg_bind(ctx, l, &bd) == EG_OK;
         ok = ok && eg_set_count(ctx, l, 1) == EG_BAD_REQUEST && reason_has(ctx, "is a lookup set: its count is the caller's plane, bind it again") && count == 5;
         const int32_t s_p[3] = { 0, 1, 2 };
@@ -6206,6 +7749,78 @@ static void check_set_count(eg_ctx* ctx, eg_unit* axpb) {
     eg_plane_free(ctx, pc);
     eg_unit_free(ctx, up);
     eg_unit_free(ctx, ul);
+}
+
+/* One door serves units of 4-byte and of 8-byte addresses side by side; the sample count's slot of each is its own address type. */
+static void check_both_widths(eg_ctx* ctx) {
+    eg_unit *narrow = NULL, *wide = NULL, *other = NULL;
+    double y_narrow[4] = { 0 }, y_wide[4] = { 0 };
+    const double want[4] = { 3.0, 5.0, 7.0, 9.0 };
+    check(load(ctx, "axpb", 0xA1, &narrow) == EG_OK && load_from(ctx, wide_library(), "axpb", 0xA1, &wide) == EG_OK
+            && launch_axpb4(ctx, narrow, y_narrow) == EG_OK && launch_axpb4(ctx, wide, y_wide) == EG_OK
+            && memcmp(y_narrow, want, sizeof(want)) == 0 && memcmp(y_wide, want, sizeof(want)) == 0,
+        "one door loads a unit of 4-byte addresses and the same unit built at 8 bytes, and runs each to y = 2 x + 1");
+    eg_unit_free(ctx, narrow);
+    eg_unit_free(ctx, wide);
+    check(load(ctx, "vecs_nn_other", 0x7A, &other) == EG_BAD_REQUEST && other == NULL
+            && reason_has(ctx, "unit 'vecs_nn_other' slot 5 ('nn'): the sample count of a unit of 4-byte addresses is UINT32, its address type"),
+        "a unit of 4-byte addresses whose sample count's slot is UINT64 is refused BAD_REQUEST naming the slot and its address type");
+    check(load_from(ctx, wide_library(), "vecs_nn_other", 0x7A, &other) == EG_BAD_REQUEST && other == NULL
+            && reason_has(ctx, "unit 'vecs_nn_other' slot 5 ('nn'): the sample count of a unit of 8-byte addresses is UINT64, its address type"),
+        "a unit of 8-byte addresses whose sample count's slot is UINT32 is refused BAD_REQUEST naming the slot and its address type");
+    check(load(ctx, "vecs_idx64", 0x7B, &other) == EG_BAD_REQUEST && other == NULL
+            && reason_has(ctx, "unit 'vecs_idx64' slot 3 ('idx'): a UINT64 plane holds a sample number of a unit of 8-byte addresses, and this "
+                               "unit's addresses are 4 bytes"),
+        "a uint64 plane in a unit of 4-byte addresses, whose sample numbers are uint32, is refused BAD_REQUEST naming the slot");
+}
+
+/* A uint64 plane holds a sample number of a unit of 8-byte addresses: a winner plane the caller fills with all ones, folded by an
+ * unsigned minimum of sample numbers, ends with each element's lowest sample that reached its finished value; a per-sample uint64 plane
+ * carries values above 2^32 whole. */
+static void check_uint64_planes(eg_ctx* ctx) {
+    enum { WN = 40, WK = 6 };
+    eg_unit* wide = NULL;
+    eg_plan* pl = NULL;
+    double val[WN], best[WK];
+    int32_t key[WN];
+    uint64_t win[WK], tag[WN], want_win[WK], want_tag[WN];
+    for (int i = 0; i < WN; ++i) key[i] = (7 * i + 3) % (WK - 1), val[i] = (double)((5 * i) % 9);    /* element WK - 1: no sample */
+    for (int k = 0; k < WK; ++k) best[k] = -1.0, win[k] = UINT64_MAX, want_win[k] = UINT64_MAX;
+    for (int i = 0; i < WN; ++i)
+        if (val[i] > best[key[i]]) best[key[i]] = val[i];    /* each element's finished value: the maximum of its samples */
+    for (int i = WN - 1; i >= 0; --i)    /* the reference: walking samples down, the last match is the lowest sample */
+        if (val[i] == best[key[i]]) want_win[key[i]] = (uint64_t)i;
+    for (int i = 0; i < WN; ++i) tag[i] = ((uint64_t)1 << 33) + (uint64_t)i * 0x100000001ull, want_tag[i] = tag[i] + ((uint64_t)1 << 32);
+    struct tensor tv, tk, tb, tw, tt;
+    eg_plane* p[5] = { wrap(ctx, &tv, val, WN, kDLFloat, 64), wrap(ctx, &tk, key, WN, kDLInt, 32), wrap(ctx, &tb, best, WK, kDLFloat, 64),
+                       wrap(ctx, &tw, win, WK, kDLUInt, 64), wrap(ctx, &tt, tag, WN, kDLUInt, 64) };
+    const int32_t slots[5] = { 0, 1, 2, 3, 4 };
+    struct eg_bind_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.n_planes = 5;
+    d.plane_slots = slots;
+    d.planes = p;
+    const eg_status loaded = load_from(ctx, wide_library(), "winners", 0x7C, &wide);
+    const int ran = loaded == EG_OK && p[0] && p[1] && p[2] && p[3] && p[4] && plan(ctx, wide, EG_STRUCTURE_HOST_TEAM, WN, 0, NULL, NULL, &pl) == EG_OK
+                    && eg_bind(ctx, pl, &d) == EG_OK && eg_launch(ctx, pl, NULL) == EG_OK;
+    check(ran && memcmp(win, want_win, sizeof(win)) == 0,
+        "a uint64 winner plane filled with all ones and folded by an unsigned minimum of sample numbers holds each element's lowest "
+        "winning sample, and all ones where no sample reached it");
+    check(ran && memcmp(tag, want_tag, sizeof(tag)) == 0, "values above 2^32 survive a round trip through a per-sample uint64 plane");
+    eg_plan_free(ctx, pl);
+    for (int i = 0; i < 5; ++i) eg_plane_free(ctx, p[i]);
+    eg_unit_free(ctx, wide);
+    eg_unit* narrow = NULL;
+    check(load(ctx, "winners", 0x7C, &narrow) == EG_BAD_REQUEST && narrow == NULL
+            && reason_has(ctx, "unit 'winners' slot 3 ('winner'): a UINT64 plane holds a sample number of a unit of 8-byte addresses"),
+        "the uint64 winner plane of a unit of 4-byte addresses, whose winner planes are uint32, is refused BAD_REQUEST naming the slot");
+    eg_unit* counter64 = NULL;
+    check(load_from(ctx, wide_library(), "count1_mask64", 0x7E, &counter64) == EG_NOT_WRITTEN && counter64 == NULL
+            && reason_has(ctx, "unit 'count1_mask64' slot 2 ('mask'): a UINT64 mask is not written")
+            && load_from(ctx, wide_library(), "count1_limit64", 0x7F, &counter64) == EG_NOT_WRITTEN && counter64 == NULL
+            && reason_has(ctx, "unit 'count1_limit64' slot 1 ('limit'): a UINT64 uniform is not written"),
+        "a uint64 mask and a uint64 uniform, neither a plane of sample numbers, are each refused NOT_WRITTEN naming the slot");
 }
 
 /* The target records of a unit: a host runtime reads the record of its own key and no other, and refuses what that record says wrongly by name. */
@@ -6254,6 +7869,11 @@ static void check_target_records(eg_ctx* ctx) {
     check(load(ctx, "axpb_address_width", 0xFF, &other) == EG_BAD_REQUEST && other == NULL
             && reason_has(ctx, "address_bytes 2 is neither 4 nor 8"),
         "an address width of neither 4 nor 8 is refused BAD_REQUEST naming it");
+    check(load(ctx, "axpb_address_16", 0xFF, &other) == EG_BAD_REQUEST && other == NULL
+            && reason_has(ctx, "address_bytes 16 is neither 4 nor 8"),
+        "an address width of 16 is refused BAD_REQUEST naming it");
+    check_both_widths(ctx);
+    check_uint64_planes(ctx);
     check(load(ctx, "axpb_host_folds", 0xFC, &other) == EG_BAD_REQUEST && other == NULL
             && reason_has(ctx, "target 'host' states 1 folds, the body has 0 companions"),
         "a record whose fold count disagrees with the body is refused BAD_REQUEST naming both counts");
@@ -6281,7 +7901,7 @@ static void check_target_records(eg_ctx* ctx) {
         const size_t head = slash ? (size_t)(slash - library_path) + 1 : 0;
         snprintf(other_major, sizeof(other_major), "%.*slibfixture_other_major.so", (int)head, library_path);
         check(load_from(ctx, other_major, "axpb", 0xA1, &other) == EG_BAD_REQUEST && other == NULL
-                && reason_has(ctx, "unit meta of schema major 3: this eagle reads major 2"),
+                && reason_has(ctx, "unit meta of schema major 7: this eagle reads major 6"),
             "a unit meta of another major is refused BAD_REQUEST naming both majors");
     }
 }
@@ -6318,35 +7938,129 @@ static void check_unit_flags(eg_ctx* ctx) {
     eg_unit_free(ctx, cards);
 }
 
-/* eg_banded_*: the cells of known values are aether's own words (0, 1, -1, 0.5, 3 and 2^99 + a fraction); the band is [2^-94, 2^126). */
-static void check_banded(eg_ctx* ctx) {
+/* eg_emulated_*: the cells of known values are aether's own words (0, 1, -1, 0.5, 3 and 2^99 + a fraction); the precision
+ * holds [2^-94, 2^126). The buffers are sized from eg_emulated_layout, never from a width of the test's own. */
+static void check_emulated(eg_ctx* ctx) {
+    uint32_t cell = 0, partial = 0;
+    check(eg_emulated_layout(ctx, &cell, &partial) == EG_OK && cell == sizeof(uint64_t) && partial == 2 * sizeof(uint64_t),
+          "eg_emulated_layout: an 8-byte cell and a 16-byte partial");
+    check(eg_emulated_layout(ctx, NULL, &partial) == EG_BAD_REQUEST && reason_has(ctx, "eg_emulated_layout: cell_bytes is NULL") &&
+              eg_emulated_layout(ctx, &cell, NULL) == EG_BAD_REQUEST && reason_has(ctx, "eg_emulated_layout: partial_bytes is NULL"),
+          "eg_emulated_layout: a NULL width refused BAD_REQUEST by name");
     const double in[5] = {0.0, 1.0, -1.0, 0.5, 3.0};
     const uint64_t want[5] = {0x0000000000000000ull, 0x3f80000000000000ull, 0xbf80000000000000ull, 0x3f00000000000000ull, 0x4040000000000000ull};
     uint64_t cells[5], one = 7, sentinel = 0x1234;
     double back[5];
-    int ok = eg_banded_pack(ctx, in, cells, 5) == EG_OK && memcmp(cells, want, sizeof(want)) == 0;
-    ok = ok && eg_banded_unpack(ctx, want, back, 5) == EG_OK && memcmp(back, in, sizeof(in)) == 0;
-    ok = ok && eg_banded_pack_scalar(ctx, -1.0, &one) == EG_OK && one == want[2];
-    check(ok, "eg_banded_pack / unpack / pack_scalar: known cells bitwise and the round trip");
+    int ok = eg_emulated_pack(ctx, in, 5, cells, 5 * cell) == EG_OK && memcmp(cells, want, sizeof(want)) == 0;
+    ok = ok && eg_emulated_unpack(ctx, want, 5 * cell, back, 5) == EG_OK && memcmp(back, in, sizeof(in)) == 0;
+    ok = ok && eg_emulated_pack_scalar(ctx, -1.0, &one, cell) == EG_OK && one == want[2];
+    check(ok, "eg_emulated_pack / unpack / pack_scalar: known cells bitwise and the round trip");
+    /* a buffer at an odd address: the door copies cells, so no alignment is asked */
+    unsigned char odd[1 + 5 * sizeof(uint64_t)];
+    double odd_back[5];
+    check(eg_emulated_pack(ctx, in, 5, odd + 1, 5 * cell) == EG_OK && memcmp(odd + 1, want, sizeof(want)) == 0 &&
+              eg_emulated_unpack(ctx, odd + 1, 5 * cell, odd_back, 5) == EG_OK && memcmp(odd_back, in, sizeof(in)) == 0,
+          "eg_emulated_pack / unpack: a buffer at an odd address holds the same cells");
     const double wide = 0x1.93e5939a08ceap+99;
     uint64_t wide_cell = 0;
-    check(eg_banded_pack(ctx, &wide, &wide_cell, 1) == EG_OK && wide_cell == 0x7149f2c9cd046750ull &&
-              eg_banded_unpack(ctx, &wide_cell, back, 1) == EG_OK && back[0] == wide,
-          "eg_banded_pack: a value near the top of the band keeps its cell and its value");
+    check(eg_emulated_pack(ctx, &wide, 1, &wide_cell, cell) == EG_OK && wide_cell == 0x7149f2c9cd046750ull &&
+              eg_emulated_unpack(ctx, &wide_cell, cell, back, 1) == EG_OK && back[0] == wide,
+          "eg_emulated_pack: a value near the top of the range keeps its cell and its value");
     const double bad[3] = {1.0, 1e-30, 1e40};
     cells[1] = sentinel;
-    check(eg_banded_pack(ctx, bad, cells, 3) == EG_BAD_REQUEST && reason_has(ctx, "element 1") && reason_has(ctx, "outside tier 1's exact window"),
-          "eg_banded_pack refuses the first value outside the band by element and reason");
+    check(eg_emulated_pack(ctx, bad, 3, cells, 3 * cell) == EG_BAD_REQUEST && reason_has(ctx, "eg_emulated_pack: element 1: "),
+          "eg_emulated_pack refuses the first value the precision cannot hold by element and reason");
     one = sentinel;
-    check(eg_banded_pack_scalar(ctx, 1e40, &one) == EG_BAD_REQUEST && reason_has(ctx, "outside tier 1's exact window") && one == sentinel,
-          "eg_banded_pack_scalar refuses a value outside the band and leaves out as it was");
-    check(eg_banded_pack(ctx, NULL, NULL, 0) == EG_OK && eg_banded_unpack(ctx, NULL, NULL, 0) == EG_OK, "eg_banded_pack / unpack with n == 0 are OK");
-    check(eg_banded_pack(ctx, NULL, cells, 1) == EG_BAD_REQUEST && reason_has(ctx, "in is NULL") &&
-              eg_banded_pack(ctx, in, NULL, 1) == EG_BAD_REQUEST && reason_has(ctx, "out is NULL") &&
-              eg_banded_unpack(ctx, NULL, back, 1) == EG_BAD_REQUEST && reason_has(ctx, "in is NULL") &&
-              eg_banded_unpack(ctx, want, NULL, 1) == EG_BAD_REQUEST && reason_has(ctx, "out is NULL") &&
-              eg_banded_pack_scalar(ctx, 1.0, NULL) == EG_BAD_REQUEST && reason_has(ctx, "out is NULL"),
-          "eg_banded_*: NULL with n > 0 is BAD_REQUEST by reason");
+    check(eg_emulated_pack_scalar(ctx, 1e40, &one, cell) == EG_BAD_REQUEST && reason_has(ctx, "eg_emulated_pack_scalar: ") && one == sentinel,
+          "eg_emulated_pack_scalar refuses a value the precision cannot hold and leaves out as it was");
+    /* a missing value and the infinities are held, not refused: each has a cell of its own and unpacks to what was packed */
+    const double special[3] = {NAN, INFINITY, -INFINITY};
+    uint64_t special_cells[3] = {0, 0, 0};
+    double special_back[3] = {0.0, 0.0, 0.0};
+    check(eg_emulated_pack(ctx, special, 3, special_cells, 3 * cell) == EG_OK && special_cells[0] == 0x7ffff80000000000ull &&
+              special_cells[1] == 0x7ffff00000000000ull && special_cells[2] == 0xfffff00000000000ull &&
+              eg_emulated_unpack(ctx, special_cells, 3 * cell, special_back, 3) == EG_OK && isnan(special_back[0]) &&
+              special_back[1] == INFINITY && special_back[2] == -INFINITY,
+          "eg_emulated_pack holds NaN and the infinities in cells of their own, and eg_emulated_unpack gives them back");
+    one = sentinel;
+    check(eg_emulated_pack_scalar(ctx, NAN, &one, cell) == EG_OK && one == 0x7ffff80000000000ull,
+          "eg_emulated_pack_scalar holds NaN as eg_emulated_pack does");
+    check(eg_emulated_pack(ctx, NULL, 0, NULL, 0) == EG_OK && eg_emulated_unpack(ctx, NULL, 0, NULL, 0) == EG_OK,
+          "eg_emulated_pack / unpack with n == 0 and no bytes are OK");
+    check(eg_emulated_pack(ctx, NULL, 1, cells, cell) == EG_BAD_REQUEST && reason_has(ctx, "in is NULL") &&
+              eg_emulated_pack(ctx, in, 1, NULL, cell) == EG_BAD_REQUEST && reason_has(ctx, "out is NULL") &&
+              eg_emulated_unpack(ctx, NULL, cell, back, 1) == EG_BAD_REQUEST && reason_has(ctx, "in is NULL") &&
+              eg_emulated_unpack(ctx, want, cell, NULL, 1) == EG_BAD_REQUEST && reason_has(ctx, "out is NULL") &&
+              eg_emulated_pack_scalar(ctx, 1.0, NULL, cell) == EG_BAD_REQUEST && reason_has(ctx, "out is NULL"),
+          "eg_emulated_*: NULL with n > 0 is BAD_REQUEST by reason");
+    /* the length: a short buffer is never overrun, a long one was sized from another width; both refused by name, nothing written */
+    char text[160];
+    cells[4] = sentinel;
+    snprintf(text, sizeof text, "eg_emulated_pack: out holds %u bytes, 5 cells need %u", 5 * cell - 1, 5 * cell);
+    check(eg_emulated_pack(ctx, in, 5, cells, 5 * cell - 1) == EG_BAD_REQUEST && reason_has(ctx, text) && cells[4] == sentinel,
+          "eg_emulated_pack: an out buffer one byte short refused BAD_REQUEST naming its bytes and the bytes the cells need");
+    snprintf(text, sizeof text, "eg_emulated_pack: out holds %u bytes, 4 cells need %u", 5 * cell, 4 * cell);
+    check(eg_emulated_pack(ctx, in, 4, cells, 5 * cell) == EG_BAD_REQUEST && reason_has(ctx, text),
+          "eg_emulated_pack: an out buffer longer than the cells refused by name");
+    snprintf(text, sizeof text, "eg_emulated_unpack: in holds %u bytes, 5 cells need %u", 4 * cell, 5 * cell);
+    back[4] = 0.25;
+    check(eg_emulated_unpack(ctx, want, 4 * cell, back, 5) == EG_BAD_REQUEST && reason_has(ctx, text) && back[4] == 0.25,
+          "eg_emulated_unpack: an in buffer short of the cells refused by name, out untouched");
+    snprintf(text, sizeof text, "eg_emulated_pack_scalar: out holds 4 bytes, 1 cell needs %u", cell);
+    one = sentinel;
+    check(eg_emulated_pack_scalar(ctx, 1.0, &one, 4) == EG_BAD_REQUEST && reason_has(ctx, text) && one == sentinel,
+          "eg_emulated_pack_scalar: an out of half a cell refused by name, out untouched");
+    check(eg_emulated_pack(ctx, in, UINT64_MAX / 2, cells, sizeof cells) == EG_BAD_REQUEST &&
+              reason_has(ctx, "eg_emulated_pack: out holds 40 bytes") && reason_has(ctx, "need more than 2^64"),
+          "eg_emulated_pack: a count whose cells pass 2^64 bytes refused by name, not wrapped");
+    check(eg_emulated_pack(ctx, in, 0, cells, cell) == EG_BAD_REQUEST && reason_has(ctx, "0 cells need 0"),
+          "eg_emulated_pack: bytes with no cells refused by name");
+}
+
+/* Every refusal of the three emulated entries speaks of the precision, never of the type that emulates it: no "band" in any case. */
+static int names_no_strategy(eg_ctx* ctx) {
+    char text[4096];
+    size_t len = 0;
+    if (eg_error(ctx, text, sizeof text, &len) != EG_OK) return 0;
+    for (char* c = text; *c; ++c) *c = (char)tolower((unsigned char)*c);
+    if (strstr(text, "band") == NULL) return 1;
+    printf("      reason: %s\n", text);
+    return 0;
+}
+static void check_emulated_refusal_words(eg_ctx* ctx) {
+    const double big = 1e40, tiny = 1e-30;
+    uint64_t cells[2] = {0, 0};
+    double back[2];
+    check(eg_emulated_pack(ctx, &big, 1, cells, 8) == EG_BAD_REQUEST && names_no_strategy(ctx),
+          "emulated refusal words: eg_emulated_pack of a value above the range names no emulating type");
+    check(eg_emulated_pack(ctx, &tiny, 1, cells, 8) == EG_BAD_REQUEST && names_no_strategy(ctx),
+          "emulated refusal words: eg_emulated_pack of a value below the range names no emulating type");
+    check(eg_emulated_pack_scalar(ctx, big, cells, 8) == EG_BAD_REQUEST && names_no_strategy(ctx),
+          "emulated refusal words: eg_emulated_pack_scalar of a value above the range names no emulating type");
+    check(eg_emulated_pack(ctx, &big, 1, cells, 7) == EG_BAD_REQUEST && names_no_strategy(ctx) &&
+              eg_emulated_unpack(ctx, cells, 9, back, 1) == EG_BAD_REQUEST && names_no_strategy(ctx) &&
+              eg_emulated_unpack(ctx, NULL, 8, back, 1) == EG_BAD_REQUEST && names_no_strategy(ctx) &&
+              eg_emulated_pack_scalar(ctx, 1.0, NULL, 8) == EG_BAD_REQUEST && names_no_strategy(ctx),
+          "emulated refusal words: the length and NULL refusals of the three entries name no emulating type");
+}
+
+/* The names this door retired: none comes back, as a macro of the headers or as an entry of the library. */
+#if defined(EG_SCALAR_FLOAT64) || defined(EG_SCALAR_FLOAT32) || defined(EG_SCALAR_BANDED) || defined(EG_DTYPE_BAND_PARTIAL)
+#define RETIRED_MACRO_DEFINED 1
+#else
+#define RETIRED_MACRO_DEFINED 0
+#endif
+static void check_retired_names(void) {
+    check(!RETIRED_MACRO_DEFINED, "the retired precision macros (EG_SCALAR_*, EG_DTYPE_BAND_PARTIAL) are not defined");
+    static const char* const entries[] = {"eg_banded_pack", "eg_banded_unpack", "eg_banded_pack_scalar"};
+    for (size_t i = 0; i < sizeof entries / sizeof entries[0]; ++i) {
+        char what[96];
+        snprintf(what, sizeof what, "the retired entry %s is not exported", entries[i]);
+        check(dlsym(RTLD_DEFAULT, entries[i]) == NULL, what);
+    }
+    check(dlsym(RTLD_DEFAULT, "eg_emulated_layout") != NULL, "eg_emulated_layout is exported");
+    check(EG_DOOR_VERSION_MAJOR == 10u && EG_META_SCHEMA_MAJOR == 6u,
+        "the run door is major 10; the unit meta is schema major 6");
 }
 
 /* ---- typed uniforms: the conversion table, and the sentences around it ----
@@ -6662,7 +8376,7 @@ static void check_uniform_conversion(eg_ctx* ctx)
         "a desc whose second value is refused leaves the first slot's value as "
         "it was");
 
-    /* the float32 and the banded unit */
+    /* the float32 and the emulated unit */
     struct held_rig f32;
     int ok32 = held_open(&f32, ctx, "unif32", 0xFB, 2);
     const struct convert_row to_float32[] = {
@@ -6793,13 +8507,13 @@ static void check_unbind(eg_ctx* ctx, eg_unit* axpb)
 static void check_lookup_set_checked(eg_ctx* ctx)
 {
     eg_unit *checked = NULL, *unchecked = NULL;
-    const eg_status s_checked = load(ctx, "lanes", 0x91, &checked);
+    const eg_status s_checked = load(ctx, "samples", 0x91, &checked);
     const eg_status s_unchecked
-        = load(ctx, "lanes_unchecked", 0x94, &unchecked);
+        = load(ctx, "samples_unchecked", 0x94, &unchecked);
     check(s_checked == EG_OK && checked != NULL,
         "a unit with an index map built checked loads");
     check(s_unchecked == EG_BAD_REQUEST && unchecked == NULL
-            && reason_has(ctx, "unit 'lanes_unchecked' reads a lookup set")
+            && reason_has(ctx, "unit 'samples_unchecked' reads a lookup set")
             && reason_has(ctx, "EG_UNIT_CHECKED"),
         "a unit with an index map and no range-checked map read is refused at "
         "load by name");
@@ -6842,7 +8556,20 @@ static void check_unbind_recording(eg_ctx* ctx, eg_unit* axpb)
 /* The calls to the allocator while armed, process-wide: on macOS through the
  * system's own log hook, elsewhere through the test's definition of the
  * allocator functions, which the door library (loaded later) resolves to first.
- */
+ * The thread sanitizer owns the allocator: a definition of malloc in the test
+ * would replace its own, so under it the count is not taken and its row says
+ * NOT RUN. */
+#if defined(__SANITIZE_THREAD__)
+#define ALLOCATIONS_COUNTED 0
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define ALLOCATIONS_COUNTED 0
+#endif
+#endif
+#ifndef ALLOCATIONS_COUNTED
+#define ALLOCATIONS_COUNTED 1
+#endif
+#if ALLOCATIONS_COUNTED
 static atomic_long alloc_events;
 #ifdef __APPLE__
 extern void (*malloc_logger)(
@@ -6897,9 +8624,15 @@ static long allocations_stop(void)
     return atomic_load(&alloc_events);
 }
 #endif
+#endif
 
 static void check_launch_allocates_nothing(eg_ctx* ctx, eg_unit* axpb)
 {
+#if !ALLOCATIONS_COUNTED
+    (void)ctx, (void)axpb;
+    printf("NOT RUN  a launch allocates nothing: the thread sanitizer owns the "
+           "allocator\n");
+#else
     enum { N = 1024 };
     static double x[N], y[N];
     struct tensor tx, ty;
@@ -6929,6 +8662,7 @@ static void check_launch_allocates_nothing(eg_ctx* ctx, eg_unit* axpb)
         eg_plane_free(ctx, py);
     if (px != NULL)
         eg_plane_free(ctx, px);
+#endif
 }
 
 /* eg_plane_new / eg_plane_dlpack: the made plane's export fields, its release, a launch on made planes against caller planes, every refusal by reason. */
@@ -7327,7 +9061,7 @@ static void check_device_count(eg_ctx* ctx) {
 }
 
 /* A host context is one queue: the three stream calls refuse it BAD_REQUEST by the same words, in either build of the door,
- * and a NULL stream pointer is refused after the context kind. */
+ * and a NULL stream pointer is refused after the context kind; no capture blocks that queue. */
 static void check_host_streams(eg_ctx* ctx) {
     uint64_t stream = 7;
     const char* why = "host-only context: it has one queue";
@@ -7340,6 +9074,9 @@ static void check_host_streams(eg_ctx* ctx) {
           "eg_stream_free on a host context: BAD_REQUEST (host-only context: it has one queue)");
     check(eg_stream_sync(ctx, 1) == EG_BAD_REQUEST && reason_has(ctx, "eg_stream_sync") && reason_has(ctx, why),
           "eg_stream_sync on a host context: BAD_REQUEST (host-only context: it has one queue)");
+    int32_t blocked = 7;
+    check(eg_stream_blocked(ctx, &blocked) == EG_OK && blocked == EG_STREAM_FREE, "eg_stream_blocked on a host context: EG_STREAM_FREE, no capture keeps its queue from taking work");
+    check(eg_stream_blocked(ctx, NULL) == EG_BAD_REQUEST && reason_has(ctx, "eg_stream_blocked: blocked is NULL"), "eg_stream_blocked without a place for the answer: BAD_REQUEST by name");
 }
 
 /* Events on a host context: record stamps a steady clock, elapsed is the difference of two stamps in milliseconds, an event
@@ -7594,7 +9331,7 @@ static eg_status scan_winner_do(eg_ctx* ctx, eg_plane* in, eg_plane* out,
     return eg_scan(ctx, &d);
 }
 
-/* The value of lane @p i as a double: exact for the integers used (below 2^31)
+/* The value of sample @p i as a double: exact for the integers used (below 2^31)
  * and for the reals. */
 static double winner_value(const void* buf, int i, uint8_t code, uint8_t bits)
 {
@@ -7603,7 +9340,7 @@ static double winner_value(const void* buf, int i, uint8_t code, uint8_t bits)
 }
 
 /* The oracle: the running winner of every prefix by the loop that keeps the
- * first of equals, a NaN never a candidate, the lane count n for no lane. */
+ * first of equals, a NaN never a candidate, the sample count n for no sample. */
 static void winner_want(const void* in, int32_t* want, int n, uint8_t code,
     uint8_t bits, eg_scan_op op, int exclusive)
 {
@@ -7623,8 +9360,8 @@ static void winner_want(const void* in, int32_t* want, int n, uint8_t code,
     }
 }
 
-/* One scan with a winner over n lanes of one type, ties everywhere and, on a
- * real type, NaN lanes (a leading run included): the index equals the loop, the
+/* One scan with a winner over n samples of one type, ties everywhere and, on a
+ * real type, NaN samples (a leading run included): the index equals the loop, the
  * values equal the scan without an index, byte for byte at 1, 4 and the default
  * threads. */
 static int scan_winner_case(eg_ctx* ctx, uint8_t code, uint8_t bits, int n,
@@ -7632,7 +9369,7 @@ static int scan_winner_case(eg_ctx* ctx, uint8_t code, uint8_t bits, int n,
 {
     static unsigned char in[SCAN_MAX_N * 8], plain[SCAN_MAX_N * 8],
         out[SCAN_MAX_N * 8];
-    static int32_t lanes[SCAN_MAX_N], first[SCAN_MAX_N], want[SCAN_MAX_N];
+    static int32_t samples[SCAN_MAX_N], first[SCAN_MAX_N], want[SCAN_MAX_N];
     for (int i = 0; i < n; ++i) {
         const int nan = code == kDLFloat && (i < 3 || i % 13 == 5);
         if (nan) {
@@ -7650,24 +9387,24 @@ static int scan_winner_case(eg_ctx* ctx, uint8_t code, uint8_t bits, int n,
     eg_plane* pi               = wrap(ctx, &ti, in, n, code, bits);
     eg_plane* pp               = wrap(ctx, &tp, plain, n, code, bits);
     eg_plane* po               = wrap(ctx, &to, out, n, code, bits);
-    eg_plane* pl               = wrap(ctx, &tl, lanes, n, kDLInt, 32);
+    eg_plane* pl               = wrap(ctx, &tl, samples, n, kDLInt, 32);
     int ok                     = pi && pp && po && pl;
     static const int threads[] = { 1, 4, 0 };
     for (size_t t = 0; ok && t < 3; ++t) {
         eg_host_threads(ctx, threads[t]);
         memset(out, 0x55, (size_t)n * (bits / 8));
-        memset(lanes, 0x55, (size_t)n * sizeof(int32_t));
+        memset(samples, 0x55, (size_t)n * sizeof(int32_t));
         ok = scan_do(ctx, pi, pp, op, exclusive ? EG_SCAN_EXCLUSIVE : 0)
                 == EG_OK
             && scan_winner_do(
                    ctx, pi, po, pl, op, exclusive ? EG_SCAN_EXCLUSIVE : 0)
                 == EG_OK
-            && memcmp(lanes, want, (size_t)n * sizeof(int32_t)) == 0
+            && memcmp(samples, want, (size_t)n * sizeof(int32_t)) == 0
             && memcmp(out, plain, (size_t)n * (bits / 8)) == 0;
         if (t == 0)
-            memcpy(first, lanes, (size_t)n * sizeof(int32_t));
+            memcpy(first, samples, (size_t)n * sizeof(int32_t));
         else
-            ok = ok && memcmp(first, lanes, (size_t)n * sizeof(int32_t)) == 0;
+            ok = ok && memcmp(first, samples, (size_t)n * sizeof(int32_t)) == 0;
     }
     eg_host_threads(ctx, 0);
     eg_plane_free(ctx, pi);
@@ -7695,9 +9432,9 @@ static void check_scan_winner(eg_ctx* ctx)
         char what[320];
         snprintf(what, sizeof(what),
             "eg_scan %s with a winner: min and max, inclusive and exclusive, "
-            "over 0, 1, 255, 256, 257, 1025 and 100000 lanes with ties and NaN "
-            "lanes, "
-            "the index equals the loop (lowest lane among equals, the lane "
+            "over 0, 1, 255, 256, 257, 1025 and 100000 samples with ties and NaN "
+            "samples, "
+            "the index equals the loop (lowest sample among equals, the sample "
             "count for none), the values equal the scan without one, same "
             "bytes at 1, 4 and the default threads",
             types[t].name);
@@ -7705,12 +9442,12 @@ static void check_scan_winner(eg_ctx* ctx)
     }
 
     static double x[16], y[16], z[16];
-    static int32_t lanes[16];
+    static int32_t samples[16];
     struct tensor tx, ty, tz, tl;
     eg_plane* px = wrap(ctx, &tx, x, 16, kDLFloat, 64);
     eg_plane* py = wrap(ctx, &ty, y, 16, kDLFloat, 64);
     eg_plane* pz = wrap(ctx, &tz, z, 16, kDLFloat, 64);
-    eg_plane* pl = wrap(ctx, &tl, lanes, 16, kDLInt, 32);
+    eg_plane* pl = wrap(ctx, &tl, samples, 16, kDLInt, 32);
     int ok       = px && py && pz && pl;
     ok = ok && scan_winner_do(ctx, px, py, pl, EG_SCAN_SUM, 0) == EG_BAD_REQUEST
         && reason_has(ctx, "takes op MIN or MAX only");
@@ -7733,7 +9470,7 @@ static void check_scan_winner(eg_ctx* ctx)
 
     for (int i = 0; i < 16; ++i)
         x[i] = (double)(5 - i % 3);
-    memset(lanes, 0x55, sizeof(lanes));
+    memset(samples, 0x55, sizeof(samples));
     struct eg_scan_desc old;
     memset(&old, 0, sizeof(old));
     old.struct_size = (uint32_t)offsetof(struct eg_scan_desc, index);
@@ -7746,7 +9483,7 @@ static void check_scan_winner(eg_ctx* ctx)
     ok = eg_scan(ctx, &old) == EG_BAD_REQUEST
         && refused_size(ctx, "eg_scan_desc",
             (uint32_t)offsetof(struct eg_scan_desc, index), sizeof(old))
-        && memcmp(lanes, untouched, sizeof(lanes)) == 0;
+        && memcmp(samples, untouched, sizeof(samples)) == 0;
     check(ok,
         "eg_scan with a struct_size that stops before index: refused naming "
         "both sizes, nothing written");
@@ -7766,16 +9503,16 @@ static void check_scan_winner(eg_ctx* ctx)
         && d.nodes[0].planes[0] == px && d.nodes[0].access[0] == 1
         && d.nodes[0].planes[1] == py && d.nodes[0].access[1] == 2
         && d.nodes[0].planes[2] == pl && d.nodes[0].access[2] == 2;
-    memset(lanes, 0x55, sizeof(lanes));
+    memset(samples, 0x55, sizeof(samples));
     x[0] = 1.0;
     x[1] = 9.0;
     x[2] = 9.0;
     x[3] = 2.0;
-    ok   = ok && eg_graph_launch(ctx, g) == EG_OK && lanes[0] == 16
-        && lanes[1] == 0 && lanes[2] == 1 && lanes[3] == 1 && lanes[4] == 1;
+    ok   = ok && eg_graph_launch(ctx, g) == EG_OK && samples[0] == 16
+        && samples[1] == 0 && samples[2] == 1 && samples[3] == 1 && samples[4] == 1;
     x[0] = 10.0;
-    ok   = ok && eg_graph_launch(ctx, g) == EG_OK && lanes[1] == 0
-        && lanes[2] == 0 && lanes[4] == 0;
+    ok   = ok && eg_graph_launch(ctx, g) == EG_OK && samples[1] == 0
+        && samples[2] == 0 && samples[4] == 0;
     check(ok,
         "eg_scan with a winner recorded: one EG_GNODE_SCAN reading in and "
         "writing out and index; a replay writes the winners of the plane as it "
@@ -7805,7 +9542,7 @@ static eg_status compact_do(eg_ctx* ctx, eg_plane* keep, eg_plane* kept, eg_plan
 
 enum { COMPACT_MAX_N = 1000000 };
 
-/* One mask over n lanes: kept[:count] is the ascending list of the set lanes (the oracle is the plain loop), count their
+/* One mask over n samples: kept[:count] is the ascending list of the set samples (the oracle is the plain loop), count their
  * number, and the entries from count on are what the marker left there. */
 static int compact_case_ok(eg_ctx* ctx, const uint8_t* mask, int n, int32_t* kept, uint32_t* count) {
     struct tensor tk, tc, tm;
@@ -7841,7 +9578,7 @@ static void check_compact(eg_ctx* ctx) {
             ok = compact_case_ok(ctx, mask, n, kept, &count);
         }
     }
-    check(ok, "eg_compact: all kept, none kept, alternating and scattered masks over sizes 0 to 1000000 give the ascending lanes, the count and an untouched tail");
+    check(ok, "eg_compact: all kept, none kept, alternating and scattered masks over sizes 0 to 1000000 give the ascending samples, the count and an untouched tail");
 
     /* the same result with one thread (one pass) and with four (above the size where the threads pay: the scan) */
     static int32_t one[100000], many[100000];
@@ -7957,7 +9694,7 @@ static uint32_t order_starts_want[ORDER_MAX_K + 1],
     order_starts_got[ORDER_MAX_K + 1];
 
 /* The oracle: a sequential stable counting sort over the plain key values
- * (counts, their exclusive scan, lanes placed in lane order). It shares no code
+ * (counts, their exclusive scan, samples placed in sample order). It shares no code
  * with the runtime's radix passes. */
 static void order_oracle(const int64_t* key, int n, int64_t bound)
 {
@@ -8018,7 +9755,7 @@ static int order_case_ok(eg_ctx* ctx, const int64_t* key, int n, int64_t bound,
     return ok;
 }
 
-/* n keys in [0, bound): uniform, or (skew) half of the lanes in key 0. */
+/* n keys in [0, bound): uniform, or (skew) half of the samples in key 0. */
 static void order_keys(
     int64_t* key, int n, int64_t bound, int skew, uint64_t seed)
 {
@@ -8035,7 +9772,7 @@ static void check_order(eg_ctx* ctx)
     static int64_t key[ORDER_MAX_N];
     int ok = 1;
     /* the prototype's eight cases at a size a test can afford: keys 16, 4096,
-     * 2^20 and one per lane; uniform and half in key 0 */
+     * 2^20 and one per sample; uniform and half in key 0 */
     static const int64_t bounds[] = { 16, 4096, ORDER_MAX_K, ORDER_MAX_N };
     for (size_t b = 0; ok && b < sizeof(bounds) / sizeof(bounds[0]); ++b) {
         for (int skew = 0; ok && skew < 2; ++skew) {
@@ -8046,7 +9783,7 @@ static void check_order(eg_ctx* ctx)
     }
     check(ok,
         "eg_order_by_key: the eight cases (16, 4096, 2^20 and n keys; uniform "
-        "and half in key 0) over 100000 lanes equal a sequential stable sort, "
+        "and half in key 0) over 100000 samples equal a sequential stable sort, "
         "order and starts, with 1, 4 and the default number of threads");
 
     ok                       = 1;
@@ -8084,7 +9821,7 @@ static void check_order(eg_ctx* ctx)
         "eg_order_by_key: int8, int32, uint32 and int64 keys, bounds inside "
         "and beyond the type, equal a sequential stable sort");
 
-    /* a bound of one: every lane in key 0, the identity order and starts {0, n}
+    /* a bound of one: every sample in key 0, the identity order and starts {0, n}
      */
     for (int i = 0; i < 1000; ++i)
         key[i] = 0;
@@ -8151,7 +9888,7 @@ static void check_order(eg_ctx* ctx)
         "descriptor: BAD_REQUEST");
 
     /* a key outside [0, K) is found in the first pass and counted: here the
-     * bound is 3 and four lanes hold key 3 */
+     * bound is 3 and four samples hold key 3 */
     eg_plane_free(ctx, ps);
     ps = wrap(ctx, &ts, sbuf, 4, kDLInt, 32);
     check(ps && order_do(ctx, pk, po, ps, 3, 0) == EG_BAD_REQUEST
@@ -8253,7 +9990,7 @@ static const reorder_type reorder_types[]
           { kDLInt, 64, 1 }, { kDLFloat, 32, 1 }, { kDLFloat, 64, 1 },
           { kDLFloat, 64, 3 }, { kDLInt, 8, 4 } };
 
-/* A plane over `data`: n lanes, or (rows, n) when the value is a vector. */
+/* A plane over `data`: n samples, or (rows, n) when the value is a vector. */
 static eg_plane* wrap_rows(eg_ctx* ctx, struct tensor* t, void* data, int64_t n,
     uint8_t code, uint8_t bits, int rows)
 {
@@ -8268,7 +10005,7 @@ static eg_plane* wrap_rows(eg_ctx* ctx, struct tensor* t, void* data, int64_t n,
 enum { ORDER_IDENTITY, ORDER_REVERSE, ORDER_SORTED, ORDER_KINDS };
 
 /* The order: the identity, the reverse, or the output of a sort by key (so a
- * real permutation with ties kept in lane order), written into `order`. */
+ * real permutation with ties kept in sample order), written into `order`. */
 static int reorder_fill_order(
     eg_ctx* ctx, int32_t* order, int n, int kind, uint64_t seed)
 {
@@ -8367,7 +10104,7 @@ static void check_reorder(eg_ctx* ctx)
     check(ok,
         "eg_reorder: 1 and 3 planes of int8, int32, uint32, int64, float32, "
         "float64, a vector of three float64 and a vector of four int8 over "
-        "0, 1, 255, 256, 257 and 100000 lanes, by the identity, the reverse "
+        "0, 1, 255, 256, 257 and 100000 samples, by the identity, the reverse "
         "and a sort's output, equal out[j] = in[order[j]] with 1, 4 and the "
         "default number of threads (an int32 and a uint32 order)");
 
@@ -8384,7 +10121,7 @@ static void check_reorder(eg_ctx* ctx)
         && reorder_case_ok(ctx, 65, reorder_types[5], 1000, ORDER_REVERSE, 4);
     check(ok,
         "eg_reorder: 64 planes of every type over 0, 1, 255, 256 and 257 "
-        "lanes and of int32 over 100000, and 65 planes of float64: the same "
+        "samples and of int32 over 100000, and 65 planes of float64: the same "
         "result (the runtime's group of 64 planes is not a limit of the call)");
 
     /* the refusals by name; after each the planes are byte-identical */
@@ -8421,7 +10158,7 @@ static void check_reorder(eg_ctx* ctx)
     ok = pa && pb && po && pshort && pf && pcell && pover && p2d;
     check(ok && reorder_do(ctx, one, 1, po, 0) == EG_OK && src[0] == 115
             && src[15] == 100,
-        "eg_reorder: the reverse order of 16 lanes, one plane");
+        "eg_reorder: the reverse order of 16 samples, one plane");
     memcpy(src, keep0, sizeof(src));
 
     check(reorder_do(ctx, one, 0, po, 0) == EG_BAD_REQUEST
@@ -8443,20 +10180,20 @@ static void check_reorder(eg_ctx* ctx)
         "eg_reorder with an order that is not an Index plane: BAD_REQUEST by "
         "name");
     check(reorder_do(ctx, one, 1, pshort, 0) == EG_BAD_REQUEST
-            && reason_has(ctx, "plane 0 has 16 lanes, order has 8")
+            && reason_has(ctx, "plane 0 has 16 samples, order has 8")
             && UNTOUCHED,
         "eg_reorder with an order of another extent than the planes: "
         "BAD_REQUEST by name");
     eg_plane* mixed[2] = { pa, pshort };
     check(reorder_do(ctx, mixed, 2, po, 0) == EG_BAD_REQUEST
-            && reason_has(ctx, "plane 1 has 8 lanes, order has 16")
+            && reason_has(ctx, "plane 1 has 8 samples, order has 16")
             && UNTOUCHED,
-        "eg_reorder with planes of differing lane extents: BAD_REQUEST by "
+        "eg_reorder with planes of differing sample extents: BAD_REQUEST by "
         "name");
     eg_plane* cell_one[1] = { pcell };
     check(pcell && reorder_do(ctx, cell_one, 1, po, 0) == EG_BAD_REQUEST
             && reason_has(ctx, "plane 0 is a cell") && UNTOUCHED,
-        "eg_reorder with a plane that has no lane axis: BAD_REQUEST by name");
+        "eg_reorder with a plane that has no sample axis: BAD_REQUEST by name");
     eg_plane* same[2] = { pa, pa };
     check(reorder_do(ctx, same, 2, po, 0) == EG_BAD_REQUEST
             && reason_has(ctx, "overlap; the planes must be distinct")
@@ -8472,10 +10209,10 @@ static void check_reorder(eg_ctx* ctx)
     eg_plane_free(ctx, inside_order);
     eg_plane* flat[1] = { p2d };
     check(reorder_do(ctx, flat, 1, po, 0) == EG_BAD_REQUEST
-            && reason_has(ctx, "plane 0 has 4 lanes, order has 16")
+            && reason_has(ctx, "plane 0 has 4 samples, order has 16")
             && UNTOUCHED,
         "eg_reorder with a (4, 4) plane against an order of 16: BAD_REQUEST "
-        "naming the lane extent");
+        "naming the sample extent");
 
     /* an entry outside [0, n) is counted in one pass and nothing moves */
     obuf[3] = 16;
@@ -8693,7 +10430,7 @@ static void check_reverse_reorder(eg_ctx* ctx)
     check(ok,
         "eg_reorder reverse: the seeds of 1 and 3 planes, and of 2 planes of "
         "three rows, scatter through the order (the inverse permutation) "
-        "equal a loop, float32 and float64, over 0, 1, 257 and 100000 lanes "
+        "equal a loop, float32 and float64, over 0, 1, 257 and 100000 samples "
         "by the identity, the reverse and a sort's output, with 1, 4 and the "
         "default number of threads; an int32 plane moved beside them carries "
         "none");
@@ -8749,8 +10486,8 @@ static int record_scan(eg_ctx* ctx, void* arg)
 
 /* The loop the transpose of a scan is checked against: a sum gives in[i] the
  * sum of dy over the outputs that fold it; a minimum or maximum gives the dy of
- * out[k] to the running winner of k (the lowest lane among equals), summed in
- * lane order. */
+ * out[k] to the running winner of k (the lowest sample among equals), summed in
+ * sample order. */
 static void scan_want(const void* x, const void* dy, void* want, size_t n,
     uint8_t bits, eg_scan_op op, int exclusive)
 {
@@ -8793,11 +10530,11 @@ static int scan_reverse_case(eg_ctx* ctx, uint8_t bits, int n, eg_scan_op op,
     void* dy        = malloc((size_t)n * es + 1);
     void* grad      = malloc((size_t)n * es + 1);
     void* want      = malloc((size_t)n * es + 1);
-    int32_t* lanes  = malloc((size_t)n * sizeof(int32_t) + 1);
+    int32_t* samples  = malloc((size_t)n * sizeof(int32_t) + 1);
     struct tensor tx, ty, td, tg, tl;
     fill_small(x, (size_t)n, bits, op == EG_SCAN_SUM ? 64 : 8, seed);
     fill_small(dy, (size_t)n, bits, 64, seed + 7);
-    /* NaN lanes, a leading run included: a prefix of nothing but NaN has no
+    /* NaN samples, a leading run included: a prefix of nothing but NaN has no
      * winner */
     for (int i = 0; with_nan && i < n; ++i)
         if (i < 3 || i % 13 == 5)
@@ -8807,7 +10544,7 @@ static int scan_reverse_case(eg_ctx* ctx, uint8_t bits, int n, eg_scan_op op,
     eg_plane* py    = wrap(ctx, &ty, y, n, kDLFloat, bits);
     eg_plane* pd    = wrap(ctx, &td, dy, n, kDLFloat, bits);
     eg_plane* pg    = wrap(ctx, &tg, grad, n, kDLFloat, bits);
-    eg_plane* pl = with_winners ? wrap(ctx, &tl, lanes, n, kDLInt, 32) : NULL;
+    eg_plane* pl = with_winners ? wrap(ctx, &tl, samples, n, kDLInt, 32) : NULL;
     scan_record rec = { px, py, op, exclusive ? EG_SCAN_EXCLUSIVE : 0, pl };
     eg_graph* g     = px && py && pd && pg && (pl || !with_winners)
         ? diff_graph(ctx, record_scan, &rec)
@@ -8833,7 +10570,7 @@ static int scan_reverse_case(eg_ctx* ctx, uint8_t bits, int n, eg_scan_op op,
     free(dy);
     free(grad);
     free(want);
-    free(lanes);
+    free(samples);
     return ok;
 }
 
@@ -8848,9 +10585,9 @@ static void check_reverse_scan(eg_ctx* ctx)
                     EG_SCAN_SUM, ex, 21 + s, 0, 0);
     check(ok,
         "eg_scan sum reverse: the suffix scan of the adjoint of out "
-        "(cumsum(dy[::-1])[::-1] inclusive, the same shifted by one lane "
+        "(cumsum(dy[::-1])[::-1] inclusive, the same shifted by one sample "
         "exclusive) equals a loop, float32 and float64, over 0, 1, 257 and "
-        "100000 lanes, byte-identical at 1, 4 and the default threads");
+        "100000 samples, byte-identical at 1, 4 and the default threads");
     ok = 1;
     for (size_t s = 0; ok && s < 4; ++s)
         for (int bits = 32; ok && bits <= 64; bits += 32)
@@ -8860,9 +10597,9 @@ static void check_reverse_scan(eg_ctx* ctx)
                         (eg_scan_op)op, ex, 41 + s, 0, 0);
     check(ok,
         "eg_scan min and max reverse: the adjoint of each output goes to its "
-        "running winner (the lowest lane among equals), each winner "
-        "receiving one run summed in lane order, inclusive and exclusive, "
-        "float32 and float64, over 0, 1, 257 and 100000 lanes, "
+        "running winner (the lowest sample among equals), each winner "
+        "receiving one run summed in sample order, inclusive and exclusive, "
+        "float32 and float64, over 0, 1, 257 and 100000 samples, "
         "byte-identical at 1, 4 and the default threads");
     ok = 1;
     for (size_t s = 0; ok && s < 4; ++s)
@@ -8874,7 +10611,7 @@ static void check_reverse_scan(eg_ctx* ctx)
     check(ok,
         "eg_scan min and max with a recorded winner plane: the reverse gives "
         "the bytes of the loop, the same as the reverse that finds the "
-        "winners again, over 0, 1, 257 and 100000 lanes at 1, 4 and the "
+        "winners again, over 0, 1, 257 and 100000 samples at 1, 4 and the "
         "default threads");
     ok = 1;
     for (size_t s = 0; ok && s < 4; ++s)
@@ -8885,10 +10622,10 @@ static void check_reverse_scan(eg_ctx* ctx)
                         ok = scan_reverse_case(ctx, (uint8_t)bits, sizes[s],
                             (eg_scan_op)op, ex, 61 + s, winners, 1);
     check(ok,
-        "eg_scan min and max reverse over lanes with NaN, with and without a "
+        "eg_scan min and max reverse over samples with NaN, with and without a "
         "recorded winner plane: the cotangent of a prefix with no winner goes "
         "nowhere and that of the others to their winner, equal to a loop, "
-        "float32 and float64, over 0, 1, 257 and 100000 lanes at 1, 4 and the "
+        "float32 and float64, over 0, 1, 257 and 100000 samples at 1, 4 and the "
         "default threads");
 }
 
@@ -8977,7 +10714,7 @@ static void check_reverse_intermediate(eg_ctx* ctx)
 }
 
 /* ---- the reverse of a scan and of a reorder inside a WHILE body -------------
- * Three bodies over eight lanes, run three times: (0) a sum scan of x into y,
+ * Three bodies over eight samples, run three times: (0) a sum scan of x into y,
  * then a min or max scan of y back into x; (1) x reordered in place; (2) a sum
  * scan of x into y, y reordered, y copied into x. The reverse rebuilds each
  * window by running the body again, so the cotangent of x at entry and the
@@ -9039,7 +10776,7 @@ static void while_step(
 
 /* The adjoint of one iteration at the state x: bar becomes the cotangent of
  * x. A min or max scan gives each prefix's cotangent to its winner, the lowest
- * lane among equals. */
+ * sample among equals. */
 static void while_back(
     int kind, eg_scan_op op, const int32_t* order, const double* x, double* bar)
 {
@@ -9244,22 +10981,22 @@ static eg_status rank_do(eg_ctx* ctx, eg_plane* in, eg_plane* out, eg_plane* ind
     return eg_reduce(ctx, &d);
 }
 
-/* The oracle: the plain loop over the non-NaN samples, the first occurrence of the extreme; no sample: lane n and a NaN. */
-static void rank_oracle(const void* data, rank_type t, int64_t n, int is_max, double* value, int64_t* lane) {
+/* The oracle: the plain loop over the non-NaN samples, the first occurrence of the extreme; no sample: sample n and a NaN. */
+static void rank_oracle(const void* data, rank_type t, int64_t n, int is_max, double* value, int64_t* sample) {
     *value = NAN_D;
-    *lane = n;
+    *sample = n;
     for (int64_t i = 0; i < n; ++i) {
         const double v = rank_get(data, t, i);
         if (v != v) continue;
-        if (*lane == n || (is_max ? v > *value : v < *value)) {
+        if (*sample == n || (is_max ? v > *value : v < *value)) {
             *value = v;
-            *lane = i;
+            *sample = i;
         }
     }
 }
 
 /* Fill n values of type t. 0: many ties; 1: constant; 2: the extremes repeated at both ends; 3: the extremes repeated across the
- * lanes 255/256 (a slot of a leaf) and 4095/4096 (a leaf); 4: ties with a NaN in every fifth lane; 5: all NaN. */
+ * samples 255/256 (a slot of a leaf) and 4095/4096 (a leaf); 4: ties with a NaN in every fifth sample; 5: all NaN. */
 static void rank_fill(void* data, rank_type t, int64_t n, int kind) {
     for (int64_t i = 0; i < n; ++i) {
         double v = (double)((i * 37) % 101) + 10.0;
@@ -9284,10 +11021,10 @@ static void rank_fill(void* data, rank_type t, int64_t n, int kind) {
     }
 }
 
-/* One column plane of n samples of type t, folded with op: value and lane against the oracle (a NaN equals a NaN). */
+/* One column plane of n samples of type t, folded with op: value and sample against the oracle (a NaN equals a NaN). */
 static int rank_case_ok(eg_ctx* ctx, rank_type t, int64_t cols, int64_t n, int is_max, const void* data) {
     static double values[8];
-    int32_t lanes[8];
+    int32_t samples[8];
     struct tensor tin, tout, tidx;
     eg_plane* pin = NULL;
     tensor_init(&tin, (void*)data, cols * n, t.bits);
@@ -9295,17 +11032,17 @@ static int rank_case_ok(eg_ctx* ctx, rank_type t, int64_t cols, int64_t n, int i
     if (cols > 1) tensor_2d(&tin, cols, n);
     if (eg_plane_wrap(ctx, &tin.managed, &pin) != EG_OK) return 0;
     eg_plane* pout = wrap(ctx, &tout, values, cols, t.code, t.bits);
-    eg_plane* pidx = wrap(ctx, &tidx, lanes, cols, kDLInt, 32);
+    eg_plane* pidx = wrap(ctx, &tidx, samples, cols, kDLInt, 32);
     if (!pout || !pidx) return 0;
     memset(values, 0, sizeof(values));
     const eg_status st = rank_do(ctx, pin, pout, pidx, is_max ? EG_REDUCE_MAX : EG_REDUCE_MIN);
     int ok = st == EG_OK;
     for (int64_t j = 0; ok && j < cols; ++j) {
         double want;
-        int64_t lane;
-        rank_oracle((const char*)data + j * n * (t.bits / 8), t, n, is_max, &want, &lane);
+        int64_t sample;
+        rank_oracle((const char*)data + j * n * (t.bits / 8), t, n, is_max, &want, &sample);
         const double got = rank_get(values, t, j);
-        ok = lanes[j] == lane && (want != want ? got != got : got == want);
+        ok = samples[j] == sample && (want != want ? got != got : got == want);
     }
     eg_plane_free(ctx, pin);
     eg_plane_free(ctx, pout);
@@ -9506,7 +11243,7 @@ static void check_integer_plane_reorder(eg_ctx* ctx)
         eg_plane_free(ctx, po);
         char what[120];
         snprintf(what, sizeof(what),
-            "eg_reorder of a plane of type %s by a permutation moves each lane to the "
+            "eg_reorder of a plane of type %s by a permutation moves each sample to the "
             "place the order names",
             t->name);
         check(ok, what);
@@ -9514,7 +11251,8 @@ static void check_integer_plane_reorder(eg_ctx* ctx)
 }
 
 /* The calls that do not run an integer type refuse it by name; eg_scan runs a
- * uint64 plane. One row per call and type pins which. */
+ * uint64 plane, and eg_reduce runs it by MIN and MAX only. One row per call and
+ * type pins which. */
 static void check_integer_plane_refusals(eg_ctx* ctx)
 {
     for (int ti = 0; ti < INT_PLANE_TYPES; ++ti) {
@@ -9532,9 +11270,9 @@ static void check_integer_plane_refusals(eg_ctx* ctx)
             && reduce_do(
                    ctx, pin, pone, NULL, EG_REDUCE_SUM, EG_REDUCE_FIXED, 0)
                 == EG_NOT_WRITTEN
-            && reason_has(ctx, "is not one the host reduce runs");
+            && reason_has(ctx, t->bits == 64 ? "dtype uint64 is served by ops MIN and MAX only" : "is not one the host reduce runs");
         snprintf(what, sizeof(what),
-            "eg_reduce of a plane of type %s: NOT_WRITTEN naming the dtype", t->name);
+            "eg_reduce SUM of a plane of type %s: NOT_WRITTEN naming the dtype", t->name);
         check(ok, what);
         if (t->code == kDLUInt && t->bits == 64) {
             ok = pin && pout && scan_do(ctx, pin, pout, EG_SCAN_SUM, 0) == EG_OK
@@ -9558,7 +11296,7 @@ static void check_integer_plane_refusals(eg_ctx* ctx)
 static void check_reduce_position(eg_ctx* ctx) {
     static const int64_t sizes[] = { 1, 2, 255, 256, 257, 4095, 4096, 4097, 8191, 8193, 50000, RANK_MAX_N };
     static const char* const words[] = { "many ties", "a constant plane", "the extremes repeated at both ends",
-                                         "the extremes repeated across a slot and a leaf", "a NaN in every fifth lane", "all NaN" };
+                                         "the extremes repeated across a slot and a leaf", "a NaN in every fifth sample", "all NaN" };
     static double data[RANK_MAX_N];
     for (int kind = 0; kind < 6; ++kind) {
         int ok = 1;
@@ -9569,9 +11307,9 @@ static void check_reduce_position(eg_ctx* ctx) {
                 ok = ok && rank_case_ok(ctx, rank_types[ti], 1, sizes[si], 0, data) && rank_case_ok(ctx, rank_types[ti], 1, sizes[si], 1, data);
             }
         }
-        char what[200];
+        char what[256];
         snprintf(what, sizeof(what),
-                 "eg_reduce min and max with index over float64, float32, int32 and uint32 (the floats only for NaN) over sizes 1 to 1000000, %s: value and lane equal the plain loop (first occurrence; all NaN: lane n)",
+                 "eg_reduce min and max with index over float64, float32, int32 and uint32 (the floats only for NaN) over sizes 1 to 1000000, %s: value and sample equal the plain loop (first occurrence; all NaN: sample n)",
                  words[kind]);
         check(ok, what);
     }
@@ -9600,10 +11338,10 @@ static void check_reduce_position(eg_ctx* ctx) {
             rank_put(cols, rank_types[ti], 5000 + 4097, 1.0);
             ok = ok && rank_case_ok(ctx, rank_types[ti], 3, 5000, 0, cols) && rank_case_ok(ctx, rank_types[ti], 3, 5000, 1, cols);
         }
-        check(ok, "eg_reduce min and max with index over three columns give each column its own value and lane");
+        check(ok, "eg_reduce min and max with index over three columns give each column its own value and sample");
     }
 
-    /* the same value and lane at one thread, four and the default */
+    /* the same value and sample at one thread, four and the default */
     {
         double v1 = 0, v4 = 0, v0 = 0;
         int32_t l1 = -1, l4 = -1, l0 = -1;
@@ -9633,17 +11371,17 @@ static void check_reduce_position(eg_ctx* ctx) {
             eg_plane_free(ctx, pv);
             eg_plane_free(ctx, pl);
         }
-        check(ok, "eg_reduce min and max with index over 1000000 float64 values: the same value and lane at 1 thread, 4 threads and the default");
+        check(ok, "eg_reduce min and max with index over 1000000 float64 values: the same value and sample at 1 thread, 4 threads and the default");
     }
 
     /* an older, shorter descriptor: it ends before index, so no position is asked for and the plane is untouched */
     {
         double xs[4] = { 5.0, 2.0, 2.0, 9.0 }, got = 0.0;
-        int32_t lane = -77;
+        int32_t sample = -77;
         struct tensor tx, tg, tl;
         eg_plane* px = wrap(ctx, &tx, xs, 4, kDLFloat, 64);
         eg_plane* pg = wrap(ctx, &tg, &got, 1, kDLFloat, 64);
-        eg_plane* pl = wrap(ctx, &tl, &lane, 1, kDLInt, 32);
+        eg_plane* pl = wrap(ctx, &tl, &sample, 1, kDLInt, 32);
         struct eg_reduce_desc d;
         memset(&d, 0, sizeof(d));
         d.struct_size = (uint32_t)offsetof(struct eg_reduce_desc, index);
@@ -9652,7 +11390,7 @@ static void check_reduce_position(eg_ctx* ctx) {
         d.index = pl;
         d.op = EG_REDUCE_MIN;
         check(px && pg && pl && eg_reduce(ctx, &d) == EG_BAD_REQUEST
-                && got == 0.0 && lane == -77
+                && got == 0.0 && sample == -77
                 && refused_size(ctx, "eg_reduce_desc",
                     (uint32_t)offsetof(struct eg_reduce_desc, index),
                     sizeof(d)),
@@ -9681,7 +11419,7 @@ static void check_reduce_position(eg_ctx* ctx) {
             ok = pm && pb && pc && pa && rank_do(ctx, pm, pb, NULL, EG_REDUCE_ANY) == EG_OK && as_bool == 0 &&
                  rank_do(ctx, pm, pc, NULL, EG_REDUCE_ANY) == EG_OK && as_cell == 0 &&
                  rank_do(ctx, pm, pa, NULL, EG_REDUCE_ALL) == EG_OK && all_cell == 0;
-            mask[n - 1] = 1;   /* a single true at the last lane */
+            mask[n - 1] = 1;   /* a single true at the last sample */
             ok = ok && rank_do(ctx, pm, pb, NULL, EG_REDUCE_ANY) == EG_OK && as_bool == 1 &&
                  rank_do(ctx, pm, pc, NULL, EG_REDUCE_ANY) == EG_OK && as_cell == 1 &&
                  rank_do(ctx, pm, pa, NULL, EG_REDUCE_ALL) == EG_OK && all_cell == (n == 1 ? 1u : 0u);
@@ -9693,21 +11431,21 @@ static void check_reduce_position(eg_ctx* ctx) {
             eg_plane_free(ctx, pc);
             eg_plane_free(ctx, pa);
         }
-        check(ok, "eg_reduce ANY over a bool mask of 1 to 1000000 lanes (all false, one true at the last lane, all true) equals the plain or, as a bool or a uint32 result; ALL into a uint32 result");
+        check(ok, "eg_reduce ANY over a bool mask of 1 to 1000000 samples (all false, one true at the last sample, all true) equals the plain or, as a bool or a uint32 result; ALL into a uint32 result");
     }
 
     /* the refusals by name */
     {
         double xs[4] = { 1, 2, 3, 4 }, one = 0.0, two[2] = { 0, 0 };
-        int32_t lane = 0, lane2[2] = { 0, 0 };
+        int32_t sample = 0, sample2[2] = { 0, 0 };
         float lf = 0.0f;
         uint8_t m[4] = { 0, 1, 0, 0 }, mo = 0;
         struct tensor tx, t1, t2, tl, tl2, tf, tm, tmo;
         eg_plane* px = wrap(ctx, &tx, xs, 4, kDLFloat, 64);
         eg_plane* p1 = wrap(ctx, &t1, &one, 1, kDLFloat, 64);
         eg_plane* p2 = wrap(ctx, &t2, two, 2, kDLFloat, 64);
-        eg_plane* pl = wrap(ctx, &tl, &lane, 1, kDLInt, 32);
-        eg_plane* pl2 = wrap(ctx, &tl2, lane2, 2, kDLInt, 32);
+        eg_plane* pl = wrap(ctx, &tl, &sample, 1, kDLInt, 32);
+        eg_plane* pl2 = wrap(ctx, &tl2, sample2, 2, kDLInt, 32);
         eg_plane* pf = wrap(ctx, &tf, &lf, 1, kDLFloat, 32);
         eg_plane* pm = wrap(ctx, &tm, m, 4, kDLBool, 8);
         eg_plane* pmo = wrap(ctx, &tmo, &mo, 1, kDLBool, 8);
@@ -9732,17 +11470,17 @@ static void check_reduce_position(eg_ctx* ctx) {
         eg_plane_free(ctx, pmo);
     }
 
-    /* recorded: a positioned minimum is one node naming index as written; a replay over a changed plane gives the new lane;
+    /* recorded: a positioned minimum is one node naming index as written; a replay over a changed plane gives the new sample;
      * a conditional on a uint32 ANY cell takes its arm only while something is set */
     {
         double xs[6] = { 4, 3, 9, 3, 8, 7 }, low = 0.0, src = 11.0, out = -5.0;
-        int32_t lane = -1;
+        int32_t sample = -1;
         uint8_t mask[6] = { 0 };
         uint32_t found = 7;
         struct tensor tx, tv, tl, tm, tf, ts, to;
         eg_plane* px = wrap(ctx, &tx, xs, 6, kDLFloat, 64);
         eg_plane* pv = wrap(ctx, &tv, &low, 1, kDLFloat, 64);
-        eg_plane* pl = wrap(ctx, &tl, &lane, 1, kDLInt, 32);
+        eg_plane* pl = wrap(ctx, &tl, &sample, 1, kDLInt, 32);
         eg_plane* pm = wrap(ctx, &tm, mask, 6, kDLBool, 8);
         eg_plane* pf = wrap(ctx, &tf, &found, 1, kDLUInt, 32);
         eg_plane* psrc = wrap(ctx, &ts, &src, 1, kDLFloat, 64);
@@ -9752,15 +11490,15 @@ static void check_reduce_position(eg_ctx* ctx) {
         memset(&d, 0, sizeof(d));
         d.struct_size = sizeof(d);
         int ok = px && pv && pl && pm && pf && psrc && pout && eg_record_begin(ctx) == EG_OK && rank_do(ctx, px, pv, pl, EG_REDUCE_MIN) == EG_OK &&
-                 eg_record_end(ctx, NULL, &g) == EG_OK && lane == -1 && eg_graph_describe(ctx, g, &d) == EG_OK && d.n_nodes == 1 &&
+                 eg_record_end(ctx, NULL, &g) == EG_OK && sample == -1 && eg_graph_describe(ctx, g, &d) == EG_OK && d.n_nodes == 1 &&
                  d.nodes[0].kind == EG_GNODE_REDUCE;
         int index_written = 0;
         for (int32_t k = 0; ok && k < d.nodes[0].n_planes; ++k)
             if (d.nodes[0].planes[k] == pl && d.nodes[0].access[k] == 2) index_written = 1;
-        ok = ok && index_written && eg_graph_launch(ctx, g) == EG_OK && low == 3.0 && lane == 1;
+        ok = ok && index_written && eg_graph_launch(ctx, g) == EG_OK && low == 3.0 && sample == 1;
         xs[5] = -1.0;   /* a changed plane */
-        ok = ok && eg_graph_launch(ctx, g) == EG_OK && low == -1.0 && lane == 5;
-        check(ok, "eg_reduce min with index recorded: one reduce node that writes index, a replay over a changed plane gives the new value and lane");
+        ok = ok && eg_graph_launch(ctx, g) == EG_OK && low == -1.0 && sample == 5;
+        check(ok, "eg_reduce min with index recorded: one reduce node that writes index, a replay over a changed plane gives the new value and sample");
         eg_graph_free(ctx, g);
 
         struct eg_cond_desc cd;
@@ -9774,7 +11512,7 @@ static void check_reduce_position(eg_ctx* ctx) {
         ok = ok && eg_graph_launch(ctx, g) == EG_OK && found == 0 && out == -5.0;
         mask[5] = 1;
         ok = ok && eg_graph_launch(ctx, g) == EG_OK && found == 1 && out == 11.0;
-        check(ok, "eg_reduce ANY into a uint32 cell recorded with a conditional on it: a replay with nothing set skips the arm, a set lane takes it");
+        check(ok, "eg_reduce ANY into a uint32 cell recorded with a conditional on it: a replay with nothing set skips the arm, a set sample takes it");
         eg_graph_free(ctx, g);
 
         /* the reverse of a minimum with a position is accepted: its values are
@@ -9814,7 +11552,7 @@ static int record_reduce(eg_ctx* ctx, void* arg)
     return rank_do(ctx, r->x, r->v, r->index, r->op) == EG_OK;
 }
 
-/* Samples with ties (eight distinct values), NaN on every seventh lane (nan 1)
+/* Samples with ties (eight distinct values), NaN on every seventh sample (nan 1)
  * or on all of them (nan 2); the reverse of a minimum or maximum, with the
  * position asked for or not, is the cotangent at the first winner and zero
  * elsewhere, a loop written here; a column of nothing but NaN has no winner and
@@ -9828,7 +11566,7 @@ static int reduce_reverse_case(eg_ctx* ctx, uint8_t bits, int n,
     void* want      = malloc((size_t)n * es + 1);
     double v[2], dy[2];
     float vf, dyf;
-    int32_t lane = -1;
+    int32_t sample = -1;
     struct tensor tx, tv, ti, td, tg;
     fill_small(x, (size_t)n, bits, 8, seed);
     for (int i = 0; i < n; ++i)
@@ -9852,7 +11590,7 @@ static int reduce_reverse_case(eg_ctx* ctx, uint8_t bits, int n,
         real_put(want, (size_t)win, bits, 2.5);
     eg_plane* px               = wrap(ctx, &tx, x, n, kDLFloat, bits);
     eg_plane* pv               = wrap(ctx, &tv, vbuf, 1, kDLFloat, bits);
-    eg_plane* pi               = wrap(ctx, &ti, &lane, 1, kDLInt, 32);
+    eg_plane* pi               = wrap(ctx, &ti, &sample, 1, kDLInt, 32);
     eg_plane* pd               = wrap(ctx, &td, dybuf, 1, kDLFloat, bits);
     eg_plane* pg               = wrap(ctx, &tg, grad, n, kDLFloat, bits);
     reduce_record rec          = { px, pv, with_index ? pi : NULL, op };
@@ -9894,9 +11632,9 @@ static void check_reverse_reduce(eg_ctx* ctx)
                             (eg_reduce_op)op, wi, nan, 31 + s);
     check(ok,
         "eg_reduce min and max reverse: the cotangent goes to the first winner "
-        "of the column (ties to the lowest lane, a NaN never "
+        "of the column (ties to the lowest sample, a NaN never "
         "wins) and nowhere else, a column of nothing but NaN gives zeros, "
-        "float32 and float64, over 1, 2, 257 and 100000 lanes, with "
+        "float32 and float64, over 1, 2, 257 and 100000 samples, with "
         "the position asked for and not, byte-identical at 1, 4 and the "
         "default threads");
 }
@@ -9923,7 +11661,7 @@ static int record_chain(eg_ctx* ctx, void* arg)
 /* keys -> (sort) order -> (reorder) p' = p[order] -> (scan) q = cumsum(p') ->
  * (reduce max) r = max(q), plus a compaction of a mask beside them. The seeds
  * on q and on r pull back to p by the loop composition: the one-hot of r at the
- * first lane that holds the maximum of q is added to the seed on q, the suffix
+ * first sample that holds the maximum of q is added to the seed on q, the suffix
  * sums of that give p', and p[order[j]] gets p'[j]. */
 static int chain_case(eg_ctx* ctx, int n, uint64_t seed)
 {
@@ -10278,6 +12016,111 @@ static void check_segmented_threads(void) {
     }
 }
 
+/* A plan of the two-mask group @p tag ("sgr" reads both masks, "sgm" marks skip, "sgv" reads mask as a value) over the first @p n of the caller's planes; NULL: not made. The
+ * plan reads the tensors @p t, which outlive it. */
+static eg_plan* two_mask_plan(eg_ctx* ctx, const char* tag, uint8_t digest, struct tensor t[4], double* k, double* limit, unsigned char* mask, unsigned char* skip, int64_t n) {
+    char k0[16], k1[16];
+    snprintf(k0, sizeof(k0), "%s__k0", tag), snprintf(k1, sizeof(k1), "%s__k1", tag);
+    eg_unit *deps[2] = { NULL, NULL }, *top = NULL;
+    if (load(ctx, k1, (uint8_t)(digest + 1), &deps[0]) != EG_OK || load(ctx, "sg__cls", 0xE1, &deps[1]) != EG_OK ||
+        load_with(ctx, k0, digest, deps, 2, &top) != EG_OK) return NULL;
+    tensor_init(&t[0], k, n, 64), tensor_init(&t[1], limit, n, 64);
+    mask_init(&t[2], mask, n), mask_init(&t[3], skip, n);
+    eg_plan* p = NULL;
+    eg_plane* pl[4] = { NULL, NULL, NULL, NULL };
+    eg_status s = plan(ctx, top, EG_STRUCTURE_HOST_TEAM, n, 0, NULL, NULL, &p);
+    for (int i = 0; i < 4 && s == EG_OK; ++i) s = eg_plane_wrap(ctx, &t[i].managed, &pl[i]);
+    const int32_t slots[4] = { 0, 1, 2, 3 };
+    struct eg_bind_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.n_planes = 4;
+    d.plane_slots = slots;
+    d.planes = pl;
+    if (s == EG_OK) s = eg_bind(ctx, p, &d);
+    for (int i = 0; i < 4; ++i)
+        if (pl[i] != NULL) eg_plane_free(ctx, pl[i]);
+    return s == EG_OK ? p : NULL;
+}
+
+/* A SEGMENTED group's masks: every one is read in the order of the sort, and only one a unit of the group marks is written back. */
+static void check_segmented_masks(void) {
+    static double k[3][SGN], limit[SGN];
+    static unsigned char mask[SGN], skip[SGN], other[SGN];
+    static struct tensor ta[4], tb[4];
+    for (int i = 0; i < SGN; ++i) limit[i] = (double)(2 + (i * 7) % 9), mask[i] = i % 5 == 1, skip[i] = i % 4 == 2, other[i] = 0;
+    eg_ctx* ctx = make_ctx();
+    for (int finishing = 0; finishing < 2; ++finishing) {
+        unsigned char marked[SGN];
+        memcpy(marked, skip, sizeof(marked));
+        memset(k[0], 0, sizeof(k[0]));
+        eg_plan* p = two_mask_plan(ctx, finishing ? "sgm" : "sgr", finishing ? 0x33 : 0x31, ta, k[0], limit, mask, marked, SGN);
+        int ok = p != NULL && eg_launch(ctx, p, NULL) == EG_OK && eg_launch(ctx, p, NULL) == EG_OK;
+        for (int i = 0; ok && i < SGN; ++i) {
+            const double step = limit[i] >= 6.0 ? 2.0 : 1.0;
+            const int left = mask[i] || skip[i], reaches = finishing && 2.0 * step >= limit[i];
+            ok = k[0][i] == (left ? 0.0 : 2.0 * step) && marked[i] == (skip[i] || (!left && reaches));
+        }
+        check(ok, finishing ? "a segmented group of two masks that marks the second: samples set in either are left alone, and the marks are its own samples'"
+                            : "a segmented group of two masks it only reads: samples set in either are left alone, and both masks keep their bytes");
+        if (p) eg_plan_free(ctx, p);
+    }
+
+    {
+        unsigned char kept[SGN];
+        memcpy(kept, skip, sizeof(kept));
+        memset(k[0], 0, sizeof(k[0]));
+        eg_plan* p = two_mask_plan(ctx, "sgv", 0x35, ta, k[0], limit, mask, kept, SGN);
+        int ok = p != NULL && eg_launch(ctx, p, NULL) == EG_OK;
+        for (int i = 0; ok && i < SGN; ++i) ok = k[0][i] == (skip[i] ? 0.0 : (limit[i] >= 6.0 ? 2.0 : 1.0) + (mask[i] ? 0.5 : 0.0));
+        check(ok, "a segmented group whose units read a mask as a value launches the samples set in it");
+        if (p) eg_plan_free(ctx, p);
+    }
+
+    /* forks: the launches write planes of their own and share masks */
+    struct { const char *a, *b; int share_mask, share_skip, races; const char* what; } forks[] = {
+        { "sgr", "sgr", 1, 1, 0, "two segmented groups that only read the masks they share, in two branches of a fork: accepted" },
+        { "sgm", "sgr", 1, 0, 0, "a segmented group that marks one mask beside a reader of its other mask alone: accepted" },
+        { "sgm", "sgr", 0, 1, 1, "a segmented group that marks a mask beside a reader of it: refused as a race over slot 'skip'" },
+        { "sgr", "sgm", 0, 1, 1, "a reader of a mask beside a segmented group that marks it: refused as a race over slot 'skip'" },
+    };
+    static unsigned char mask2[SGN], skip2[SGN];
+    for (size_t f = 0; f < sizeof(forks) / sizeof(forks[0]); ++f) {
+        eg_plan* a = two_mask_plan(ctx, forks[f].a, forks[f].a[2] == 'm' ? 0x33 : 0x31, ta, k[1], limit, mask, other, SGN);
+        eg_plan* b = two_mask_plan(ctx, forks[f].b, forks[f].b[2] == 'm' ? 0x33 : 0x31, tb, k[2], limit, forks[f].share_mask ? mask : mask2,
+                                   forks[f].share_skip ? other : skip2, SGN);
+        int ok = a && b && eg_record_begin(ctx) == EG_OK && eg_record_fork_begin(ctx) == EG_OK && eg_launch(ctx, a, NULL) == EG_OK &&
+                 eg_record_fork_branch(ctx) == EG_OK && eg_launch(ctx, b, NULL) == EG_OK;
+        const eg_status s = ok ? eg_record_fork_end(ctx) : EG_BAD_REQUEST;
+        ok = ok && (forks[f].races ? s == EG_BAD_REQUEST && reason_has(ctx, "slot 'skip' of different branches") : s == EG_OK);
+        (void)eg_record_abort(ctx);
+        check(ok, forks[f].what);
+        if (a) eg_plan_free(ctx, a);
+        if (b) eg_plan_free(ctx, b);
+    }
+    eg_ctx_free(ctx);
+
+    /* A write of an unchanged byte leaves no trace in the values, so the masks stand on pages that cannot be written: a child process launches over them. */
+    fflush(stdout);
+    const pid_t pid = fork();
+    if (pid == 0) {
+        const size_t page = (size_t)sysconf(_SC_PAGESIZE);
+        unsigned char* fixed = mmap(NULL, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (fixed == MAP_FAILED) _exit(2);
+        fixed[1] = fixed[page + 2] = 1;
+        eg_ctx* own = make_ctx();
+        eg_host_threads(own, 1);
+        memset(k[0], 0, sizeof(k[0]));
+        eg_plan* p = two_mask_plan(own, "sgr", 0x31, ta, k[0], limit, fixed, fixed + page, SGN);
+        if (p == NULL || mprotect(fixed, 2 * page, PROT_READ) != 0) _exit(3);
+        _exit(eg_launch(own, p, NULL) == EG_OK && k[0][0] != 0.0 && k[0][1] == 0.0 && k[0][2] == 0.0 ? 0 : 4);
+    }
+    int status = -1;
+    waitpid(pid, &status, 0);
+    check(pid > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+          "a segmented launch whose group marks no mask writes none: it runs over masks in read-only memory");
+}
+
 /* ---- a recorded graph over a SEGMENTED group and over cells
  * ----------------------------------------------------------------------------------------------
  */
@@ -10525,6 +12368,55 @@ static void check_auto_unpriced(eg_ctx* ctx)
     eg_unit_free(ctx, unpriced), eg_unit_free(ctx, stated),
         eg_unit_free(ctx, fused), eg_unit_free(ctx, k0), eg_unit_free(ctx, k1),
         eg_unit_free(ctx, cls);
+}
+
+/* Loads the "sga" group (classify, both branches, the AUTO unit "sga_heavy") into @p units: [0] classify, [1] branch 1, [2] branch 0, [3] AUTO. */
+static int load_auto_group(eg_ctx* ctx, eg_unit* units[4]) {
+    memset(units, 0, 4 * sizeof(units[0]));
+    if (load(ctx, "sga__cls", 0xC1, &units[0]) != EG_OK || load(ctx, "sga__k1", 0xC3, &units[1]) != EG_OK) return 0;
+    eg_unit* sdeps[2] = { units[1], units[0] };
+    if (load_with(ctx, "sga__k0", 0xC2, sdeps, 2, &units[2]) != EG_OK) return 0;
+    eg_unit* adeps[3] = { units[2], units[1], units[0] };
+    return load_with(ctx, "sga_heavy", 0xC7, adeps, 3, &units[3]) == EG_OK;
+}
+
+/* A runner made after the caller freed its handles to every unit of an AUTO group (the AUTO unit, its segmented set's branch units and
+ * classify unit) attaches its look, whose segmented plan the runner holds, and runs equal to the run with the handles kept; a plan of the
+ * caller on a freed unit is still refused by name. "heavy 20 20 4" of test/auto_decisions.txt splits at step 0, so the segmented plan runs. */
+static void check_auto_look_after_caller_free(eg_ctx* ctx) {
+    static struct auto_set kept, freed;
+    eg_unit *kept_units[4], *freed_units[4];
+    eg_runner *r_kept = NULL, *r_freed = NULL;
+    struct eg_run_report rep_kept, rep_freed;
+    memset(&rep_kept, 0, sizeof(rep_kept)), memset(&rep_freed, 0, sizeof(rep_freed));
+    rep_kept.struct_size = rep_freed.struct_size = sizeof(rep_kept);
+    auto_inputs(&kept, 20, 20), auto_inputs(&freed, 20, 20);
+    int ok = load_auto_group(ctx, kept_units) && load_auto_group(ctx, freed_units) && auto_plan(ctx, kept_units[3], &kept, 1) &&
+             auto_plan(ctx, freed_units[3], &freed, 1);
+    for (int i = 0; i < 4; ++i)    /* the caller lets go of every unit; the plan holds the AUTO unit, which holds its segmented set */
+        if (freed_units[i] != NULL) ok = ok && eg_unit_free(ctx, freed_units[i]) == EG_OK;
+    struct eg_runner_desc dk = runner_desc(&kept.plan, 1, 4), df = runner_desc(&freed.plan, 1, 4);
+    ok = ok && eg_runner_new(ctx, &dk, &r_kept) == EG_OK && eg_run(ctx, r_kept, &rep_kept) == EG_OK;
+    const eg_status made = ok ? eg_runner_new(ctx, &df, &r_freed) : EG_BAD_REQUEST;
+    if (made != EG_OK) {
+        char buf[512];
+        size_t len = 0;
+        if (eg_error(ctx, buf, sizeof(buf), &len) == EG_OK) printf("      runner_new: %s\n", buf);
+    }
+    ok = ok && made == EG_OK && eg_run(ctx, r_freed, &rep_freed) == EG_OK;
+    ok = ok && memcmp(kept.k, freed.k, sizeof(kept.k)) == 0 && memcmp(kept.how, freed.how, sizeof(kept.how)) == 0 &&
+         memcmp(kept.mask, freed.mask, sizeof(kept.mask)) == 0 && rep_freed.launches == rep_kept.launches &&
+         rep_freed.class_sorts == rep_kept.class_sorts && rep_kept.class_sorts > 0 && rep_freed.dispatch_policy == rep_kept.dispatch_policy;
+    check(ok, "AUTO look: a runner made after the caller freed every unit of the group attaches its segmented plan and runs equal to the run "
+              "with the handles kept, bitwise");
+    eg_plan* own = NULL;
+    check(freed_units[2] != NULL && plan(ctx, freed_units[2], EG_STRUCTURE_HOST_TEAM, SGN, 0, NULL, NULL, &own) == EG_BAD_REQUEST && own == NULL &&
+              reason_has(ctx, "freed by the caller"),
+          "AUTO look: the caller's own plan of a branch unit it freed is refused BAD_REQUEST by name while the runner holds it");
+    eg_runner_free(ctx, r_freed), eg_runner_free(ctx, r_kept);
+    eg_plan_free(ctx, freed.plan), eg_plan_free(ctx, kept.plan);
+    for (int i = 0; i < 4; ++i)
+        if (kept_units[i] != NULL) eg_unit_free(ctx, kept_units[i]);
 }
 
 static void check_auto_look(eg_ctx* ctx) {
@@ -11039,6 +12931,20 @@ static void* load_and_free_units(void* arg)
     return NULL;
 }
 
+/* The thread sanitizer's runtime on macOS walks the loader's list of images
+   without a lock whenever a library is opened or closed, so two threads doing
+   either at once crash inside the runtime itself, whatever the door does. Under
+   the sanitizer there the row therefore keeps every library open from the main
+   thread while the others load and free units: every door path of load, launch
+   and close still races, and only the real mapping and unmapping of a library
+   does not happen; the unsanitized stress row (test/unit_churn_stress_test.c)
+   covers that on every system. Everywhere else the churn is whole. */
+#if defined(__APPLE__) && !ALLOCATIONS_COUNTED
+#define CHURN_HOLDS_LIBRARIES_OPEN 1
+#else
+#define CHURN_HOLDS_LIBRARIES_OPEN 0
+#endif
+
 /* Units loaded and freed from several threads, closing their libraries as they
    go, while one thread launches: every launch is the closed form, and no
    thread's call fails. */
@@ -11064,6 +12970,13 @@ static void check_unit_churn_amid_launch(eg_ctx* ctx, const char* refused_path)
     check(ready, "unit churn fixture: axpb loaded, planned and bound");
     if (!ready)
         return;
+    void* held[2] = { NULL, NULL };
+    if (CHURN_HOLDS_LIBRARIES_OPEN) {
+        held[0] = dlopen(library_path, RTLD_LAZY);
+        held[1] = dlopen(refused_path, RTLD_LAZY);
+        check(held[0] != NULL && held[1] != NULL,
+            "unit churn: both libraries held open by the main thread for the row");
+    }
     struct churn churn[CHURN_THREADS];
     pthread_t th[CHURN_THREADS];
     int started = 0;
@@ -11085,6 +12998,9 @@ static void check_unit_churn_amid_launch(eg_ctx* ctx, const char* refused_path)
         pthread_join(th[i], NULL);
         failed += churn[i].failed;
     }
+    for (int i = 0; i < 2; ++i)
+        if (held[i] != NULL)
+            dlclose(held[i]);
     check(started == CHURN_THREADS && launches == CHURN_LAUNCHES && wrong == 0
             && failed == 0,
         "units loaded, refused and freed on three threads while a fourth "
@@ -11468,8 +13384,9 @@ static void check_counters_run(eg_ctx* ctx) {
     int ok = 1;
     for (int bound = 0; bound < 2; ++bound) {
         struct tensor t[3], tw;
-        int64_t word = 7;
-        eg_plane* pw = wrap(ctx, &tw, &word, 1, kDLInt, 64);
+        int64_t word64 = 7;
+        int32_t word32 = 7;
+        eg_plane* pw = wrap(ctx, &tw, index_bits == 32 ? (void*)&word32 : (void*)&word64, 1, kDLInt, (uint8_t)index_bits);
         count_inputs(k, limit, mask);
         memset(mask, 0, sizeof(mask));
         eg_plan* p = count_plan(ctx, ua, EG_STRUCTURE_HOST_TEAM, k, limit, mask, t);
@@ -11480,7 +13397,7 @@ static void check_counters_run(eg_ctx* ctx) {
         rep.struct_size = sizeof(rep);
         struct eg_plan_counters c;
         ok = ok && p && pw && (!bound || bind_steps(ctx, p, pw) == EG_OK) && eg_runner_new(ctx, &d, &r) == EG_OK && eg_run(ctx, r, &rep) == EG_OK &&
-             counters_of(ctx, p, &c, NULL, 0, &(int32_t){ 0 }) == EG_OK && c.finished == RN && rep.finished == RN && (!bound || word == c.steps);
+             counters_of(ctx, p, &c, NULL, 0, &(int32_t){ 0 }) == EG_OK && c.finished == RN && rep.finished == RN && (!bound || (index_bits == 32 ? word32 : word64) == c.steps);
         steps_seen[bound] = c.steps;
         if (!bound) memcpy(k_own, k, sizeof(k));
         else ok = ok && memcmp(k, k_own, sizeof(k)) == 0;
@@ -11491,6 +13408,97 @@ static void check_counters_run(eg_ctx* ctx) {
     check(ok && steps_seen[0] > 0 && steps_seen[0] == steps_seen[1],
           "eg_run over a caller-bound steps word: the planes, the last budget and the finished count equal the run over eagle's own word");
     eg_unit_free(ctx, ua);
+}
+
+/* One run of a finishing unit to done over the count inputs: its planes in k, its finished counter and the report's count. */
+static int run_finishing(eg_ctx* ctx, eg_unit* unit, double* k, int64_t* counter, int64_t* reported) {
+    static double limit[RN];
+    static unsigned char mask[RN];
+    struct tensor t[3];
+    count_inputs(k, limit, mask);
+    eg_plan* p = unit ? count_plan(ctx, unit, EG_STRUCTURE_HOST_TEAM, k, limit, mask, t) : NULL;
+    eg_runner* r = NULL;
+    const struct eg_runner_desc d = runner_desc(&p, 1, 1000);
+    struct eg_run_report rep;
+    memset(&rep, 0, sizeof(rep));
+    rep.struct_size = sizeof(rep);
+    struct eg_plan_counters c;
+    const int ok = p && eg_runner_new(ctx, &d, &r) == EG_OK && eg_run(ctx, r, &rep) == EG_OK && counters_of(ctx, p, &c, NULL, 0, &(int32_t){ 0 }) == EG_OK;
+    *counter = ok ? c.finished : -1;
+    *reported = ok ? rep.finished : -1;
+    eg_runner_free(ctx, r);
+    eg_plan_free(ctx, p);
+    return ok;
+}
+
+/* The finished counter is a count of samples, read and set at the width its slot states: uint32 or uint64. A uint32 counter limits a plan
+ * to 2^32 - 1 samples whatever the address width; a uint64 counter is refused in a unit of 4-byte addresses, which counts no more. */
+static void check_finish_counter_widths(eg_ctx* ctx) {
+    static double k_narrow[RN], k_wide[RN], k_other[RN];
+    eg_unit *narrow = NULL, *wide = NULL, *other = NULL;
+    int64_t counter_narrow = 0, counter_wide = 0, reported_narrow = 0, reported_wide = 0;
+    const int loaded = load(ctx, "count1", 0xD1, &narrow) == EG_OK && load_from(ctx, wide_library(), "count1", 0xD1, &wide) == EG_OK;
+    const int ran = loaded && run_finishing(ctx, narrow, k_narrow, &counter_narrow, &reported_narrow) && run_finishing(ctx, wide, k_wide, &counter_wide, &reported_wide);
+    check(ran && memcmp(k_narrow, k_wide, sizeof(k_narrow)) == 0 && counter_wide == counter_narrow && reported_wide == reported_narrow && reported_wide > 0,
+        "a unit of 8-byte addresses counts finished samples in its uint64 counter: the planes, the counter and the report equal the "
+        "unit of 4-byte addresses'");
+    eg_plan* big = NULL;
+    check(wide && plan(ctx, wide, EG_STRUCTURE_HOST_TEAM, (int64_t)1 << 32, 0, NULL, NULL, &big) == EG_OK && big != NULL,
+        "a plan of a finishing unit of 8-byte addresses counts 2^32 samples: its uint64 finished counter holds them");
+    eg_plan_free(ctx, big);
+    big = NULL;
+    check(narrow && plan(ctx, narrow, EG_STRUCTURE_HOST_TEAM, (int64_t)1 << 32, 0, NULL, NULL, &big) == EG_BAD_REQUEST && big == NULL
+            && reason_has(ctx, "32-bit finished counter"),
+        "a plan of 2^32 samples of a finishing unit of 4-byte addresses is refused BAD_REQUEST naming its uint32 finished counter");
+    int64_t counter_other = 0, reported_other = 0;
+    check(load_from(ctx, wide_library(), "count1_counter_other", 0x7D, &other) == EG_OK && other != NULL
+            && run_finishing(ctx, other, k_other, &counter_other, &reported_other) && memcmp(k_other, k_narrow, sizeof(k_other)) == 0
+            && counter_other == counter_narrow && reported_other == reported_narrow,
+        "a uint32 finished counter in a unit of 8-byte addresses loads and runs: the planes, the counter and the report equal the unit "
+        "of 4-byte addresses'");
+    big = NULL;
+    check(other && plan(ctx, other, EG_STRUCTURE_HOST_TEAM, (int64_t)1 << 32, 0, NULL, NULL, &big) == EG_BAD_REQUEST && big == NULL
+            && reason_has(ctx, "32-bit finished counter"),
+        "a plan of 2^32 samples of a unit of 8-byte addresses with a uint32 finished counter is refused BAD_REQUEST naming the counter");
+    eg_unit_free(ctx, other);
+    other = NULL;
+    check(load(ctx, "count1_counter_other", 0x7D, &other) == EG_BAD_REQUEST && other == NULL && reason_has(ctx, "'finished'")
+            && reason_has(ctx, "8-byte addresses"),
+        "a uint64 finished counter in a unit of 4-byte addresses is refused BAD_REQUEST naming the counter slot and the width");
+    eg_unit_free(ctx, narrow);
+    eg_unit_free(ctx, wide);
+}
+
+/* The units whose steps word and class planes are int32 (the width a unit states for an index) run every row of the AUTO steps,
+ * the counters and the SEGMENTED groups to the results the int64 units give, each against the same reference; a steps plane of
+ * the other width is refused naming the slot. */
+static void check_index32_control_planes(eg_ctx* ctx) {
+    const char* int64_library = library_path;
+    library_path = index32_library();
+    index_bits = 32;
+    row_prefix = "int32 control planes: ";
+    check_auto(ctx);
+    check_auto_several_active(ctx);
+    check_counters_run(ctx);
+    check_auto_look(ctx);
+    check_segmented_runner(ctx);
+    check_segmented_drift(ctx);
+    eg_unit* ua = NULL;
+    static double k[RN], limit[RN];
+    static unsigned char mask[RN];
+    struct tensor t[3], tw;
+    int64_t wide = 7;
+    count_inputs(k, limit, mask);
+    eg_plan* p = load(ctx, "countA", 0xF1, &ua) == EG_OK ? count_plan(ctx, ua, EG_STRUCTURE_HOST_TEAM, k, limit, mask, t) : NULL;
+    eg_plane* pw = wrap(ctx, &tw, &wide, 1, kDLInt, 64);
+    check(p && pw && bind_steps(ctx, p, pw) == EG_BAD_REQUEST && reason_has(ctx, "slot 4 ('steps'): dtype (code 0, bits 64) is not the slot's"),
+        "an int64 plane bound at an int32 steps slot is refused BAD_REQUEST naming the slot");
+    eg_plan_free(ctx, p);
+    eg_plane_free(ctx, pw);
+    eg_unit_free(ctx, ua);
+    row_prefix = "";
+    index_bits = 64;
+    library_path = int64_library;
 }
 
 /* The mix counters of a two-group AUTO unit, eagle's and the caller's. */
@@ -11552,8 +13560,8 @@ static void check_counters(eg_ctx* ctx) {
     check_counters_mix(ctx);
 }
 
-/* A launch writes each cell as the reduction over the lanes it RAN: a prefix set of live count 8, then 3, 0 and 5, over a SUM cell of
- * rows of 4, gives the sum of the first count lanes each time (the identity 0 for none), never the cell's old value or a stale row. */
+/* A launch writes each cell as the reduction over the samples it RAN: a prefix set of live count 8, then 3, 0 and 5, over a SUM cell of
+ * rows of 4, gives the sum of the first count samples each time (the identity 0 for none), never the cell's old value or a stale row. */
 static void check_cell_rows(eg_ctx* ctx) {
     enum { N = 8 };
     eg_unit* unit = NULL;
@@ -11585,8 +13593,8 @@ static void check_cell_rows(eg_ctx* ctx) {
             ok = eg_launch(ctx, p, NULL) == EG_OK && tot == want;
             if (!ok) printf("      count %u: cell %.17g, want %.17g\n", count, tot, want);
         }
-        check(ok, si == 0 ? "a SUM cell over a prefix set of live count 8, 3, 0, 5, 0 (SERIAL): the sum of the lanes that ran, 0 for none"
-                          : "a SUM cell over a prefix set of live count 8, 3, 0, 5, 0 (TEAM): the sum of the lanes that ran, 0 for none");
+        check(ok, si == 0 ? "a SUM cell over a prefix set of live count 8, 3, 0, 5, 0 (SERIAL): the sum of the samples that ran, 0 for none"
+                          : "a SUM cell over a prefix set of live count 8, 3, 0, 5, 0 (TEAM): the sum of the samples that ran, 0 for none");
         eg_plan_free(ctx, p);
     }
     eg_plane_free(ctx, pt), eg_plane_free(ctx, px), eg_plane_free(ctx, pc);
@@ -11654,15 +13662,15 @@ static void check_plane_axes_refusals(eg_ctx* ctx) {
 
 /* ---- groups ----------------------------------------------------------------------- */
 
-/* A unit that states a group loads once per membership kind (COUNT with two scratch planes, AXES over a lane axis of static and of run-time
+/* A unit that states a group loads once per membership kind (COUNT with two scratch planes, AXES over a sample axis of static and of run-time
    extent, KEY with and without a stated bound). A COUNT, AXES or KEY unit launches on the host: its entry is called over a range of GROUPS and
    every lane is written by its own group (see check_group_launch and check_group_key_launch); a KEY unit is refused on the device,
    NOT_WRITTEN, naming the unit. */
 static void check_group_accepted(eg_ctx* ctx) {
     static const struct { const char* name; uint8_t byte; const char* what; int keyed; } rows[] = {
         { "grp_count", 0x41, "COUNT of 8 lanes with two scratch planes", 0 },
-        { "grp_axes", 0x42, "AXES over a lane axis of extent 4 with a scratch plane", 0 },
-        { "grp_axes_rt", 0x43, "AXES over a run-time lane axis, no scratch", 0 },
+        { "grp_axes", 0x42, "AXES over a sample axis of extent 4 with a scratch plane", 0 },
+        { "grp_axes_rt", 0x43, "AXES over a run-time sample axis, no scratch", 0 },
         { "grp_key", 0x44, "KEY with a stated bound of 16 and a scratch plane", 1 },
         { "grp_key_open", 0x45, "KEY with no stated bound, no scratch", 1 },
     };
@@ -11683,7 +13691,7 @@ static void check_group_accepted(eg_ctx* ctx) {
     }
 }
 
-/* Launch a group unit over n lanes on `structure`, the groups in `n_parts` partitions (0: the whole range), into y (the plane the fixture
+/* Launch a group unit over n samples on `structure`, the groups in `n_parts` partitions (0: the whole range), into y (the plane the fixture
    entries write); returns the launch status. */
 static eg_status group_run(eg_ctx* ctx, eg_unit* unit, eg_structure structure, int64_t n, int64_t n_parts, const int64_t* base,
                            const int64_t* count, double* x, int32_t* key, double* y) {
@@ -11720,9 +13728,9 @@ static eg_status group_run(eg_ctx* ctx, eg_unit* unit, eg_structure structure, i
     return s;
 }
 
-/* The accepted group units RUN: the entry is called over groups, the runtime computes the groups from the launch's lanes (a partial last
+/* The accepted group units RUN: the entry is called over groups, the runtime computes the groups from the launch's samples (a partial last
    group of a COUNT unit, a leading or a trailing spanned axis) and every lane holds the value of its own group. Oracle: the value each
-   lane must hold, computed here from the lane's position (1000 * its group + its group's lanes); a launch whose lanes the static axes do
+   lane must hold, computed here from the lane's position (1000 * its group + its group's lanes); a launch whose samples the static axes do
    not divide, and a partition past the groups, are refused BAD_REQUEST by name. */
 static void check_group_launch(eg_ctx* ctx) {
     static const struct { const char* name; uint8_t byte; int64_t n; int kind; } rows[] = {
@@ -11747,12 +13755,12 @@ static void check_group_launch(eg_ctx* ctx) {
                 ok = y[l] == want;
             }
             char what[160];
-            snprintf(what, sizeof(what), "group: %s over %lld lanes on structure %d writes every lane from its own group", rows[i].name,
+            snprintf(what, sizeof(what), "group: %s over %lld samples on structure %d writes every lane from its own group", rows[i].name,
                      (long long)n, s);
             check(ok, what);
         }
         if (loaded && rows[i].kind == 0 && n == 24) {
-            /* the groups in two partitions: the range the partitions share is the 3 groups, not the 24 lanes */
+            /* the groups in two partitions: the range the partitions share is the 3 groups, not the 24 samples */
             double x[32] = { 0 }, y[32];
             int32_t key[32] = { 0 };
             const int64_t base[2] = { 0, 1 }, count[2] = { 1, 2 }, past[1] = { 3 }, one[1] = { 1 };
@@ -11767,14 +13775,14 @@ static void check_group_launch(eg_ctx* ctx) {
             double x[32] = { 0 }, y[32] = { 0 };
             int32_t key[32] = { 0 };
             check(group_run(ctx, unit, EG_STRUCTURE_HOST_SERIAL, 18, 0, NULL, NULL, x, key, y) == EG_BAD_REQUEST &&
-                      reason_has(ctx, "is not a whole number of the 4 lanes its static lane axes hold"),
-                  "group: a launch of lanes the static lane axes do not divide is refused BAD_REQUEST by name");
+                      reason_has(ctx, "is not a whole number of the 4 lanes its static sample axes hold"),
+                  "group: a launch of samples the static sample axes do not divide is refused BAD_REQUEST by name");
         }
         eg_unit_free(ctx, unit);
     }
 }
 
-/* A KEY unit runs a group per key over the lanes of that key in lane order. Oracle (computed here from the keys alone, one pass per key in lane
+/* A KEY unit runs a group per key over the lanes of that key in sample order. Oracle (computed here from the keys alone, one pass per key in lane
    order): lane l of a key's run gets 1000 * (the fold f = 3 * f + x over the run up to l) + the run's sum of x. A key no lane holds is an empty
    group. A key outside [0, key_bound) is refused with the sort's message, and a run longer than max_size by name, before any body runs. */
 static int key_group_matches(const double* x, const int32_t* key, int64_t n, const double* y) {
@@ -11805,7 +13813,7 @@ static void check_group_key_launch(eg_ctx* ctx) {
         for (int64_t l = 0; l < n; ++l) y[l] = -1.0;
         const int ok = group_run(ctx, unit, structures[s], n, 0, NULL, NULL, x, key, y) == EG_OK && key_group_matches(x, key, n, y);
         char what[160];
-        snprintf(what, sizeof(what), "group by key: %lld lanes on structure %d: every lane holds the fold and the sum of its key's run in lane order", (long long)n, s);
+        snprintf(what, sizeof(what), "group by key: %lld samples on structure %d: every lane holds the fold and the sum of its key's run in sample order", (long long)n, s);
         check(ok, what);
     }
     const int64_t base[2] = { 0, 5 }, count[2] = { 5, 3 };
@@ -11825,6 +13833,49 @@ static void check_group_key_launch(eg_ctx* ctx) {
           "group by key: runs of at most max_size lanes launch");
     eg_unit_free(ctx, unit);
     eg_unit_free(ctx, small);
+}
+
+/* A plan reads the planes it binds after the caller frees its own references: a KEY group's launch sorts the bound key plane (the
+ * plan's own until eg_plan_free) and writes the values the kept handles give; every plane's deleter runs once, at eg_plan_free. */
+static void check_group_key_after_caller_free(eg_ctx* ctx) {
+    eg_unit* unit = NULL;
+    check(load(ctx, "grp_key", 0x44, &unit) == EG_OK, "plan-held planes: the KEY group unit loads");
+    if (unit == NULL) return;
+    const int64_t n = 21;
+    double x[32], y[32];
+    int32_t key[32];
+    for (int64_t l = 0; l < n; ++l) {
+        x[l] = (double)(l % 5 + 1);
+        key[l] = (int32_t)((l * 5) % 8 & ~1);
+        y[l] = -1.0;
+    }
+    struct tensor tx, tk, ty;
+    eg_plane *px = wrap(ctx, &tx, x, n, kDLFloat, 64), *pk = wrap(ctx, &tk, key, n, kDLInt, 32), *py = wrap(ctx, &ty, y, n, kDLFloat, 64);
+    eg_plan* p = NULL;
+    eg_status s = px && pk && py ? plan(ctx, unit, EG_STRUCTURE_HOST_TEAM, n, 0, NULL, NULL, &p) : EG_FAULT;
+    const int32_t plane_slots[3] = { 0, 1, 2 }, uniform_slots[1] = { 3 };
+    eg_plane* const planes[3] = { px, pk, py };
+    const eg_value_kind kinds[1] = { EG_VALUE_REAL };
+    const eg_value values[1] = { { .r = 0.0 } };
+    struct eg_bind_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.n_planes = 3;
+    d.n_uniforms = 1;
+    d.plane_slots = plane_slots;
+    d.planes = planes;
+    d.uniform_slots = uniform_slots;
+    d.uniform_kinds = kinds;
+    d.uniform_values = values;
+    if (s == EG_OK) s = eg_bind(ctx, p, &d);
+    if (s == EG_OK) s = eg_plane_free(ctx, px) == EG_OK && eg_plane_free(ctx, pk) == EG_OK && eg_plane_free(ctx, py) == EG_OK ? EG_OK : EG_FAULT;
+    if (s == EG_OK) s = eg_launch(ctx, p, NULL);
+    check(s == EG_OK && key_group_matches(x, key, n, y) && tx.deleted + tk.deleted + ty.deleted == 0,
+          "plan-held planes: a KEY group launch after the caller freed its key, input and output planes sorts the plan's key plane and "
+          "writes every lane's fold; no deleter has run");
+    eg_plan_free(ctx, p);
+    check(tx.deleted == 1 && tk.deleted == 1 && ty.deleted == 1, "plan-held planes: eg_plan_free runs each freed plane's deleter once");
+    eg_unit_free(ctx, unit);
 }
 
 /* A group unit's record states the planes it assumes distinct memory (its host text reaches them through restrict pointers). A bind that
@@ -11891,8 +13942,8 @@ static void check_group_refusals(eg_ctx* ctx) {
     static const struct { const char* name; uint8_t byte; eg_status status; const char* stem; const char* what; } rows[] = {
         { "grp_unknown", 0x46, EG_NOT_WRITTEN, "unknown membership 7", "an unknown membership" },
         { "grp_count0", 0x47, EG_BAD_REQUEST, "membership COUNT takes count >= 1", "a COUNT of no lanes" },
-        { "grp_no_axis", 0x48, EG_BAD_REQUEST, "membership AXES names no lane axis", "AXES naming no axis" },
-        { "grp_axis_out", 0x49, EG_BAD_REQUEST, "the lane axis 2, which the launch does not have", "AXES naming an axis outside the launch" },
+        { "grp_no_axis", 0x48, EG_BAD_REQUEST, "membership AXES names no sample axis", "AXES naming no axis" },
+        { "grp_axis_out", 0x49, EG_BAD_REQUEST, "the sample axis 2, which the launch does not have", "AXES naming an axis outside the launch" },
         { "grp_bound", 0x55, EG_BAD_REQUEST, "max_size 5 is not the 4 lanes", "a bound that is not the spanned lanes" },
         { "grp_key_range", 0x4a, EG_BAD_REQUEST, "key_slot 9, outside the 4 slots", "a KEY slot the unit does not have" },
         { "grp_key_uniform", 0x4b, EG_BAD_REQUEST, "key_slot 3 ('u'), which is not a rank-0 integer PLANE_IN", "a KEY slot that is a UNIFORM" },
@@ -11902,7 +13953,7 @@ static void check_group_refusals(eg_ctx* ctx) {
         { "grp_larger", 0x4f, EG_BAD_REQUEST, "holds 9 values but a group holds at most 8 lanes", "a scratch larger than the size bound" },
         { "grp_unbounded", 0x52, EG_BAD_REQUEST, "needs a size bound of the group", "a scratch with no size bound" },
         { "grp_twice", 0x53, EG_BAD_REQUEST, "is declared twice", "a scratch declared twice" },
-        { "grp_bad_dtype", 0x54, EG_NOT_WRITTEN, "a scratch plane of wire dtype 3 is not written", "a scratch of a type a scratch never holds" },
+        { "grp_bad_dtype", 0x54, EG_NOT_WRITTEN, "a scratch array of wire dtype 3 is not written", "a scratch of a type a scratch never holds" },
         { "grp_phases0", 0x50, EG_BAD_REQUEST, "phases 0 (>= 1)", "a phase count below 1" },
         { "grp_alien", 0x51, EG_BAD_REQUEST, "key_slot 1, an operand of membership KEY", "an operand of another membership" },
         { "grp_key_bound0", 0x6d, EG_BAD_REQUEST, "membership KEY takes key_bound >= 1, got 0", "a KEY group whose key bound is below 1" },
@@ -11939,10 +13990,10 @@ static void check_group_scratch_plane(eg_ctx* ctx) {
     check(load(ctx, "grp_planed", 0x5b, &unit) == EG_OK, "group scratch plane: eg_unit_load of a unit whose scratch is a plane");
     if (unit == NULL) return;
     const eg_structure structures[2] = { EG_STRUCTURE_HOST_SERIAL, EG_STRUCTURE_HOST_TEAM };
-    const int64_t lanes[3] = { 24, 19, 5 };
+    const int64_t counts[3] = { 24, 19, 5 };
     for (int s = 0; s < 2; ++s)
         for (int i = 0; i < 3; ++i) {
-            const int64_t n = lanes[i], groups = (n + 7) / 8;
+            const int64_t n = counts[i], groups = (n + 7) / 8;
             double x[32] = { 0 }, y[32];
             int32_t key[32] = { 0 };
             for (int l = 0; l < 32; ++l) y[l] = -1.0;
@@ -11952,7 +14003,7 @@ static void check_group_scratch_plane(eg_ctx* ctx) {
                 ok = y[l] == want;
             }
             char what[160];
-            snprintf(what, sizeof(what), "group scratch plane: %lld lanes on structure %d: every lane reads its own group's slice of a plane of %lld values",
+            snprintf(what, sizeof(what), "group scratch plane: %lld samples on structure %d: every lane reads its own group's slice of a plane of %lld values",
                      (long long)n, s, (long long)(groups * 8));
             check(ok, what);
         }
@@ -12004,10 +14055,10 @@ static void check_group_work_plane(eg_ctx* ctx) {
     eg_unit_free(ctx, local);
     if (unit == NULL) return;
     const eg_structure structures[2] = { EG_STRUCTURE_HOST_SERIAL, EG_STRUCTURE_HOST_TEAM };
-    const int64_t lanes[3] = { 24, 19, 5 };
+    const int64_t counts[3] = { 24, 19, 5 };
     for (int s = 0; s < 2; ++s)
         for (int i = 0; i < 3; ++i) {
-            const int64_t n = lanes[i], groups = (n + 7) / 8;
+            const int64_t n = counts[i], groups = (n + 7) / 8;
             double x[32] = { 0 }, y[32];
             int32_t key[32] = { 0 };
             for (int l = 0; l < 32; ++l) y[l] = -1.0;
@@ -12018,7 +14069,7 @@ static void check_group_work_plane(eg_ctx* ctx) {
                 ok = y[l] == want;
             }
             char what[160];
-            snprintf(what, sizeof(what), "group work array: %lld lanes on structure %d: every lane reads its group's slices of the planes of %lld values",
+            snprintf(what, sizeof(what), "group work array: %lld samples on structure %d: every lane reads its group's slices of the planes of %lld values",
                      (long long)n, s, (long long)(groups * 8));
             check(ok, what);
         }
@@ -12224,8 +14275,8 @@ static void check_slot_names(eg_ctx* ctx) {
 }
 
 int main(int argc, char** argv) {
-    if (argc != 5) {
-        fprintf(stderr, "usage: %s <fixture> <wrong size> <no size block> <v1 tag>\n", argv[0]);
+    if (argc != 4) {
+        fprintf(stderr, "usage: %s <fixture> <wrong size> <no size block>\n", argv[0]);
         return 2;
     }
     library_path = argv[1];
@@ -12247,6 +14298,7 @@ int main(int argc, char** argv) {
         "type kDLCPU, reserved members 0");
     check(eg_host_threads(ctx, 4) == EG_OK && eg_ctx_info(ctx, &info) == EG_OK && info.host_threads == 4,
           "eg_host_threads(4) is in effect for this context");
+    check_default_budget_read_once();
     eg_unit* unit = NULL;
     check(load(ctx, "axpb", 0xA1, &unit) == EG_OK && unit != NULL, "eg_unit_load axpb");
     if (unit == NULL) return 1;
@@ -12262,6 +14314,7 @@ int main(int argc, char** argv) {
     check_weight_row(ctx);
     check_member_id(ctx);
     check_auto_look(ctx);
+    check_auto_look_after_caller_free(ctx);
     check_auto_unpriced(ctx);
     check_segmented_members(ctx);
     check_team_stage_cell(ctx);
@@ -12269,14 +14322,18 @@ int main(int argc, char** argv) {
     check_segmented_drift(ctx);
     check_slot_names(ctx);
     check_segmented_threads();
+    check_segmented_masks();
     check_recorded_segmented_and_cells();
     check_active_set(ctx);
     check_auto(ctx);
     check_auto_several_active(ctx);
+    check_index32_control_planes(ctx);
+    check_finish_counter_widths(ctx);
     check_caller_active_set(ctx);
     check_counters(ctx);
     check_cell_rows(ctx);
-    check_slot_kinds(ctx);
+    check_slot_kinds(ctx, library_path);
+    check_slot_kinds(ctx, wide_library());
     check_mask_dtypes(ctx);
     check_index_sets(ctx);
     check_groups(ctx);
@@ -12289,6 +14346,7 @@ int main(int argc, char** argv) {
     check_group_accepted(ctx);
     check_group_launch(ctx);
     check_group_key_launch(ctx);
+    check_group_key_after_caller_free(ctx);
     check_group_distinct(ctx);
     check_group_scratch_plane(ctx);
     check_group_work_plane(ctx);
@@ -12302,6 +14360,10 @@ int main(int argc, char** argv) {
     check_fresh_load(ctx);
     check_unload_outside_lock(ctx);
     check_stage_vector(ctx);
+    check_plan_without_host_entry(ctx);
+    check_split_partial(ctx);
+    check_stage_winners(ctx, library_path, "uint32", 0);
+    check_stage_winners(ctx, wide_library(), "uint64", 1);
     check_stage_once(ctx);
     check_stage_keys(ctx);
     check_stage_partial(ctx);
@@ -12315,7 +14377,9 @@ int main(int argc, char** argv) {
     check_clear(ctx, unit);
     check_set_count(ctx, unit);
     check_unit_flags(ctx);
-    check_banded(ctx);
+    check_emulated(ctx);
+    check_emulated_refusal_words(ctx);
+    check_retired_names();
     check_figures(ctx);
     check_reset(ctx);
     if (!device_group) check_no_device_group(ctx);
@@ -12365,11 +14429,18 @@ int main(int argc, char** argv) {
             check_recorded_list(ctx, unit, c1);
             check_fork_launches(ctx, unit);
             check_host_table(ctx, unit);
+            check_table_range_plain(ctx, unit);
+            check_table_range_refused(ctx, unit);
+            check_table_range_threads(ctx, unit);
+            check_table_stale_heads(ctx, unit);
+            check_table_range_views(ctx, unit);
             check_plan_reads(ctx, unit);
             check_host_node_eager(ctx);
+            check_host_node_strided(ctx);
             check_host_node_recorded(ctx, unit);
             check_host_node_structure(ctx, unit);
             check_host_node_context_free();
+            check_child_graph_host(ctx);
             check_checked_units(ctx);
             eg_host_threads(ctx, 1);
             eg_unit_free(ctx, c1);

@@ -51,7 +51,7 @@
    "spread-short"
   ]
  ],
- "fma_probe": "gcc -O3 -march=native -fopenmp register-only FMA chains, 4 threads (cores), 8 lanes",
+ "fma_probe": "gcc -O3 -march=native -fopenmp register-only FMA chains, 4 threads (cores), 8 samples",
  "arms_not_run": {},
  "arms": {
   "eagle_cpu8": "eagle CPU, 8 threads",

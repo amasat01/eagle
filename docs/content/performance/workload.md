@@ -77,7 +77,7 @@ other hawk + eagle arms vary one thing at a time:
   recomputes the map on the device, inside the same graph, so the launch
   covers only the samples still running;
 - **compaction + reorder**: the same loop, plus an occasional physical
-  reorder of every per-sample plane once the live samples spread thin over
+  reorder of every per-sample array once the live samples spread thin over
   their warps (`eagle.ActiveSet(mask, reorder=theta)`), restored to sample
   order at the end;
 - **K fused steps per launch**: `@hawk.kernel(steps=16)`, with and without
@@ -119,7 +119,7 @@ samples are still computed and then discarded.
 `vmap`, into one executable; Warp runs an explicit per-thread kernel, one
 thread per sample, each stopping at its own step.
 
-**CPU OpenMP.** The same hawk kernel: its planes on the host select the host
+**CPU OpenMP.** The same hawk kernel: its arrays on the host select the host
 side of the same `eagle.deploy`, run by hawk + eagle's OpenMP host team on at most
 8 threads. It needs no device and no transfers, and it is the correctness
 reference the other arms are checked against.

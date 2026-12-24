@@ -20,7 +20,7 @@ import pytest
 
 
 _BENCH = pathlib.Path(__file__).resolve().parents[2] / "benchmarks"
-ROW_NAMES = {"wide_forms", "steps_fused", "control_flow", "linalg_lane", "linalg_team", "contraction", "fft", "lane_set",
+ROW_NAMES = {"wide_forms", "steps_fused", "control_flow", "linalg_sample", "linalg_team", "contraction", "fft", "sample_set",
              "scatter", "sample_sum", "mpi_partition"}
 
 

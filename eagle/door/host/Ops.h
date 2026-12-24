@@ -20,10 +20,10 @@ struct ReduceOp {
     eg_plane_s* in = nullptr;
     eg_plane_s* out = nullptr;
     eg_plane_s* comp = nullptr;   ///< input companion, or (with ``pair``) the output compensation
-    eg_plane_s* index = nullptr;  ///< min and max only: receives the lane of each column's winner, or nullptr
-    eg_plane_s* lanes = nullptr;  ///< min and max over the rows of a cell: the lane that won each row (same type as ``in``), or nullptr
-    bool position = false;        ///< with ``lanes``: the cell takes the lane of the overall winner instead of its value
-    std::int64_t samples = 0;     ///< with ``lanes``: the sample count, the lane of "no winner"
+    eg_plane_s* index = nullptr;  ///< min and max only: receives the index of each column's winner, or nullptr
+    eg_plane_s* winners = nullptr;  ///< min and max over the rows of a cell: the index of the sample that won each row (same type as ``in``), or nullptr
+    bool position = false;        ///< with ``winners``: the cell takes the index of the overall winner instead of its value
+    std::int64_t samples = 0;     ///< with ``winners``: the sample count, the index of "no winner"
     eg_reduce_op op = EG_REDUCE_SUM;
     bool pair = false;
     std::int32_t code = 0;        ///< the element type, see Ops.cpp
@@ -32,19 +32,20 @@ struct ReduceOp {
 };
 
 ReduceOp reduce_check(const Context& ctx, const eg_reduce_desc& desc);
+ReduceOp reduce_of(const eg_reduce_desc& desc);
 void reduce_exec(const ReduceOp& r, int threads);
 
-/** @brief Check the fold of the rows of a cell: ``desc.comp`` holds the compensation rows of a sum, or the rows of the lanes that won (@p lanes
- *  is then the same plane) of a minimum or maximum, which folds pairs (value, lane) and writes the value, or with @p position the lane of the
+/** @brief Check the fold of the rows of a cell: ``desc.comp`` holds the compensation rows of a sum, or the rows of the winners' indices (@p winners
+ *  is then the same plane) of a minimum or maximum, which folds pairs (value, index) and writes the value, or with @p position the index of the
  *  winner (@p samples when there is none). */
-ReduceOp cell_reduce_check(const Context& ctx, eg_reduce_desc desc,
+ReduceOp cell_reduce_check(eg_reduce_desc desc,
     bool position, std::int64_t samples);
 
 /** @brief A checked scan: the two planes, the op, the form and the element type (see Ops.cpp). */
 struct ScanOp {
     eg_plane_s* in = nullptr;
     eg_plane_s* out = nullptr;
-    eg_plane_s* index = nullptr; ///< the running winner's lane, or none
+    eg_plane_s* index = nullptr; ///< the running winner's index, or none
     eg_scan_op op = EG_SCAN_SUM;
     bool exclusive = false;
     std::int32_t code = 0;
@@ -89,6 +90,7 @@ struct OrderOp {
 };
 
 OrderOp order_check(const Context& ctx, const eg_order_desc& desc);
+OrderOp order_of(const eg_order_desc& desc);
 /** @brief Run the checked sort @p o on at most @p threads threads: the stable
  * permutation is one value, so every thread count gives the same bits. Refuses
  * (EG_BAD_REQUEST) with the number of keys outside [0, bound). */
@@ -121,14 +123,14 @@ ReorderOp reorder_check(const Context& ctx, const eg_reorder_desc& desc);
  * n), found before anything moves. */
 void reorder_exec(const ReorderOp& r, int threads);
 
-/** @brief The one compaction of the host runtime: the indices of the lanes of @p mask that are kept (a set byte keeps, or with
+/** @brief The one compaction of the host runtime: the indices of the samples of @p mask that are kept (a set byte keeps, or with
  *  @p drop drops) into @p kept[0, count), ascending, and their number into @p count; the entries from @p count on are left as
  *  they were. The same result at any @p threads. @p scratch is the working memory: grown when @p n needs more, kept by a caller that compacts again. */
-void compact_lanes(const std::uint8_t* mask, bool drop, std::int32_t* kept, std::uint32_t* count, std::int64_t n, int threads,
+void compact_samples(const std::uint8_t* mask, bool drop, std::int32_t* kept, std::uint32_t* count, std::int64_t n, int threads,
                    std::vector<std::uint64_t>& scratch);
 
 /** @brief After one launch of @p plan: run each companion's fold entry over its target, then fold each cell's rows
- *  [@p first_row, @p end_row) into the cell the caller bound (the cell's op). A cell is the reduction over the lanes
+ *  [@p first_row, @p end_row) into the cell the caller bound (the cell's op). A cell is the reduction over the samples
  *  the launch ran: with no row written it takes the op's identity (0, +inf, -inf, true), never what it held. */
 void fold_plan(const eg_plan_s& plan, int threads, std::int64_t first_row, std::int64_t end_row);
 

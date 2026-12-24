@@ -84,14 +84,13 @@ Building the example
 
 The same source compiles unchanged in ``EAGLE_CPP_MODE`` when written against
 the ``eagle::cpu::Host`` dispatcher instead of the CUDA graph launchers — see
-:doc:`API reference </content/api/api_reference>`.
+:doc:`API reference </content/concepts-and-reference/cpp-api-reference>`.
 
 Next steps
 ----------
 
 * :doc:`cuda_graphs` — the graph execution model in depth.
-* :doc:`API reference </content/api/api_reference>` — a tour of every module.
-* :doc:`../api/api_reference` — the full C++ API.
+* :doc:`API reference </content/concepts-and-reference/cpp-api-reference>` — a tour of every module.
 
 .. seealso::
 

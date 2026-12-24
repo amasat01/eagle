@@ -793,7 +793,7 @@ inline void validate_sidecar(const Sidecar& sc, const std::string& ctx) {
 
 // A lane partition ``[base, base + count)`` of a run over ``n`` lanes, in the units a launch of
 // ``sc`` counts: lanes for a box-free kernel, THREADS for a boxed one (``T`` lanes ``stride``
-// apart per thread; the thread count of a whole run is ``eagle._lane_bind.threads``'s).
+// apart per thread; the thread count of a whole run is ``eagle._sample_bind.threads``'s).
 // A boxed kernel owns whole spans of ``T * stride`` lanes, so a partition is expressible only
 // if it starts on a span and ends on one or at ``n``; any other is refused by name, never run
 // with lanes landing in the wrong partition. Returns ``{base, count}``.

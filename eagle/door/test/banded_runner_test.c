@@ -48,7 +48,7 @@ static void one_cap(eg_ctx* ctx, eg_unit* unit, const char* dir, int64_t cap) {
     const int32_t slots[5] = { S_T, S_V, S_X, S_TFINAL, S_TERM }, uslot[1] = { S_DT };
     double dt_real = 0.0; /* the cell of dt as the real the door converts back
                              to the same cell */
-    if (eg_banded_unpack(ctx, &dt, &dt_real, 1) != EG_OK) {
+    if (eg_emulated_unpack(ctx, &dt, sizeof dt, &dt_real, 1) != EG_OK) {
         check(0, "banded cell of dt unpacks to a real");
         return;
     }

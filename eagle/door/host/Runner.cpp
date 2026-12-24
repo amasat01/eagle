@@ -59,7 +59,7 @@ void compact(ActiveState& a, const Mask& mask) {
                       [&](std::int64_t i) { a.narrowed[static_cast<std::size_t>(i)] = mask.set(i); });
         bytes = a.narrowed.data();
     }
-    host::compact_lanes(bytes, true, a.map.data(), &a.count, a.n, a.threads > 0 ? a.threads : exec::host_max_threads(), a.scratch);
+    host::compact_samples(bytes, true, a.map.data(), &a.count, a.n, a.threads > 0 ? a.threads : exec::host_max_threads(), a.scratch);
     const std::uint32_t live = a.count;
     if (!a.reorder) return;
     std::int64_t live32 = 0;
@@ -171,8 +171,8 @@ void run_auto(eg_runner_s& runner, int threads, std::int64_t& iterations, std::i
     const std::int64_t cap_iterations
         = (cap + eagle::policy::kBandKMin - 1) / eagle::policy::kBandKMin + 1;
     std::int64_t k = eagle::policy::kBandK0, fin_at = first.finished, done = 0;
-    std::int64_t& word = *static_cast<std::int64_t*>(steps_cell(first));
-    word               = std::min(eagle::policy::kBandK0, cap);
+    std::int64_t word = std::min(eagle::policy::kBandK0, cap);    // each plan's steps word is set to it before its launch
+    set_steps(first, word);
     bool go = static_cast<std::int64_t>(first.finished) != n && cap > 0;
     ActiveState& a = runner.act;
     std::vector<Owned> owned;
@@ -187,7 +187,7 @@ void run_auto(eg_runner_s& runner, int threads, std::int64_t& iterations, std::i
     while (iterations < cap_iterations && go) {
         for (std::size_t i = 0; i < runner.plans.size(); ++i) {
             eg_plan_s& p = *runner.plans[i];
-            *static_cast<std::int64_t*>(steps_cell(p)) = word;
+            set_steps(p, word);
             if (!runner.active) {
                 host::run_plan(p, threads);
             } else if (a.count > 0) {
@@ -344,8 +344,9 @@ void runner_reset(Context& ctx, eg_runner_s* runner)
     for (eg_plan_s* p : runner->plans) {
         p->finished = 0;
         p->steps_word = 0;
-        if (p->device_counter != 0) device_zero(ctx, reinterpret_cast<void*>(p->device_counter), sizeof(unsigned));
-        if (p->device_steps != 0) device_zero(ctx, reinterpret_cast<void*>(p->device_steps), sizeof(std::int64_t));
+        if (p->device_counter != 0) device_zero(ctx, reinterpret_cast<void*>(p->device_counter), p->finished.bytes());
+        if (p->device_steps != 0)
+            device_zero(ctx, reinterpret_cast<void*>(p->device_steps), index_bytes(p->unit->slots[static_cast<std::size_t>(p->unit->finish.steps_slot)].dtype));
         for (const eg_plane_s* m : p->mix) {    // an AUTO group's mix counters
             const DLTensor& mt = m->tensor->dl_tensor;
             zero_memory(ctx, device, static_cast<char*>(mt.data) + mt.byte_offset, static_cast<std::size_t>(elements(mt)) * (mt.dtype.bits / 8));
@@ -462,7 +463,7 @@ void run_loop(Context& ctx, eg_runner_s* runner, eg_run_report* report)
     const Mask mask{ static_cast<const char*>(t.data) + t.byte_offset, static_cast<std::size_t>(t.dtype.bits / 8) };
     std::int64_t set = 0;
     for (std::int64_t i = 0; i < n; ++i) set += mask.set(i);
-    first.finished = static_cast<std::uint32_t>(set);
+    first.finished = set;
     const int threads = host::team_threads(ctx);
     std::int64_t launches = 0, compactions = 0, reorders = 0;
     const std::int64_t k = launch_steps(f, runner->plans.size());
@@ -470,7 +471,7 @@ void run_loop(Context& ctx, eg_runner_s* runner, eg_run_report* report)
     AutoOut aut;
     eg_run_report r{};
     const bool automatic = k == EG_STEPS_AUTO;
-    if (f.steps == EG_STEPS_AUTO && !automatic) *static_cast<std::int64_t*>(steps_cell(first)) = 1;    // a several-plan step: one step per launch
+    if (f.steps == EG_STEPS_AUTO && !automatic) set_steps(first, 1);    // a several-plan step: one step per launch
     if (automatic) {
         run_auto(*runner, threads, launches, compactions, reorders, aut, r);
     } else if (runner->active) {

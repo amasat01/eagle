@@ -12,7 +12,7 @@ from hawk.ext import IndexSet, Kind
 
 
 def solve_eigh(n):
-    """Per lane: ``A x = b`` and the eigenvalues of ``A`` (one thread per lane for n <= 32)."""
+    """Per sample: ``A x = b`` and the eigenvalues of ``A`` (one thread per sample for n <= 32)."""
     @hawk.kernel
     def kernel(A: Matrix[n, n], b: Vector[n], x: Mutable[Vector[n]], w: Mutable[Vector[n]], info: Mutable[Int32]):
         x, info = m.solve(A, b)
@@ -21,7 +21,7 @@ def solve_eigh(n):
 
 
 def solve_only(n):
-    """Per lane ``A x = b``; past n = 32 hawk runs a team of threads on each matrix."""
+    """Per sample ``A x = b``; past n = 32 hawk runs a team of threads on each matrix."""
     @hawk.kernel
     def kernel(A: Matrix[n, n], b: Vector[n], x: Mutable[Vector[n]], info: Mutable[Int32]):
         x, info = m.solve(A, b)
@@ -70,9 +70,9 @@ def ordered_sum(key: Index, v: Scalar, rs: Mutable["node"]):
 
 
 def total(policy, samples):
-    """The sum of ``samples`` lanes under ``policy`` (auto, ordered or compensated), one key."""
+    """The sum of ``samples`` values under ``policy`` (auto, ordered or compensated), one key."""
     @hawk.kernel
-    def kernel(lane: Grid["key", "sample":samples], x: Scalar) -> Scalar:
+    def kernel(sample: Grid["key", "sample":samples], x: Scalar) -> Scalar:
         return hawk.sum(x, over="sample", contract=policy)
     return kernel
 
@@ -86,7 +86,7 @@ def total_cell(policy, samples):
 
 
 # The contraction of the thread box: y[sample, unit] = sum over row of w[row, unit] * f[row, sample], 64 x 64 tables.
-ROWS, UNITS, SAMPLES = 64, 64, 1024        # 65536 lanes
+ROWS, UNITS, SAMPLES = 64, 64, 1024        # 65536 samples
 
 
 @hawk.kernel
@@ -162,7 +162,7 @@ def loop_segmented(k: Mutable[Index], count: Scalar, v: Mutable[Scalar], termina
 
 
 def loop_want(v, n, k, jump=False):
-    """The reference after ``n`` steps of each lane (NumPy)."""
+    """The reference after ``n`` steps of each sample (NumPy)."""
     import numpy as np
 
     a, bias = v.astype(np.float64).copy(), np.asarray([0.0, 1.0, 2.0])[k] * 1e-3

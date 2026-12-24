@@ -242,7 +242,7 @@ TEST(HostPluginTest, DlopenConsolidateRunLookup)
 }
 
 // A lookup's handle carries the table's OWN element count, not the run's n: the fixture
-// reads its K off the handle, so a run of 40 lanes over a 16-entry table gathers tab[i % 16].
+// reads its K off the handle, so a run of 40 samples over a 16-entry table gathers tab[i % 16].
 TEST(HostPluginTest, LookupHandleCarriesTheTableCount)
 {
     const std::int32_t n = 40;

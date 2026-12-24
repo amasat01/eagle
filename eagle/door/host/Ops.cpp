@@ -4,7 +4,7 @@
 // (eagle/reduce/canonical.h) over each column of an (columns, n) samples-last
 // plane; the host runs the same ordered tree for every policy, bitwise
 // independent of the thread count. A minimum or maximum asked for its position
-// folds pairs (value, lane) through the same tree, so the position costs no
+// folds pairs (value, index) through the same tree, so the position costs no
 // second pass over the plane. Copy is a byte copy of two planes of one
 // shape and dtype.
 #include "eagle/door/host/Ops.h"
@@ -29,13 +29,13 @@ namespace host {
 
 namespace {
 
-enum Code : std::int32_t { kF32, kF64, kI32, kI64, kU8, kU32, kNone };
+enum Code : std::int32_t { kF32, kF64, kI32, kI64, kU8, kU32, kU64, kNone };
 
 Code code_of(const DLDataType& t) {
     if (t.lanes != 1) return kNone;
     if (t.code == kDLFloat) return t.bits == 32 ? kF32 : t.bits == 64 ? kF64 : kNone;
     if (t.code == kDLInt) return t.bits == 32 ? kI32 : t.bits == 64 ? kI64 : kNone;
-    if (t.code == kDLUInt) return t.bits == 32 ? kU32 : kNone;
+    if (t.code == kDLUInt) return t.bits == 32 ? kU32 : t.bits == 64 ? kU64 : kNone;
     return t.code == kDLBool && t.bits == 8 ? kU8 : kNone;
 }
 
@@ -114,16 +114,16 @@ void columns(const ReduceOp& r, int threads) {
     }
 }
 
-/** @brief A sample with its lane: what the fold of a minimum or maximum with position carries. */
+/** @brief A sample with its index: what the fold of a minimum or maximum with position carries. */
 template <class T>
 struct Ranked {
     T value;
-    idx_t lane;
-    constexpr Ranked(int = 0) : value(T(0)), lane(0) {}
-    constexpr Ranked(T v, idx_t l) : value(v), lane(l) {}
+    idx_t index;
+    constexpr Ranked(int = 0) : value(T(0)), index(0) {}
+    constexpr Ranked(T v, idx_t l) : value(v), index(l) {}
 };
 
-/** @brief Column ``p`` as ``in(i)``, each sample ranked by its lane; a NaN gets lane ``n``, the lane no sample has. */
+/** @brief Column ``p`` as ``in(i)``, each sample ranked by its index; a NaN gets index ``n``, the index no sample has. */
 template <class T>
 struct RankedColumn {
     const T* p;
@@ -135,8 +135,8 @@ struct RankedColumn {
     }
 };
 
-/** @brief The winner of two ranked samples: the larger value (@p Max) or the smaller; equal values go to the lower lane; a NaN
- *  (lane ``n``, value NaN) loses to every other sample, and two NaNs give the first. Associative, so the canonical tree's
+/** @brief The winner of two ranked samples: the larger value (@p Max) or the smaller; equal values go to the lower index; a NaN
+ *  (index ``n``, value NaN) loses to every other sample, and two NaNs give the first. Associative, so the canonical tree's
  *  shape cannot change the winner. */
 template <class T, bool Max>
 struct Best {
@@ -145,12 +145,12 @@ struct Best {
             if (std::isnan(b.value)) return a;
             if (std::isnan(a.value)) return b;
         }
-        if (a.value == b.value) return a.lane <= b.lane ? a : b;
+        if (a.value == b.value) return a.index <= b.index ? a : b;
         return (Max ? a.value > b.value : a.value < b.value) ? a : b;
     }
 };
 
-/** @brief Each column's winner into out and its lane into index. */
+/** @brief Each column's winner into out and the index of its sample into index. */
 template <class T, bool Max>
 void ranked_columns(const ReduceOp& r, int threads) {
     namespace canon = eagle::reduce::canonical;
@@ -161,44 +161,44 @@ void ranked_columns(const ReduceOp& r, int threads) {
         const RankedColumn<T> x{ in + j * r.n, static_cast<idx_t>(r.n) };
         const Ranked<T> best = canon::partialRange<Ranked<T>, Best<T, Max>>(x, 0, r.n, {}, threads).value();
         out[j] = best.value;
-        index[j] = static_cast<std::int32_t>(best.lane);
+        index[j] = static_cast<std::int32_t>(best.index);
     }
 }
 
-/** @brief Column ``p`` of the rows of a cell as ``in(i)``: each row's value ranked by the lane that won it; a NaN row (no winner) has lane ``none``. */
+/** @brief Column ``p`` of the rows of a cell as ``in(i)``: each row's value ranked by the index that won it; a NaN row (no winner) has index ``none``. */
 template <class T>
 struct RankedRows {
     const T* p;
-    const T* lanes;
+    const T* winners;
     idx_t none;
     Ranked<T> operator()(idx_t i) const {
         const T v = p[i];
         if constexpr (std::is_floating_point_v<T>) {
             if (std::isnan(v)) return { v, none };
         }
-        return { v, static_cast<idx_t>(lanes[i]) };
+        return { v, static_cast<idx_t>(winners[i]) };
     }
 };
 
-/** @brief The cell's fold over its rows: the winner of (value, lane) pairs through the canonical tree, written as its value, or as its lane
+/** @brief The cell's fold over its rows: the winner of (value, index) pairs through the canonical tree, written as its value, or as its index
  *  (the sample count when no row has a winner) when the cell takes the position. */
 template <class T, bool Max>
 void ranked_rows_columns(const ReduceOp& r, int threads) {
     namespace canon = eagle::reduce::canonical;
     const T* in = data_of<T>(*r.in) + r.first;
-    const T* lanes = data_of<T>(*r.lanes) + r.first;
+    const T* winners = data_of<T>(*r.winners) + r.first;
     T* out = mut_data_of<T>(*r.out);
     const idx_t none = static_cast<idx_t>(r.samples);
     for (std::int64_t j = 0; j < r.cols; ++j) {
-        const RankedRows<T> x{ in + j * r.n, lanes + j * r.n, none };
+        const RankedRows<T> x{ in + j * r.n, winners + j * r.n, none };
         const Ranked<T> best = canon::partialRange<Ranked<T>, Best<T, Max>>(x, 0, r.n, {}, threads).value();
-        out[j] = r.position ? static_cast<T>(best.lane) : best.value;
+        out[j] = r.position ? static_cast<T>(best.index) : best.value;
     }
 }
 
 template <class T>
 void ranked_by_op(const ReduceOp& r, int threads) {
-    if (r.lanes != nullptr) {
+    if (r.winners != nullptr) {
         if (r.op == EG_REDUCE_MAX) ranked_rows_columns<T, true>(r, threads);
         else ranked_rows_columns<T, false>(r, threads);
         return;
@@ -228,7 +228,7 @@ struct LogicalOr {
 
 template <class T>
 void by_op(const ReduceOp& r, int threads) {
-    if (r.index != nullptr || r.lanes != nullptr) return ranked_by_op<T>(r, threads);
+    if (r.index != nullptr || r.winners != nullptr) return ranked_by_op<T>(r, threads);
     if (r.op == EG_REDUCE_SUM) columns<T, aether::SumOp<T>>(r, threads);
     else if (r.op == EG_REDUCE_MAX) columns<T, aether::MaxOp<T>>(r, threads);
     else columns<T, eagle::reduce::canonical::MinOp<T>>(r, threads);
@@ -236,8 +236,18 @@ void by_op(const ReduceOp& r, int threads) {
 
 }  // namespace
 
-/** @brief Check a reduce request; refuses as eg_reduce states. */
+/** @brief Check a reduce request of the caller: its handles, then the request (reduce_of). */
 ReduceOp reduce_check(const Context& ctx, const eg_reduce_desc& desc)
+{
+    check_handle(ctx.planes, desc.in, "eg_reduce_desc.in");
+    check_handle(ctx.planes, desc.out, "eg_reduce_desc.out");
+    if (desc.index != nullptr) check_handle(ctx.planes, desc.index, "eg_reduce_desc.index");
+    if (desc.comp != nullptr) check_handle(ctx.planes, desc.comp, "eg_reduce_desc.comp");
+    return reduce_of(desc);
+}
+
+/** @brief Check a reduce over planes that are known handles (the caller's, checked, or a plan's own); refuses as eg_reduce states. */
+ReduceOp reduce_of(const eg_reduce_desc& desc)
 {
     if (desc.flags & ~EG_REDUCE_PAIR)
         refuse(EG_BAD_REQUEST, "eg_reduce_desc.flags: unknown bits " + std::to_string(desc.flags & ~EG_REDUCE_PAIR));
@@ -246,9 +256,7 @@ ReduceOp reduce_check(const Context& ctx, const eg_reduce_desc& desc)
     if (desc.op < EG_REDUCE_SUM || desc.op > EG_REDUCE_ANY)
         refuse(EG_BAD_REQUEST, "unknown reduce op " + std::to_string(desc.op));
     if (desc.index != nullptr && desc.op != EG_REDUCE_MIN && desc.op != EG_REDUCE_MAX)
-        refuse(EG_BAD_REQUEST, "eg_reduce: index (a position) takes op MIN or MAX only; a sum, an all or an any has no single lane");
-    check_handle(ctx.planes, desc.in, "eg_reduce_desc.in");
-    check_handle(ctx.planes, desc.out, "eg_reduce_desc.out");
+        refuse(EG_BAD_REQUEST, "eg_reduce: index (a position) takes op MIN or MAX only; a sum, an all or an any has no single sample");
     ReduceOp r;
     r.in = desc.in;
     r.out = desc.out;
@@ -279,24 +287,22 @@ ReduceOp reduce_check(const Context& ctx, const eg_reduce_desc& desc)
     if (mask_op != (code == kU8))
         refuse(EG_NOT_WRITTEN, mask_op ? std::string("eg_reduce: op ") + (r.op == EG_REDUCE_ALL ? "ALL" : "ANY") + " takes a bool plane"
                                        : "eg_reduce: a bool plane takes op ALL or ANY only");
-    if (code == kU32 && r.op != EG_REDUCE_MIN && r.op != EG_REDUCE_MAX)
-        refuse(EG_NOT_WRITTEN, "eg_reduce: dtype uint32 is served by ops MIN and MAX only");
+    if ((code == kU32 || code == kU64) && r.op != EG_REDUCE_MIN && r.op != EG_REDUCE_MAX)
+        refuse(EG_NOT_WRITTEN, std::string("eg_reduce: dtype ") + (code == kU32 ? "uint32" : "uint64") + " is served by ops MIN and MAX only");
     if (desc.index != nullptr) {
-        check_handle(ctx.planes, desc.index, "eg_reduce_desc.index");
         const DLTensor& x = desc.index->tensor->dl_tensor;
         if (x.dtype.code != kDLInt || x.dtype.bits != 32 || x.dtype.lanes != 1)
             refuse(EG_BAD_REQUEST, "eg_reduce: index must be an int32 plane");
         if (x.ndim != 1 || x.shape[0] != r.cols)
             refuse(EG_BAD_REQUEST, "eg_reduce: index must have shape (" + std::to_string(r.cols) + ",)");
         if (r.n > std::numeric_limits<std::int32_t>::max())
-            refuse(EG_BAD_REQUEST, "eg_reduce: index names a lane in 32 bits; more than 2^31 - 1 samples");
+            refuse(EG_BAD_REQUEST, "eg_reduce: index names a sample in 32 bits; more than 2^31 - 1 samples");
         check_access(*desc.index, true, "eg_reduce index");
         if (overlaps(x, in) || overlaps(x, out)) refuse(EG_BAD_REQUEST, "eg_reduce: index overlaps another plane");
         r.index = desc.index;
     }
     const bool fsum = r.op == EG_REDUCE_SUM && (code == kF32 || code == kF64);
     if (desc.comp != nullptr) {
-        check_handle(ctx.planes, desc.comp, "eg_reduce_desc.comp");
         if (!fsum) refuse(EG_NOT_WRITTEN, "eg_reduce: comp takes a float32 or float64 sum");
         const DLTensor& c = desc.comp->tensor->dl_tensor;
         if (!same_dtype(c.dtype, in.dtype)) refuse(EG_BAD_REQUEST, "eg_reduce: comp dtype differs from in");
@@ -314,14 +320,13 @@ ReduceOp reduce_check(const Context& ctx, const eg_reduce_desc& desc)
     return r;
 }
 
-ReduceOp cell_reduce_check(const Context& ctx, eg_reduce_desc desc,
-    bool position, std::int64_t samples)
+ReduceOp cell_reduce_check(eg_reduce_desc desc, bool position, std::int64_t samples)
 {
-    eg_plane* lanes = desc.op == EG_REDUCE_SUM ? nullptr : desc.comp;
-    if (lanes != nullptr) desc.comp = nullptr;
-    ReduceOp r = reduce_check(ctx, desc);
-    if (lanes != nullptr) {    // the rows carry the lane that won each: fold pairs
-        r.lanes = lanes;
+    eg_plane* winners = desc.op == EG_REDUCE_SUM ? nullptr : desc.comp;
+    if (winners != nullptr) desc.comp = nullptr;
+    ReduceOp r = reduce_of(desc);    // the plan's own rows and bound cell planes (Context.h: plan-held planes)
+    if (winners != nullptr) {    // the rows carry the sample that won each: fold pairs
+        r.winners = winners;
         r.position = position;
         r.samples = samples;
     }
@@ -337,6 +342,7 @@ void reduce_exec(const ReduceOp& r, int threads) {
         case kI32: by_op<std::int32_t>(r, threads); break;
         case kI64: by_op<std::int64_t>(r, threads); break;
         case kU32: by_op<std::uint32_t>(r, threads); break;
+        case kU64: by_op<std::uint64_t>(r, threads); break;
         default:
             if (r.op == EG_REDUCE_ANY) mask_columns<LogicalOr>(r, threads);
             else mask_columns<aether::LogicalAndOp>(r, threads);
@@ -379,7 +385,7 @@ void fold_plan(const eg_plan_s& plan, int threads, std::int64_t first_row, std::
         d.comp = plan.comps[i];
         d.out = plan.bindings[c.slot].plane;
         d.op = c.op;
-        ReduceOp r = cell_reduce_check(*plan.ctx, d, c.position, plan.n_samples);
+        ReduceOp r = cell_reduce_check(d, c.position, plan.n_samples);
         if (end_row > first_row) {
             r.first = first_row;
             r.n = end_row - first_row;
@@ -392,6 +398,7 @@ void fold_plan(const eg_plan_s& plan, int threads, std::int64_t first_row, std::
             case kI32: write_identity<std::int32_t>(r); break;
             case kI64: write_identity<std::int64_t>(r); break;
             case kU32: write_identity<std::uint32_t>(r); break;
+            case kU64: write_identity<std::uint64_t>(r); break;
             default: write_identity<std::uint8_t>(r);
         }
     }
@@ -486,16 +493,16 @@ void scan_form(
         scan_identity<T>(op), exclusive, threads);
 }
 
-/** A value with the lane that holds it: what a minimum or maximum scan folds to
+/** A value with the index of the sample that holds it: what a minimum or maximum scan folds to
  * name its winner, as the positioned reduce folds pairs. */
 template<class T>
 struct Candidate {
     T value;
-    std::int32_t lane;
+    std::int32_t index;
 };
 
 /** The fold of candidates, the one definition of "winner" (the scan's, and the
- * reverse's through it): the smaller (@p Low) or larger value, the lower lane
+ * reverse's through it): the smaller (@p Low) or larger value, the lower index
  * among equal values, a NaN never. */
 template<class T, bool Low>
 struct ScanWinner {
@@ -507,11 +514,11 @@ struct ScanWinner {
             return b;
         if (Low ? a.value < b.value : a.value > b.value)
             return a;
-        return b.lane < a.lane ? b : a;
+        return b.index < a.index ? b : a;
     }
 };
 
-/** The input of a winner scan: each element with its own lane. */
+/** The input of a winner scan: each element with its own index. */
 template<class T>
 struct CandidatesOf {
     const T* p;
@@ -523,49 +530,49 @@ struct CandidatesOf {
     }
 };
 
-/** The output of a winner scan: a value plane and a lane plane, read and
+/** The output of a winner scan: a value plane and an index plane, read and
  * written as one candidate per element. */
 template<class T>
 struct CandidatesTo {
     T* values;
-    std::int32_t* lanes;
+    std::int32_t* winners;
     idx_t n;
     struct Slot {
         T* value;
-        std::int32_t* lane;
-        operator Candidate<T>() const { return { *value, *lane }; }
+        std::int32_t* index;
+        operator Candidate<T>() const { return { *value, *index }; }
         Slot& operator=(const Candidate<T>& c)
         {
             *value = c.value;
-            *lane  = c.lane;
+            *index = c.index;
             return *this;
         }
     };
     idx_t samples() const { return n; }
-    Slot operator()(idx_t i) const { return { values + i, lanes + i }; }
+    Slot operator()(idx_t i) const { return { values + i, winners + i }; }
 };
 
 template<class T, bool Low>
-void scan_winner_form(const T* from, T* to, std::int32_t* lanes, idx_t n,
+void scan_winner_form(const T* from, T* to, std::int32_t* winners, idx_t n,
     bool exclusive, int threads)
 {
     const Candidate<T> identity{ scan_identity<T>(
                                      Low ? EG_SCAN_MIN : EG_SCAN_MAX),
         static_cast<std::int32_t>(n) };
     scan_blocks<Candidate<T>, ScanWinner<T, Low>>(CandidatesOf<T>{ from, n },
-        CandidatesTo<T>{ to, lanes, n }, n, identity, exclusive, threads);
+        CandidatesTo<T>{ to, winners, n }, n, identity, exclusive, threads);
 }
 
 /** @brief The values and running winners of a minimum (@p op MIN) or maximum
  * scan of @p from. */
 template<class T>
-void scan_winner_by_op(const T* from, T* to, std::int32_t* lanes, idx_t n,
+void scan_winner_by_op(const T* from, T* to, std::int32_t* winners, idx_t n,
     eg_scan_op op, bool exclusive, int threads)
 {
     if (op == EG_SCAN_MIN)
-        scan_winner_form<T, true>(from, to, lanes, n, exclusive, threads);
+        scan_winner_form<T, true>(from, to, winners, n, exclusive, threads);
     else
-        scan_winner_form<T, false>(from, to, lanes, n, exclusive, threads);
+        scan_winner_form<T, false>(from, to, winners, n, exclusive, threads);
 }
 
 template <class T>
@@ -587,7 +594,7 @@ void scan_by_op(const ScanOp& s, int threads) {
 /** The adjoint of a sum scan: out[k] folds in[0..k] (in[0..k-1] exclusive), so
  * in[i] reaches the outputs from i (from i + 1) on and its adjoint is the sum
  * of dy[i..] (dy[i + 1..]): the forward scan run over the adjoint read from the
- * last lane to the first. */
+ * last sample to the first. */
 template<class T>
 void scan_sum_pullback(const ScanOp& s, const T* dy, T* bar, int threads)
 {
@@ -633,7 +640,7 @@ ScanOp scan_check(const Context& ctx, const eg_scan_desc& desc)
         if (desc.op == EG_SCAN_SUM)
             refuse(EG_BAD_REQUEST,
                 "eg_scan: index (a winner) takes op MIN or MAX only; a sum has "
-                "no single lane");
+                "no single sample");
         check_handle(ctx.planes, desc.index, "eg_scan_desc.index");
         const DLTensor& x = desc.index->tensor->dl_tensor;
         if (x.dtype.code != kDLInt || x.dtype.bits != 32 || x.dtype.lanes != 1)
@@ -674,12 +681,12 @@ void scan_exec(const ScanOp& s, int threads) {
 namespace {
 
 /** The adjoint of a minimum or maximum scan: out[k] is the running winner of
- * in[0..k] (in[0..k-1] exclusive), the lowest lane among equals, and the
+ * in[0..k] (in[0..k-1] exclusive), the lowest sample among equals, and the
  * adjoint of out[k] goes to it. Winners never decrease, so each receives one
- * contiguous run of dy, added in lane order by this one pass: the same bits at
+ * contiguous run of dy, added in sample order by this one pass: the same bits at
  * any thread count. The winners are @p winners, the plane the forward wrote, or
- * when it wrote none the forward's own winner scan over @p in. A lane with no
- * winner (the lane count: the exclusive scan's first output, or a prefix of
+ * when it wrote none the forward's own winner scan over @p in. A sample with no
+ * winner (the sample count: the exclusive scan's first output, or a prefix of
  * nothing but NaN) passes nothing. */
 template<class T>
 void scan_extremum_pullback(const ScanOp& s, const T* in, const T* dy, T* bar,
@@ -732,17 +739,17 @@ void scan_pullback(const ScanOp& s, const char* in, const char* dy, char* bar,
 }
 
 namespace {
-/** The fewest lanes for which the parallel predicate, scan and scatter beat one pass on one thread (measured on the host here:
- *  at 10,000 lanes the hand-off between threads costs several times the pass). */
-constexpr std::int64_t kParallelCompactLanes = 1 << 16;
+/** The fewest samples for which the parallel predicate, scan and scatter beat one pass on one thread (measured on the host here:
+ *  at 10,000 samples the hand-off between threads costs several times the pass). */
+constexpr std::int64_t kParallelCompactSamples = 1 << 16;
 }  // namespace
 
 /** @brief The compaction: the predicate, the scan and the scatter of ``filtering::compactHost`` over a scratch of its size. */
-void compact_lanes(const std::uint8_t* mask, bool drop, std::int32_t* kept, std::uint32_t* count, std::int64_t n, int threads,
+void compact_samples(const std::uint8_t* mask, bool drop, std::int32_t* kept, std::uint32_t* count, std::int64_t n, int threads,
                    std::vector<std::uint64_t>& scratch) {
-    // One thread, or too few lanes for the hand-off between threads to pay: one pass over the mask gives the same list the
-    // predicate, scan and scatter give (ascending lanes), without the scan's two extra passes or any working memory.
-    if (threads <= 1 || n < kParallelCompactLanes) {
+    // One thread, or too few samples for the hand-off between threads to pay: one pass over the mask gives the same list the
+    // predicate, scan and scatter give (ascending samples), without the scan's two extra passes or any working memory.
+    if (threads <= 1 || n < kParallelCompactSamples) {
         std::uint32_t live = 0;
         if (drop) {
             for (std::int64_t i = 0; i < n; ++i)
@@ -778,7 +785,7 @@ CompactOp compact_check(const Context& ctx, const eg_compact_desc& desc)
     axes(kept, "kept");
     axes(count, "count");
     const bool mask = keep.dtype.lanes == 1 && keep.dtype.bits == 8 && keep.dtype.code == kDLBool;
-    if (!mask) refuse(EG_BAD_REQUEST, "eg_compact: keep must be a bool plane (one byte per lane)");
+    if (!mask) refuse(EG_BAD_REQUEST, "eg_compact: keep must be a bool plane (one byte per sample)");
     const bool index = kept.dtype.lanes == 1 && kept.dtype.bits == 32 && (kept.dtype.code == kDLInt || kept.dtype.code == kDLUInt);
     if (!index) refuse(EG_BAD_REQUEST, "eg_compact: kept must be an int32 or uint32 plane");
     if (kept.shape[0] != keep.shape[0]) refuse(EG_BAD_REQUEST, "eg_compact: kept extent differs from keep");
@@ -802,7 +809,7 @@ CompactOp compact_check(const Context& ctx, const eg_compact_desc& desc)
 /** @brief Run a checked compaction. */
 void compact_exec(const CompactOp& c, int threads) {
     std::vector<std::uint64_t> scratch;
-    compact_lanes(data_of<std::uint8_t>(*c.keep), false, mut_data_of<std::int32_t>(*c.kept), mut_data_of<std::uint32_t>(*c.count), c.n, threads, scratch);
+    compact_samples(data_of<std::uint8_t>(*c.keep), false, mut_data_of<std::int32_t>(*c.kept), mut_data_of<std::uint32_t>(*c.count), c.n, threads, scratch);
 }
 
 namespace {
@@ -869,15 +876,21 @@ std::string dropped_adds(const eg_plan_s& plan, const StageFacts& st,
         + of;
 }
 
-/** @brief Check a sort request; refuses as eg_order_by_key states. */
+/** @brief Check a sort request of the caller: its handles, then the request (order_of). */
 OrderOp order_check(const Context& ctx, const eg_order_desc& desc)
+{
+    check_handle(ctx.planes, desc.keys, "eg_order_desc.keys");
+    check_handle(ctx.planes, desc.order, "eg_order_desc.order");
+    check_handle(ctx.planes, desc.starts, "eg_order_desc.starts");
+    return order_of(desc);
+}
+
+/** @brief Check a sort over planes that are known handles (the caller's, checked, or a plan's own); refuses as eg_order_by_key states. */
+OrderOp order_of(const eg_order_desc& desc)
 {
     if (desc.flags != 0)
         refuse(EG_BAD_REQUEST,
             "eg_order_desc.flags: unknown bits " + std::to_string(desc.flags));
-    check_handle(ctx.planes, desc.keys, "eg_order_desc.keys");
-    check_handle(ctx.planes, desc.order, "eg_order_desc.order");
-    check_handle(ctx.planes, desc.starts, "eg_order_desc.starts");
     const DLTensor& keys   = desc.keys->tensor->dl_tensor;
     const DLTensor& order  = desc.order->tensor->dl_tensor;
     const DLTensor& starts = desc.starts->tensor->dl_tensor;
@@ -1031,11 +1044,11 @@ ReorderOp reorder_check(const Context& ctx, const eg_reorder_desc& desc)
             refuse(EG_BAD_REQUEST,
                 "eg_reorder: " + name
                     + " is a cell, a reorder runs along "
-                      "the lane axis, its last");
+                      "the sample axis, its last");
         if (t.shape[t.ndim - 1] != r.n)
             refuse(EG_BAD_REQUEST,
                 "eg_reorder: " + name + " has "
-                    + std::to_string(t.shape[t.ndim - 1]) + " lanes, order has "
+                    + std::to_string(t.shape[t.ndim - 1]) + " samples, order has "
                     + std::to_string(r.n));
         check_access(*desc.planes[p], true, ("eg_reorder " + name).c_str());
         if (overlaps(t, order))
@@ -1065,7 +1078,7 @@ void reorder_exec(const ReorderOp& r, int threads)
                 + " entries of order are outside [0, " + std::to_string(r.n)
                 + ")");
     // A plane of a vector value is (rows..., n), samples last: each row is a
-    // plane of n lanes moved by the same order.
+    // plane of n samples moved by the same order.
     std::vector<filtering::ReorderPlane> planes;
     std::uint32_t widest = 1;
     for (const eg_plane_s* p : r.planes) {

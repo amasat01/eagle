@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
 /*
- * The door's device rows: a device context, a device unit loaded from the device fixture (a fatbin for sm_61), one
+ * The door's device rows: a device context, a device unit loaded from the device fixture (a fatbin for FIXTURE_ARCH), one
  * plain DEVICE launch against a plain-C oracle (bitwise), and every DEVICE refusal by status and reason. The
  * host fixture's units serve the refusals of the features a DEVICE plan does not run yet.
  *
@@ -446,7 +446,7 @@ static eg_status bind(eg_ctx* ctx, eg_plan* p, eg_plane* y, eg_plane* x, eg_plan
     return eg_bind(ctx, p, &b);
 }
 
-/* eg_set_count on a DEVICE prefix set: the write is queued on the stream (no sync between it and the launches); the lanes below
+/* eg_set_count on a DEVICE prefix set: the write is queued on the stream (no sync between it and the launches); the samples below
  * the count take the new values and the rest keep theirs, against the plain-C values bitwise. */
 static void set_count_device(eg_ctx* ctx, const char* dev_lib) {
     enum { SM = 64 };
@@ -493,8 +493,8 @@ static void set_count_device(eg_ctx* ctx, const char* dev_lib) {
     ok = ok && eg_set_count(ctx, p, 0) == EG_OK && eg_launch(ctx, p, NULL) == EG_OK && eg_sync(ctx) == EG_OK;
     cudaMemcpy(got, dy, sizeof(got), cudaMemcpyDeviceToHost);
     ok = ok && memcmp(got, want, sizeof(got)) == 0;
-    if (!ok) printf("      lane 0 %.17g (want %.17g), lane 40 %.17g (want %.17g)\n", got[0], want[0], got[40], want[40]);
-    check(ok, "eg_set_count on a DEVICE prefix set: lanes below the count take the new values, the others keep theirs bitwise, 0 runs nothing");
+    if (!ok) printf("      sample 0 %.17g (want %.17g), sample 40 %.17g (want %.17g)\n", got[0], want[0], got[40], want[40]);
+    check(ok, "eg_set_count on a DEVICE prefix set: samples below the count take the new values, the others keep theirs bitwise, 0 runs nothing");
     ok = refused(eg_set_count(ctx, p, SM + 1), EG_BAD_REQUEST, ctx, "above the sample count's 64 entries");
     cudaMemcpy(&cell, dc, sizeof(cell), cudaMemcpyDeviceToHost);
     check(ok && cell == 0, "eg_set_count above the capacity on a DEVICE plan: refused BAD_REQUEST, the cell unchanged");
@@ -513,7 +513,7 @@ static void set_count_device(eg_ctx* ctx, const char* dev_lib) {
             ok = ok && memcmp(got, want, sizeof(got)) == 0;
         }
         check(ok, "a DEVICE graph of a prefix set recorded at count 40 replays at 40, 10, 0 and the capacity 64 (eg_set_count between replays, no new recording): "
-                  "lanes below the count new, the others old, bitwise == the plain-C values");
+                  "samples below the count new, the others old, bitwise == the plain-C values");
         eg_graph_free(ctx, g);
     }
     if (p) eg_plan_free(ctx, p);
@@ -575,7 +575,7 @@ static void host_steps_in_graph(eg_ctx* ctx, const char* dev_lib, const char* ho
     ok = ok && ticks == 1 && memcmp(got, want, sizeof(got)) == 0;
     check(ok, "host steps: the eager sequence (device plan, host plan, device plan) gives the chained values and one tick");
     ticks = 0;
-    cudaMemset(d1, 0, sizeof(got));    /* the legacy stream is not ordered against the context's stream: settle the reset first */
+    cudaMemset(d1, 0, sizeof(got));    /* settle the reset first */
     cudaMemset(d2, 0, sizeof(got));
     cudaDeviceSynchronize();
     eg_graph* g = NULL;
@@ -596,10 +596,10 @@ static void host_steps_in_graph(eg_ctx* ctx, const char* dev_lib, const char* ho
     struct eg_graph_description desc;
     memset(&desc, 0, sizeof(desc));
     desc.struct_size = sizeof(desc);
-    check(ok && eg_graph_describe(ctx, g, &desc) == EG_OK && desc.n_nodes == 3 && desc.nodes[0].side == EG_GSIDE_DEVICE && desc.nodes[0].lanes == 0 &&
-              desc.nodes[1].kind == EG_GNODE_LAUNCH && desc.nodes[1].side == EG_GSIDE_HOST && desc.nodes[1].lanes == 1 &&
+    check(ok && eg_graph_describe(ctx, g, &desc) == EG_OK && desc.n_nodes == 3 && desc.nodes[0].side == EG_GSIDE_DEVICE && desc.nodes[0].n_samples == 0 &&
+              desc.nodes[1].kind == EG_GNODE_LAUNCH && desc.nodes[1].side == EG_GSIDE_HOST && desc.nodes[1].n_samples == 1 &&
               strcmp(desc.nodes[1].plane_names[0], "cell") == 0 && desc.nodes[1].plane_dtype[0] == (kDLInt | 64u << 8 | 1u << 16) && desc.nodes[2].side == EG_GSIDE_DEVICE,
-          "eg_graph_describe: the host launch between two device launches is a LAUNCH node on the host with the lanes its plan covers, its neighbours on the device");
+          "eg_graph_describe: the host launch between two device launches is a LAUNCH node on the host with the samples its plan covers, its neighbours on the device");
     /* a host step in a conditional arm or a WHILE body is refused by name before the capture: the driver rejects a host function node in a body graph */
     {
         for (int loop = 0; loop < 2; ++loop) {
@@ -809,7 +809,7 @@ static void host_nodes_device(eg_ctx* ctx, const char* dev_lib) {
     ok = ok && d.nodes[0].n_planes == 3 && strcmp(d.nodes[0].plane_names[0], "y") == 0 && strcmp(d.nodes[0].plane_names[1], "x") == 0 &&
          strcmp(d.nodes[0].plane_names[2], "index_count") == 0 && d.nodes[0].plane_dtype[0] == f64 && d.nodes[0].plane_dtype[1] == f64 &&
          d.nodes[0].plane_dtype[2] == u32 && d.nodes[0].plane_ndim[0] == 1 && d.nodes[0].plane_shape[0][0] == HN && d.nodes[0].plane_shape[2][0] == 1 &&
-         d.nodes[0].side == EG_GSIDE_DEVICE && d.nodes[0].lanes == 0 && d.nodes[1].side == EG_GSIDE_HOST && d.nodes[1].n_planes == 1 &&
+         d.nodes[0].side == EG_GSIDE_DEVICE && d.nodes[0].n_samples == 0 && d.nodes[1].side == EG_GSIDE_HOST && d.nodes[1].n_planes == 1 &&
          d.nodes[1].plane_dtype[0] == f64 && d.nodes[1].plane_shape[0][0] == HN && d.nodes[2].side == EG_GSIDE_DEVICE;
     check(ok, "eg_graph_describe of a device graph: each node's planes carry the unit slot name, the dtype and the shape, the launches are on the device and the host node on the host");
     ok = eg_record_begin(ctx) == EG_OK && eg_record_fork_begin(ctx) == EG_OK && eg_launch(ctx, a, NULL) == EG_OK && eg_record_fork_branch(ctx) == EG_OK;
@@ -834,22 +834,21 @@ static void host_kernel_between_segments(eg_ctx* ctx, const char* dev_lib, const
     check(load(ctx, dev_lib, "dprefix", 0xD6, &dp) == EG_OK && load(ctx, host_lib, "prefix", 0x92, &prefix) == EG_OK,
           "eg_unit_load dprefix (device) and prefix (host) for a host kernel between device segments");
     if (dp == NULL || prefix == NULL) return;
-    double x[2][HN], got[HN], want[2][HN], *hp1 = NULL, *hp2 = NULL, *pageable = NULL;
+    double x[2][HN], got[HN], want[2][HN], *hp1 = NULL, *hp2 = NULL;
     for (int k = 0; k < 2; ++k)
         for (int i = 0; i < HN; ++i) x[k][i] = 0.25 * i - 5.0 + 3.0 * k, want[k][i] = 8.0 * x[k][i] + 7.0;
     uint32_t count = HN, hcount = HN, *dc = NULL;
     double *dx = dev_doubles(x[0], HN), *d1 = dev_doubles(NULL, HN), *d2 = dev_doubles(NULL, HN), *d3 = dev_doubles(NULL, HN);
     int ok = cuda_ok(cudaMallocHost((void**)&hp1, sizeof(double) * HN), "cudaMallocHost 1") && cuda_ok(cudaMallocHost((void**)&hp2, sizeof(double) * HN), "cudaMallocHost 2") &&
              cuda_ok(cudaMalloc((void**)&dc, sizeof(count)), "cudaMalloc count") && cuda_ok(cudaMemcpy(dc, &count, sizeof(count), cudaMemcpyHostToDevice), "cudaMemcpy count");
-    pageable = (double*)malloc(sizeof(double) * HN);
-    struct tensor tx, t1, t2, t3, tc, th1, th2, thc, tpg;
+    struct tensor tx, t1, t2, t3, tc, th1, th2, thc;
     eg_plane *px = wrap(ctx, &tx, dx, 1, HN, 0, 1, 0), *p1 = wrap(ctx, &t1, d1, 1, HN, 0, 1, 0), *p2 = wrap(ctx, &t2, d2, 1, HN, 0, 1, 0),
              *p3 = wrap(ctx, &t3, d3, 1, HN, 0, 1, 0), *pc = wrap_typed(ctx, &tc, dc, kDLUInt, 32, 1, 1), *ph1 = ok ? wrap(ctx, &th1, hp1, 1, HN, 0, 0, 0) : NULL,
-             *ph2 = ok ? wrap(ctx, &th2, hp2, 1, HN, 0, 0, 0) : NULL, *phc = wrap_typed(ctx, &thc, &hcount, kDLUInt, 32, 1, 0), *ppg = wrap(ctx, &tpg, pageable, 1, HN, 0, 0, 0);
+             *ph2 = ok ? wrap(ctx, &th2, hp2, 1, HN, 0, 0, 0) : NULL, *phc = wrap_typed(ctx, &thc, &hcount, kDLUInt, 32, 1, 0);
     eg_plan *a = NULL, *h = NULL, *b = NULL;
     const int32_t slots[3] = { 0, 1, 2 };
     eg_plane *a_planes[3] = { p1, px, pc }, *h_planes[3] = { ph2, ph1, phc }, *b_planes[3] = { p3, p2, pc };
-    ok = ok && px && p1 && p2 && p3 && pc && ph1 && ph2 && phc && ppg && plan_n(ctx, dp, EG_STRUCTURE_DEVICE, HN, 0, NULL, NULL, &a) == EG_OK &&
+    ok = ok && px && p1 && p2 && p3 && pc && ph1 && ph2 && phc && plan_n(ctx, dp, EG_STRUCTURE_DEVICE, HN, 0, NULL, NULL, &a) == EG_OK &&
          plan_n(ctx, dp, EG_STRUCTURE_DEVICE, HN, 0, NULL, NULL, &b) == EG_OK && plan_n(ctx, prefix, EG_STRUCTURE_HOST_SERIAL, HN, 0, NULL, NULL, &h) == EG_OK &&
          bind_planes(ctx, a, 3, slots, a_planes) == EG_OK && bind_planes(ctx, b, 3, slots, b_planes) == EG_OK && bind_planes(ctx, h, 3, slots, h_planes) == EG_OK;
     check(ok, "a host kernel between device segments: two device plans, a host plan, pinned and device planes made and bound");
@@ -862,10 +861,9 @@ static void host_kernel_between_segments(eg_ctx* ctx, const char* dev_lib, const
     cudaDeviceSynchronize();
     eg_graph* g = NULL;
     ok = eg_record_begin(ctx) == EG_OK;
-    const int pageable_refused = ok && refused(eg_copy(ctx, p1, ppg), EG_BAD_REQUEST, ctx, "not page-locked");
     ok = ok && eg_launch(ctx, a, NULL) == EG_OK && eg_copy(ctx, p1, ph1) == EG_OK && eg_launch(ctx, h, NULL) == EG_OK && eg_copy(ctx, ph2, p2) == EG_OK &&
          eg_launch(ctx, b, NULL) == EG_OK && eg_record_end(ctx, NULL, &g) == EG_OK;
-    check(ok && pageable_refused, "the same five steps recorded in one device recording; a copy to a pageable plane while recording is refused by name and the recording stays open");
+    check(ok, "the same five steps recorded in one device recording");
     for (int k = 0; ok && k < 2; ++k) {    /* the device input changes between the replays */
         cudaMemcpy(dx, x[k], sizeof(x[k]), cudaMemcpyHostToDevice);
         ok = eg_graph_launch(ctx, g) == EG_OK && eg_sync(ctx) == EG_OK;
@@ -877,17 +875,188 @@ static void host_kernel_between_segments(eg_ctx* ctx, const char* dev_lib, const
     memset(&d, 0, sizeof(d));
     d.struct_size = sizeof(d);
     ok = ok && eg_graph_describe(ctx, g, &d) == EG_OK && d.n_nodes == 5 && d.nodes[0].side == EG_GSIDE_DEVICE && d.nodes[1].kind == EG_GNODE_COPY &&
-         d.nodes[2].kind == EG_GNODE_LAUNCH && d.nodes[2].side == EG_GSIDE_HOST && d.nodes[2].lanes == HN && d.nodes[3].kind == EG_GNODE_COPY && d.nodes[4].side == EG_GSIDE_DEVICE;
+         d.nodes[2].kind == EG_GNODE_LAUNCH && d.nodes[2].side == EG_GSIDE_HOST && d.nodes[2].n_samples == HN && d.nodes[3].kind == EG_GNODE_COPY && d.nodes[4].side == EG_GSIDE_DEVICE;
     int32_t flag = -1;
     ok = ok && eg_graph_node_toggleable(ctx, g, 2, &flag) == EG_OK && flag == 0;
-    check(ok, "its description: the host launch is a LAUNCH node on the host over the plan's lanes between two COPY nodes and two device launches");
+    check(ok, "its description: the host launch is a LAUNCH node on the host over the plan's samples between two COPY nodes and two device launches");
     if (g) eg_graph_free(ctx, g);
     eg_plan_free(ctx, a), eg_plan_free(ctx, h), eg_plan_free(ctx, b);
     eg_plane_free(ctx, px), eg_plane_free(ctx, p1), eg_plane_free(ctx, p2), eg_plane_free(ctx, p3), eg_plane_free(ctx, pc);
-    eg_plane_free(ctx, ph1), eg_plane_free(ctx, ph2), eg_plane_free(ctx, phc), eg_plane_free(ctx, ppg);
+    eg_plane_free(ctx, ph1), eg_plane_free(ctx, ph2), eg_plane_free(ctx, phc);
     eg_unit_free(ctx, dp), eg_unit_free(ctx, prefix);
-    cudaFreeHost(hp1), cudaFreeHost(hp2), free(pageable);
+    cudaFreeHost(hp1), cudaFreeHost(hp2);
     cudaFree(dx), cudaFree(d1), cudaFree(d2), cudaFree(d3), cudaFree(dc);
+}
+
+/* What a graph replays when the host side of its copies is plain memory: device x -> plain h1 (the graph stages it), a HOST launch h2 = 2 h1 + 1,
+ * plain h2 -> device y. 200 replays on changing input against the closed form 2 x + 1, at a size the driver copies at once and at one it streams;
+ * the plain arrays hold each replay's values after eg_sync. */
+static void staged_copies(eg_ctx* ctx, const char* host_lib) {
+    enum { REPLAYS = 200 };
+    static const int64_t sizes[2] = { 64, 1 << 17 };
+    eg_unit* prefix = NULL;
+    check(load(ctx, host_lib, "prefix", 0x92, &prefix) == EG_OK, "eg_unit_load prefix (host) for copies through plain host memory");
+    if (prefix == NULL) return;
+    for (int si = 0; si < 2; ++si) {
+        const int64_t n = sizes[si];
+        const size_t bytes = (size_t)n * sizeof(double);
+        double *in = malloc(bytes), *h1 = calloc((size_t)n, sizeof(double)), *h2 = calloc((size_t)n, sizeof(double)), *out = malloc(bytes);
+        double *dx = dev_doubles(NULL, (int)n), *dy = dev_doubles(NULL, (int)n);
+        uint32_t count = (uint32_t)n;
+        struct tensor tx, ty, t1, t2, tc;
+        eg_plane *px = wrap(ctx, &tx, dx, 1, n, 0, 1, 0), *py = wrap(ctx, &ty, dy, 1, n, 0, 1, 0), *p1 = wrap(ctx, &t1, h1, 1, n, 0, 0, 0),
+                 *p2 = wrap(ctx, &t2, h2, 1, n, 0, 0, 0), *pc = wrap_typed(ctx, &tc, &count, kDLUInt, 32, 1, 0);
+        eg_plan* h = NULL;
+        eg_graph* g = NULL;
+        const int32_t slots[3] = { 0, 1, 2 };
+        eg_plane* planes[3] = { p2, p1, pc };
+        int ok = in && h1 && h2 && out && px && py && p1 && p2 && pc && plan_n(ctx, prefix, EG_STRUCTURE_HOST_SERIAL, n, 0, NULL, NULL, &h) == EG_OK &&
+                 bind_planes(ctx, h, 3, slots, planes) == EG_OK;
+        ok = ok && eg_record_begin(ctx) == EG_OK && eg_copy(ctx, px, p1) == EG_OK && eg_launch(ctx, h, NULL) == EG_OK && eg_copy(ctx, p2, py) == EG_OK &&
+             eg_record_end(ctx, NULL, &g) == EG_OK;
+        if (!ok) reason_has(ctx, "(copies through plain host memory)"), (void)eg_record_abort(ctx);
+        struct eg_graph_description d;
+        memset(&d, 0, sizeof(d));
+        d.struct_size = sizeof(d);
+        const int described = ok && eg_graph_describe(ctx, g, &d) == EG_OK && d.n_nodes == 3 && d.nodes[0].kind == EG_GNODE_COPY && d.nodes[0].side == EG_GSIDE_DEVICE &&
+                              d.nodes[0].planes[0] == px && d.nodes[0].planes[1] == p1 && d.nodes[1].kind == EG_GNODE_LAUNCH && d.nodes[2].kind == EG_GNODE_COPY &&
+                              d.nodes[2].planes[0] == p2 && d.nodes[2].planes[1] == py;
+        eg_plane_free(ctx, p1), eg_plane_free(ctx, p2);    /* the graph holds the planes its copies read and write */
+        int wrong = 0;
+        for (int k = 0; ok && k < REPLAYS; ++k) {
+            for (int64_t i = 0; i < n; ++i) in[i] = k + 0.5 * (double)(i % 1000);
+            ok = cudaMemcpy(dx, in, bytes, cudaMemcpyHostToDevice) == cudaSuccess && eg_graph_launch(ctx, g) == EG_OK && eg_sync(ctx) == EG_OK &&
+                 cudaMemcpy(out, dy, bytes, cudaMemcpyDeviceToHost) == cudaSuccess;
+            int same = memcmp(h1, in, bytes) == 0;
+            for (int64_t i = 0; i < n; ++i) same = same && out[i] == 2.0 * in[i] + 1.0;
+            wrong += !same;
+        }
+        char what[240];
+        snprintf(what, sizeof(what), "device -> plain host memory -> HOST launch -> device, recorded in a device graph: %d replays of %lld doubles on changing input "
+                 "equal 2 x + 1", REPLAYS, (long long)n);
+        check(ok && wrong == 0, what);
+        check(described, "its description shows each copy through plain host memory as one COPY node over the caller's planes");
+        if (g) eg_graph_free(ctx, g);
+        eg_plan_free(ctx, h);
+        eg_plane_free(ctx, px), eg_plane_free(ctx, py), eg_plane_free(ctx, pc);
+        cudaFree(dx), cudaFree(dy);
+        free(in), free(h1), free(h2), free(out);
+    }
+    eg_unit_free(ctx, prefix);
+}
+
+/* A tensor whose release is counted: what holds a plane of it is seen by when the count moves. */
+struct counted_tensor {
+    struct tensor t;
+    int released;
+};
+
+static void count_release(struct DLManagedTensorVersioned* tensor) { ((struct counted_tensor*)tensor->manager_ctx)->released += 1; }
+
+static eg_plane* wrap_counted(eg_ctx* ctx, struct counted_tensor* c, double* data, int64_t n) {
+    c->released = 0;
+    eg_plane* p = wrap(ctx, &c->t, data, 1, n, 0, 0, 0);
+    c->t.managed.manager_ctx = c, c->t.managed.deleter = count_release;
+    return p;
+}
+
+/* What a staged copy holds: the caller's plane, from the copy to the end of the graph, or of the recording that is dropped. The caller frees its
+ * handles at once; the tensors are released once each, by eg_graph_free or eg_record_abort and not before. */
+static void staged_copy_holds(eg_ctx* ctx) {
+    enum { HN = 64 };
+    double x[HN], in[HN], out[HN];
+    for (int i = 0; i < HN; ++i) x[i] = in[i] = 0.25 * i - 3.0, out[i] = 0.0;
+    double *dx = dev_doubles(x, HN), *dy = dev_doubles(NULL, HN);
+    struct tensor tx, ty;
+    eg_plane *px = wrap(ctx, &tx, dx, 1, HN, 0, 1, 0), *py = wrap(ctx, &ty, dy, 1, HN, 0, 1, 0);
+    for (int dropped = 0; dropped < 2; ++dropped) {
+        struct counted_tensor ti, to;
+        eg_plane *pi = wrap_counted(ctx, &ti, in, HN), *po = wrap_counted(ctx, &to, out, HN);
+        eg_graph* g = NULL;
+        int ok = px && py && pi && po && eg_record_begin(ctx) == EG_OK && eg_copy(ctx, pi, py) == EG_OK && eg_copy(ctx, px, po) == EG_OK &&
+                 eg_plane_free(ctx, pi) == EG_OK && eg_plane_free(ctx, po) == EG_OK;
+        if (dropped) {
+            const int held = ti.released == 0 && to.released == 0;
+            ok = eg_record_abort(ctx) == EG_OK && ok && held;
+        } else {
+            ok = ok && eg_record_end(ctx, NULL, &g) == EG_OK && eg_graph_launch(ctx, g) == EG_OK && eg_sync(ctx) == EG_OK && memcmp(out, x, sizeof(x)) == 0;
+            const int held = ti.released == 0 && to.released == 0;
+            ok = g != NULL && eg_graph_free(ctx, g) == EG_OK && ok && held;
+        }
+        if (!(ti.released == 1 && to.released == 1)) printf("      released %d and %d times\n", ti.released, to.released);
+        check(ok && ti.released == 1 && to.released == 1,
+              dropped ? "plain host planes of copies in a recording, freed by the caller: each tensor is released once, by eg_record_abort"
+                      : "plain host planes of copies in a graph, freed by the caller: the graph runs, and each tensor is released once, by eg_graph_free");
+    }
+    eg_plane_free(ctx, px), eg_plane_free(ctx, py);
+    cudaFree(dx), cudaFree(dy);
+}
+
+/* A copy with plain host memory in a conditional arm or a WHILE body: the driver runs no host node there, so nothing can stage it, and it is refused
+ * naming the plane and the way out; the recording goes on without it and ends as a graph that runs. In a fork branch the copy is staged as anywhere
+ * else, and a HOST launch of another branch that reads its array is a race. */
+static void staged_copy_places(eg_ctx* ctx, const char* dev_lib, const char* host_lib) {
+    enum { HN = 64 };
+    double x[HN], got[HN], h[2][HN] = { { 0 } };
+    for (int i = 0; i < HN; ++i) x[i] = 0.25 * i - 3.0;
+    double *dx = dev_doubles(x, HN), *dy = dev_doubles(NULL, HN);
+    uint32_t one = 1, count = HN, *df = NULL, *dc = NULL;
+    cudaMalloc((void**)&df, sizeof(one)), cudaMalloc((void**)&dc, sizeof(count));
+    cudaMemcpy(df, &one, sizeof(one), cudaMemcpyHostToDevice), cudaMemcpy(dc, &count, sizeof(count), cudaMemcpyHostToDevice);
+    struct tensor tx, ty, th[2], tf, tc, thc;
+    eg_plane *px = wrap(ctx, &tx, dx, 1, HN, 0, 1, 0), *py = wrap(ctx, &ty, dy, 1, HN, 0, 1, 0), *pf = wrap_typed(ctx, &tf, df, kDLUInt, 32, 1, 1),
+             *pc = wrap_typed(ctx, &tc, dc, kDLUInt, 32, 1, 1), *phc = wrap_typed(ctx, &thc, &count, kDLUInt, 32, 1, 0);
+    eg_plane* ph[2] = { wrap(ctx, &th[0], h[0], 1, HN, 0, 0, 0), wrap(ctx, &th[1], h[1], 1, HN, 0, 0, 0) };
+    eg_unit *dp = NULL, *prefix = NULL;
+    eg_plan *a = NULL, *reader = NULL;
+    const int32_t slots[3] = { 0, 1, 2 };
+    eg_plane *a_planes[3] = { py, px, pc }, *reader_planes[3] = { ph[1], ph[0], phc };
+    const int made = px && py && pf && pc && phc && ph[0] && ph[1] && load(ctx, dev_lib, "dprefix", 0xD6, &dp) == EG_OK && load(ctx, host_lib, "prefix", 0x92, &prefix) == EG_OK &&
+                     plan_n(ctx, dp, EG_STRUCTURE_DEVICE, HN, 0, NULL, NULL, &a) == EG_OK && bind_planes(ctx, a, 3, slots, a_planes) == EG_OK &&
+                     plan_n(ctx, prefix, EG_STRUCTURE_HOST_SERIAL, HN, 0, NULL, NULL, &reader) == EG_OK && bind_planes(ctx, reader, 3, slots, reader_planes) == EG_OK;
+    check(made, "the plans of the rows on where a copy with plain host memory may stand are made");
+    for (int loop = 0; loop < 2; ++loop) {
+        struct eg_cond_desc c;
+        memset(&c, 0, sizeof(c));
+        c.struct_size = sizeof(c);
+        c.kind = loop ? EG_COND_WHILE : EG_COND_IF;
+        c.cell = pf;
+        c.max_iters = loop ? 2 : 0;
+        eg_graph* g = NULL;
+        struct eg_graph_description d;
+        memset(&d, 0, sizeof(d));
+        d.struct_size = sizeof(d);
+        cudaMemset(dy, 0, sizeof(got));
+        int ok = made && eg_record_begin(ctx) == EG_OK && eg_record_cond_begin(ctx, &c) == EG_OK && eg_launch(ctx, a, NULL) == EG_OK &&
+                 refused(eg_copy(ctx, px, ph[0]), EG_NOT_WRITTEN, ctx, "the host plane (dst) is not page-locked") && reason_has(ctx, "EG_MEM_PINNED") &&
+                 refused(eg_copy(ctx, ph[0], px), EG_NOT_WRITTEN, ctx, "the host plane (src) is not page-locked") && reason_has(ctx, "EG_MEM_PINNED");
+        check(ok, loop ? "a copy with plain host memory inside a WHILE body is refused NOT_WRITTEN, naming the plane and EG_MEM_PINNED, either way"
+                       : "a copy with plain host memory inside a conditional arm is refused NOT_WRITTEN, naming the plane and EG_MEM_PINNED, either way");
+        ok = eg_record_cond_end(ctx) == EG_OK && eg_record_end(ctx, NULL, &g) == EG_OK && eg_graph_describe(ctx, g, &d) == EG_OK;
+        int copies = 0, launches = 0;
+        for (int i = 0; ok && i < d.n_nodes; ++i) copies += d.nodes[i].kind == EG_GNODE_COPY, launches += d.nodes[i].kind == EG_GNODE_LAUNCH;
+        ok = ok && eg_graph_launch(ctx, g) == EG_OK && eg_sync(ctx) == EG_OK && cudaMemcpy(got, dy, sizeof(got), cudaMemcpyDeviceToHost) == cudaSuccess;
+        for (int i = 0; i < HN; ++i) ok = ok && got[i] == 2.0 * x[i] + 1.0;
+        check(ok && copies == 0 && launches == 1, loop ? "after that refusal the WHILE and the recording end, the graph holds its launch and no copy, and it runs"
+                                                       : "after that refusal the arm and the recording end, the graph holds its launch and no copy, and it runs");
+        if (g) eg_graph_free(ctx, g);
+        else (void)eg_record_abort(ctx);
+    }
+    eg_graph* g = NULL;
+    int ok = eg_record_begin(ctx) == EG_OK && eg_record_fork_begin(ctx) == EG_OK && eg_copy(ctx, px, ph[0]) == EG_OK && eg_record_fork_branch(ctx) == EG_OK &&
+             eg_copy(ctx, px, ph[1]) == EG_OK && eg_record_fork_end(ctx) == EG_OK && eg_record_end(ctx, NULL, &g) == EG_OK;
+    ok = ok && eg_graph_launch(ctx, g) == EG_OK && eg_sync(ctx) == EG_OK && memcmp(h[0], x, sizeof(x)) == 0 && memcmp(h[1], x, sizeof(x)) == 0;
+    if (g == NULL) (void)eg_record_abort(ctx);
+    check(ok, "copies into plain host memory in the two branches of a fork: both arrays equal the source");
+    if (g) eg_graph_free(ctx, g);
+    ok = made && eg_record_begin(ctx) == EG_OK && eg_record_fork_begin(ctx) == EG_OK && eg_copy(ctx, px, ph[0]) == EG_OK && eg_record_fork_branch(ctx) == EG_OK &&
+         eg_launch(ctx, reader, NULL) == EG_OK && refused(eg_record_fork_end(ctx), EG_BAD_REQUEST, ctx, "of different branches");
+    (void)eg_record_abort(ctx);
+    check(ok, "a branch that copies into a plain array beside a branch whose HOST launch reads it: refused as a race");
+    eg_plan_free(ctx, a), eg_plan_free(ctx, reader);
+    eg_plane_free(ctx, px), eg_plane_free(ctx, py), eg_plane_free(ctx, pf), eg_plane_free(ctx, pc), eg_plane_free(ctx, phc), eg_plane_free(ctx, ph[0]), eg_plane_free(ctx, ph[1]);
+    eg_unit_free(ctx, dp), eg_unit_free(ctx, prefix);
+    cudaFree(dx), cudaFree(dy), cudaFree(df), cudaFree(dc);
 }
 
 /* ---- per-launch block and device capacity ---- */
@@ -948,7 +1117,7 @@ static void device_block_and_capacity(eg_ctx* ctx, const char* dev_lib) {
     cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device);
     int64_t resident = 0, wave = 0;
     ok = eg_plan_device_capacity(ctx, a, &resident, &wave) == EG_OK && sms > 0 && resident > 0 && resident % sms == 0 && resident <= (int64_t)sms * 2048 && wave > 0 && wave <= resident;
-    check(ok, "eg_plan_device_capacity: the resident lanes are a whole number per SM within the SM's thread limit and the wave never exceeds them");
+    check(ok, "eg_plan_device_capacity: the resident samples are a whole number per SM within the SM's thread limit and the wave never exceeds them");
     if (plain) eg_graph_free(ctx, plain);
     if (narrow) eg_graph_free(ctx, narrow);
     eg_plan_free(ctx, a);
@@ -980,7 +1149,7 @@ static void wrapped_cuda_host_tensor(eg_ctx* ctx) {
     eg_plane *pin = NULL, *px = wrap(ctx, &tx, dx, 1, HN, 0, 1, 0), *py = wrap(ctx, &ty, dy, 1, HN, 0, 1, 0);
     ok = ok && px && py && eg_plane_wrap(ctx, &th.managed, &pin) == EG_OK && pin != NULL;
     check(ok, "eg_plane_wrap of a kDLCUDAHost tensor (device id 0) on a device context is accepted as page-locked host memory");
-    cudaDeviceSynchronize();    /* the zero fill of dy is on the default stream, which the context's stream does not wait for */
+    cudaDeviceSynchronize();    /* settle the zero fill of dy first */
     ok = ok && eg_copy(ctx, px, pin) == EG_OK && eg_copy(ctx, pin, py) == EG_OK && eg_sync(ctx) == EG_OK &&
          cuda_ok(cudaMemcpy(got, dy, sizeof(got), cudaMemcpyDeviceToHost), "cudaMemcpy back");
     ok = ok && memcmp(got, x, sizeof(x)) == 0 && memcmp(hp, x, sizeof(x)) == 0;
@@ -1004,27 +1173,26 @@ static void wrapped_cuda_host_tensor(eg_ctx* ctx) {
 /* ---- host<->device copies in a device recording ---- */
 
 /* H2D copy of x -> launch (p1 = 2 x + 1) -> D2H copy of p1, recorded and replayed twice with the host input changed between the replays, against the same
- * sequence done eagerly (bitwise); a pageable host plane is refused by name with the recording left open; a graph ended with EG_RECORD_DIFF that holds such a
- * copy ends and replays; the description shows the copies as COPY nodes over the host and device planes. */
+ * sequence done eagerly (bitwise); a graph ended with EG_RECORD_DIFF that holds such a copy ends and replays; the description shows the copies as COPY nodes over the host and device planes. */
 static void host_device_copies(eg_ctx* ctx, const char* dev_lib) {
     enum { HN = 64 };
     eg_unit* dp = NULL;
     check(load(ctx, dev_lib, "dprefix", 0xD6, &dp) == EG_OK, "eg_unit_load dprefix for host<->device copies in a device graph");
     if (dp == NULL) return;
     double *hx = NULL, *hy = NULL;
-    double pageable[HN], want[2][HN];
+    double want[2][HN];
     double *dx = dev_doubles(NULL, HN), *d1 = dev_doubles(NULL, HN);
     uint32_t count = HN, *dc = NULL;
     int ok = cuda_ok(cudaMallocHost((void**)&hx, sizeof(double) * HN), "cudaMallocHost in") && cuda_ok(cudaMallocHost((void**)&hy, sizeof(double) * HN), "cudaMallocHost out") &&
              cuda_ok(cudaMalloc((void**)&dc, sizeof(count)), "cudaMalloc count") && cuda_ok(cudaMemcpy(dc, &count, sizeof(count), cudaMemcpyHostToDevice), "cudaMemcpy count");
-    struct tensor thx, thy, tpg, tdx, td1, tc;
-    eg_plane *phx = ok ? wrap(ctx, &thx, hx, 1, HN, 0, 0, 0) : NULL, *phy = ok ? wrap(ctx, &thy, hy, 1, HN, 0, 0, 0) : NULL, *ppg = wrap(ctx, &tpg, pageable, 1, HN, 0, 0, 0);
+    struct tensor thx, thy, tdx, td1, tc;
+    eg_plane *phx = ok ? wrap(ctx, &thx, hx, 1, HN, 0, 0, 0) : NULL, *phy = ok ? wrap(ctx, &thy, hy, 1, HN, 0, 0, 0) : NULL;
     eg_plane *pdx = wrap(ctx, &tdx, dx, 1, HN, 0, 1, 0), *pd1 = wrap(ctx, &td1, d1, 1, HN, 0, 1, 0), *pc = wrap_typed(ctx, &tc, dc, kDLUInt, 32, 1, 1);
     eg_plan* a = NULL;
     const int32_t slots[3] = { 0, 1, 2 };
     eg_plane* a_planes[3] = { pd1, pdx, pc };
-    ok = ok && phx && phy && ppg && pdx && pd1 && pc && plan_n(ctx, dp, EG_STRUCTURE_DEVICE, HN, 0, NULL, NULL, &a) == EG_OK && bind_planes(ctx, a, 3, slots, a_planes) == EG_OK;
-    check(ok, "host<->device copies: a pinned pair, a pageable plane, device planes and a plan made");
+    ok = ok && phx && phy && pdx && pd1 && pc && plan_n(ctx, dp, EG_STRUCTURE_DEVICE, HN, 0, NULL, NULL, &a) == EG_OK && bind_planes(ctx, a, 3, slots, a_planes) == EG_OK;
+    check(ok, "host<->device copies: a pinned pair, device planes and a plan made");
     if (!ok) return;
     double inputs[2][HN];
     for (int k = 0; k < 2; ++k)
@@ -1038,9 +1206,7 @@ static void host_device_copies(eg_ctx* ctx, const char* dev_lib) {
     memset(hy, 0, sizeof(double) * HN);
     eg_graph* g = NULL;
     ok = eg_record_begin(ctx) == EG_OK;
-    const int refused_pageable = ok && refused(eg_copy(ctx, ppg, pdx), EG_BAD_REQUEST, ctx, "not page-locked") && reason_has(ctx, "EG_MEM_PINNED");
     ok = ok && eg_copy(ctx, phx, pdx) == EG_OK && eg_launch(ctx, a, NULL) == EG_OK && eg_copy(ctx, pd1, phy) == EG_OK && eg_record_end(ctx, NULL, &g) == EG_OK;
-    check(ok && refused_pageable, "a pageable host plane in a copy while recording is refused BAD_REQUEST by name with EG_MEM_PINNED as the way out; the recording stays open and ends");
     for (int k = 0; ok && k < 2; ++k) {    /* a replay reads the host input as it is when the graph runs */
         memcpy(hx, inputs[k], sizeof(inputs[k]));
         ok = eg_graph_launch(ctx, g) == EG_OK && eg_sync(ctx) == EG_OK && memcmp(hy, want[k], sizeof(want[k])) == 0;
@@ -1066,7 +1232,7 @@ static void host_device_copies(eg_ctx* ctx, const char* dev_lib) {
     check(ok && eg_record_end(ctx, &ed, &diff) == EG_OK && eg_graph_launch(ctx, diff) == EG_OK && eg_sync(ctx) == EG_OK && eg_graph_free(ctx, diff) == EG_OK,
           "a graph ended with EG_RECORD_DIFF that holds a host->device copy ends and replays (its reverse is rowed in graph_reverse_test)");
     eg_plan_free(ctx, a);
-    eg_plane_free(ctx, phx), eg_plane_free(ctx, phy), eg_plane_free(ctx, ppg), eg_plane_free(ctx, pdx), eg_plane_free(ctx, pd1), eg_plane_free(ctx, pc);
+    eg_plane_free(ctx, phx), eg_plane_free(ctx, phy), eg_plane_free(ctx, pdx), eg_plane_free(ctx, pd1), eg_plane_free(ctx, pc);
     eg_unit_free(ctx, dp);
     cudaFreeHost(hx), cudaFreeHost(hy), cudaFree(dx), cudaFree(d1), cudaFree(dc);
 }
@@ -1093,7 +1259,7 @@ static void dscat_reset(struct dscat_rig* r) {
     for (int i = 0; i < DS_LEN + 2 * DS_GUARD; ++i) r->buf[i] = (i < DS_GUARD || i >= DS_LEN + DS_GUARD) ? -7.5 : 0.0;
 }
 
-/* Copy the host mirrors to the device (the legacy stream: settle before the context's stream reads them). */
+/* Copy the host mirrors to the device, settled before the context reads them. */
 static int dscat_up(struct dscat_rig* r) {
     int ok = cuda_ok(cudaMemcpy(r->d_idx, r->idx, sizeof(int32_t) * (size_t)r->n, cudaMemcpyHostToDevice), "cudaMemcpy idx");
     ok = ok && cuda_ok(cudaMemcpy(r->d_jdx, r->jdx, sizeof(int32_t) * (size_t)r->n, cudaMemcpyHostToDevice), "cudaMemcpy jdx");
@@ -1201,7 +1367,7 @@ static void checked_units_device(eg_ctx* ctx, const char* dev_lib) {
     check(ok && named && eg_graph_launch(ctx, g) == EG_OK && eg_sync(ctx) == EG_OK, "the same in a device graph replay: a good replay, a bad one FAULT by name, a good one after it OK");
     eg_graph_free(ctx, g);
 
-    /* many lanes violate at once: the reported pair is of one violation (even lanes the write, odd lanes the table) */
+    /* many samples violate at once: the reported pair is of one violation (even samples the write, odd samples the table) */
     ok = dscat_make(ctx, &m, checked, 64);
     int consistent = ok;
     for (int rep = 0; ok && rep < 40; ++rep) {
@@ -1215,7 +1381,7 @@ static void checked_units_device(eg_ctx* ctx, const char* dev_lib) {
         const int faulted = eg_launch(ctx, m.plan, NULL) == EG_FAULT && dscat_reported(ctx, &slot, &index);
         consistent = consistent && faulted && ((slot == 3 && index >= 1000 && index < 1064 && index % 2 == 0) || (slot == 4 && index >= 4000 && index < 4064 && index % 2 == 1));
     }
-    check(consistent, "40 device launches where every lane violates: the reported slot and index are always of one violation");
+    check(consistent, "40 device launches where every sample violates: the reported slot and index are always of one violation");
     dscat_free(ctx, &m);
 
     const int32_t fault_slot[1] = { 5 };
@@ -1227,8 +1393,8 @@ static void checked_units_device(eg_ctx* ctx, const char* dev_lib) {
     eg_unit_free(ctx, plain);
 }
 
-/* A launch writes each cell as the reduction over the lanes it RAN: a DEVICE prefix set of live count 8, 3, 0, 5, 0 over a SUM cell of rows
- * of 4 gives the sum of the first count lanes (0 for none), never the cell's old value or a stale row. */
+/* A launch writes each cell as the reduction over the samples it RAN: a DEVICE prefix set of live count 8, 3, 0, 5, 0 over a SUM cell of rows
+ * of 4 gives the sum of the first count samples (0 for none), never the cell's old value or a stale row. */
 static void cell_rows_device(eg_ctx* ctx, const char* dev_lib) {
     enum { CN = 8 };
     eg_unit* unit = NULL;
@@ -1257,7 +1423,7 @@ static void cell_rows_device(eg_ctx* ctx, const char* dev_lib) {
         ok = ok && tot == want;
         if (!ok) printf("      count %u: cell %.17g, want %.17g\n", counts[k], tot, want);
     }
-    check(ok, "a DEVICE SUM cell over a prefix set of live count 8, 3, 0, 5, 0: the sum of the lanes that ran, 0 for none");
+    check(ok, "a DEVICE SUM cell over a prefix set of live count 8, 3, 0, 5, 0: the sum of the samples that ran, 0 for none");
     if (p) eg_plan_free(ctx, p);
     eg_plane_free(ctx, pt), eg_plane_free(ctx, px), eg_plane_free(ctx, pc);
     eg_unit_free(ctx, unit);
@@ -1338,7 +1504,7 @@ static void recorded_companion_device(eg_ctx* ctx, const char* dev_lib) {
     cudaFree(dx), cudaFree(dx2), cudaFree(da), cudaFree(db);
 }
 
-/* Recorded cell units: dcells (MIN and MAX over 10 lanes) replayed with x rewritten and its input rebound, and dprefixsum (a SUM
+/* Recorded cell units: dcells (MIN and MAX over 10 samples) replayed with x rewritten and its input rebound, and dprefixsum (a SUM
  * cell over a prefix set) replayed at live counts 8, 3, 0, 5. The oracle is the serial fold in the test. */
 static void recorded_cells_device(eg_ctx* ctx, const char* dev_lib) {
     eg_unit *cells = NULL, *prefix = NULL;
@@ -1374,10 +1540,10 @@ static void recorded_cells_device(eg_ctx* ctx, const char* dev_lib) {
     int empty = plan_n(ctx, cells, EG_STRUCTURE_DEVICE, 0, 0, NULL, NULL, &q) == EG_OK && bind_planes(ctx, q, 3, slots, none) == EG_OK &&
                 eg_record_begin(ctx) == EG_OK;
     if (empty) {
-        empty = refused(eg_launch(ctx, q, NULL), EG_NOT_WRITTEN, ctx, "a cell over no lanes is not recorded");
+        empty = refused(eg_launch(ctx, q, NULL), EG_NOT_WRITTEN, ctx, "a cell over no samples is not recorded");
         empty = eg_record_abort(ctx) == EG_OK && empty;
     }
-    check(empty, "recording a DEVICE cell unit over no lanes is refused NOT_WRITTEN by name");
+    check(empty, "recording a DEVICE cell unit over no samples is refused NOT_WRITTEN by name");
     if (q) eg_plan_free(ctx, q);
     q = NULL;
 
@@ -1401,7 +1567,7 @@ static void recorded_cells_device(eg_ctx* ctx, const char* dev_lib) {
         ok = ok && got[0] == want;
         if (!ok) printf("      count %u: cell %.17g, want %.17g\n", counts[r], got[0], want);
     }
-    check(ok, "a recorded DEVICE SUM cell over a prefix set replayed at live counts 8, 3, 0, 5: the sum of the lanes that ran at each replay");
+    check(ok, "a recorded DEVICE SUM cell over a prefix set replayed at live counts 8, 3, 0, 5: the sum of the samples that ran at each replay");
     if (g) eg_graph_free(ctx, g);
     if (p) eg_plan_free(ctx, p);
     if (q) eg_plan_free(ctx, q);
@@ -1548,13 +1714,13 @@ static void stage_once_device(eg_ctx* ctx, const char* dev_lib) {
         uint64_t tiles = 0;
         int ok = load_split(ctx, dev_lib, "donce", 0xE9, 2, names, bytes, deps, &unit) &&
                  plan_n(ctx, unit, EG_STRUCTURE_DEVICE, n, 0, NULL, NULL, &p) == EG_OK && bind_planes(ctx, p, 3, slots, planes) == EG_OK &&
-                 eg_launch(ctx, p, &tiles) == EG_OK;
+                 eg_launch(ctx, p, &tiles) == EG_OK && eg_sync(ctx) == EG_OK;
         if (ok && n > 0) cudaMemcpy(y, dy, (size_t)n * sizeof(double), cudaMemcpyDeviceToHost);
         if (ok) cudaMemcpy(t, dt, sizeof(double), cudaMemcpyDeviceToHost);
         int doubled = ok;
         for (int64_t i = 0; i < n; ++i) doubled = doubled && y[i] == 2.0 * x[i];
         char what[160];
-        snprintf(what, sizeof(what), "stage once: DEVICE n=%lld: the sample stage ran over the lanes and the once stage stored once, as the host row",
+        snprintf(what, sizeof(what), "stage once: DEVICE n=%lld: the sample stage ran over the samples and the once stage stored once, as the host row",
                  (long long)n);
         if (!ok) reason_has(ctx, "(the once stage row)");
         check(ok && doubled && t[0] == (double)n + 100.0, what);
@@ -1563,6 +1729,86 @@ static void stage_once_device(eg_ctx* ctx, const char* dev_lib) {
         cudaFree(dx), cudaFree(dy), cudaFree(dt);
         free(x), free(y);
     }
+}
+
+/* The oracle of "dwin32" / "dwin64": y[i] is the least sample number j with key(x[j]) == i % 4, or -1 when no sample has that key. */
+static void winners_oracle(const double* x, int64_t n, double* want) {
+    for (int64_t i = 0; i < n; ++i) {
+        want[i] = -1.0;
+        for (int64_t j = 0; j < n; ++j)
+            if ((int64_t)x[j] == i % 4) { want[i] = (double)j; break; }
+    }
+}
+
+/* "dwin32" and "dwin64": the device twins of the host row "stage winners". The ONCE team plane of unsigned sample numbers (uint32 in a unit
+ * of 4-byte addresses, uint64 in one of 8) is refilled all ones before every run, so the second run's larger least numbers win and a key no
+ * sample reaches reads -1; equal to the oracle bitwise in both runs. */
+static void stage_winners_device(eg_ctx* ctx, const char* dev_lib) {
+    static const char* const names32[2] = { "dwinw32", "dwinr32" }, *const names64[2] = { "dwinw64", "dwinr64" };
+    static const uint8_t bytes32[2] = { 0xB1, 0xB2 }, bytes64[2] = { 0xB3, 0xB4 };
+    const int64_t n = 301;
+    for (int wi = 0; wi < 2; ++wi) {
+        double *x = calloc((size_t)n, sizeof(double)), *y = calloc((size_t)n, sizeof(double)), *want = calloc((size_t)n, sizeof(double));
+        double *dx = dev_doubles(NULL, (int)n), *dy = dev_doubles(NULL, (int)n);
+        struct tensor tx, ty;
+        eg_plane *px = wrap(ctx, &tx, dx, 1, n, 0, 1, 0), *py = wrap(ctx, &ty, dy, 1, n, 0, 1, 0);
+        eg_unit *deps[2] = { NULL, NULL }, *unit = NULL;
+        eg_plan* p = NULL;
+        const int32_t slots[2] = { 0, 1 };
+        eg_plane* planes[2] = { py, px };
+        int ok = load_split(ctx, dev_lib, wi ? "dwin64" : "dwin32", wi ? 0xB6 : 0xB5, 2, wi ? names64 : names32, wi ? bytes64 : bytes32, deps,
+                            &unit) &&
+                 plan_n(ctx, unit, EG_STRUCTURE_DEVICE, n, 0, NULL, NULL, &p) == EG_OK && bind_planes(ctx, p, 2, slots, planes) == EG_OK;
+        for (int run = 0; run < 2; ++run) {
+            /* run 0: keys 0, 1, 2 from sample 5 on, key 3 never; run 1: key 0 only from sample 200 on, keys 1 and 2 never */
+            for (int64_t i = 0; i < n; ++i)
+                x[i] = run == 0 ? (i < 5 ? -1.0 : (double)((i * 7) % 3)) : (i < 200 ? (double)(3 + i % 2) : 0.0);
+            winners_oracle(x, n, want);
+            uint64_t tiles = 0;
+            const int ran = ok && cudaMemcpy(dx, x, (size_t)n * sizeof(double), cudaMemcpyHostToDevice) == cudaSuccess &&
+                            eg_launch(ctx, p, &tiles) == EG_OK && eg_sync(ctx) == EG_OK && cudaMemcpy(y, dy, (size_t)n * sizeof(double), cudaMemcpyDeviceToHost) == cudaSuccess;
+            if (!ran) reason_has(ctx, "(the stage winners row)");
+            char what[200];
+            snprintf(what, sizeof(what), "stage winners: DEVICE %s run %d: the least sample number per key, all ones where none won, bitwise",
+                     wi ? "uint64 (8-byte addresses)" : "uint32", run);
+            check(ran && memcmp(y, want, sizeof(double) * (size_t)n) == 0, what);
+        }
+        eg_plane_free(ctx, px), eg_plane_free(ctx, py), eg_plan_free(ctx, p);
+        eg_unit_free(ctx, unit), eg_unit_free(ctx, deps[0]), eg_unit_free(ctx, deps[1]);
+        cudaFree(dx), cudaFree(dy);
+        free(x), free(y), free(want);
+    }
+}
+
+/* "dfill": a ONCE team plane of doubles promised 3.0 at the start of every run; the once stage overwrites it with -7 after the sample stage
+ * read it, so each of two runs reads 3.0 only if the device refilled the whole double before it. */
+static void stage_fill_device(eg_ctx* ctx, const char* dev_lib) {
+    static const char* const names[2] = { "dfillr", "dfillw" };
+    static const uint8_t bytes[2] = { 0xB7, 0xB8 };
+    const int64_t n = 37;
+    double* y = calloc((size_t)n, sizeof(double));
+    double* dy = dev_doubles(NULL, (int)n);
+    struct tensor ty;
+    eg_plane* py = wrap(ctx, &ty, dy, 1, n, 0, 1, 0);
+    eg_unit *deps[2] = { NULL, NULL }, *unit = NULL;
+    eg_plan* p = NULL;
+    const int32_t slots[1] = { 0 };
+    eg_plane* planes[1] = { py };
+    const int ok = load_split(ctx, dev_lib, "dfill", 0xB9, 2, names, bytes, deps, &unit) &&
+                   plan_n(ctx, unit, EG_STRUCTURE_DEVICE, n, 0, NULL, NULL, &p) == EG_OK && bind_planes(ctx, p, 1, slots, planes) == EG_OK;
+    for (int run = 0; run < 2; ++run) {
+        uint64_t tiles = 0;
+        int ran = ok && eg_launch(ctx, p, &tiles) == EG_OK && eg_sync(ctx) == EG_OK && cudaMemcpy(y, dy, (size_t)n * sizeof(double), cudaMemcpyDeviceToHost) == cudaSuccess;
+        if (!ran) reason_has(ctx, "(the stage fill row)");
+        for (int64_t i = 0; i < n; ++i) ran = ran && y[i] == 3.0;
+        char what[160];
+        snprintf(what, sizeof(what), "stage fill: DEVICE run %d: a double team plane promised 3.0 reads 3.0 in every sample", run);
+        check(ran, what);
+    }
+    eg_plane_free(ctx, py), eg_plan_free(ctx, p);
+    eg_unit_free(ctx, unit), eg_unit_free(ctx, deps[0]), eg_unit_free(ctx, deps[1]);
+    cudaFree(dy);
+    free(y);
 }
 
 /* eg_library_info of a library built with the device group, without a context: DLPack's CUDA device type, the name "cuda" and the door
@@ -1593,29 +1839,82 @@ static void team_stage_cell_device(eg_ctx* ctx, const char* dev_lib) {
     for (int k = 0; k < 3; ++k) eg_unit_free(ctx, deps[k]);
 }
 
+/* A DEVICE split unit one of whose stages reads values of every sample (a once stage of "donce", a team stage of "dts") runs only over the
+ * whole range: a plan of part of it is refused naming the unit, the stage and the way out, and the whole range in one partition is made
+ * (the device twin of the host row "split partial"; the refusal is the plan's, before any launch). */
+static void split_partial_device(eg_ctx* ctx, const char* dev_lib) {
+    enum { SAMPLES = 70 };
+    static const char* const once_names[2] = { "donca", "doncb" };
+    static const uint8_t once_bytes[2] = { 0xE7, 0xE8 };
+    static const char* const team_names[3] = { "dteam", "dsum", "dtread" };
+    static const uint8_t team_bytes[3] = { 0xF5, 0xFB, 0xF6 };
+    const struct { const char* name; uint8_t byte; int n; const char* const* names; const uint8_t* bytes; const char* stage; } units[2] = {
+        { "donce", 0xE9, 2, once_names, once_bytes, "doncb" }, { "dts", 0xF7, 3, team_names, team_bytes, "dteam" } };
+    const int64_t base[1] = { 10 }, count[1] = { 20 };
+    for (int u = 0; u < 2; ++u) {
+        eg_unit *deps[3] = { NULL, NULL, NULL }, *unit = NULL;
+        eg_plan* p = NULL;
+        char what[200];
+        const int loaded = load_split(ctx, dev_lib, units[u].name, units[u].byte, units[u].n, units[u].names, units[u].bytes, deps, &unit);
+        snprintf(what, sizeof(what), "split partial: a DEVICE plan of '%s' over part of the range is refused BAD_REQUEST naming its stage '%s' and the whole range",
+                 units[u].name, units[u].stage);
+        check(loaded && plan_n(ctx, unit, EG_STRUCTURE_DEVICE, SAMPLES, 1, base, count, &p) == EG_BAD_REQUEST && p == NULL &&
+                  reason_has(ctx, units[u].name) && reason_has(ctx, units[u].stage) && reason_has(ctx, "plan the whole range [0, 70)"),
+              what);
+        if (p != NULL) eg_plan_free(ctx, p), p = NULL;
+        snprintf(what, sizeof(what), "split partial: a DEVICE plan of '%s' over the whole range in one partition is made", units[u].name);
+        check(loaded && plan_n(ctx, unit, EG_STRUCTURE_DEVICE, SAMPLES, 0, NULL, NULL, &p) == EG_OK && eg_plan_free(ctx, p) == EG_OK, what);
+        eg_unit_free(ctx, unit);
+        for (int k = 0; k < units[u].n; ++k) eg_unit_free(ctx, deps[k]);
+    }
+}
+
+/* The stages of "donce" are built for the device alone: a plan of it over host memory is refused when it is made, naming the first
+ * stage and the way out (a host context refuses such a unit when it is loaded, so only a device context gets this far). */
+static void split_host_plan_device(eg_ctx* ctx, const char* dev_lib) {
+    const eg_structure structures[2] = { EG_STRUCTURE_HOST_SERIAL, EG_STRUCTURE_HOST_TEAM };
+    const char* const names[2] = { "donca", "doncb" };
+    const uint8_t bytes[2] = { 0xE7, 0xE8 };
+    eg_unit *deps[2] = { NULL, NULL }, *unit = NULL;
+    const int loaded = load_split(ctx, dev_lib, "donce", 0xE9, 2, names, bytes, deps, &unit);
+    for (int i = 0; i < 2; ++i) {
+        eg_plan* p = NULL;
+        const int ok = loaded
+            && refused(plan_n(ctx, unit, structures[i], 8, 0, NULL, NULL, &p), EG_NOT_WRITTEN, ctx,
+                "unit 'donce' stage 'donca' has no host entry: this backend's library holds none for it, so a plan over host memory cannot run it; "
+                "build the kernel for the host target too, or pass device arrays")
+            && p == NULL;
+        check(ok, i == 0 ? "a HOST_SERIAL plan of a split unit whose stages have no host entry is refused NOT_WRITTEN naming the stage"
+                         : "a HOST_TEAM plan of a split unit whose stages have no host entry is refused NOT_WRITTEN naming the stage");
+        eg_plan_free(ctx, p);
+    }
+    eg_unit_free(ctx, unit);
+    for (int i = 0; i < 2; ++i) eg_unit_free(ctx, deps[i]);
+}
+
 /* The team stage, split cell and stage fold of "dts", recorded and replayed with x rewritten. The oracle is the serial reference:
  * tot = sum 2 x, y = 2 x + tot; per replay acc += x, comp += 0.5, acc += comp, comp = 0.125. */
 static void recorded_team_split_device(eg_ctx* ctx, const char* dev_lib) {
-    enum { LANES = 70 };
+    enum { SAMPLES = 70 };
     static const char* const names[3] = { "dteam", "dsum", "dtread" };
     static const uint8_t bytes[3] = { 0xF5, 0xFB, 0xF6 };
     eg_unit *deps[3] = { NULL, NULL, NULL }, *unit = NULL;
-    double x[LANES], y[LANES], acc[LANES], comp[LANES], got[LANES];
-    double *dy = dev_doubles(NULL, LANES), *dx = dev_doubles(NULL, LANES), *da = dev_doubles(NULL, LANES);
+    double x[SAMPLES], y[SAMPLES], acc[SAMPLES], comp[SAMPLES], got[SAMPLES];
+    double *dy = dev_doubles(NULL, SAMPLES), *dx = dev_doubles(NULL, SAMPLES), *da = dev_doubles(NULL, SAMPLES);
     struct tensor ty, tx, ta;
-    eg_plane *py = wrap(ctx, &ty, dy, 1, LANES, 0, 1, 0), *px = wrap(ctx, &tx, dx, 1, LANES, 0, 1, 0), *pa = wrap(ctx, &ta, da, 1, LANES, 0, 1, 0);
+    eg_plane *py = wrap(ctx, &ty, dy, 1, SAMPLES, 0, 1, 0), *px = wrap(ctx, &tx, dx, 1, SAMPLES, 0, 1, 0), *pa = wrap(ctx, &ta, da, 1, SAMPLES, 0, 1, 0);
     const int32_t slots[3] = { 0, 1, 2 };
     eg_plane* planes[3] = { py, px, pa };
     eg_plan* p = NULL;
-    int ok = load_split(ctx, dev_lib, "dts", 0xF7, 3, names, bytes, deps, &unit) && plan_n(ctx, unit, EG_STRUCTURE_DEVICE, LANES, 0, NULL, NULL, &p) == EG_OK &&
+    int ok = load_split(ctx, dev_lib, "dts", 0xF7, 3, names, bytes, deps, &unit) && plan_n(ctx, unit, EG_STRUCTURE_DEVICE, SAMPLES, 0, NULL, NULL, &p) == EG_OK &&
              bind_planes(ctx, p, 3, slots, planes) == EG_OK;
     eg_graph* g = ok ? recorded_launch(ctx, p) : NULL;
-    for (int i = 0; i < LANES; ++i) acc[i] = comp[i] = 0.0;
+    for (int i = 0; i < SAMPLES; ++i) acc[i] = comp[i] = 0.0;
     for (int r = 0; r < 3 && ok; ++r) {
-        replay_values(dx, x, LANES, r);
+        replay_values(dx, x, SAMPLES, r);
         double tot = 0.0;
-        for (int i = 0; i < LANES; ++i) tot += 2.0 * x[i];
-        for (int i = 0; i < LANES; ++i) {
+        for (int i = 0; i < SAMPLES; ++i) tot += 2.0 * x[i];
+        for (int i = 0; i < SAMPLES; ++i) {
             y[i] = 2.0 * x[i] + tot;
             acc[i] += x[i];
             comp[i] += 0.5;
@@ -1639,20 +1938,20 @@ static void recorded_team_split_device(eg_ctx* ctx, const char* dev_lib) {
     struct tensor tt, tm;
     eg_plane *pt = wrap(ctx, &tt, dt, 1, 1, 0, 1, 0), *pm = wrap(ctx, &tm, dm, 1, 1, 0, 1, 0);
     eg_plane* three[3] = { pt, pm, px };
-    ok = ok && load(ctx, dev_lib, "dcells", 0xD2, &cells) == EG_OK && plan_n(ctx, cells, EG_STRUCTURE_DEVICE, LANES, 0, NULL, NULL, &q) == EG_OK &&
+    ok = ok && load(ctx, dev_lib, "dcells", 0xD2, &cells) == EG_OK && plan_n(ctx, cells, EG_STRUCTURE_DEVICE, SAMPLES, 0, NULL, NULL, &q) == EG_OK &&
          bind_planes(ctx, q, 3, slots, three) == EG_OK;
     for (int kind = 0; kind < 2; ++kind) {    /* a split unit, then a cell unit */
         int open = ok && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, kind ? q : p, NULL) == EG_OK;
         eg_graph* h = NULL;
         int good = open && eg_record_end(ctx, &diff, &h) == EG_OK && h != NULL;
-        replay_values(dx, x, LANES, kind);
+        replay_values(dx, x, SAMPLES, kind);
         double tot = 0.0, hi = x[0];
-        for (int i = 0; i < LANES; ++i) tot += 2.0 * x[i], hi = x[i] > hi ? x[i] : hi;
+        for (int i = 0; i < SAMPLES; ++i) tot += 2.0 * x[i], hi = x[i] > hi ? x[i] : hi;
         good = good && replayed(ctx, h);
         cudaMemcpy(got, kind ? dm : dy, kind ? sizeof(double) : sizeof(got), cudaMemcpyDeviceToHost);
         if (kind) good = good && got[0] == hi;
         else
-            for (int i = 0; i < LANES; ++i) good = good && got[i] == 2.0 * x[i] + tot;
+            for (int i = 0; i < SAMPLES; ++i) good = good && got[i] == 2.0 * x[i] + tot;
         check(good, kind ? "a DEVICE cell unit launched inside an EG_RECORD_DIFF recording replays the cell's maximum, as the plain recording does"
                          : "a DEVICE split unit launched inside an EG_RECORD_DIFF recording replays to the serial reference, as the plain recording does");
         if (h) eg_graph_free(ctx, h);
@@ -1667,34 +1966,34 @@ static void recorded_team_split_device(eg_ctx* ctx, const char* dev_lib) {
 /* The ordered scatter "dsco" recorded: replays with keys and weights rewritten against the serial adds, a replay that drops an add
  * fails by name, the next one is clean; inside a conditional it is refused. */
 static void recorded_scatter_device(eg_ctx* ctx, const char* dev_lib) {
-    enum { LANES = 8 };
+    enum { SAMPLES = 8 };
     static const char* const names[1] = { "dord" };
     static const uint8_t bytes[1] = { 0xF8 };
     eg_unit *dep = NULL, *unit = NULL;
-    double w[LANES], want[LANES] = { 0 }, got[LANES];
-    int32_t key[LANES];
+    double w[SAMPLES], want[SAMPLES] = { 0 }, got[SAMPLES];
+    int32_t key[SAMPLES];
     uint32_t* flag = NULL;
     int32_t* dk = NULL;
     cudaMalloc((void**)&dk, sizeof(key));
     cudaMalloc((void**)&flag, sizeof(uint32_t));
     cudaMemset(flag, 0, sizeof(uint32_t));
-    double *dobj = dev_doubles(NULL, LANES), *dw = dev_doubles(NULL, LANES);
+    double *dobj = dev_doubles(NULL, SAMPLES), *dw = dev_doubles(NULL, SAMPLES);
     struct tensor to, tk, tw, tf;
-    eg_plane *po = wrap(ctx, &to, dobj, 1, LANES, 0, 1, 0), *pk = wrap_typed(ctx, &tk, dk, kDLInt, 32, LANES, 1), *pw = wrap(ctx, &tw, dw, 1, LANES, 0, 1, 0);
+    eg_plane *po = wrap(ctx, &to, dobj, 1, SAMPLES, 0, 1, 0), *pk = wrap_typed(ctx, &tk, dk, kDLInt, 32, SAMPLES, 1), *pw = wrap(ctx, &tw, dw, 1, SAMPLES, 0, 1, 0);
     eg_plane* pf = wrap_typed(ctx, &tf, flag, kDLUInt, 32, 1, 1);
     const int32_t slots[3] = { 0, 1, 2 };
     eg_plane* planes[3] = { po, pk, pw };
     eg_plan* p = NULL;
-    int ok = load_split(ctx, dev_lib, "dsco", 0xF9, 1, names, bytes, &dep, &unit) && plan_n(ctx, unit, EG_STRUCTURE_DEVICE, LANES, 0, NULL, NULL, &p) == EG_OK &&
+    int ok = load_split(ctx, dev_lib, "dsco", 0xF9, 1, names, bytes, &dep, &unit) && plan_n(ctx, unit, EG_STRUCTURE_DEVICE, SAMPLES, 0, NULL, NULL, &p) == EG_OK &&
              bind_planes(ctx, p, 3, slots, planes) == EG_OK;
     eg_graph* g = ok ? recorded_launch(ctx, p) : NULL;
     for (int r = 0; r < 5 && ok; ++r) {
-        replay_values(dw, w, LANES, r);
-        for (int i = 0; i < LANES; ++i) key[i] = i == r ? -1 : (i * 3 + r) % 4;
-        if (r == 3) key[5] = LANES + 5;    /* outside the cells: the add is dropped */
+        replay_values(dw, w, SAMPLES, r);
+        for (int i = 0; i < SAMPLES; ++i) key[i] = i == r ? -1 : (i * 3 + r) % 4;
+        if (r == 3) key[5] = SAMPLES + 5;    /* outside the cells: the add is dropped */
         cudaMemcpy(dk, key, sizeof(key), cudaMemcpyHostToDevice);
-        for (int i = 0; i < LANES; ++i)
-            if (key[i] >= 0 && key[i] < LANES) want[key[i]] += w[i];
+        for (int i = 0; i < SAMPLES; ++i)
+            if (key[i] >= 0 && key[i] < SAMPLES) want[key[i]] += w[i];
         if (r == 3)
             ok = eg_graph_launch(ctx, g) == EG_OK && refused(eg_sync(ctx), EG_FAULT, ctx, "got a key outside [0, 8)");
         else
@@ -1721,49 +2020,49 @@ static void recorded_scatter_device(eg_ctx* ctx, const char* dev_lib) {
 }
 
 /* SUM, MIN and MAX cells over a prefix set, recorded once and replayed at live counts 16, 3, 0, 9 with the inputs rewritten, in
- * float64, float32 and banded cells; the oracle is the serial fold of the live lanes. */
+ * float64, float32 and banded cells; the oracle is the serial fold of the live samples. */
 static void recorded_prefix_cells_device(eg_ctx* ctx, const char* dev_lib) {
-    enum { LANES = 16 };
+    enum { SAMPLES = 16 };
     static const struct { const char* name; uint8_t byte, code, bits; int banded; const char* what; } kinds[3] = {
-        { "dpall", 0xF2, kDLFloat, 64, 0, "recorded DEVICE SUM, MIN and MAX cells over a prefix set, float64: each replay folds its live lanes only" },
-        { "dpallf", 0xF3, kDLFloat, 32, 0, "recorded DEVICE SUM, MIN and MAX cells over a prefix set, float32: each replay folds its live lanes only" },
-        { "dpallb", 0xF4, kDLUInt, 64, 1, "recorded DEVICE SUM, MIN and MAX cells over a prefix set, banded: each replay folds its live lanes only" } };
+        { "dpall", 0xF2, kDLFloat, 64, 0, "recorded DEVICE SUM, MIN and MAX cells over a prefix set, float64: each replay folds its live samples only" },
+        { "dpallf", 0xF3, kDLFloat, 32, 0, "recorded DEVICE SUM, MIN and MAX cells over a prefix set, float32: each replay folds its live samples only" },
+        { "dpallb", 0xF4, kDLUInt, 64, 1, "recorded DEVICE SUM, MIN and MAX cells over a prefix set, banded: each replay folds its live samples only" } };
     for (int t = 0; t < 3; ++t) {
         const int banded = kinds[t].banded;
         const size_t width = kinds[t].bits / 8u;
         void* dev[4] = { NULL, NULL, NULL, NULL };    /* tot, mn, mx, x */
         int32_t* dik = NULL;
         uint32_t* dc = NULL;
-        cudaMalloc((void**)&dik, LANES * sizeof(int32_t));
+        cudaMalloc((void**)&dik, SAMPLES * sizeof(int32_t));
         cudaMalloc((void**)&dc, sizeof(uint32_t));
         struct tensor tt[4], ti, tc;
         eg_plane* made[4];
         for (int k = 0; k < 4; ++k) {
-            cudaMalloc(&dev[k], LANES * 8);
-            made[k] = wrap_typed(ctx, &tt[k], dev[k], kinds[t].code, kinds[t].bits, k < 3 ? 1 : LANES, 1);
+            cudaMalloc(&dev[k], SAMPLES * 8);
+            made[k] = wrap_typed(ctx, &tt[k], dev[k], kinds[t].code, kinds[t].bits, k < 3 ? 1 : SAMPLES, 1);
         }
-        eg_plane *pi = wrap_typed(ctx, &ti, dik, kDLInt, 32, LANES, 1), *pc = wrap_typed(ctx, &tc, dc, kDLUInt, 32, 1, 1);
+        eg_plane *pi = wrap_typed(ctx, &ti, dik, kDLInt, 32, SAMPLES, 1), *pc = wrap_typed(ctx, &tc, dc, kDLUInt, 32, 1, 1);
         const int32_t plain_slots[5] = { 0, 2, 3, 4, 5 }, banded_slots[6] = { 0, 2, 3, 4, 5, 6 };
         eg_plane* plain[5] = { made[0], made[1], made[2], made[3], pc };
         eg_plane* with_ik[6] = { made[0], made[1], made[2], made[3], pi, pc };
         eg_unit* unit = NULL;
         eg_plan* p = NULL;
-        int ok = load(ctx, dev_lib, kinds[t].name, kinds[t].byte, &unit) == EG_OK && plan_n(ctx, unit, EG_STRUCTURE_DEVICE, LANES, 0, NULL, NULL, &p) == EG_OK &&
+        int ok = load(ctx, dev_lib, kinds[t].name, kinds[t].byte, &unit) == EG_OK && plan_n(ctx, unit, EG_STRUCTURE_DEVICE, SAMPLES, 0, NULL, NULL, &p) == EG_OK &&
                  bind_planes(ctx, p, banded ? 6 : 5, banded ? banded_slots : plain_slots, banded ? with_ik : plain) == EG_OK;
         eg_graph* g = ok ? recorded_launch(ctx, p) : NULL;
         const uint32_t counts[4] = { 16, 3, 0, 9 };
         for (int r = 0; r < 4 && ok; ++r) {
-            double x[LANES], got[3], sum = 0.0, lo = INFINITY, hi = -INFINITY;
-            float xf[LANES];
-            int32_t ik[LANES];
-            uint64_t words[LANES];
-            for (int i = 0; i < LANES; ++i) {
-                x[i] = banded ? (double)(i - 3 + r) : (double)((i + 5 * r) % LANES) - 2.25;
+            double x[SAMPLES], got[3], sum = 0.0, lo = INFINITY, hi = -INFINITY;
+            float xf[SAMPLES];
+            int32_t ik[SAMPLES];
+            uint64_t words[SAMPLES];
+            for (int i = 0; i < SAMPLES; ++i) {
+                x[i] = banded ? (double)(i - 3 + r) : (double)((i + 5 * r) % SAMPLES) - 2.25;
                 xf[i] = (float)x[i];
                 ik[i] = i + r;
             }
-            if (banded) ok = eg_banded_pack(ctx, x, words, LANES) == EG_OK;
-            cudaMemcpy(dev[3], banded ? (const void*)words : width == 4 ? (const void*)xf : (const void*)x, LANES * width, cudaMemcpyHostToDevice);
+            if (banded) ok = eg_emulated_pack(ctx, x, SAMPLES, words, sizeof words) == EG_OK;
+            cudaMemcpy(dev[3], banded ? (const void*)words : width == 4 ? (const void*)xf : (const void*)x, SAMPLES * width, cudaMemcpyHostToDevice);
             cudaMemcpy(dik, ik, sizeof(ik), cudaMemcpyHostToDevice);
             cudaMemcpy(dc, &counts[r], sizeof(uint32_t), cudaMemcpyHostToDevice);
             for (uint32_t i = 0; i < counts[r]; ++i) {
@@ -1775,7 +2074,7 @@ static void recorded_prefix_cells_device(eg_ctx* ctx, const char* dev_lib) {
             for (int k = 0; k < 3; ++k) {
                 uint64_t word = 0;
                 cudaMemcpy(&word, dev[k], width, cudaMemcpyDeviceToHost);
-                if (banded) ok = ok && eg_banded_unpack(ctx, &word, &got[k], 1) == EG_OK;
+                if (banded) ok = ok && eg_emulated_unpack(ctx, &word, sizeof word, &got[k], 1) == EG_OK;
                 else if (width == 4) {
                     float f;
                     memcpy(&f, &word, sizeof(f));
@@ -2337,7 +2636,7 @@ static void segmented_group_rows(eg_ctx* ctx, const char* name, int dynamic, eg_
     check(seg_done(hand.mask) == SGN && (dynamic || want == 5), what);
     /* (a) the runner against the hand loop, report in full */
     int ok = dset_run(ctx, &run, 1000, &r, &rep) == EG_OK && dset_same(&run, &hand, dynamic);
-    snprintf(what, sizeof(what), "%s: a DEVICE runner over a SEGMENTED group equals the plan launched step by step (planes bitwise) and reports launches = steps = %lld, finished = lanes, mapped = launches x lanes, mode BAND, DONE|EXACT_STEPS", name, (long long)want);
+    snprintf(what, sizeof(what), "%s: a DEVICE runner over a SEGMENTED group equals the plan launched step by step (planes bitwise) and reports launches = steps = %lld, finished = samples, mapped = launches x samples, mode BAND, DONE|EXACT_STEPS", name, (long long)want);
     check(ok && rep.launches == want && rep.steps == want && rep.finished == SGN && rep.mapped == want * SGN && rep.mode == EG_MODE_BAND &&
               rep.flags == (EG_REPORT_DONE | EG_REPORT_EXACT_STEPS), what);
     /* (b) the fused unit: mask and launches are integers, k is within the derived bound */
@@ -2401,8 +2700,8 @@ static void segmented_group_rows(eg_ctx* ctx, const char* name, int dynamic, eg_
     dset_free(ctx, &hand), dset_free(ctx, &run), dset_free(ctx, &fus), dset_free(ctx, &fresh), dset_free(ctx, &cut_hand), dset_free(ctx, &cut_run);
 }
 
-/* A device plane asked while the caller captures: on the stream in scope it is refused before the driver is asked and the
- * capture lives on; with the capture on another stream the driver gives that capture up and the door says so by name. */
+/* A device plane asked while the caller captures: on the stream in scope, or on a blocking stream while the driver's default
+ * stream is in scope, it is refused before the driver is asked and the capture lives on. */
 static void alloc_under_capture_rows(eg_ctx* ctx) {
     cudaStream_t own = NULL;
     cudaGraph_t graph = NULL;
@@ -2424,12 +2723,10 @@ static void alloc_under_capture_rows(eg_ctx* ctx) {
     check(ok, "that capture ends as usual after the refusal");
     graph = NULL;
     ok = cudaStreamBeginCapture(own, cudaStreamCaptureModeThreadLocal) == cudaSuccess;
-    check(ok && refused(eg_plane_new(ctx, &d, &q), EG_BAD_REQUEST, ctx, "capture is open on this thread") && q == NULL,
+    check(ok && refused(eg_plane_new(ctx, &d, &q), EG_BAD_REQUEST, ctx, "a CUDA stream capture is open and the driver's default stream") && q == NULL,
           "eg_plane_new while a caller's capture records another stream: BAD_REQUEST naming the capture");
-    (void)cudaStreamEndCapture(own, &graph); /* the driver gave the capture up: ending it reports that */
-    (void)cudaGetLastError();
-    ok = eg_plane_new(ctx, &d, &q) == EG_OK && eg_stream_sync(ctx, 0) == EG_OK && cudaStreamDestroy(own) == cudaSuccess;
-    check(ok, "after the capture ends a plane is made as before");
+    ok = cudaStreamEndCapture(own, &graph) == cudaSuccess && cudaGraphDestroy(graph) == cudaSuccess && eg_plane_new(ctx, &d, &q) == EG_OK && eg_stream_sync(ctx, 0) == EG_OK && cudaStreamDestroy(own) == cudaSuccess;
+    check(ok, "that capture ends as usual too, and a plane is made as before");
     eg_plane_free(ctx, q);
 }
 
@@ -2476,6 +2773,30 @@ static void check_segmented_device(eg_ctx* ctx, const char* dev_lib) {
         check(agree, "the dynamic DEVICE group under a runner for 2 to 5 launches: planes and positions as the device model");
         check(memcmp(runpos[0], runpos[1], sizeof(runpos[0])) == 0 && memcmp(runpos[1], runpos[2], sizeof(runpos[0])) != 0,
               "the positions are the same after 2 and 3 launches and differ after 4: the key is refreshed at launch 4 and not before");
+    }
+    eg_unit_free(ctx, k0), eg_unit_free(ctx, k1), eg_unit_free(ctx, cls), eg_unit_free(ctx, fused), eg_unit_free(ctx, dk0), eg_unit_free(ctx, dk1),
+        eg_unit_free(ctx, dsw), eg_unit_free(ctx, dgf);
+}
+
+/* The static and dynamic groups again with int32 class slots (dsg32, ddg32): eagle makes the class plane at the stated width and reads it so,
+ * so every row of segmented_group_rows holds as for the int64 groups. */
+static void check_segmented_int32_device(eg_ctx* ctx, const char* dev_lib) {
+    eg_unit *cls = NULL, *k1 = NULL, *k0 = NULL, *fused = NULL, *dk1 = NULL, *dsw = NULL, *dk0 = NULL, *dgf = NULL;
+    check(load(ctx, dev_lib, "dsg32__cls", 0xA1, &cls) == EG_OK && load(ctx, dev_lib, "dsg32__k1", 0xA3, &k1) == EG_OK &&
+              load(ctx, dev_lib, "dsgf", 0xF4, &fused) == EG_OK && load(ctx, dev_lib, "ddg32__k1", 0xA6, &dk1) == EG_OK &&
+              load(ctx, dev_lib, "ddg32__sweep", 0xA7, &dsw) == EG_OK && load(ctx, dev_lib, "ddgf", 0xF8, &dgf) == EG_OK,
+          "eg_unit_load of the device SEGMENTED groups with int32 class slots");
+    eg_unit* sdeps[2] = { k1, cls };
+    eg_unit* ddeps[2] = { dk1, dsw };
+    struct eg_unit_ref r0 = { .struct_size = sizeof(r0), .name = "dsg32__k0" }, r1 = { .struct_size = sizeof(r1), .name = "ddg32__k0" };
+    memset(r0.digest, 0xA2, EG_DIGEST_BYTES), memset(r1.digest, 0xA5, EG_DIGEST_BYTES);
+    struct eg_unit_load_desc d = { .struct_size = sizeof(d), .path = dev_lib, .unit = &r0, .deps = sdeps, .n_deps = 2 };
+    const eg_status a = eg_unit_load(ctx, &d, &k0);
+    d.unit = &r1, d.deps = ddeps;
+    check(a == EG_OK && eg_unit_load(ctx, &d, &dk0) == EG_OK, "eg_unit_load of both int32-class groups' first branch units");
+    if (k0 != NULL && dk0 != NULL && fused != NULL && dgf != NULL) {
+        segmented_group_rows(ctx, "static, int32 class", 0, k0, fused);
+        segmented_group_rows(ctx, "dynamic, int32 class", 1, dk0, dgf);
     }
     eg_unit_free(ctx, k0), eg_unit_free(ctx, k1), eg_unit_free(ctx, cls), eg_unit_free(ctx, fused), eg_unit_free(ctx, dk0), eg_unit_free(ctx, dk1),
         eg_unit_free(ctx, dsw), eg_unit_free(ctx, dgf);
@@ -2586,6 +2907,39 @@ static void check_auto_device(eg_ctx* ctx, const char* dev_lib) {
         eg_runner_free(ctx, r);
         dset_free(ctx, &q);
     }
+    {   /* a runner made after the caller freed every unit of a second copy of the group attaches its look and runs equal to the kept group's run */
+        eg_unit *fcls = NULL, *fk1 = NULL, *fk0 = NULL, *fheavy = NULL;
+        int ok = load(ctx, dev_lib, "dsga__cls", 0x91, &fcls) == EG_OK && load(ctx, dev_lib, "dsga__k1", 0x93, &fk1) == EG_OK;
+        eg_unit* fsdeps[2] = { fk1, fcls };
+        struct eg_unit_ref r0 = { .struct_size = sizeof(r0), .name = "dsga__k0" };
+        memset(r0.digest, 0x92, EG_DIGEST_BYTES);
+        struct eg_unit_load_desc d0 = { .struct_size = sizeof(d0), .path = dev_lib, .unit = &r0, .deps = fsdeps, .n_deps = 2 };
+        ok = ok && eg_unit_load(ctx, &d0, &fk0) == EG_OK;
+        eg_unit* fadeps[3] = { fk0, fk1, fcls };
+        struct eg_unit_ref rh = { .struct_size = sizeof(rh), .name = names[3] };
+        memset(rh.digest, 0x94 + 3, EG_DIGEST_BYTES);
+        struct eg_unit_load_desc dh = { .struct_size = sizeof(dh), .path = dev_lib, .unit = &rh, .deps = fadeps, .n_deps = 3 };
+        ok = ok && eg_unit_load(ctx, &dh, &fheavy) == EG_OK;
+        static struct dset kept, freed;
+        eg_runner *rk = NULL, *rf = NULL;
+        struct eg_run_report rep_k, rep_f;
+        ok = ok && dauto_new(ctx, auto_unit[3], 20, 100, 1, &kept) && dauto_new(ctx, fheavy, 20, 100, 1, &freed);
+        eg_unit* const caller_units[4] = { fheavy, fk0, fk1, fcls };    /* the plan holds the AUTO unit, which holds its segmented set */
+        for (int i = 0; i < 4; ++i) ok = ok && eg_unit_free(ctx, caller_units[i]) == EG_OK;
+        ok = ok && dset_run(ctx, &kept, 400, &rk, &rep_k) == EG_OK;
+        const eg_status ran = ok ? dset_run(ctx, &freed, 400, &rf, &rep_f) : EG_FAULT;
+        if (ok && ran != EG_OK) reason_has(ctx, "\x01");    /* prints the refusal */
+        ok = ok && ran == EG_OK && memcmp(kept.k, freed.k, sizeof(kept.k)) == 0 && memcmp(kept.pos, freed.pos, sizeof(kept.pos)) == 0 &&
+             memcmp(kept.mask, freed.mask, sizeof(kept.mask)) == 0 && rep_f.launches == rep_k.launches && rep_f.finished == SGN;
+        check(ok, "DEVICE AUTO look: a runner made after the caller freed every unit of the group attaches its segmented plan and runs equal to the "
+                  "run with the handles kept, bitwise");
+        eg_plan* own = NULL;
+        check(fk0 != NULL && plan_n(ctx, fk0, EG_STRUCTURE_DEVICE, SGN, 0, NULL, NULL, &own) == EG_BAD_REQUEST && own == NULL &&
+                  reason_has(ctx, "freed by the caller"),
+              "DEVICE AUTO look: the caller's own plan of a branch unit it freed is refused BAD_REQUEST by name while the runner holds it");
+        eg_runner_free(ctx, rk), eg_runner_free(ctx, rf);
+        dset_free(ctx, &kept), dset_free(ctx, &freed);
+    }
     for (int u = 0; u < 4; ++u) eg_unit_free(ctx, auto_unit[u]);
     eg_unit_free(ctx, k0), eg_unit_free(ctx, k1), eg_unit_free(ctx, cls), eg_unit_free(ctx, fused);
 }
@@ -2630,6 +2984,68 @@ static void checked_run_device(eg_ctx* ctx, const char* dev_lib) {
         eg_runner_free(ctx, c.runner);
     }
     c.runner = NULL;
+    dscat_free(ctx, &r);
+    dcount_free(ctx, &c);
+    eg_unit_free(ctx, checked);
+    eg_unit_free(ctx, count);
+}
+
+/* A map fault claimed by a launch of a graph survives the runner step that comes after it in the same replay: the graph launches the checked unit
+ * over an index outside its accumulator, copies a good index array over the index plane, then runs a runner over the same plan, which finds nothing
+ * wrong. The replay is a FAULT naming the first launch's violation (the runner's own reset of the plan's fault cell must not erase it). */
+static void checked_replay_device(eg_ctx* ctx, const char* dev_lib) {
+    eg_unit *checked = NULL, *count = NULL;
+    check(load(ctx, dev_lib, "dscat", 0xF1, &checked) == EG_OK && load(ctx, dev_lib, "dcount1", 0xD9, &count) == EG_OK, "eg_unit_load dscat and dcount1 for a replay with a launch then a run of a checked plan");
+    if (checked == NULL || count == NULL) return;
+    static struct dcount c;
+    static struct dscat_rig r;
+    int ok = dcount_new(ctx, count, 0, 0.0, &c) == EG_OK && dscat_make(ctx, &r, checked, DN);
+    int32_t good[DS_MAX];
+    int32_t* d_good = NULL;
+    struct tensor tg;
+    eg_plane* pgood = NULL;
+    if (ok) {
+        for (int i = 0; i < DN; ++i) good[i] = r.idx[i];
+        r.idx[9] = -1;
+        ok = dscat_up(&r) && cuda_ok(cudaMalloc((void**)&d_good, sizeof(good)), "cudaMalloc good") &&
+             cuda_ok(cudaMemcpy(d_good, good, sizeof(int32_t) * DN, cudaMemcpyHostToDevice), "cudaMemcpy good");
+        pgood = ok ? wrap_typed(ctx, &tg, d_good, kDLInt, 32, DN, 1) : NULL;
+        ok = ok && pgood != NULL;
+    }
+    if (!ok) {
+        reason_has(ctx, "\x01");
+        check(0, "device replay with a launch then a run of a checked plan: made");
+        return;
+    }
+    eg_runner_free(ctx, c.runner);
+    eg_plan* steps[2] = { c.plan, r.plan };
+    struct eg_runner_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.n_plans = 2;
+    d.plans = steps;
+    d.max_steps = 1000;
+    c.runner = NULL;
+    dcount_inputs(&c);
+    eg_graph* g = NULL;
+    int stage = 0;
+    ok = eg_runner_new(ctx, &d, &c.runner) == EG_OK && eg_stream_use(ctx, EG_STREAM_DRIVER_DEFAULT) == EG_OK && (stage = 1, eg_record_begin(ctx) == EG_OK) && (stage = 2, eg_launch(ctx, r.plan, NULL) == EG_OK) &&
+         (stage = 3, eg_copy(ctx, pgood, r.p[0]) == EG_OK) && (stage = 4, eg_run(ctx, c.runner, NULL) == EG_OK) && (stage = 5, eg_record_end(ctx, NULL, &g) == EG_OK);
+    if (!ok) {
+        printf("      DBG stage %d\n", stage);
+        reason_has(ctx, "\x01");
+        if (stage >= 1) eg_record_end(ctx, NULL, &g);
+    }
+    const eg_status first = ok ? eg_graph_launch(ctx, g) : EG_FAULT;
+    check(ok && first == EG_FAULT && reason_has(ctx, "unit 'dscat': slot 3 ('acc'): index -1 outside its 8 elements"),
+          "a device graph that launches a checked plan over a bad index and then runs a runner over the plan: the replay is a FAULT by name, the earlier claim is not erased");
+    check(ok && eg_graph_launch(ctx, g) == EG_OK && eg_sync(ctx) == EG_OK, "the next replay, over the good index the graph copied in, is OK");
+    if (g) eg_graph_free(ctx, g);
+    eg_stream_use(ctx, 0);
+    eg_runner_free(ctx, c.runner);
+    c.runner = NULL;
+    eg_plane_free(ctx, pgood);
+    cudaFree(d_good);
     dscat_free(ctx, &r);
     dcount_free(ctx, &c);
     eg_unit_free(ctx, checked);
@@ -3186,6 +3602,62 @@ static void step_graph_device(eg_ctx* ctx, const char* dev_lib) {
               "a device step graph holding a conditional refused NOT_WRITTEN by name (the host takes it)");
         dsteps_free(ctx, &g);
     }
+    {   /* a host node: refused by name, its function never called */
+        eg_status s = dsteps_new(ctx, plain, plain, 1, &g);
+        struct node_log log = { 0 };
+        struct eg_host_node_desc nd;
+        memset(&nd, 0, sizeof(nd));
+        nd.struct_size = sizeof(nd);
+        nd.name = "outside";
+        nd.fn = node_triple;
+        nd.user = &log;
+        eg_host_node* node = NULL;
+        eg_graph* graph = NULL;
+        const uint32_t reads = EG_ACCESS_READ;
+        int ok = s == EG_OK && eg_host_node_new(ctx, &nd, &node) == EG_OK && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, g.p2, NULL) == EG_OK &&
+                 eg_host_call(ctx, node, 1, &g.pl[0], &reads) == EG_OK && eg_record_end(ctx, NULL, &graph) == EG_OK;
+        eg_runner* r = NULL;
+        struct eg_runner_desc d;
+        memset(&d, 0, sizeof(d));
+        d.struct_size = sizeof(d);
+        d.n_plans = 1;
+        d.plans = &g.p1;
+        d.max_steps = 1000;
+        d.step_graphs
+            = &(struct eg_step_graph){ sizeof(struct eg_step_graph), 0, graph },
+            d.n_step_graphs = 1;
+        ok = ok && refused(eg_runner_new(ctx, &d, &r), EG_BAD_REQUEST, ctx, "host node 'outside' cannot run inside the captured loop") && r == NULL && log.calls == 0;
+        check(ok, "a device step graph holding a host node refused BAD_REQUEST by name, and the node's function never ran");
+        eg_runner_free(ctx, r);
+        eg_graph_free(ctx, graph);
+        eg_host_node_free(ctx, node);
+        dsteps_free(ctx, &g);
+    }
+    {   /* a copy with plain host memory: its host half is a host node too, the graph's only one */
+        static double plain_k[DN];
+        eg_status s = dsteps_new(ctx, plain, plain, 1, &g);
+        struct tensor th;
+        eg_plane* ph = wrap(ctx, &th, plain_k, 1, DN, 0, 0, 0);
+        eg_graph* graph = NULL;
+        int ok = s == EG_OK && ph != NULL && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, g.p2, NULL) == EG_OK && eg_copy(ctx, g.pl[0], ph) == EG_OK &&
+                 eg_record_end(ctx, NULL, &graph) == EG_OK;
+        eg_runner* r = NULL;
+        struct eg_runner_desc d;
+        memset(&d, 0, sizeof(d));
+        d.struct_size = sizeof(d);
+        d.n_plans = 1;
+        d.plans = &g.p1;
+        d.max_steps = 1000;
+        d.step_graphs
+            = &(struct eg_step_graph){ sizeof(struct eg_step_graph), 0, graph },
+            d.n_step_graphs = 1;
+        ok = ok && refused(eg_runner_new(ctx, &d, &r), EG_BAD_REQUEST, ctx, "step_graphs[0]: a graph holding host nodes cannot run inside the captured loop") && r == NULL;
+        check(ok, "a device step graph whose only host node is the host half of a copy into plain memory refused BAD_REQUEST by name");
+        eg_runner_free(ctx, r);
+        if (graph) eg_graph_free(ctx, graph);
+        eg_plane_free(ctx, ph);
+        dsteps_free(ctx, &g);
+    }
     {   /* an active set (every 4, a reorder): the graph runs ahead of each launch */
         int ok = dsteps_case(ctx, active, plain, 4, 0, 1, 1, 0, &g) && dsteps_case(ctx, plain, plain, 0, 0, 1, 0, 52, &p);
         /* the captured loop runs whole intervals of 4 launches: 13 of them to finish at step 50, so 52 steps with the graph each */
@@ -3355,15 +3827,13 @@ static void fast_entries(eg_ctx* ctx, const char* dev_lib) {
         auto_run_free(ctx, &r);
     }
     /* a count that would wrap the uint32 fetch counter: n plus one overshooting
-     * fetch per lane must stay below 2^32 (2^32 itself is already refused by
-     * the plan: the NSAMPLES uniform and the runner's finished counter are
-     * uint32) */
+     * fetch per lane must stay below 2^32 (2^32 itself is refused by the plan:
+     * the unit's finished counter is uint32) */
     struct auto_run big;
     auto_run_new(ctx, unit, (int64_t)1 << 32, 1024, 0, NULL, NULL, &big);
     check(refused(big.plan_status, EG_BAD_REQUEST, ctx,
-              "n_samples 4294967296 is above 4294967295"),
-        "a device plan over 2^32 - 1 samples is refused BAD_REQUEST by name "
-        "(the NSAMPLES uniform is uint32)");
+              "n_samples 4294967296 is above 4294967295, the most its 32-bit finished counter counts"),
+        "a device plan of a finishing unit over 2^32 - 1 samples is refused BAD_REQUEST naming its finished counter");
     auto_run_free(ctx, &big);
     const int64_t huge[2] = { ((int64_t)1 << 32) - 1, ((int64_t)1 << 32) - ((int64_t)1 << 21) };
     for (int i = 0; i < 2; ++i) {
@@ -3787,6 +4257,85 @@ static void persist_refusals(eg_ctx* ctx, const char* dev_lib, eg_unit* dosc) {
     eg_unit_free(ctx, fixed);
 }
 
+/* dosc32 (an int32 steps word) and doscwide (8-byte addresses, a uint64 finished counter) through the runner, fused and persistent:
+ * the door writes each steps word and zeroes and reads each counter at the width its slot states, so both leave dosc's bits and its
+ * report (dosc is the oracle: the same kernel body over the other widths). */
+/* Leave all ones in the small blocks the device pool hands out next on @p stream: a cell the door then makes on that stream holds
+ * zero only where the door zeroed it, so a read past the cell's stated width sees all ones instead of a zero that hides it. */
+static int poison_small_blocks(cudaStream_t stream) {
+    void* blocks[64] = { NULL };
+    int ok = 1;
+    for (int k = 0; k < 64; ++k)
+        ok = ok && cudaMallocAsync(&blocks[k], 64, stream) == cudaSuccess && cudaMemsetAsync(blocks[k], 0xFF, 64, stream) == cudaSuccess;
+    for (int k = 0; k < 64; ++k)
+        if (blocks[k] != NULL) cudaFreeAsync(blocks[k], stream);
+    return ok;
+}
+
+static void persist_widths(eg_ctx* ctx, const char* dev_lib, eg_unit* dosc, int64_t small, int64_t big) {
+    eg_unit *narrow = NULL, *wide = NULL, *wide32 = NULL;
+    check(load(ctx, dev_lib, "dosc32", 0xCB, &narrow) == EG_OK && load(ctx, dev_lib, "doscwide", 0xCC, &wide) == EG_OK &&
+              load(ctx, dev_lib, "dosc8c32", 0xBA, &wide32) == EG_OK,
+          "eg_unit_load dosc32 (an int32 steps word), doscwide (8-byte addresses, a uint64 finished counter) and dosc8c32 (8-byte "
+          "addresses, a uint32 finished counter)");
+    if (narrow == NULL || wide == NULL || wide32 == NULL) {
+        eg_unit_free(ctx, narrow), eg_unit_free(ctx, wide), eg_unit_free(ctx, wide32);
+        return;
+    }
+    cudaStream_t poison = NULL;
+    if (cudaStreamCreateWithFlags(&poison, cudaStreamNonBlocking) != cudaSuccess) poison = NULL;
+    const int64_t budgets[2] = { 1000, 37 };
+    int ran_ok[3] = { 1, 1, 1 }, same_ok[3] = { 1, 1, 1 };
+    for (int si = 0; si < 2; ++si)
+        for (int bi = 0; bi < 2; ++bi) {
+            struct osc_data in, want;
+            if (!osc_data_new(&in, si == 0 ? small : big)) return;
+            osc_fill(&in, OSC_MIXED);
+            struct eg_run_report r0;
+            if (!osc_runner_run(ctx, dosc, &in, 0, budgets[bi], &r0, &want, NULL)) {
+                ran_ok[0] = ran_ok[1] = ran_ok[2] = 0;
+                osc_data_free(&in);
+                continue;
+            }
+            eg_unit* const units[3] = { narrow, wide, wide32 };
+            for (int ui = 0; ui < 3; ++ui) {
+                struct osc_data got;
+                struct eg_run_report r;
+                /* the 4-byte counter of the 8-byte unit is made on a stream whose pool blocks hold all ones: a wider read is not zero */
+                const int poisoned = units[ui] != wide32 || (eg_stream_use(ctx, (uint64_t)(uintptr_t)poison) == EG_OK && poison_small_blocks(poison));
+                const int ran = poisoned && osc_runner_run(ctx, units[ui], &in, 0, budgets[bi], &r, &got, NULL);
+                if (units[ui] == wide32) eg_stream_use(ctx, 0);
+                ran_ok[ui] &= ran;
+                same_ok[ui] &= ran && memcmp(got.x, want.x, (size_t)in.n * sizeof(double)) == 0 &&
+                               memcmp(got.k, want.k, (size_t)in.n * sizeof(int32_t)) == 0 && memcmp(got.term, want.term, (size_t)in.n) == 0 &&
+                               r.finished == r0.finished && r.steps == r0.steps && r.mode == r0.mode && r.flags == r0.flags;
+                if (ran) osc_data_free(&got);
+            }
+            osc_data_free(&want), osc_data_free(&in);
+        }
+    check(ran_ok[0] && same_ok[0], "a device runner of a unit with an int32 steps word runs (fused and persistent, budgets 1000 and 37) and leaves the bits and the report of the int64 word");
+    check(ran_ok[1] && same_ok[1], "a device runner of a unit of 8-byte addresses with a uint64 finished counter runs (fused and persistent) and leaves the bits and the report of the uint32 counter");
+    check(ran_ok[2] && same_ok[2], "a device runner of a unit of 8-byte addresses with a uint32 finished counter runs (fused and persistent) and leaves the bits and the report of the unit of 4-byte addresses");
+    eg_plan* capped = NULL;
+    check(plan_n(ctx, wide32, EG_STRUCTURE_DEVICE, (int64_t)UINT32_MAX + 1, 0, NULL, NULL, &capped) == EG_BAD_REQUEST && capped == NULL &&
+              reason_has(ctx, "32-bit finished counter"),
+          "eg_plan_new DEVICE of a unit of 8-byte addresses with a uint32 finished counter and 2^32 samples is refused naming the counter");
+    struct osc_data in;
+    if (osc_data_new(&in, small)) {
+        osc_fill(&in, OSC_MIXED);
+        struct osc_run r;
+        osc_run_new(ctx, narrow, &in, 0, 0, (int64_t)1 << 33, &r);
+        check(r.plan_status == EG_OK && refused(r.runner_status, EG_BAD_REQUEST, ctx, "reads an int32 steps word: max_steps 8589934592 is past its range"),
+              "a device runner of a unit with an int32 steps word and max_steps 2^33 is refused BAD_REQUEST naming the word and the budget");
+        osc_run_free(ctx, &r);
+        osc_data_free(&in);
+    }
+    eg_unit_free(ctx, narrow);
+    eg_unit_free(ctx, wide);
+    eg_unit_free(ctx, wide32);
+    if (poison != NULL) cudaStreamSynchronize(poison), cudaStreamDestroy(poison);
+}
+
 static void persist_rows(eg_ctx* ctx, const char* dev_lib) {
     eg_unit *dosc = NULL, *dosc2 = NULL;
     check(load(ctx, dev_lib, "dosc", 0xE4, &dosc) == EG_OK && load(ctx, dev_lib, "dosc2", 0xE5, &dosc2) == EG_OK,
@@ -3843,6 +4392,7 @@ static void persist_rows(eg_ctx* ctx, const char* dev_lib) {
     check(still_ok, "dosc runner: a batch finished on entry moves nothing and reports every sample finished");
     persist_chunks(ctx, dosc, dosc2, big);
     persist_budget_word(ctx, dosc, small, big);
+    persist_widths(ctx, dev_lib, dosc, small, big);
     persist_slot_fill(ctx, dosc, small, big);
     fused_reset_then_run(ctx, dosc, small);
     persist_refusals(ctx, dev_lib, dosc);
@@ -3858,8 +4408,16 @@ static void lookup_device(eg_ctx* ctx, const char* dev_lib) {
     double x[SM], y0[SM], want[SM], got[SM];
     int32_t map[ENTRIES];
     eg_unit* unit = NULL;
-    check(load(ctx, dev_lib, "dlookup", 0xDD, &unit) == EG_OK, "eg_unit_load dlookup (a lookup set on the device)");
+    check(load(ctx, dev_lib, "dlookup", 0xDD, &unit) == EG_OK, "eg_unit_load dlookup (a checked lookup set on the device)");
     if (unit == NULL) return;
+    {
+        eg_plan* wide = NULL;
+        check(refused(plan_n(ctx, unit, EG_STRUCTURE_DEVICE, (int64_t)1 << 31, 0, NULL, NULL, &wide), EG_BAD_REQUEST, ctx,
+                  "unit 'dlookup': n_samples 2147483648 is above 2147483647, the most its 32-bit index map counts") && wide == NULL,
+              "a device plan of a unit with a 32-bit index map over 2^31 - 1 samples is refused BAD_REQUEST naming the map");
+        check(plan_n(ctx, unit, EG_STRUCTURE_DEVICE, ((int64_t)1 << 31) - 1, 0, NULL, NULL, &wide) == EG_OK && eg_plan_free(ctx, wide) == EG_OK,
+              "a device plan of a unit with a 32-bit index map over 2^31 - 1 samples is made (unbound)");
+    }
     for (int i = 0; i < SM; ++i) x[i] = (double)i * 0.5 - 3.0, y0[i] = -1.0;
     for (int i = 0; i < ENTRIES; ++i) map[i] = (i * 5 + 3) % SM;
     double *dy = dev_doubles(y0, SM), *dx = dev_doubles(x, SM);
@@ -3909,6 +4467,20 @@ static void lookup_device(eg_ctx* ctx, const char* dev_lib) {
     cudaMemcpy(dc, &count, sizeof(count), cudaMemcpyHostToDevice);
     ok = ok && refused(eg_launch(ctx, p, NULL), EG_BAD_REQUEST, ctx, "above the map's 16 entries");
     check(ok, "a DEVICE lookup set: eg_set_count refused BAD_REQUEST (the count is the caller's plane), a count above the map's entries refused at launch by reason");
+    /* a map entry that names no sample of the plan: the lane is skipped, the fault cell claims the map's slot with the entry, the launch is a FAULT by name */
+    count = ENTRIES;
+    cudaMemcpy(dc, &count, sizeof(count), cudaMemcpyHostToDevice);
+    for (int i = 0; i < SM; ++i) y0[i] = -1.0;
+    cudaMemcpy(dy, y0, sizeof(y0), cudaMemcpyHostToDevice);
+    const int32_t stray = SM + 6;
+    cudaMemcpy(dm + 3, &stray, sizeof(stray), cudaMemcpyHostToDevice);
+    ok = eg_launch(ctx, p, NULL) == EG_FAULT && reason_has(ctx, "unit 'dlookup': slot 2 ('index_map'): index map entry 70 names no sample of the plan's 64");
+    cudaMemcpy(got, dy, sizeof(got), cudaMemcpyDeviceToHost);
+    for (int i = 0; i < SM; ++i) want[i] = y0[i];
+    for (int i = 0; i < ENTRIES; ++i)
+        if (i != 3) want[map[i]] = 2.0 * x[map[i]] + 1.0;
+    ok = ok && memcmp(got, want, sizeof(got)) == 0;
+    check(ok, "a DEVICE lookup set with a map entry past the samples: FAULT naming the unit, the map slot and the entry; the lane is skipped, every other mapped sample is written");
     if (g) eg_graph_free(ctx, g);
     if (p) eg_plan_free(ctx, p);
     eg_plane_free(ctx, py);
@@ -4012,14 +4584,15 @@ static void copy_across(eg_ctx* ctx) {
             eg_plane_free(ctx, shorter);
             eg_graph* g = NULL;
             cudaMemset(dev_b, 0, bytes);
-            ok = eg_record_begin(ctx) == EG_OK &&
-                 refused(eg_copy(ctx, h_in, d_a), EG_BAD_REQUEST, ctx, "is not page-locked") &&
-                 refused(eg_copy(ctx, d_a, h_out), EG_BAD_REQUEST, ctx, "EG_MEM_PINNED") && eg_copy(ctx, d_a, d_b) == EG_OK &&
+            cudaMemset(dev_a, 0, bytes);
+            memset(out, 0, bytes);
+            ok = eg_record_begin(ctx) == EG_OK && eg_copy(ctx, h_in, d_a) == EG_OK && eg_copy(ctx, d_a, d_b) == EG_OK && eg_copy(ctx, d_b, h_out) == EG_OK &&
                  eg_record_end(ctx, NULL, &g) == EG_OK;
             ok = ok && eg_graph_launch(ctx, g) == EG_OK && eg_sync(ctx) == EG_OK;
             unsigned char* back = calloc(bytes, 1);
-            ok = ok && back && cudaMemcpy(back, dev_b, bytes, cudaMemcpyDeviceToHost) == cudaSuccess && memcmp(back, in, bytes) == 0;
-            check(ok, "inside a recording a host<->device eg_copy of a pageable host plane is refused BAD_REQUEST by name and a device -> device one records and replays");
+            ok = ok && back && cudaMemcpy(back, dev_b, bytes, cudaMemcpyDeviceToHost) == cudaSuccess && memcmp(back, in, bytes) == 0 && memcmp(out, in, bytes) == 0;
+            if (g == NULL) (void)eg_record_abort(ctx);
+            check(ok, "inside a recording plain host memory -> device -> device -> plain host memory records and replays, bitwise");
             free(back);
             if (g) eg_graph_free(ctx, g);
         }
@@ -4035,9 +4608,9 @@ static void copy_across(eg_ctx* ctx) {
 }
 
 
-/* The graph builder on a device context: forks and joins, waits, conditionals (IF, IF_ELSE, WHILE with a cap, a negated test, a lane
+/* The graph builder on a device context: forks and joins, waits, conditionals (IF, IF_ELSE, WHILE with a cap, a negated test, a sample
  * of a flag array, a count against a baseline) and a rebound plan, each replayed and compared with the add-order run bitwise (dprefix:
- * y = 2 x + 1 over the first count lanes). The race row runs on a context of its own: a refused fork_end leaves the recording open. */
+ * y = 2 x + 1 over the first count samples). The race row runs on a context of its own: a refused fork_end leaves the recording open. */
 enum { BN = 64 };
 
 struct gb {
@@ -4222,22 +4795,22 @@ static void graph_builder_device(const char* dev_lib) {
     gr = NULL;
     GB_SECTION_END();
 
-    /* conditionals over a lane of a flag array */
+    /* conditionals over a sample of a flag array */
     gb_clear(&g);
     gb_flags(&g, 0, 0, 1);
     ok = eg_record_begin(c) == EG_OK && gb_cond(&g, EG_COND_IF, 0, 0, g.pf, 2, NULL, 0, 0) == EG_OK && eg_launch(c, g.a, NULL) == EG_OK &&
          eg_record_cond_end(c) == EG_OK && eg_record_end(c, NULL, &gr) == EG_OK;
     if (!ok) reason_has(c, "(the IF recording was refused)");
     ok = ok && gb_replay(&g, gr);
-    check(ok && gb_holds(g.d1, 1), "device IF on lane 2 of a flag array: set, the arm runs");
+    check(ok && gb_holds(g.d1, 1), "device IF on sample 2 of a flag array: set, the arm runs");
     gb_clear(&g);
     gb_flags(&g, 0, 0, 0);
     ok = ok && gb_replay(&g, gr);
-    check(ok && gb_holds(g.d1, 0), "device IF: the caller rewrites lane 2 to 0 between replays, the arm does not run");
+    check(ok && gb_holds(g.d1, 0), "device IF: the caller rewrites sample 2 to 0 between replays, the arm does not run");
     gb_clear(&g);
     gb_flags(&g, 0, 0, 7);
     ok = ok && gb_replay(&g, gr);
-    check(ok && gb_holds(g.d1, 1), "device IF: lane 2 rewritten to 7, the arm runs again (the test is read at each replay)");
+    check(ok && gb_holds(g.d1, 1), "device IF: sample 2 rewritten to 7, the arm runs again (the test is read at each replay)");
     {   /* a conditional's test, its arm and the launch in it */
         struct eg_graph_description d;
         memset(&d, 0, sizeof(d));
@@ -4254,11 +4827,11 @@ static void graph_builder_device(const char* dev_lib) {
     gb_flags(&g, 0, 0, 0);
     ok = eg_record_begin(c) == EG_OK && gb_cond(&g, EG_COND_IF, EG_COND_NEGATE, 0, g.pf, 2, NULL, 0, 0) == EG_OK && eg_launch(c, g.a, NULL) == EG_OK &&
          eg_record_cond_end(c) == EG_OK && eg_record_end(c, NULL, &gr) == EG_OK && gb_replay(&g, gr);
-    check(ok && gb_holds(g.d1, 1), "device negated IF: lane 2 is 0, the arm runs");
+    check(ok && gb_holds(g.d1, 1), "device negated IF: sample 2 is 0, the arm runs");
     gb_clear(&g);
     gb_flags(&g, 0, 0, 3);
     ok = ok && gb_replay(&g, gr);
-    check(ok && gb_holds(g.d1, 0), "device negated IF: lane 2 is 3, the arm does not run");
+    check(ok && gb_holds(g.d1, 0), "device negated IF: sample 2 is 3, the arm does not run");
     if (gr) eg_graph_free(c, gr);
     gr = NULL;
     GB_SECTION_END();
@@ -4290,11 +4863,11 @@ static void graph_builder_device(const char* dev_lib) {
     } else {
         ok = eg_launch(c, g.a, NULL) == EG_OK && eg_record_cond_arm(c) == EG_OK && eg_launch(c, g.b, NULL) == EG_OK && eg_record_cond_end(c) == EG_OK &&
              eg_record_end(c, NULL, &gr) == EG_OK && gb_replay(&g, gr);
-        check(ok && gb_holds(g.d1, 1) && gb_holds(g.d2, 0), "device IF_ELSE: lane 2 set, the first arm runs and the second does not");
+        check(ok && gb_holds(g.d1, 1) && gb_holds(g.d2, 0), "device IF_ELSE: sample 2 set, the first arm runs and the second does not");
         gb_clear(&g);
         gb_flags(&g, 0, 0, 0);
         ok = ok && gb_replay(&g, gr);
-        check(ok && gb_holds(g.d1, 0) && gb_holds(g.d2, 1), "device IF_ELSE: lane 2 rewritten to 0, the second arm runs");
+        check(ok && gb_holds(g.d1, 0) && gb_holds(g.d2, 1), "device IF_ELSE: sample 2 rewritten to 0, the second arm runs");
         if (gr) eg_graph_free(c, gr);
         gr = NULL;
     }
@@ -4434,7 +5007,7 @@ static int splane_make(eg_ctx* ctx, struct splane* p, const double* values) {
     if (cudaMalloc((void**)&p->data, SN * sizeof(double)) != cudaSuccess) return 0;
     if (values != NULL) cudaMemcpy(p->data, values, SN * sizeof(double), cudaMemcpyHostToDevice);
     else cudaMemset(p->data, 0, SN * sizeof(double));
-    cudaDeviceSynchronize(); /* the legacy stream does not order against the context's non-blocking streams: settle the fill first */
+    cudaDeviceSynchronize(); /* the default stream does not order against the queues of eg_stream_new: settle the fill first */
     p->plane = wrap(ctx, &p->t, p->data, 1, SN, 0, 1, 0);
     return p->plane != NULL;
 }
@@ -4444,7 +5017,7 @@ static void splane_free(eg_ctx* ctx, struct splane* p) {
     if (p->data) cudaFree(p->data);
 }
 
-/* Reads a plane through the legacy stream, which never waits for the context's non-blocking streams. */
+/* Reads a plane through the default stream, which never waits for the queues of eg_stream_new. */
 static int splane_equals(const struct splane* p, const double* want) {
     static double got[SN];
     return cudaMemcpy(got, p->data, sizeof(got), cudaMemcpyDeviceToHost) == cudaSuccess && memcmp(got, want, sizeof(got)) == 0;
@@ -4488,25 +5061,770 @@ static void segmented_team_branch_row(eg_ctx* ctx, const char* host_lib) {
     eg_unit_free(ctx, k1), eg_unit_free(ctx, sweep);
 }
 
-/* A copy launched with the driver's default stream in scope stands in that queue, behind what the caller put there. */
-static void driver_default_stream_row(eg_ctx* ctx) {
+/* A copy launched with the driver's default stream in scope, or with nothing in scope (@p stream 0), stands in that queue, behind
+ * what the caller put there: the queue CuPy and PyTorch read a result on. */
+static void driver_default_stream_row(eg_ctx* ctx, uint64_t stream, const char* what) {
     double init[SN], zero[SN];
     for (int i = 0; i < SN; ++i) init[i] = 3.0 + 0.25 * i, zero[i] = 0.0;
     struct splane a = { 0 }, b = { 0 };
     cudaStream_t reader = NULL; /* non-blocking: it does not wait for the legacy stream */
     static double got[SN];
     int ok = splane_make(ctx, &a, init) && splane_make(ctx, &b, NULL) && cudaStreamCreateWithFlags(&reader, cudaStreamNonBlocking) == cudaSuccess &&
-             eg_stream_use(ctx, EG_STREAM_DRIVER_DEFAULT) == EG_OK && stream_in_scope(ctx) == (int64_t)(intptr_t)cudaStreamLegacy;
+             eg_stream_use(ctx, stream) == EG_OK && stream_in_scope(ctx) == (int64_t)(intptr_t)cudaStreamLegacy;
     gate_open = 0;
     ok = ok && cudaLaunchHostFunc(cudaStreamLegacy, wait_for_gate, (void*)&gate_open) == cudaSuccess && eg_copy(ctx, a.plane, b.plane) == EG_OK;
     const int held = ok && cudaMemcpyAsync(got, b.data, sizeof(got), cudaMemcpyDeviceToHost, reader) == cudaSuccess &&
                      cudaStreamSynchronize(reader) == cudaSuccess && memcmp(got, zero, sizeof(got)) == 0;
     gate_open = 1;
     ok = ok && cudaStreamSynchronize(cudaStreamLegacy) == cudaSuccess && splane_equals(&b, init) && eg_stream_use(ctx, 0) == EG_OK;
-    check(ok && held, "EG_STREAM_DRIVER_DEFAULT: a copy on the driver's default stream waits for the caller's work queued there, then reads and writes");
+    check(ok && held, what);
     splane_free(ctx, &a);
     splane_free(ctx, &b);
     if (reader) cudaStreamDestroy(reader);
+}
+
+/* ---- a caller's stream capture beside the door's work on the driver's default stream -------------------------------- */
+
+/* What every entry of the rows below works on: small planes, a plan with a companion, a plan with a count, a runner, a
+ * recorded copy, a transform, a product, an event. */
+struct capture_env {
+    eg_ctx* ctx;
+    struct splane a, b;
+    eg_plan *keyed, *prefix;
+    struct dcount run;
+    eg_plane *one, *keep, *kept, *count, *keys, *order, *starts, *wave, *bins, *mat, *product;
+    eg_graph* graph;
+    eg_fft* fft;
+    eg_gemm* gemm;
+    eg_event* event;
+    uint64_t stream;
+    eg_unit* units[3];
+    struct tensor t[20];
+    void* data[20];
+    eg_plane* planes[20];
+    int made;
+};
+
+/* A device plane of @p n elements of the given type over new memory, zeroed. */
+static eg_plane* env_plane(struct capture_env* v, int64_t rows, int64_t n, uint8_t code, uint8_t bits) {
+    void** data = &v->data[v->made];
+    if (cudaMalloc(data, (size_t)(rows * n) * bits / 8) != cudaSuccess || cudaMemset(*data, 0, (size_t)(rows * n) * bits / 8) != cudaSuccess) return NULL;
+    const int at = v->made++;
+    return v->planes[at] = wrap_device_rows(v->ctx, &v->t[at], *data, rows, n, code, bits);
+}
+
+static eg_status plane_of_bytes(eg_ctx* ctx, int64_t bytes, eg_plane** out) {
+    struct eg_plane_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.kind = EG_MEM_DEVICE;
+    d.device = EG_DEVICE_DEFAULT;
+    d.ndim = 1;
+    d.dtype_code = kDLUInt;
+    d.dtype_bits = 8;
+    d.shape = &bytes;
+    *out = NULL;
+    return eg_plane_new(ctx, &d, out);
+}
+
+static eg_status real_fft(eg_ctx* ctx, eg_fft** out) {
+    const int64_t shape = 16;
+    const int32_t axis = 0;
+    struct eg_fft_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.kind = EG_FFT_R2C;
+    d.dtype_bits = 64;
+    d.ndim = d.n_axes = 1;
+    d.shape = &shape;
+    d.axes = &axis;
+    return eg_fft_new(ctx, &d, out);
+}
+
+static int env_make(eg_ctx* ctx, const char* dev_lib, struct capture_env* v) {
+    memset(v, 0, sizeof(*v));
+    v->ctx = ctx;
+    double init[SN];
+    for (int i = 0; i < SN; ++i) init[i] = 1.0 + i;
+    int ok = splane_make(ctx, &v->a, init) && splane_make(ctx, &v->b, NULL) && load(ctx, dev_lib, "dkeyed", 0xD3, &v->units[0]) == EG_OK &&
+             load(ctx, dev_lib, "dprefix", 0xD6, &v->units[1]) == EG_OK && load(ctx, dev_lib, "dcount1", 0xD9, &v->units[2]) == EG_OK;
+    eg_plane* sums = env_plane(v, 1, 3, kDLFloat, 64);
+    eg_plane* x = env_plane(v, 1, 12, kDLFloat, 64);
+    eg_plane* live = env_plane(v, 1, 1, kDLUInt, 32);
+    const int32_t keyed_slots[2] = { 0, 2 }, prefix_slots[3] = { 0, 1, 2 };
+    eg_plane *keyed_planes[2] = { sums, x }, *prefix_planes[3] = { env_plane(v, 1, 12, kDLFloat, 64), x, live };
+    ok = ok && plan_n(ctx, v->units[0], EG_STRUCTURE_DEVICE, 12, 0, NULL, NULL, &v->keyed) == EG_OK && bind_planes(ctx, v->keyed, 2, keyed_slots, keyed_planes) == EG_OK &&
+         plan_n(ctx, v->units[1], EG_STRUCTURE_DEVICE, 12, 0, NULL, NULL, &v->prefix) == EG_OK && bind_planes(ctx, v->prefix, 3, prefix_slots, prefix_planes) == EG_OK &&
+         dcount_new(ctx, v->units[2], 0, 0, &v->run) == EG_OK;
+    for (int i = 0; i < DN; ++i) v->run.limit[i] = 3.0;
+    ok = ok && cudaMemset(v->run.dk, 0, sizeof(v->run.k)) == cudaSuccess && cudaMemset(v->run.dm, 0, sizeof(v->run.mask)) == cudaSuccess &&
+         cudaMemcpy(v->run.dl, v->run.limit, sizeof(v->run.limit), cudaMemcpyHostToDevice) == cudaSuccess;
+    v->one = env_plane(v, 1, 1, kDLFloat, 64);
+    v->keep = env_plane(v, 1, 16, kDLBool, 8);
+    v->kept = env_plane(v, 1, 16, kDLInt, 32);
+    v->count = env_plane(v, 1, 1, kDLUInt, 32);
+    v->keys = env_plane(v, 1, 16, kDLInt, 32);
+    v->order = env_plane(v, 1, 16, kDLInt, 32);
+    v->starts = env_plane(v, 1, 5, kDLInt, 32);
+    v->wave = env_plane(v, 1, 16, kDLFloat, 64);
+    v->bins = env_plane(v, 9, 2, kDLFloat, 64);
+    v->mat = env_plane(v, 2, 2, kDLFloat, 64);
+    v->product = env_plane(v, 2, 2, kDLFloat, 64);
+    struct eg_gemm_desc g;
+    memset(&g, 0, sizeof(g));
+    g.struct_size = sizeof(g);
+    g.dtype_bits = 64;
+    g.a_rows = g.a_cols = g.b_rows = g.b_cols = g.c_rows = g.c_cols = 2;
+    if (!ok) reason_has(ctx, "(the plans of the open-capture rows)");
+    return ok && v->mat && real_fft(ctx, &v->fft) == EG_OK && eg_gemm_new(ctx, &g, &v->gemm) == EG_OK && eg_event_new(ctx, &v->event) == EG_OK &&
+           eg_record_begin(ctx) == EG_OK && eg_copy(ctx, v->a.plane, v->b.plane) == EG_OK && eg_record_end(ctx, NULL, &v->graph) == EG_OK && eg_sync(ctx) == EG_OK;
+}
+
+static void env_free(struct capture_env* v) {
+    eg_graph_free(v->ctx, v->graph);
+    eg_event_free(v->ctx, v->event);
+    eg_gemm_free(v->ctx, v->gemm);
+    eg_fft_free(v->ctx, v->fft);
+    dcount_free(v->ctx, &v->run);
+    eg_plan_free(v->ctx, v->keyed), eg_plan_free(v->ctx, v->prefix);
+    for (int i = 0; i < 3; ++i) eg_unit_free(v->ctx, v->units[i]);
+    for (int i = 0; i < v->made; ++i) eg_plane_free(v->ctx, v->planes[i]), cudaFree(v->data[i]);
+    splane_free(v->ctx, &v->a);
+    splane_free(v->ctx, &v->b);
+}
+
+static eg_status on_launch(struct capture_env* v) { return eg_launch(v->ctx, v->keyed, NULL); }
+static eg_status on_launch_block(struct capture_env* v) { return eg_launch_block(v->ctx, v->keyed, 64, NULL); }
+static eg_status on_clear(struct capture_env* v) {
+    const int32_t slot = 0;
+    return eg_clear(v->ctx, v->keyed, 1, &slot);
+}
+static eg_status on_set_count(struct capture_env* v) { return eg_set_count(v->ctx, v->prefix, 3); }
+static eg_status on_copy(struct capture_env* v) { return eg_copy(v->ctx, v->a.plane, v->b.plane); }
+static eg_status on_reduce(struct capture_env* v) {
+    struct eg_reduce_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.in = v->a.plane, d.out = v->one, d.op = EG_REDUCE_MAX;
+    return eg_reduce(v->ctx, &d);
+}
+static eg_status on_scan(struct capture_env* v) {
+    struct eg_scan_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.in = v->a.plane, d.out = v->b.plane;
+    return eg_scan(v->ctx, &d);
+}
+static eg_status on_compact(struct capture_env* v) {
+    struct eg_compact_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.keep = v->keep, d.kept = v->kept, d.count = v->count;
+    return eg_compact(v->ctx, &d);
+}
+static eg_status on_order(struct capture_env* v) {
+    struct eg_order_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.keys = v->keys, d.order = v->order, d.starts = v->starts, d.bound = 4;
+    return eg_order_by_key(v->ctx, &d);
+}
+static eg_status on_reorder(struct capture_env* v) {
+    struct eg_reorder_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.n_planes = 1, d.planes = &v->kept, d.order = v->order;
+    return eg_reorder(v->ctx, &d);
+}
+static eg_status on_fft(struct capture_env* v) { return eg_fft_run(v->ctx, v->fft, v->wave, v->bins); }
+static eg_status on_gemm(struct capture_env* v) { return eg_gemm_run(v->ctx, v->gemm, v->mat, v->mat, v->product); }
+static eg_status on_run(struct capture_env* v) {
+    struct eg_run_report rep;
+    memset(&rep, 0, sizeof(rep));
+    rep.struct_size = sizeof(rep);
+    return eg_run(v->ctx, v->run.runner, &rep);
+}
+static eg_status on_graph(struct capture_env* v) { return eg_graph_launch(v->ctx, v->graph); }
+static eg_status on_event_record(struct capture_env* v) { return eg_event_record(v->ctx, v->event); }
+static eg_status on_event_wait(struct capture_env* v) { return eg_event_wait(v->ctx, v->event); }
+static eg_status on_sync(struct capture_env* v) { return eg_sync(v->ctx); }
+static eg_status on_stream_sync(struct capture_env* v) { return eg_stream_sync(v->ctx, 0); }
+static eg_status on_stream_free(struct capture_env* v) {
+    if (v->stream == 0 && eg_stream_new(v->ctx, NULL, &v->stream) != EG_OK) return EG_FAULT;
+    const eg_status s = eg_stream_free(v->ctx, v->stream);
+    if (s == EG_OK) v->stream = 0;
+    return s;
+}
+static eg_status on_plane_new(struct capture_env* v) {
+    eg_plane* p = NULL;
+    const eg_status s = plane_of_bytes(v->ctx, 64, &p);
+    eg_plane_free(v->ctx, p);
+    return s;
+}
+static eg_status on_record(struct capture_env* v) {
+    const eg_status s = eg_record_begin(v->ctx);
+    if (s == EG_OK) eg_record_abort(v->ctx);
+    return s;
+}
+
+/* A capture as a framework opens one: a stream, the driver's default (global) mode, one fill recorded. */
+struct caller_capture {
+    cudaStream_t stream;
+};
+
+static int capture_open(struct caller_capture* c, unsigned flags) {
+    static void* filled = NULL; /* kept for the program: freeing it would wait for the whole device */
+    return (filled != NULL || cudaMalloc(&filled, 64) == cudaSuccess) && cudaStreamCreateWithFlags(&c->stream, flags) == cudaSuccess &&
+           cudaStreamBeginCapture(c->stream, cudaStreamCaptureModeGlobal) == cudaSuccess && cudaMemsetAsync(filled, 0, 64, c->stream) == cudaSuccess;
+}
+
+/* Ends the capture; true when the caller has the graph it recorded, its one fill and nothing else. */
+static int capture_whole(struct caller_capture* c) {
+    cudaGraph_t graph = NULL;
+    size_t nodes = 0;
+    const int ok = cudaStreamEndCapture(c->stream, &graph) == cudaSuccess && cudaGraphGetNodes(graph, NULL, &nodes) == cudaSuccess && nodes == 1;
+    if (graph) cudaGraphDestroy(graph);
+    (void)cudaGetLastError();
+    cudaStreamDestroy(c->stream);
+    return ok;
+}
+
+#define BLOCKED "a CUDA stream capture is open and the driver's default stream"
+
+/* The bytes of the current device's stream-ordered pool in use. */
+static uint64_t pool_used(void) {
+    enum cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed; /* asked in the global mode, the driver ends an open capture */
+    cudaMemPool_t pool = NULL;
+    uint64_t used = 0;
+    int device = 0;
+    cudaThreadExchangeStreamCaptureMode(&mode);
+    const int ok = cudaGetDevice(&device) == cudaSuccess && cudaDeviceGetDefaultMemPool(&pool, device) == cudaSuccess && cudaMemPoolGetAttribute(pool, cudaMemPoolAttrUsedMemCurrent, &used) == cudaSuccess;
+    cudaThreadExchangeStreamCaptureMode(&mode);
+    return ok ? used : UINT64_MAX;
+}
+
+struct capture_thread {
+    struct capture_env* v;
+    eg_status status;
+    int named;
+};
+
+static void* copy_beside_capture(void* arg) {
+    struct capture_thread* t = (struct capture_thread*)arg;
+    t->status = on_copy(t->v);
+    t->named = t->status == EG_BAD_REQUEST && reason_has(t->v->ctx, BLOCKED);
+    return NULL;
+}
+
+/* Every entry that queues on the default stream or waits for it, while a caller captures a blocking stream. */
+static void open_capture_entries(eg_ctx* ctx, const char* dev_lib) {
+    static const struct {
+        const char* name;
+        eg_status (*call)(struct capture_env*);
+    } entries[] = { { "eg_launch", on_launch }, { "eg_launch_block", on_launch_block }, { "eg_clear", on_clear }, { "eg_set_count", on_set_count },
+                    { "eg_copy", on_copy }, { "eg_reduce", on_reduce }, { "eg_scan", on_scan }, { "eg_compact", on_compact }, { "eg_order_by_key", on_order },
+                    { "eg_reorder", on_reorder }, { "eg_fft_run", on_fft }, { "eg_gemm_run", on_gemm }, { "eg_run", on_run }, { "eg_graph_launch", on_graph },
+                    { "eg_event_record", on_event_record }, { "eg_event_wait", on_event_wait }, { "eg_sync", on_sync }, { "eg_stream_sync", on_stream_sync },
+                    { "eg_stream_free", on_stream_free }, { "eg_plane_new", on_plane_new }, { "eg_record_begin", on_record } };
+    struct capture_env v;
+    const int made = env_make(ctx, dev_lib, &v);
+    check(made, "the planes, plans, runner, graph, transform, product and event of the open-capture rows are made");
+    for (size_t i = 0; made && i < sizeof(entries) / sizeof(entries[0]); ++i) {
+        char what[240];
+        const int runs = entries[i].call(&v) == EG_OK && eg_sync(ctx) == EG_OK;
+        struct caller_capture c;
+        const int open = capture_open(&c, cudaStreamDefault);
+        const int named = refused(entries[i].call(&v), EG_BAD_REQUEST, ctx, BLOCKED);
+        const int whole = capture_whole(&c);
+        const int again = entries[i].call(&v) == EG_OK && eg_sync(ctx) == EG_OK;
+        if (!(runs && open && named && whole && again)) printf("      runs %d, open %d, named %d, capture whole %d, runs again %d\n", runs, open, named, whole, again);
+        snprintf(what, sizeof(what), "%s beside a caller's capture of a blocking stream: BAD_REQUEST naming the capture, which ends with what it recorded; the call runs before and after", entries[i].name);
+        check(runs && open && named && whole && again, what);
+    }
+    {
+        struct caller_capture c;
+        struct capture_thread t = { &v, EG_OK, 0 };
+        pthread_t other;
+        const int open = capture_open(&c, cudaStreamDefault) && pthread_create(&other, NULL, copy_beside_capture, &t) == 0;
+        if (open) pthread_join(other, NULL);
+        const int whole = capture_whole(&c);
+        check(open && t.named && whole, "eg_copy on another thread than the caller's capture: BAD_REQUEST naming it, and the capture ends with what it recorded");
+    }
+    env_free(&v);
+}
+
+static void* ask_beside_capture(void* arg) {
+    struct capture_thread* t = (struct capture_thread*)arg;
+    int32_t blocked = -1;
+    t->status = eg_stream_blocked(t->v->ctx, &blocked);
+    t->named = blocked;
+    return NULL;
+}
+
+/* What eg_stream_blocked answers with a capture open or not, for the stream in scope; asking never ends the capture. */
+static void open_capture_question(eg_ctx* ctx) {
+    static const struct {
+        int scope; /* 0: the context's own stream; 1: a library stream; 2: the captured stream itself */
+        unsigned flags;
+        int32_t answer;
+        const char* what;
+    } rows[] = { { 0, cudaStreamDefault, EG_STREAM_BLOCKED, "the driver's default stream in scope, a blocking stream captured: EG_STREAM_BLOCKED" },
+                 { 0, cudaStreamNonBlocking, EG_STREAM_FREE, "the driver's default stream in scope, a non-blocking stream captured: EG_STREAM_FREE" },
+                 { 1, cudaStreamDefault, EG_STREAM_BESIDE_CAPTURE, "a library stream in scope, a blocking stream captured: EG_STREAM_BESIDE_CAPTURE" },
+                 { 1, cudaStreamNonBlocking, EG_STREAM_FREE, "a library stream in scope, a non-blocking stream captured: EG_STREAM_FREE" },
+                 { 2, cudaStreamDefault, EG_STREAM_CAPTURED, "the captured blocking stream in scope: EG_STREAM_CAPTURED" },
+                 { 2, cudaStreamNonBlocking, EG_STREAM_CAPTURED, "the captured non-blocking stream in scope: EG_STREAM_CAPTURED" } };
+    char what[240];
+    uint64_t library = 0;
+    int32_t before = -1, after = -1;
+    check(eg_stream_use(ctx, 0) == EG_OK && eg_stream_blocked(ctx, NULL) == EG_BAD_REQUEST && reason_has(ctx, "eg_stream_blocked: blocked is NULL"),
+          "eg_stream_blocked without a place for the answer: BAD_REQUEST by name");
+    const int made = eg_stream_new(ctx, NULL, &library) == EG_OK;
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i) {
+        struct caller_capture c;
+        int32_t blocked = -1;
+        int ok = made && capture_open(&c, rows[i].flags);
+        if (rows[i].scope == 1) ok = eg_stream_use(ctx, library) == EG_OK && ok;
+        if (rows[i].scope == 2) ok = eg_stream_use(ctx, (uint64_t)(uintptr_t)c.stream) == EG_OK && ok;
+        ok = eg_stream_blocked(ctx, &blocked) == EG_OK && ok;
+        ok = eg_stream_use(ctx, 0) == EG_OK && ok;
+        const int whole = capture_whole(&c);
+        if (!(ok && blocked == rows[i].answer && whole)) printf("      ok %d, answer %d, capture whole %d\n", ok, blocked, whole);
+        snprintf(what, sizeof(what), "eg_stream_blocked with %s, and the capture ends with what it recorded", rows[i].what);
+        check(ok && blocked == rows[i].answer && whole, what);
+    }
+    {
+        struct capture_env v = { .ctx = ctx };
+        struct capture_thread t = { &v, EG_FAULT, -1 };
+        struct caller_capture c;
+        pthread_t other;
+        int ok = eg_stream_blocked(ctx, &before) == EG_OK && capture_open(&c, cudaStreamDefault) && pthread_create(&other, NULL, ask_beside_capture, &t) == 0;
+        if (ok) pthread_join(other, NULL);
+        const int whole = capture_whole(&c);
+        ok = eg_stream_blocked(ctx, &after) == EG_OK && ok;
+        check(ok && whole && before == EG_STREAM_FREE && t.status == EG_OK && t.named == EG_STREAM_BLOCKED && after == EG_STREAM_FREE,
+              "eg_stream_blocked on another thread than the capture's: EG_STREAM_BLOCKED while it is open, EG_STREAM_FREE before and after");
+    }
+    {
+        int32_t recording = -1;
+        const int ok = eg_record_begin(ctx) == EG_OK && eg_stream_blocked(ctx, &recording) == EG_OK && eg_record_abort(ctx) == EG_OK;
+        check(ok && recording == EG_STREAM_FREE, "eg_stream_blocked in a recording of the door: EG_STREAM_FREE");
+    }
+    check(eg_stream_free(ctx, library) == EG_OK, "the library stream of the eg_stream_blocked rows is freed");
+}
+
+/* The same entries beside a capture of a non-blocking stream, which the default stream does not order with: each runs. */
+static void open_capture_other_kind(eg_ctx* ctx, const char* dev_lib) {
+    static const struct {
+        const char* name;
+        eg_status (*call)(struct capture_env*);
+    } entries[] = { { "eg_launch", on_launch }, { "eg_reduce", on_reduce }, { "eg_scan", on_scan }, { "eg_compact", on_compact }, { "eg_order_by_key", on_order },
+                    { "eg_gemm_run", on_gemm }, { "eg_fft_run", on_fft }, { "eg_run", on_run }, { "eg_graph_launch", on_graph }, { "eg_sync", on_sync },
+                    { "eg_stream_sync", on_stream_sync }, { "eg_stream_free", on_stream_free }, { "eg_plane_new", on_plane_new }, { "eg_record_begin", on_record } };
+    struct capture_env v;
+    const int made = env_make(ctx, dev_lib, &v);
+    for (size_t i = 0; made && i < sizeof(entries) / sizeof(entries[0]); ++i) {
+        char what[240];
+        struct caller_capture c;
+        const int open = capture_open(&c, cudaStreamNonBlocking);
+        const eg_status s = entries[i].call(&v);
+        const int whole = capture_whole(&c);
+        if (!(open && s == EG_OK && whole)) printf("      open %d, status %d, capture whole %d\n", open, (int)s, whole);
+        snprintf(what, sizeof(what), "%s beside a caller's capture of a non-blocking stream: it runs, and the capture ends with what it recorded", entries[i].name);
+        check(open && s == EG_OK && whole, what);
+    }
+    env_free(&v);
+}
+
+/* What makes a thing and queues nothing, beside a caller's capture of a blocking stream: it is made and the capture lives. */
+static void open_capture_makers(eg_ctx* ctx, const char* dev_lib) {
+    struct caller_capture c;
+    eg_plane* pinned = NULL;
+    const int64_t n = 64;
+    struct eg_plane_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d), d.kind = EG_MEM_PINNED, d.ndim = 1, d.dtype_code = kDLFloat, d.dtype_bits = 64, d.shape = &n;
+    int ok = capture_open(&c, cudaStreamDefault) && eg_plane_new(ctx, &d, &pinned) == EG_OK;
+    int whole = capture_whole(&c);
+    check(ok && whole, "a page-locked plane made beside a caller's capture: the capture ends with what it recorded");
+    ok = capture_open(&c, cudaStreamDefault) && eg_plane_free(ctx, pinned) == EG_OK;
+    whole = capture_whole(&c);
+    check(ok && whole, "a page-locked plane freed beside a caller's capture: the capture ends with what it recorded");
+    eg_unit* unit = NULL;
+    ok = capture_open(&c, cudaStreamDefault) && load(ctx, dev_lib, "dkeyed", 0xD3, &unit) == EG_OK && eg_unit_free(ctx, unit) == EG_OK;
+    whole = capture_whole(&c);
+    check(ok && whole, "a unit loaded and freed beside a caller's capture: the capture ends with what it recorded");
+    eg_status s = EG_FAULT;
+    ok = capture_open(&c, cudaStreamDefault);
+    eg_ctx* other = context(EG_CTX_DEVICE, 0, &s);
+    ok = ok && s == EG_OK && eg_ctx_free(other) == EG_OK;
+    whole = capture_whole(&c);
+    check(ok && whole, "a device context made and freed beside a caller's capture: the capture ends with what it recorded");
+}
+
+/* The working memory of a scan is made at the first scan on a stream and grows with a longer one. */
+static void open_capture_working_memory(eg_ctx* ctx) {
+    enum { LONG = 1 << 20 };
+    double init[SN], want[SN];
+    for (int i = 0; i < SN; ++i) init[i] = 1.0 + i, want[i] = init[i] + (i > 0 ? want[i - 1] : 0.0);
+    struct splane a = { 0 }, b = { 0 };
+    struct tensor ti, to;
+    void *in = NULL, *out = NULL;
+    uint64_t stream = 0;
+    struct caller_capture c;
+    int ok = splane_make(ctx, &a, init) && splane_make(ctx, &b, NULL) && cudaMalloc(&in, LONG * sizeof(double)) == cudaSuccess &&
+             cudaMalloc(&out, LONG * sizeof(double)) == cudaSuccess && cudaMemset(in, 0, LONG * sizeof(double)) == cudaSuccess;
+    eg_plane *pi = wrap(ctx, &ti, in, 1, LONG, 0, 1, 0), *po = wrap(ctx, &to, out, 1, LONG, 0, 1, 0);
+    struct eg_scan_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d), d.in = a.plane, d.out = b.plane;
+    ok = ok && pi && po && eg_stream_new(ctx, NULL, &stream) == EG_OK && eg_stream_use(ctx, stream) == EG_OK && capture_open(&c, cudaStreamDefault);
+    int ran = eg_scan(ctx, &d) == EG_OK;
+    int whole = capture_whole(&c);
+    ok = ok && eg_stream_sync(ctx, stream) == EG_OK;
+    check(ok && ran && whole && splane_equals(&b, want), "the first scan on a library stream beside a caller's capture of a blocking stream: right values, and the capture ends with what it recorded");
+    d.in = pi, d.out = po;
+    ok = ok && capture_open(&c, cudaStreamDefault);
+    ran = eg_scan(ctx, &d) == EG_OK;
+    whole = capture_whole(&c);
+    check(ok && ran && whole, "a longer scan on that stream, which needs more working memory, beside the capture: it runs, and the capture ends with what it recorded");
+    ok = ok && capture_open(&c, cudaStreamDefault) && eg_stream_use(ctx, (uint64_t)(uintptr_t)c.stream) == EG_OK;
+    d.in = a.plane, d.out = b.plane;
+    ran = refused(eg_scan(ctx, &d), EG_BAD_REQUEST, ctx, "the call prepares its working memory while a CUDA stream capture is recording the stream in scope");
+    ok = eg_stream_use(ctx, 0) == EG_OK && ok;
+    whole = capture_whole(&c);
+    check(ok && ran && whole, "the first scan on the captured stream itself: BAD_REQUEST naming the capture, which ends with what it recorded");
+    ok = eg_stream_free(ctx, stream) == EG_OK && eg_plane_free(ctx, pi) == EG_OK && eg_plane_free(ctx, po) == EG_OK && cudaFree(in) == cudaSuccess && cudaFree(out) == cudaSuccess;
+    check(ok, "the library stream, whose working memory grew, is freed");
+    splane_free(ctx, &a);
+    splane_free(ctx, &b);
+}
+
+/* A host plane whose release asks whether the replay that writes it has run. */
+struct late_plane {
+    struct tensor t;
+    double value[4];
+    int released, written;
+};
+
+static void late_release(struct DLManagedTensorVersioned* tensor) {
+    struct late_plane* p = (struct late_plane*)tensor->manager_ctx;
+    p->released += 1;
+    p->written = p->value[0] == 5.0;
+}
+
+/* A graph with a host step, replayed on @p stream behind the closed gate and with its planes held by it alone. */
+static eg_graph* graph_behind_gate(eg_ctx* ctx, uint64_t stream, struct late_plane* src, struct late_plane* dst) {
+    memset(src, 0, sizeof(*src)), memset(dst, 0, sizeof(*dst));
+    src->value[0] = 5.0;
+    eg_plane *ps = wrap(ctx, &src->t, src->value, 1, 4, 0, 0, 0), *pd = wrap(ctx, &dst->t, dst->value, 1, 4, 0, 0, 0);
+    dst->t.managed.manager_ctx = dst, dst->t.managed.deleter = late_release;
+    eg_graph* graph = NULL;
+    const int ok = ps && pd && eg_record_begin(ctx) == EG_OK && eg_copy(ctx, ps, pd) == EG_OK && eg_record_end(ctx, NULL, &graph) == EG_OK &&
+                   eg_plane_free(ctx, ps) == EG_OK && eg_plane_free(ctx, pd) == EG_OK && eg_stream_use(ctx, stream) == EG_OK;
+    gate_open = 0;
+    return ok && cudaLaunchHostFunc((cudaStream_t)stream_in_scope(ctx), wait_for_gate, (void*)&gate_open) == cudaSuccess && eg_graph_launch(ctx, graph) == EG_OK ? graph : NULL;
+}
+
+static void* open_gate_soon(void* arg) {
+    nanosleep(&(struct timespec){ 0, 100000000 }, NULL);
+    gate_open = 1;
+    return arg;
+}
+
+/* A graph freed while its replay is still queued: what its host steps hold goes after they ran. */
+static void queued_replay_outlives_graph(eg_ctx* ctx) {
+    static const char* const what[3] = {
+        "a graph with a host step freed beside a caller's capture, its replay still queued: the step's planes are released after it ran, and the capture ends with what it recorded",
+        "a context closed beside a caller's capture with such a replay queued: the same",
+        "a graph with a host step replayed on a library stream and freed with another stream in scope: the step's planes are released after it ran" };
+    for (int k = 0; k < 3; ++k) {
+        eg_status s = EG_OK;
+        eg_ctx* mine = k == 1 ? context(EG_CTX_DEVICE, 0, &s) : ctx;
+        struct late_plane src, dst;
+        struct caller_capture c;
+        pthread_t opener;
+        uint64_t stream = 0;
+        int ok = s == EG_OK && (k != 2 || eg_stream_new(ctx, NULL, &stream) == EG_OK);
+        eg_graph* graph = ok ? graph_behind_gate(mine, stream, &src, &dst) : NULL;
+        ok = graph != NULL && eg_stream_use(mine, 0) == EG_OK && (k == 2 || capture_open(&c, cudaStreamDefault)) && dst.released == 0;
+        const int started = pthread_create(&opener, NULL, open_gate_soon, NULL) == 0;
+        ok = (k == 1 ? eg_ctx_free(mine) : eg_graph_free(mine, graph)) == EG_OK && ok;
+        const int whole = k == 2 || capture_whole(&c);
+        if (started) pthread_join(opener, NULL);
+        gate_open = 1;
+        ok = eg_sync(ctx) == EG_OK && ok;
+        if (!(ok && whole && dst.released == 1 && dst.written)) printf("      ok %d, capture whole %d, released %d, after the step %d\n", ok, whole, dst.released, dst.written);
+        check(ok && whole && dst.released == 1 && dst.written, what[k]);
+        if (stream) eg_stream_free(ctx, stream);
+    }
+}
+
+/* A context closed with everything it made still live gives its memory back, with a capture open or not. */
+static void context_closed_with_all_live(eg_ctx* ctx, const char* dev_lib) {
+    enum { BIG = 32 << 20 };
+    for (int k = 0; k < 2; ++k) {
+        struct capture_env v;
+        struct caller_capture c;
+        eg_status s = EG_OK;
+        eg_plane* big = NULL;
+        const uint64_t before = eg_sync(ctx) == EG_OK ? pool_used() : 0;
+        eg_ctx* other = context(EG_CTX_DEVICE, 0, &s);
+        int ok = s == EG_OK && env_make(other, dev_lib, &v) && on_scan(&v) == EG_OK && on_gemm(&v) == EG_OK && plane_of_bytes(other, BIG, &big) == EG_OK && eg_sync(other) == EG_OK;
+        ok = ok && pool_used() >= before + BIG && (k == 0 || capture_open(&c, cudaStreamDefault));
+        ok = eg_ctx_free(other) == EG_OK && ok;
+        const int whole = k == 0 || capture_whole(&c);
+        ok = ok && on_plane_new(&(struct capture_env){ .ctx = ctx }) == EG_OK && eg_sync(ctx) == EG_OK;
+        const uint64_t after = pool_used();
+        if (!(ok && whole && after == before)) printf("      ok %d, capture whole %d, pool %llu -> %llu\n", ok, whole, (unsigned long long)before, (unsigned long long)after);
+        check(ok && whole && after == before,
+              k == 0 ? "a context closed with its planes, plans, runner, graph, scan memory and product handle live: all its device memory is back"
+                     : "such a context closed beside a caller's capture: the capture ends with what it recorded, and all its device memory is back after the next call");
+        for (int i = 0; i < v.made; ++i) cudaFree(v.data[i]);
+        cudaFree(v.a.data), cudaFree(v.b.data);
+        cudaFree(v.run.dk), cudaFree(v.run.dm), cudaFree(v.run.dl);
+    }
+}
+
+struct two_loops {
+    eg_ctx* ctx;
+    int ok;
+};
+
+static void* planes_in_a_loop(void* arg) {
+    struct two_loops* t = (struct two_loops*)arg;
+    t->ok = 1;
+    for (int i = 0; i < 4000; ++i) {
+        eg_plane* p = NULL;
+        t->ok = plane_of_bytes(t->ctx, 256, &p) == EG_OK && eg_plane_free(t->ctx, p) == EG_OK && t->ok;
+    }
+    return NULL;
+}
+
+/* One thread makes and frees planes while another makes and frees streams on the same context. */
+static void planes_beside_streams(eg_ctx* ctx) {
+    enum { LIVE = 24 };
+    struct two_loops t = { ctx, 0 };
+    pthread_t other;
+    const uint64_t before = eg_sync(ctx) == EG_OK ? pool_used() : 0;
+    int ok = pthread_create(&other, NULL, planes_in_a_loop, &t) == 0;
+    for (int r = 0; ok && r < 40; ++r) {
+        uint64_t streams[LIVE];
+        for (int i = 0; i < LIVE; ++i) ok = eg_stream_new(ctx, NULL, &streams[i]) == EG_OK && ok;
+        for (int i = 0; i < LIVE; ++i) ok = eg_stream_free(ctx, streams[i]) == EG_OK && ok;
+    }
+    pthread_join(other, NULL);
+    check(ok && t.ok && eg_sync(ctx) == EG_OK && pool_used() == before, "planes made and freed by one thread while another makes and frees streams on the context: every call answers and the memory is back");
+}
+
+/* Frees asked on two devices while a blocking stream of one of them is captured. */
+static void held_frees_of_two_devices(void) {
+    enum { BIG = 32 << 20 };
+    eg_status s[2] = { EG_FAULT, EG_FAULT };
+    eg_ctx* ctx[2];
+    eg_plane* big[2] = { NULL, NULL };
+    uint64_t before[2], held, after[2];
+    struct caller_capture c;
+    int ok = 1;
+    for (int i = 0; i < 2; ++i) {
+        ctx[i] = context(EG_CTX_DEVICE, i, &s[i]);
+        ok = ok && s[i] == EG_OK && cudaSetDevice(i) == cudaSuccess && eg_sync(ctx[i]) == EG_OK;
+        before[i] = pool_used();
+        ok = ok && plane_of_bytes(ctx[i], BIG, &big[i]) == EG_OK && eg_sync(ctx[i]) == EG_OK;
+    }
+    cudaStream_t zero = NULL;
+    void* filled = NULL;
+    ok = ok && cudaSetDevice(0) == cudaSuccess && cudaMalloc(&filled, 64) == cudaSuccess && cudaStreamCreate(&zero) == cudaSuccess &&
+         cudaStreamBeginCapture(zero, cudaStreamCaptureModeGlobal) == cudaSuccess && cudaMemsetAsync(filled, 0, 64, zero) == cudaSuccess;
+    c.stream = zero;
+    for (int i = 0; i < 2; ++i) ok = eg_plane_free(ctx[i], big[i]) == EG_OK && ok;
+    ok = eg_sync(ctx[1]) == EG_OK && ok; /* the other device's default stream takes work */
+    held = pool_used();
+    ok = cudaSetDevice(1) == cudaSuccess && ok;
+    after[1] = pool_used();
+    ok = cudaSetDevice(0) == cudaSuccess && ok;
+    const int whole = capture_whole(&c);
+    ok = eg_sync(ctx[1]) == EG_OK && ok; /* a call on device 1 runs the free held for device 0 */
+    ok = cudaStreamSynchronize(cudaStreamLegacy) == cudaSuccess && ok;
+    after[0] = pool_used();
+    check(ok && whole && held == before[0] + BIG && after[0] == before[0] && after[1] == before[1],
+          "two devices: a free on the device whose blocking stream is captured is held, one on the other device is done, and a later call on that one gives the held memory back");
+    for (int i = 0; i < 2; ++i) eg_ctx_free(ctx[i]);
+    cudaFree(filled);
+}
+
+/* What a caller may drop while its capture is open: nothing is refused, the capture lives, the memory comes back after it. */
+static void open_capture_frees(eg_ctx* ctx, const char* dev_lib) {
+    enum { BIG = 32 << 20 };
+    static const struct {
+        unsigned flags;
+        const char* name;
+    } kinds[2] = { { cudaStreamDefault, "a blocking" }, { cudaStreamNonBlocking, "a non-blocking" } };
+    char what[240];
+    for (int k = 0; k < 2; ++k) {
+        eg_unit* keyed = NULL;
+        eg_plan* plan = NULL;
+        eg_plane* big = NULL;
+        eg_fft* fft = NULL;
+        eg_graph* graph = NULL;
+        struct splane a = { 0 }, b = { 0 };
+        const uint64_t before = eg_sync(ctx) == EG_OK ? pool_used() : 0;
+        int ok = splane_make(ctx, &a, NULL) && splane_make(ctx, &b, NULL) && load(ctx, dev_lib, "dkeyed", 0xD3, &keyed) == EG_OK &&
+                 plan_n(ctx, keyed, EG_STRUCTURE_DEVICE, 12, 0, NULL, NULL, &plan) == EG_OK && plane_of_bytes(ctx, BIG, &big) == EG_OK && real_fft(ctx, &fft) == EG_OK &&
+                 eg_record_begin(ctx) == EG_OK && eg_copy(ctx, a.plane, b.plane) == EG_OK && eg_record_end(ctx, NULL, &graph) == EG_OK && eg_sync(ctx) == EG_OK;
+        const uint64_t held = pool_used();
+        struct caller_capture c;
+        ok = ok && held >= before + BIG && capture_open(&c, kinds[k].flags);
+        ok = ok && eg_plane_free(ctx, big) == EG_OK && eg_plan_free(ctx, plan) == EG_OK && eg_unit_free(ctx, keyed) == EG_OK && eg_fft_free(ctx, fft) == EG_OK &&
+             eg_graph_free(ctx, graph) == EG_OK;
+        /* beside a blocking capture the default stream takes no work: the memory is still in use; beside the other it comes back at once */
+        int waits = pool_used() == held;
+        for (int i = 0; k == 1 && !(waits = pool_used() == before) && i < 20000; ++i) nanosleep(&(struct timespec){ 0, 100000 }, NULL);
+        const int whole = capture_whole(&c);
+        ok = ok && eg_copy(ctx, a.plane, b.plane) == EG_OK && eg_sync(ctx) == EG_OK;
+        const uint64_t after = pool_used();
+        if (!(ok && waits && whole && after == before)) printf("      ok %d, waits %d, capture whole %d, pool %llu -> %llu -> %llu\n", ok, waits, whole, (unsigned long long)before, (unsigned long long)held, (unsigned long long)after);
+        snprintf(what, sizeof(what), "a plane, a plan, a unit, a transform and a graph freed beside a caller's capture of %s stream: the capture ends with what it recorded and the memory is back after the next call that queues work", kinds[k].name);
+        check(ok && waits && whole && after == before, what);
+        splane_free(ctx, &a);
+        splane_free(ctx, &b);
+    }
+    {   /* the context goes while its frees are held: another context runs them */
+        eg_status s = EG_OK;
+        eg_plane* big = NULL;
+        const uint64_t before = eg_sync(ctx) == EG_OK ? pool_used() : 0;
+        eg_ctx* other = context(EG_CTX_DEVICE, 0, &s);
+        int ok = s == EG_OK && plane_of_bytes(other, BIG, &big) == EG_OK && eg_sync(other) == EG_OK;
+        struct caller_capture c;
+        ok = ok && capture_open(&c, cudaStreamDefault) && eg_plane_free(other, big) == EG_OK && eg_ctx_free(other) == EG_OK;
+        const int waits = pool_used() == before + BIG;
+        const int whole = capture_whole(&c);
+        ok = ok && on_plane_new(&(struct capture_env){ .ctx = ctx }) == EG_OK && eg_sync(ctx) == EG_OK;
+        check(ok && waits && whole && pool_used() == before,
+              "a context closed beside an open capture with a free held: the capture ends with what it recorded, and the next call of another context gives the memory back");
+    }
+    {   /* a held free still comes after the work queued on the library stream the plane was made on */
+        uint64_t stream = 0;
+        eg_plane* big = NULL;
+        const uint64_t before = eg_sync(ctx) == EG_OK ? pool_used() : 0;
+        int ok = eg_stream_new(ctx, NULL, &stream) == EG_OK && eg_stream_use(ctx, stream) == EG_OK && plane_of_bytes(ctx, BIG, &big) == EG_OK;
+        const int64_t raw = stream_in_scope(ctx);
+        gate_open = 0;
+        ok = ok && cudaLaunchHostFunc((cudaStream_t)raw, wait_for_gate, (void*)&gate_open) == cudaSuccess && eg_stream_use(ctx, 0) == EG_OK;
+        struct caller_capture c;
+        ok = ok && capture_open(&c, cudaStreamDefault) && eg_plane_free(ctx, big) == EG_OK;
+        const int whole = capture_whole(&c);
+        eg_event* e = NULL;
+        ok = ok && eg_event_new(ctx, &e) == EG_OK && eg_event_record(ctx, e) == EG_OK; /* queues: the held free goes ahead of it */
+        const int behind = cudaStreamQuery(cudaStreamLegacy) == cudaErrorNotReady;
+        gate_open = 1;
+        ok = ok && eg_sync(ctx) == EG_OK && eg_stream_free(ctx, stream) == EG_OK && eg_event_free(ctx, e) == EG_OK;
+        check(ok && whole && behind && pool_used() == before, "a held free of a plane made on a library stream waits for the work queued on that stream before the free was asked");
+    }
+}
+
+enum { HOLD_ROUNDS = 25, HOLD_PLANES = 40 };
+
+struct hold_thread {
+    eg_ctx* ctx;
+    pthread_barrier_t* step;
+    int ok;
+};
+
+/* Make planes, free them while the main thread's capture is open, then queue work at the same moment as the other thread. */
+static void* free_beside_capture(void* arg) {
+    struct hold_thread* t = (struct hold_thread*)arg;
+    t->ok = 1;
+    for (int r = 0; r < HOLD_ROUNDS; ++r) {
+        eg_plane* p[HOLD_PLANES];
+        for (int i = 0; i < HOLD_PLANES; ++i) t->ok = plane_of_bytes(t->ctx, 1 << 16, &p[i]) == EG_OK && t->ok;
+        pthread_barrier_wait(t->step); /* the main thread opens its capture */
+        pthread_barrier_wait(t->step);
+        for (int i = 0; i < HOLD_PLANES; ++i) t->ok = eg_plane_free(t->ctx, p[i]) == EG_OK && t->ok;
+        pthread_barrier_wait(t->step); /* the main thread ends it */
+        pthread_barrier_wait(t->step);
+        t->ok = eg_stream_sync(t->ctx, 0) == EG_OK && t->ok; /* both threads run the held frees */
+        pthread_barrier_wait(t->step); /* the main thread reads the pool */
+        pthread_barrier_wait(t->step);
+    }
+    return NULL;
+}
+
+static void held_frees_of_two_threads(eg_ctx* ctx) {
+    eg_status s = EG_OK;
+    eg_ctx* other = context(EG_CTX_DEVICE, 0, &s); /* a context of its own per thread: the two share no lock but the held list's */
+    const uint64_t before = eg_sync(ctx) == EG_OK ? pool_used() : 0;
+    pthread_barrier_t step;
+    pthread_t threads[2];
+    struct hold_thread t[2] = { { ctx, &step, 0 }, { other, &step, 0 } };
+    int ok = s == EG_OK && pthread_barrier_init(&step, NULL, 3) == 0;
+    ok = ok && pthread_create(&threads[0], NULL, free_beside_capture, &t[0]) == 0 && pthread_create(&threads[1], NULL, free_beside_capture, &t[1]) == 0;
+    int whole = 1, waits = 1, back = 1;
+    for (int r = 0; ok && r < HOLD_ROUNDS; ++r) {
+        struct caller_capture c;
+        pthread_barrier_wait(&step);
+        const uint64_t made = pool_used();
+        whole = capture_open(&c, cudaStreamDefault) && whole;
+        pthread_barrier_wait(&step);
+        pthread_barrier_wait(&step);
+        waits = made >= before + 2 * HOLD_PLANES * ((uint64_t)1 << 16) && pool_used() == made && waits;
+        whole = capture_whole(&c) && whole;
+        pthread_barrier_wait(&step);
+        pthread_barrier_wait(&step);
+        back = eg_sync(ctx) == EG_OK && eg_sync(other) == EG_OK && pool_used() == before && back;
+        pthread_barrier_wait(&step);
+    }
+    if (ok) pthread_join(threads[0], NULL), pthread_join(threads[1], NULL);
+    if (!(ok && whole && waits && back && t[0].ok && t[1].ok)) printf("      ok %d, captures whole %d, waits %d, back %d, threads %d %d\n", ok, whole, waits, back, t[0].ok, t[1].ok);
+    check(ok && whole && waits && back && t[0].ok && t[1].ok,
+          "two threads free 40 planes each beside a third's capture and then queue work together, 25 times: every capture is whole and all the memory comes back once");
+    pthread_barrier_destroy(&step);
+    eg_ctx_free(other);
+}
+
+struct freed_stream_thread {
+    eg_ctx* ctx;
+    uint64_t handle;
+    eg_plane *src, *dst;
+    pthread_barrier_t* step;
+    int64_t before, after;
+    int ok;
+};
+
+static void* scope_outlives_stream(void* arg) {
+    struct freed_stream_thread* t = (struct freed_stream_thread*)arg;
+    t->ok = eg_stream_use(t->ctx, t->handle) == EG_OK;
+    t->before = stream_in_scope(t->ctx);
+    pthread_barrier_wait(t->step); /* the other thread frees the stream */
+    pthread_barrier_wait(t->step);
+    t->after = stream_in_scope(t->ctx);
+    t->ok = eg_copy(t->ctx, t->src, t->dst) == EG_OK && eg_sync(t->ctx) == EG_OK && t->ok;
+    return NULL;
+}
+
+static void stream_freed_by_another_thread(eg_ctx* ctx) {
+    double init[SN];
+    for (int i = 0; i < SN; ++i) init[i] = 9.0 - 0.5 * i;
+    struct splane a = { 0 }, b = { 0 };
+    pthread_barrier_t step;
+    pthread_t other;
+    struct freed_stream_thread t = { .ctx = ctx, .step = &step };
+    int ok = eg_stream_use(ctx, 0) == EG_OK && splane_make(ctx, &a, init) && splane_make(ctx, &b, NULL) && eg_stream_new(ctx, NULL, &t.handle) == EG_OK &&
+             pthread_barrier_init(&step, NULL, 2) == 0;
+    const int64_t own = stream_in_scope(ctx);
+    t.src = a.plane, t.dst = b.plane;
+    ok = ok && pthread_create(&other, NULL, scope_outlives_stream, &t) == 0;
+    if (ok) {
+        pthread_barrier_wait(&step);
+        ok = eg_stream_free(ctx, t.handle) == EG_OK;
+        pthread_barrier_wait(&step);
+        pthread_join(other, NULL);
+    }
+    check(ok && t.ok && t.before != own && t.after == own && splane_equals(&b, init),
+          "a library stream freed by one thread while another has it in scope: that thread has the context's own stream in scope, and its next copy runs there");
+    pthread_barrier_destroy(&step);
+    splane_free(ctx, &a);
+    splane_free(ctx, &b);
 }
 
 /* eg_stream_new / eg_stream_use / eg_stream_free / eg_stream_sync and eg_sync on a device context. */
@@ -4781,14 +6099,15 @@ static void default_stream_run_row(eg_ctx* ctx, eg_unit* unit, int64_t every, do
     eg_stream_use(ctx, 0);
 }
 
-/* A recorded step on the default stream replays behind the work queued there, and leaves that stream in scope. */
-static void default_stream_replay_row(eg_ctx* ctx, eg_unit* plain) {
+/* A recorded step on the default stream, named or with nothing in scope (@p stream 0), replays behind the work queued there, and
+ * leaves that stream in scope. */
+static void default_stream_replay_row(eg_ctx* ctx, eg_unit* plain, uint64_t stream, const char* what) {
     static struct dcount c;
     static double late[DN], held[DN];
     cudaStream_t reader = NULL; /* non-blocking: it does not wait for the legacy stream */
     eg_graph* g = NULL;
     pthread_t watchdog = 0;
-    int ok = eg_stream_use(ctx, EG_STREAM_DRIVER_DEFAULT) == EG_OK && dcount_new(ctx, plain, 0, 0.0, &c) == EG_OK &&
+    int ok = eg_stream_use(ctx, stream) == EG_OK && dcount_new(ctx, plain, 0, 0.0, &c) == EG_OK &&
              cudaStreamCreateWithFlags(&reader, cudaStreamNonBlocking) == cudaSuccess && eg_record_begin(ctx) == EG_OK &&
              eg_launch(ctx, c.plan, NULL) == EG_OK && eg_record_end(ctx, NULL, &g) == EG_OK &&
              stream_in_scope(ctx) == (int64_t)(intptr_t)cudaStreamLegacy;
@@ -4800,7 +6119,7 @@ static void default_stream_replay_row(eg_ctx* ctx, eg_unit* plain) {
     if (watchdog != 0) pthread_join(watchdog, NULL);
     ok = ok && eg_sync(ctx) == EG_OK && cudaMemcpy(c.k, c.dk, sizeof(c.k), cudaMemcpyDeviceToHost) == cudaSuccess;
     for (int i = 0; ok && i < DN; ++i) ok = c.k[i] == (i % 97 == 0 ? 0.0 : fmin(3.0, late[i]));
-    check(ok && waited, "a launch recorded with the driver's default stream in scope replays behind the caller's work queued there: 3 replays == the closed form");
+    check(ok && waited, what);
     if (g) eg_graph_free(ctx, g);
     if (reader) cudaStreamDestroy(reader);
     dcount_free(ctx, &c);
@@ -4854,6 +6173,31 @@ static void default_stream_pieces_row(eg_ctx* ctx, eg_unit* plain) {
     eg_stream_use(ctx, 0);
 }
 
+/* A device graph holds the runner whose run it recorded: after the caller frees its handle to the runner the graph still replays the run, which
+ * starts the runner afresh and steps every sample to its limit (the closed form); the caller's own eg_run of the freed handle is refused by name. */
+static void held_runner_after_caller_free_device(eg_ctx* ctx, eg_unit* plain) {
+    static struct dcount held;
+    eg_graph* g = NULL;
+    int ok = dcount_new(ctx, plain, 0, 0.0, &held) == EG_OK;
+    if (ok) dcount_inputs(&held);
+    ok = ok && eg_record_begin(ctx) == EG_OK && eg_run(ctx, held.runner, NULL) == EG_OK && eg_record_end(ctx, NULL, &g) == EG_OK &&
+         eg_runner_free(ctx, held.runner) == EG_OK;
+    eg_runner* const freed = held.runner;
+    held.runner = NULL;
+    const eg_status replayed = ok ? eg_graph_launch(ctx, g) : EG_FAULT;
+    if (ok && replayed != EG_OK) reason_has(ctx, "\x01");    /* prints the refusal */
+    int stage = 0;
+    ok = ok && (stage = 1, replayed == EG_OK) && (stage = 2, eg_sync(ctx) == EG_OK) &&
+         (stage = 3, cudaMemcpy(held.k, held.dk, sizeof(held.k), cudaMemcpyDeviceToHost) == cudaSuccess);
+    for (int i = 0; ok && i < DN; ++i) ok = (stage = 4, held.k[i] == held.limit[i]);
+    if (!ok) printf("      stopped at stage %d\n", stage);
+    check(ok, "a device graph replays the run of a runner the caller freed: every sample at its limit, the closed form");
+    check(freed != NULL && eg_run(ctx, freed, NULL) == EG_BAD_REQUEST && reason_has(ctx, "freed by the caller"),
+          "the caller's own eg_run of the runner it freed is refused BAD_REQUEST by name while the graph holds it");
+    if (g) eg_graph_free(ctx, g);
+    dcount_free(ctx, &held);
+}
+
 /* A recording whose capture the caller breaks (a wait on the recorded stream) fails by name at its end, and the next loop, on
  * another stream, runs: the failed capture leaves nothing behind. */
 static void failed_capture_row(eg_ctx* ctx, eg_unit* plain) {
@@ -4902,8 +6246,12 @@ static void captured_caller_row(eg_ctx* ctx, eg_unit* plain) {
 static void default_stream_capture_rows(eg_ctx* ctx, eg_unit* plain, eg_unit* active) {
     default_stream_run_row(ctx, plain, 0, 0.0, "a runner's loop with the driver's default stream in scope sees the caller's work queued there and stops at the closed form");
     default_stream_run_row(ctx, active, 4, 0.5, "the same loop over a reordering active set on the driver's default stream");
-    default_stream_replay_row(ctx, plain);
+    default_stream_replay_row(ctx, plain, EG_STREAM_DRIVER_DEFAULT,
+        "a launch recorded with the driver's default stream in scope replays behind the caller's work queued there: 3 replays == the closed form");
+    default_stream_replay_row(ctx, plain, 0,
+        "a launch recorded with no stream in scope replays behind the caller's work queued on the driver's default stream: 3 replays == the closed form");
     default_stream_pieces_row(ctx, plain);
+    held_runner_after_caller_free_device(ctx, plain);
     failed_capture_row(ctx, plain);
     captured_caller_row(ctx, plain);
 }
@@ -5149,7 +6497,7 @@ static void device_scans(eg_ctx* ctx) {
         int same = 1;
         for (int run = 0; ok && pi && po && run < 25; ++run) {
             cudaMemset(dout, 0x5A, (size_t)n * 4);
-            cudaDeviceSynchronize(); /* the legacy stream's fill is not ordered against the context's stream: settle it first */
+            cudaDeviceSynchronize(); /* settle the fill first */
             ok = eg_scan(ctx, &desc) == EG_OK && eg_sync(ctx) == EG_OK && cudaMemcpy(run == 0 ? first : again, dout, (size_t)n * 4, cudaMemcpyDeviceToHost) == cudaSuccess;
             if (run > 0) same = same && memcmp(first, again, (size_t)n * 4) == 0;
         }
@@ -5166,7 +6514,7 @@ static void device_scans(eg_ctx* ctx) {
 
 /* ---- eg_compact on a device context ------------------------------------------------------------------------------------- */
 
-/* The mask byte of lane @p i for the pattern @p pattern: 0 about half kept, 1 all kept, 2 none kept, 3 one lane in a thousand. A kept byte
+/* The mask byte of sample @p i for the pattern @p pattern: 0 about half kept, 1 all kept, 2 none kept, 3 one sample in a thousand. A kept byte
  * is 1 or another non-zero value, because any non-zero byte keeps. */
 static uint8_t compact_mask(int pattern, uint64_t seed, int64_t i) {
     const uint64_t bits = mix64(seed * 0x2545F4914F6CDD1Dull + (uint64_t)i);
@@ -5177,8 +6525,8 @@ static uint8_t compact_mask(int pattern, uint64_t seed, int64_t i) {
     return (bits & 1) ? loud : 0;
 }
 
-/* Wrong entries when eg_compact runs over @p n lanes of the pattern with a kept plane of the type @p code (kDLInt or kDLUInt): the count, the
- * first count entries of kept (the lane indices in order) and the untouched tail, against the sequential loop. -1: the call failed. */
+/* Wrong entries when eg_compact runs over @p n samples of the pattern with a kept plane of the type @p code (kDLInt or kDLUInt): the count, the
+ * first count entries of kept (the sample indices in order) and the untouched tail, against the sequential loop. -1: the call failed. */
 static int64_t compact_rows(eg_ctx* ctx, uint8_t code, int pattern, int64_t n, eg_status* status) {
     static uint8_t hmask[SCAN_CHUNK];
     static uint32_t hkept[SCAN_CHUNK];
@@ -5246,7 +6594,7 @@ static int64_t compact_rows(eg_ctx* ctx, uint8_t code, int pattern, int64_t n, e
 
 /* eg_compact on a device context: both index types, four mask patterns, the sizes where a tile ends, and the largest the card holds. */
 static void device_compactions(eg_ctx* ctx) {
-    const char* const patterns[4] = { "about half kept", "all kept", "none kept", "one lane in a thousand kept" };
+    const char* const patterns[4] = { "about half kept", "all kept", "none kept", "one sample in a thousand kept" };
     size_t free_bytes = 0, total_bytes = 0;
     cudaMemGetInfo(&free_bytes, &total_bytes);
     const int64_t tile = 128 * 16, largest = (int64_t)((double)free_bytes * 0.4 / 5.0);
@@ -5262,7 +6610,7 @@ static void device_compactions(eg_ctx* ctx) {
                     printf("      %s %s n=%lld: status %d, %lld wrong\n", type == 0 ? "int32" : "uint32", patterns[pattern], (long long)sizes[s], (int)status, (long long)bad);
             }
             char what[200];
-            snprintf(what, sizeof(what), "eg_compact on the device, %s kept, %s: sizes 0, 1, 15, tile-1, tile, tile+1, 3 tiles+17, a group+5, 4000003 and %lld lanes equal the sequential loop",
+            snprintf(what, sizeof(what), "eg_compact on the device, %s kept, %s: sizes 0, 1, 15, tile-1, tile, tile+1, 3 tiles+17, a group+5, 4000003 and %lld samples equal the sequential loop",
                      type == 0 ? "int32" : "uint32", patterns[pattern], (long long)largest);
             check(ok, what);
         }
@@ -5335,16 +6683,16 @@ static void device_compactions(eg_ctx* ctx) {
 
 /* ---- eg_order_by_key on a device context -------------------------------------------------------------------------------- */
 
-/* The key of lane @p i: uniform over [0, bound), or with the pattern 1 half the lanes in key 0 and the rest uniform. */
+/* The key of sample @p i: uniform over [0, bound), or with the pattern 1 half the samples in key 0 and the rest uniform. */
 static int64_t order_key(int pattern, uint64_t seed, int64_t i, int64_t bound) {
     const uint64_t bits = mix64(seed * 0x2545F4914F6CDD1Dull + (uint64_t)i);
     if (pattern == 1 && ((bits >> 40) & 1)) return 0;
     return (int64_t)((bits >> 1) % (uint64_t)bound);
 }
 
-/* Wrong entries when eg_order_by_key sorts @p n lanes with the bound @p bound and keys of @p bits bits (signed or not): order is a permutation,
- * the keys along it do not decrease, lanes of one key keep their order, and starts is the first place of every key (starts[bound] = n). The keys
- * are regenerated from the lane number, so no key array is held on the host. -1: the call failed. */
+/* Wrong entries when eg_order_by_key sorts @p n samples with the bound @p bound and keys of @p bits bits (signed or not): order is a permutation,
+ * the keys along it do not decrease, samples of one key keep their order, and starts is the first place of every key (starts[bound] = n). The keys
+ * are regenerated from the sample number, so no key array is held on the host. -1: the call failed. */
 static int64_t order_rows(eg_ctx* ctx, int bits, int is_signed, int pattern, int64_t n, int64_t bound, eg_status* status) {
     static uint32_t hbuf[SCAN_CHUNK];
     static int64_t hkeys[SCAN_CHUNK];
@@ -5383,18 +6731,18 @@ static int64_t order_rows(eg_ctx* ctx, int bits, int is_signed, int pattern, int
         if (*status == EG_OK && eg_sync(ctx) == EG_OK) {
             bad = 0;
             uint8_t* seen = (uint8_t*)calloc((size_t)(n / 8 + 1), 1);
-            int64_t prev_key = -1, prev_lane = -1;
+            int64_t prev_key = -1, prev_sample = -1;
             static uint32_t hstarts[SCAN_CHUNK];
             int64_t starts_at = 0, starts_have = -SCAN_CHUNK;
             for (int64_t at = 0; at < n; at += SCAN_CHUNK) {
                 const int64_t c = n - at < SCAN_CHUNK ? n - at : SCAN_CHUNK;
                 cudaMemcpy(hbuf, dorder + at, (size_t)c * 4, cudaMemcpyDeviceToHost);
                 for (int64_t i = 0; i < c; ++i) {
-                    const int64_t lane = hbuf[i], j = at + i;
-                    if (lane >= n || (seen[lane >> 3] >> (lane & 7)) & 1) { ++bad; continue; }
-                    seen[lane >> 3] |= (uint8_t)(1 << (lane & 7));
-                    const int64_t key = order_key(pattern, seed, lane, bound);
-                    if (key < prev_key || (key == prev_key && lane < prev_lane)) ++bad;
+                    const int64_t sample = hbuf[i], j = at + i;
+                    if (sample >= n || (seen[sample >> 3] >> (sample & 7)) & 1) { ++bad; continue; }
+                    seen[sample >> 3] |= (uint8_t)(1 << (sample & 7));
+                    const int64_t key = order_key(pattern, seed, sample, bound);
+                    if (key < prev_key || (key == prev_key && sample < prev_sample)) ++bad;
                     if (key != prev_key) { /* a run starts here: starts[key] is j, and every key skipped before it starts here too */
                         for (int64_t k = prev_key + 1; k <= key; ++k) {
                             if (k < starts_have || k >= starts_have + SCAN_CHUNK) {
@@ -5406,7 +6754,7 @@ static int64_t order_rows(eg_ctx* ctx, int bits, int is_signed, int pattern, int
                         }
                         prev_key = key;
                     }
-                    prev_lane = lane;
+                    prev_sample = sample;
                 }
             }
             for (int64_t k = prev_key + 1; k <= bound; ++k) { /* the keys above the largest: starts is n */
@@ -5545,26 +6893,26 @@ static void device_reorders(eg_ctx* ctx) {
             free(raw);
         }
         char what[160];
-        snprintf(what, sizeof(what), "eg_reorder on the device: five planes (1, 2, 4, 8 byte elements and three rows) over %lld lanes hold what the order gathers", (long long)n);
+        snprintf(what, sizeof(what), "eg_reorder on the device: five planes (1, 2, 4, 8 byte elements and three rows) over %lld samples hold what the order gathers", (long long)n);
         check(ok, what);
         for (int p = 0; p < PLANES; ++p) eg_plane_free(ctx, planes[p]), cudaFree(dev[p]);
         eg_plane_free(ctx, po);
         cudaFree(dorder);
     }
     {   /* entries outside [0, n): counted, the planes untouched; a recorded reorder reads the order at each replay */
-        enum { LANES = 4099 };
-        static uint32_t keep[LANES], host_order[LANES], got[LANES];
+        enum { SAMPLES = 4099 };
+        static uint32_t keep[SAMPLES], host_order[SAMPLES], got[SAMPLES];
         uint32_t *dplane = NULL, *dorder = NULL;
         struct tensor tp, to;
-        int good = cudaMalloc((void**)&dplane, LANES * 4) == cudaSuccess && cudaMalloc((void**)&dorder, LANES * 4) == cudaSuccess;
-        eg_plane* pp = good ? wrap_device_typed(ctx, &tp, dplane, LANES, kDLUInt, 32) : NULL;
-        eg_plane* po = good ? wrap_device_typed(ctx, &to, dorder, LANES, kDLInt, 32) : NULL;
+        int good = cudaMalloc((void**)&dplane, SAMPLES * 4) == cudaSuccess && cudaMalloc((void**)&dorder, SAMPLES * 4) == cudaSuccess;
+        eg_plane* pp = good ? wrap_device_typed(ctx, &tp, dplane, SAMPLES, kDLUInt, 32) : NULL;
+        eg_plane* po = good ? wrap_device_typed(ctx, &to, dorder, SAMPLES, kDLInt, 32) : NULL;
         eg_plane* one[1] = { pp };
         struct eg_reorder_desc d
             = { sizeof(struct eg_reorder_desc), 0, 1, 0, one, po };
-        for (int i = 0; i < LANES; ++i) keep[i] = (uint32_t)(i * 7 + 1), host_order[i] = (uint32_t)(LANES - 1 - i);
+        for (int i = 0; i < SAMPLES; ++i) keep[i] = (uint32_t)(i * 7 + 1), host_order[i] = (uint32_t)(SAMPLES - 1 - i);
         good = good && pp && po && cudaMemcpy(dplane, keep, sizeof(keep), cudaMemcpyHostToDevice) == cudaSuccess;
-        host_order[3] = LANES, host_order[LANES - 1] = (uint32_t)-1;
+        host_order[3] = SAMPLES, host_order[SAMPLES - 1] = (uint32_t)-1;
         good = good && cudaMemcpy(dorder, host_order, sizeof(host_order), cudaMemcpyHostToDevice) == cudaSuccess;
         cudaDeviceSynchronize();
         good = good && refused(eg_reorder(ctx, &d), EG_BAD_REQUEST, ctx, "reorder: 2 entries of order are outside [0, 4099)");
@@ -5573,8 +6921,8 @@ static void device_reorders(eg_ctx* ctx) {
         eg_graph* g = NULL;
         good = good && eg_record_begin(ctx) == EG_OK && eg_reorder(ctx, &d) == EG_OK && eg_record_end(ctx, NULL, &g) == EG_OK;
         for (int run = 0; good && run < 2; ++run) {
-            for (int i = 0; i < LANES; ++i) host_order[i] = (uint32_t)((i + 1 + run) % LANES);
-            if (run == 1) host_order[9] = LANES + 5;
+            for (int i = 0; i < SAMPLES; ++i) host_order[i] = (uint32_t)((i + 1 + run) % SAMPLES);
+            if (run == 1) host_order[9] = SAMPLES + 5;
             cudaMemcpy(dplane, keep, sizeof(keep), cudaMemcpyHostToDevice);
             cudaMemcpy(dorder, host_order, sizeof(host_order), cudaMemcpyHostToDevice);
             cudaDeviceSynchronize();
@@ -5583,7 +6931,7 @@ static void device_reorders(eg_ctx* ctx) {
             cudaMemcpy(got, dplane, sizeof(got), cudaMemcpyDeviceToHost);
             if (run == 0) {
                 int same = launched == EG_OK && synced == EG_OK;
-                for (int i = 0; same && i < LANES; ++i) same = got[i] == keep[(i + 1) % LANES];
+                for (int i = 0; same && i < SAMPLES; ++i) same = got[i] == keep[(i + 1) % SAMPLES];
                 check(same, "eg_reorder recorded in a device graph and replayed holds what the order gathers");
             } else {
                 check((launched != EG_OK || synced != EG_OK) && reason_has(ctx, "reorder: 1 entries of order are outside [0, 4099)") && memcmp(got, keep, sizeof(got)) == 0,
@@ -5601,28 +6949,28 @@ static void device_reorders(eg_ctx* ctx) {
 /* A scan, a compaction, a sort and a reorder recorded alone in a graph ended with EG_RECORD_DIFF: the second capture of the recording replays
  * each as itself, so the replay's result is the eager call's (the oracle is the host's rule for each). */
 static void device_diff_leaves(eg_ctx* ctx) {
-    enum { LANES = 5000 };
-    static int32_t host_in[LANES], host_out[LANES], host_order[LANES], host_starts[17];
-    static uint8_t host_mask[LANES];
-    static uint32_t host_kept[LANES], host_keys[LANES], host_plane[LANES];
+    enum { SAMPLES = 5000 };
+    static int32_t host_in[SAMPLES], host_out[SAMPLES], host_order[SAMPLES], host_starts[17];
+    static uint8_t host_mask[SAMPLES];
+    static uint32_t host_kept[SAMPLES], host_keys[SAMPLES], host_plane[SAMPLES];
     void *din = NULL, *dout = NULL, *dmask = NULL, *dkept = NULL, *dcount = NULL, *dkeys = NULL, *dorder = NULL, *dstarts = NULL;
-    int ok = cudaMalloc(&din, LANES * 4) == cudaSuccess && cudaMalloc(&dout, LANES * 4) == cudaSuccess && cudaMalloc(&dmask, LANES) == cudaSuccess &&
-             cudaMalloc(&dkept, LANES * 4) == cudaSuccess && cudaMalloc(&dcount, 4) == cudaSuccess && cudaMalloc(&dkeys, LANES * 4) == cudaSuccess &&
-             cudaMalloc(&dorder, LANES * 4) == cudaSuccess && cudaMalloc(&dstarts, 17 * 4) == cudaSuccess;
+    int ok = cudaMalloc(&din, SAMPLES * 4) == cudaSuccess && cudaMalloc(&dout, SAMPLES * 4) == cudaSuccess && cudaMalloc(&dmask, SAMPLES) == cudaSuccess &&
+             cudaMalloc(&dkept, SAMPLES * 4) == cudaSuccess && cudaMalloc(&dcount, 4) == cudaSuccess && cudaMalloc(&dkeys, SAMPLES * 4) == cudaSuccess &&
+             cudaMalloc(&dorder, SAMPLES * 4) == cudaSuccess && cudaMalloc(&dstarts, 17 * 4) == cudaSuccess;
     struct tensor tin, tout, tmask, tkept, tcount, tkeys, torder, tstarts;
-    eg_plane* pin = ok ? wrap_device_typed(ctx, &tin, din, LANES, kDLInt, 32) : NULL;
-    eg_plane* pout = ok ? wrap_device_typed(ctx, &tout, dout, LANES, kDLInt, 32) : NULL;
-    eg_plane* pmask = ok ? wrap_device_typed(ctx, &tmask, dmask, LANES, kDLBool, 8) : NULL;
-    eg_plane* pkept = ok ? wrap_device_typed(ctx, &tkept, dkept, LANES, kDLUInt, 32) : NULL;
+    eg_plane* pin = ok ? wrap_device_typed(ctx, &tin, din, SAMPLES, kDLInt, 32) : NULL;
+    eg_plane* pout = ok ? wrap_device_typed(ctx, &tout, dout, SAMPLES, kDLInt, 32) : NULL;
+    eg_plane* pmask = ok ? wrap_device_typed(ctx, &tmask, dmask, SAMPLES, kDLBool, 8) : NULL;
+    eg_plane* pkept = ok ? wrap_device_typed(ctx, &tkept, dkept, SAMPLES, kDLUInt, 32) : NULL;
     eg_plane* pcount = ok ? wrap_device_typed(ctx, &tcount, dcount, 1, kDLUInt, 32) : NULL;
-    eg_plane* pkeys = ok ? wrap_device_typed(ctx, &tkeys, dkeys, LANES, kDLUInt, 32) : NULL;
-    eg_plane* porder = ok ? wrap_device_typed(ctx, &torder, dorder, LANES, kDLInt, 32) : NULL;
+    eg_plane* pkeys = ok ? wrap_device_typed(ctx, &tkeys, dkeys, SAMPLES, kDLUInt, 32) : NULL;
+    eg_plane* porder = ok ? wrap_device_typed(ctx, &torder, dorder, SAMPLES, kDLInt, 32) : NULL;
     eg_plane* pstarts = ok ? wrap_device_typed(ctx, &tstarts, dstarts, 17, kDLInt, 32) : NULL;
     ok = ok && pin && pout && pmask && pkept && pcount && pkeys && porder && pstarts;
     check(ok, "leaves of a DIFF recording: device planes made");
     if (!ok) return;
     int32_t want_sum = 0, kept_count = 0;
-    for (int i = 0; i < LANES; ++i) {
+    for (int i = 0; i < SAMPLES; ++i) {
         host_in[i] = i % 7 + 1;
         host_mask[i] = (uint8_t)(i % 3 == 0);
         host_keys[i] = (uint32_t)((i * 5) % 16);
@@ -5640,7 +6988,7 @@ static void device_diff_leaves(eg_ctx* ctx) {
         = { sizeof(struct eg_scan_desc), 0, pin, pout, EG_SCAN_SUM, 0, NULL };
     ok = eg_record_begin(ctx) == EG_OK && eg_scan(ctx, &sd) == EG_OK && eg_record_end(ctx, &ed, &g) == EG_OK && eg_graph_launch(ctx, g) == EG_OK && eg_sync(ctx) == EG_OK &&
          cudaMemcpy(host_out, dout, sizeof(host_out), cudaMemcpyDeviceToHost) == cudaSuccess;
-    for (int i = 0; ok && i < LANES; ++i) {
+    for (int i = 0; ok && i < SAMPLES; ++i) {
         want_sum += host_in[i];
         ok = host_out[i] == want_sum;
     }
@@ -5651,34 +6999,34 @@ static void device_diff_leaves(eg_ctx* ctx) {
     struct eg_compact_desc cd = { sizeof(struct eg_compact_desc), 0, pmask, pkept, pcount };
     ok = eg_record_begin(ctx) == EG_OK && eg_compact(ctx, &cd) == EG_OK && eg_record_end(ctx, &ed, &g) == EG_OK && eg_graph_launch(ctx, g) == EG_OK && eg_sync(ctx) == EG_OK &&
          cudaMemcpy(&count, dcount, 4, cudaMemcpyDeviceToHost) == cudaSuccess && cudaMemcpy(host_kept, dkept, sizeof(host_kept), cudaMemcpyDeviceToHost) == cudaSuccess;
-    for (int i = 0; ok && i < LANES; ++i)
+    for (int i = 0; ok && i < SAMPLES; ++i)
         if (host_mask[i] != 0) ok = host_kept[kept_count++] == (uint32_t)i;
-    check(ok && count == (uint32_t)kept_count, "eg_compact in a graph ended with EG_RECORD_DIFF replays as a compaction: the count and the kept lanes of the eager call");
+    check(ok && count == (uint32_t)kept_count, "eg_compact in a graph ended with EG_RECORD_DIFF replays as a compaction: the count and the kept samples of the eager call");
     if (g) eg_graph_free(ctx, g);
     g = NULL;
     struct eg_order_desc od = { sizeof(struct eg_order_desc), 0, pkeys, porder, pstarts, 16 };
     ok = eg_record_begin(ctx) == EG_OK && eg_order_by_key(ctx, &od) == EG_OK && eg_record_end(ctx, &ed, &g) == EG_OK && eg_graph_launch(ctx, g) == EG_OK && eg_sync(ctx) == EG_OK &&
          cudaMemcpy(host_order, dorder, sizeof(host_order), cudaMemcpyDeviceToHost) == cudaSuccess && cudaMemcpy(host_starts, dstarts, sizeof(host_starts), cudaMemcpyDeviceToHost) == cudaSuccess;
-    for (int j = 1; ok && j < LANES; ++j) {
+    for (int j = 1; ok && j < SAMPLES; ++j) {
         const uint32_t a = host_keys[host_order[j - 1]], b = host_keys[host_order[j]];
         ok = a < b || (a == b && host_order[j - 1] < host_order[j]);
     }
-    ok = ok && host_starts[0] == 0 && host_starts[16] == LANES;
+    ok = ok && host_starts[0] == 0 && host_starts[16] == SAMPLES;
     check(ok, "eg_order_by_key in a graph ended with EG_RECORD_DIFF replays as a sort: the stable order and the starts of the eager call");
     if (g) eg_graph_free(ctx, g);
     g = NULL;
     uint32_t* dplane = NULL;
-    static uint32_t got[LANES];
+    static uint32_t got[SAMPLES];
     struct tensor tplane;
     ok = cudaMalloc((void**)&dplane, sizeof(host_plane)) == cudaSuccess && cudaMemcpy(dplane, host_plane, sizeof(host_plane), cudaMemcpyHostToDevice) == cudaSuccess;
-    eg_plane* pplane = ok ? wrap_device_typed(ctx, &tplane, dplane, LANES, kDLUInt, 32) : NULL;
+    eg_plane* pplane = ok ? wrap_device_typed(ctx, &tplane, dplane, SAMPLES, kDLUInt, 32) : NULL;
     eg_plane* one[1] = { pplane };
     struct eg_reorder_desc rd
         = { sizeof(struct eg_reorder_desc), 0, 1, 0, one, porder };
     ok = ok && pplane && eg_record_begin(ctx) == EG_OK && eg_reorder(ctx, &rd) == EG_OK && eg_record_end(ctx, &ed, &g) == EG_OK && eg_graph_launch(ctx, g) == EG_OK &&
          eg_sync(ctx) == EG_OK && cudaMemcpy(got, dplane, sizeof(got), cudaMemcpyDeviceToHost) == cudaSuccess;
-    for (int j = 0; ok && j < LANES; ++j) ok = got[j] == host_plane[host_order[j]];
-    check(ok, "eg_reorder in a graph ended with EG_RECORD_DIFF replays as a reorder: every lane holds what the order gathers");
+    for (int j = 0; ok && j < SAMPLES; ++j) ok = got[j] == host_plane[host_order[j]];
+    check(ok, "eg_reorder in a graph ended with EG_RECORD_DIFF replays as a reorder: every sample holds what the order gathers");
     { /* a recording that holds a reorder has no device reverse: its own words
          come before any plane of the call is looked at (pin is no plane of the
          graph) */
@@ -5718,7 +7066,7 @@ static void device_orders(eg_ctx* ctx) {
             for (int b = 0; b < 4; ++b) {
                 int ok = 1;
                 for (int s = 0; s < 7; ++s) {
-                    const int64_t bound = types[t].bounds[b] != 0 ? types[t].bounds[b] : (sizes[s] > 0 ? sizes[s] : 1); /* a bound of n lanes */
+                    const int64_t bound = types[t].bounds[b] != 0 ? types[t].bounds[b] : (sizes[s] > 0 ? sizes[s] : 1); /* a bound of n samples */
                     eg_status status = EG_OK;
                     const int64_t bad = order_rows(ctx, types[t].bits, types[t].is_signed, pattern, sizes[s], bound, &status);
                     ok = ok && status == EG_OK && bad == 0;
@@ -5728,12 +7076,12 @@ static void device_orders(eg_ctx* ctx) {
                 }
                 char what[200];
                 snprintf(what, sizeof(what), "eg_order_by_key on the device, %s keys, %s, bound %lld: sizes 0, 1, tile-1, tile, tile+1, a group+5 and 4000003 sort stably with the right starts",
-                         types[t].name, pattern ? "half the lanes in key 0" : "uniform",
+                         types[t].name, pattern ? "half the samples in key 0" : "uniform",
                          (long long)(types[t].bounds[b] != 0 ? types[t].bounds[b] : -1));
                 check(ok, what);
             }
 
-    {   /* the largest the card holds: 4-byte keys, a bound of 16 and a bound of n with half the lanes in key 0 */
+    {   /* the largest the card holds: 4-byte keys, a bound of 16 and a bound of n with half the samples in key 0 */
         size_t free_bytes = 0, total_bytes = 0;
         cudaMemGetInfo(&free_bytes, &total_bytes);
         const int64_t largest = (int64_t)((double)free_bytes * 0.35 / 34.0);
@@ -5741,8 +7089,8 @@ static void device_orders(eg_ctx* ctx) {
         const int64_t bad_small = order_rows(ctx, 32, 1, 0, largest, 16, &status);
         const int ok_small = status == EG_OK && bad_small == 0;
         const int64_t bad_wide = order_rows(ctx, 32, 0, 1, largest, largest, &status);
-        check(ok_small && status == EG_OK && bad_wide == 0, "eg_order_by_key on the device over the largest the card holds: bound 16 and bound n (half the lanes in key 0) sort stably with the right starts");
-        printf("      eg_order_by_key largest: %lld lanes\n", (long long)largest);
+        check(ok_small && status == EG_OK && bad_wide == 0, "eg_order_by_key on the device over the largest the card holds: bound 16 and bound n (half the samples in key 0) sort stably with the right starts");
+        printf("      eg_order_by_key largest: %lld samples\n", (long long)largest);
     }
     {   /* keys outside [0, bound): counted and reported by the call (eager), and by the sync after the replay (recorded) */
         const int64_t n = 100003, bound = 1000;
@@ -6152,6 +7500,7 @@ static void device_choice(const char* dev_lib) {
         follows_its_device(dev_lib, 0, 1, "two devices");
         refuses_other_contexts(dev_lib, 0, 1, "two devices");
         refuses_other_contexts(dev_lib, 1, 0, "two devices");
+        held_frees_of_two_devices();
     }
     check(cudaSetDevice(0) == cudaSuccess, "devices: device 0 current again");
 }
@@ -6236,9 +7585,29 @@ int main(int argc, char** argv) {
     }
 
     /* Units. */
-    eg_unit *axpy = NULL, *axpy64 = NULL, *u = NULL, *fat129 = NULL;
+    eg_unit *axpy = NULL, *axpy64 = NULL, *u = NULL, *fat129 = NULL, *hosted = NULL, *wide = NULL;
     check(load(ctx, dev_lib, "axpy", 0xC1, &axpy) == EG_OK && load(ctx, dev_lib, "axpy64", 0xC2, &axpy64) == EG_OK,
           "eg_unit_load axpy and axpy64 (fatbin image, module and function per unit)");
+    check(load(ctx, dev_lib, "axpyhosted", 0xC7, &hosted) == EG_OK,
+          "a unit with a cuda and a host record loads on a device context (its host entry is not in the library)");
+    check(load(ctx, dev_lib, "axpywide", 0xC9, &wide) == EG_OK,
+          "a unit of 8-byte addresses (its NSAMPLES slot UINT64) loads beside the 4-byte units of the same library");
+    check(refused(load(ctx, dev_lib, "axpywrongn", 0xCA, &u), EG_BAD_REQUEST, ctx,
+              "unit 'axpywrongn' slot 4 ('n'): the sample count of a unit of 4-byte addresses is UINT32") && u == NULL,
+          "a unit of 4-byte addresses with a UINT64 NSAMPLES slot is refused BAD_REQUEST naming the slot and the width");
+    check(refused(load(ctx, dev_lib, "axpytwocuda", 0xC8, &u), EG_BAD_REQUEST, ctx,
+              "unit 'axpytwocuda' has two target records of key 'cuda'") && u == NULL,
+          "a unit with two cuda records is refused BAD_REQUEST on a device context naming the unit and the key");
+    {
+        eg_plan *wide_plan = NULL, *big = NULL;
+        check(refused(plan_n(ctx, axpy, EG_STRUCTURE_DEVICE, (int64_t)1 << 32, 0, NULL, NULL, &big), EG_BAD_REQUEST, ctx,
+                  "unit 'axpy': n_samples 4294967296 is above 4294967295, the most its 32-bit NSAMPLES uniform counts") && big == NULL,
+              "a device plan of a unit that reads NSAMPLES over 2^32 - 1 samples is refused BAD_REQUEST naming the uniform");
+        check(plan_n(ctx, axpy, EG_STRUCTURE_DEVICE, ((int64_t)1 << 32) - 1, 0, NULL, NULL, &big) == EG_OK && eg_plan_free(ctx, big) == EG_OK,
+              "a device plan of a unit that reads NSAMPLES over 2^32 - 1 samples is made (unbound)");
+        check(plan_n(ctx, wide, EG_STRUCTURE_DEVICE, (int64_t)1 << 32, 0, NULL, NULL, &wide_plan) == EG_OK && eg_plan_free(ctx, wide_plan) == EG_OK,
+              "a device plan of a unit of 8-byte addresses over 2^32 samples is made (unbound): its NSAMPLES slot holds the count");
+    }
     check(refused(load(ctx, dev_lib, "nofn", 0xC5, &u), EG_FAULT, ctx, "lacks the function 'missing'"),
           "a device function the image lacks: FAULT naming it");
     check(refused(load(ctx, dev_lib, "noimg", 0xC6, &u), EG_FAULT, ctx, "lacks its device image 'absent__image'"),
@@ -6247,9 +7616,9 @@ int main(int argc, char** argv) {
     check(refused(load(ctx, dev_lib, "ptx129", 0xE2, &u), EG_BAD_REQUEST, ctx, "newer driver") && reason_has(ctx, "PTX 8.8") &&
               reason_has(ctx, "nvcc 12.9"),
           "a PTX-only image newer than the driver: BAD_REQUEST naming 'newer driver', 'PTX 8.8' and the compiler");
-    check(refused(load(ctx, dev_lib, "sass70", 0xE3, &u), EG_BAD_REQUEST, ctx, "no machine code"),
-          "a fatbin with sm_70 code only and no PTX on this device: BAD_REQUEST naming 'no machine code'");
-    check(load(ctx, dev_lib, "fat129", 0xE1, &fat129) == EG_OK, "eg_unit_load fat129 (nvcc 12.9 fatbin, sm_61 code and compute_61 PTX)");
+    check(refused(load(ctx, dev_lib, "otherarch", 0xE3, &u), EG_BAD_REQUEST, ctx, "no machine code"),
+          "a fatbin with code for another architecture only and no PTX on this device: BAD_REQUEST naming 'no machine code'");
+    check(load(ctx, dev_lib, "fat129", 0xE1, &fat129) == EG_OK, "eg_unit_load fat129 (nvcc 12.9 fatbin, this device's code and PTX)");
     eg_unit* on_host = NULL;
     check(load(host, dev_lib, "axpy", 0xC1, &on_host) == EG_OK, "eg_unit_load axpy on a host context (no image loaded)");
     eg_plan* p = NULL;
@@ -6286,13 +7655,15 @@ int main(int argc, char** argv) {
 
     /* Launches against the plain-C oracle. */
     const int64_t base[2] = { 0, 300 }, count[2] = { 300, N - 300 };
-    struct { eg_unit* unit; int64_t parts; const char* what; } runs[4] = {
+    struct { eg_unit* unit; int64_t parts; const char* what; } runs[6] = {
         { axpy, 0, "axpy, DEVICE whole, eagle's block" },
         { axpy, 2, "axpy, DEVICE (0,300),(300,700)" },
         { fat129, 0, "fat129 (nvcc 12.9 fatbin), DEVICE whole" },
+        { hosted, 0, "axpyhosted (a cuda and a host record: the device reads the cuda one), DEVICE whole" },
+        { wide, 0, "axpywide (8-byte addresses, a UINT64 sample count) in the process of the 4-byte units, DEVICE whole" },
         { axpy64, 0, "axpy64, DEVICE whole, the meta's block 64" },
     };
-    for (int r = 0; r < 4; ++r) {
+    for (int r = 0; r < 6; ++r) {
         memset(y, 0, sizeof(y));
         cudaMemset(dy, 0, sizeof(y));
         cudaDeviceSynchronize();
@@ -6307,7 +7678,7 @@ int main(int argc, char** argv) {
         char what[160];
         snprintf(what, sizeof(what), "%s: launch, eg_sync, tiles 0, y bitwise == the plain-C oracle", runs[r].what);
         check(s == EG_OK && tiles == 0 && memcmp(y, want, sizeof(y)) == 0, what);
-        if (r < 3) eg_plan_free(ctx, p);
+        if (r < 5) eg_plan_free(ctx, p);
     }
 
     /* Binding and operation refusals (p: the axpy64 DEVICE plan, bound). */
@@ -6324,7 +7695,20 @@ int main(int argc, char** argv) {
     eg_plan_free(ctx, hp);
     segmented_team_branch_row(ctx, host_lib);
     copy_across(ctx);
-    driver_default_stream_row(ctx);
+    driver_default_stream_row(ctx, EG_STREAM_DRIVER_DEFAULT,
+        "EG_STREAM_DRIVER_DEFAULT: a copy on the driver's default stream waits for the caller's work queued there, then reads and writes");
+    driver_default_stream_row(ctx, 0, "no stream in scope: a copy stands in the driver's default stream, behind the caller's work queued there");
+    open_capture_question(ctx);
+    open_capture_entries(ctx, dev_lib);
+    open_capture_frees(ctx, dev_lib);
+    held_frees_of_two_threads(ctx);
+    stream_freed_by_another_thread(ctx);
+    open_capture_other_kind(ctx, dev_lib);
+    open_capture_makers(ctx, dev_lib);
+    open_capture_working_memory(ctx);
+    queued_replay_outlives_graph(ctx);
+    context_closed_with_all_live(ctx, dev_lib);
+    planes_beside_streams(ctx);
     device_streams(ctx, host);
     device_events(ctx, host);
     device_scans(ctx);
@@ -6364,7 +7748,7 @@ int main(int argc, char** argv) {
         { "banded", 0xC4, NULL },
         { "count1", 0xD1, "the unit has no device image" },   /* a fixed-step finish runs on a device */
         { "count1a", 0xE1, "the unit has no device image" },
-        { "lanes", 0x91, "the unit has no device image" },
+        { "samples", 0x91, "the unit has no device image" },
         { "keyed", 0x68, "the unit has no device image" },
         { "cells", 0x67, "the unit has no device image" },
         { "axpb", 0xA1, "the unit has no device image" },
@@ -6396,9 +7780,13 @@ int main(int argc, char** argv) {
     host_device_copies(ctx, dev_lib);
     wrapped_cuda_host_tensor(ctx);
     host_kernel_between_segments(ctx, dev_lib, host_lib);
+    staged_copies(ctx, host_lib);
+    staged_copy_holds(ctx);
+    staged_copy_places(ctx, dev_lib, host_lib);
     device_block_and_capacity(ctx, dev_lib);
     checked_units_device(ctx, dev_lib);
     checked_run_device(ctx, dev_lib);
+    checked_replay_device(ctx, dev_lib);
     checked_refusal_device(ctx, dev_lib);
     cell_rows_device(ctx, dev_lib);
     recorded_companion_device(ctx, dev_lib);
@@ -6406,9 +7794,13 @@ int main(int argc, char** argv) {
     recorded_split_device(ctx, dev_lib);
     library_info_device(ctx);
     stage_once_device(ctx, dev_lib);
+    stage_winners_device(ctx, dev_lib);
+    stage_fill_device(ctx, dev_lib);
     describe_recording_device(ctx);
     team_stage_cell_device(ctx, dev_lib);
     recorded_team_split_device(ctx, dev_lib);
+    split_partial_device(ctx, dev_lib);
+    split_host_plan_device(ctx, dev_lib);
     recorded_scatter_device(ctx, dev_lib);
     recorded_prefix_cells_device(ctx, dev_lib);
     reset_device(ctx, dev_lib);
@@ -6418,6 +7810,7 @@ int main(int argc, char** argv) {
     while_control_device(ctx, dev_lib);
     report_device(ctx, dev_lib);
     check_segmented_device(ctx, dev_lib);
+    check_segmented_int32_device(ctx, dev_lib);
     alloc_under_capture_rows(ctx);
     check_auto_device(ctx, dev_lib);
     fast_entries(ctx, dev_lib);
@@ -6463,7 +7856,7 @@ int main(int argc, char** argv) {
     fft_cross(ctx, host);
 
     /* Freeing with live handles: modules unloaded, stream destroyed, the primary context released. */
-    check(eg_unit_free(ctx, axpy) == EG_OK && eg_unit_free(ctx, axpy64) == EG_OK && eg_unit_free(ctx, axpb) == EG_OK &&
+    check(eg_unit_free(ctx, axpy) == EG_OK && eg_unit_free(ctx, axpy64) == EG_OK && eg_unit_free(ctx, axpb) == EG_OK && eg_unit_free(ctx, hosted) == EG_OK && eg_unit_free(ctx, wide) == EG_OK &&
               eg_plane_free(ctx, px) == EG_OK,
           "eg_unit_free and eg_plane_free while plans still hold them");
     check(eg_ctx_free(ctx) == EG_OK && eg_ctx_free(host) == EG_OK, "eg_ctx_free of the device context with live handles");

@@ -61,11 +61,7 @@ esac
 # The host half: the programs that link the door and run its units, built with the library above standing in for the
 # door's own build (make -o: that file is taken as current and never rebuilt).
 cd eagle/door || exit 2
-$MAKE -s -o "$LIB" OUT="$BUILD" CC="$CC" \
-  "$BUILD/door_test" "$BUILD/libfixture_unit.so" "$BUILD/libfixture_wrong_size.so" "$BUILD/libfixture_no_block.so" "$BUILD/libfixture_v1_tag.so" "$BUILD/libfixture_alt.so" \
-  "$BUILD/reverse_test" "$BUILD/libfixture_reverse.so" \
-  "$BUILD/graph_reverse_test" "$BUILD/libfixture_graph.so" \
-  "$BUILD/gemm_test" "$BUILD/libfixture_gemm.so" >"$BUILD/build.log" 2>&1 || { tail -5 "$BUILD/build.log"; echo "RED: the test programs did not build"; exit 2; }
+$MAKE -s -o "$LIB" OUT="$BUILD" CC="$CC" conformance-programs >"$BUILD/build.log" 2>&1 || { tail -5 "$BUILD/build.log"; echo "RED: the test programs did not build"; exit 2; }
 
 pass=0; fail=0; programs=0; red=0
 run() {
@@ -75,7 +71,7 @@ run() {
   echo "$name: $p passed, $f failed"
   pass=$((pass + p)); fail=$((fail + f)); programs=$((programs + 1))
 }
-run door_test "$BUILD/door_test" "$BUILD/libfixture_unit.so" "$BUILD/libfixture_wrong_size.so" "$BUILD/libfixture_no_block.so" "$BUILD/libfixture_v1_tag.so"
+run door_test "$BUILD/door_test" "$BUILD/libfixture_unit.so" "$BUILD/libfixture_wrong_size.so" "$BUILD/libfixture_no_block.so"
 run reverse_test "$BUILD/reverse_test" "$BUILD/libfixture_reverse.so"
 run graph_reverse_test "$BUILD/graph_reverse_test" "$BUILD/libfixture_graph.so" "$BUILD/libfixture_reverse.so"
 run gemm_test "$BUILD/gemm_test" "$BUILD/libfixture_gemm.so"

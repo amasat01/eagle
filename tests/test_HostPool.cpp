@@ -492,12 +492,14 @@ TEST(HostPoolTest, TheBudgetFollowsTheSettingTheEnvironmentAndTheCores)
     EXPECT_GE(physical_cores(), 1);
     EXPECT_LE(physical_cores(), static_cast<int>(std::max(1u, std::thread::hardware_concurrency())));
     EXPECT_LE(host_default_threads(), physical_cores());
+    EXPECT_EQ(detail::omp_num_threads_value("3,2"), 3);
+    EXPECT_EQ(detail::omp_num_threads_value("zero"), 0);
+    EXPECT_EQ(detail::omp_num_threads_value(nullptr), 0);
+    const int first = detail::omp_num_threads_env();
     const char* saved = std::getenv("OMP_NUM_THREADS");
     const std::string keep = saved ? saved : "";
-    ::setenv("OMP_NUM_THREADS", "3,2", 1);
-    EXPECT_EQ(detail::omp_num_threads_env(), 3);
-    ::setenv("OMP_NUM_THREADS", "zero", 1);
-    EXPECT_EQ(detail::omp_num_threads_env(), 0);
+    ::setenv("OMP_NUM_THREADS", std::to_string(first + 3).c_str(), 1);
+    EXPECT_EQ(detail::omp_num_threads_env(), first);    // read once: a later change is not seen
     if (saved) ::setenv("OMP_NUM_THREADS", keep.c_str(), 1); else ::unsetenv("OMP_NUM_THREADS");
     Threads threads(2);
     EXPECT_EQ(host_max_threads(), 2);

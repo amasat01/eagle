@@ -63,7 +63,7 @@ Writing docstrings
 The project uses ``/** … */`` for documented public symbols. The one sanctioned
 exception is ``/// @cond INTERNAL`` / ``/// @endcond``, used to exclude
 internal-only code from Breathe's extraction — see the style specifics in
-:doc:`../contributing` for where that pattern applies.
+:doc:`../contributing/contributing` for where that pattern applies.
 
 **Short (single-line) form:**
 
@@ -101,7 +101,7 @@ Adding a new page
 
    .. code-block:: rst
 
-      :doc:`../api/api_graph`    ← from modules/ to api/
+      :doc:`API reference </content/concepts-and-reference/cpp-api-reference>`    ← from modules/ to api/
 
 4. Add a ``.. seealso::`` footer if the page has natural neighbours.
 5. Add a ``.. contents::`` local TOC at the top if the page is long.

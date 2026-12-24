@@ -56,7 +56,7 @@ std::size_t byte_count(const eg_plane_s& p) { return static_cast<std::size_t>(el
  * uniform's per-sample gradient rows in. */
 std::size_t scalar_bytes(const eg_unit_s& u)
 {
-    return u.scalar_type == EG_SCALAR_FLOAT32 ? 4 : 8;
+    return u.precision == EG_PRECISION_FLOAT32 ? 4 : 8;
 }
 
 /** @brief The slots a unit reads the set of samples it runs through: an index
@@ -433,7 +433,7 @@ void other_leaf(const Node& n, DiffNode& dn, std::size_t ordinal,
             write(n.reduce.out, "out");
             if (n.reduce.op != EG_REDUCE_SUM)
                 dn.valued = dn.reads; // a minimum or maximum pulls back to the
-                                      // lane it chose over the values it read
+                                      // sample index it chose over the values it read
             if (n.reduce.index != nullptr && kept.count(n.reduce.index) != 0)
                 dn.overwrites.push_back(
                     track(n.reduce.index, true, at + " index", at + " index"));
@@ -568,7 +568,17 @@ std::unique_ptr<GraphDiff> diff_plan(Context& ctx,
     diff->plan = plan;
     diff->saved.resize(plan.tests.size());
     // the side of the first leaf that names a plane: a host call may name none
-    const auto leaf_plane = [](const Node& n) -> const eg_plane_s* { return n.kind == Node::Reduce ? n.reduce.out : n.kind == Node::Host ? (n.hplanes.empty() ? nullptr : n.hplanes.front()) : n.dst; };
+    const auto leaf_plane = [](const Node& n) -> const eg_plane_s* {
+        switch (n.kind) {
+        case Node::Reduce: return n.reduce.out;
+        case Node::Scan: return n.scan.out;
+        case Node::Compact: return n.compact.kept;
+        case Node::Order: return n.order.order;
+        case Node::Reorder: return n.reorder.order;
+        case Node::Host: return n.hplanes.empty() ? nullptr : n.hplanes.front();
+        default: return n.dst;
+        }
+    };
     const bool device = !launches.empty() ? std::any_of(launches.begin(), launches.end(), [](const eg_plan_s* l) { return l->structure == EG_STRUCTURE_DEVICE; })
                                           : !others.empty() && leaf_plane(*others.front()) != nullptr && tensor(*leaf_plane(*others.front())).device.device_type != kDLCPU;
     if (device) diff->dev = &ctx;
@@ -652,9 +662,8 @@ std::unique_ptr<GraphDiff> diff_plan(Context& ctx,
                     writes = writes_role(sf.role);
                 if (p != nullptr && !sf.made && sf.dtype != EG_DTYPE_REAL && kept.count(p) != 0) {    // no adjoint: its value is kept, a write of it is noted
                     const int kept_idx = track(p, writes, "launch " + std::to_string(i) + " slot '" + sf.name + "'", at + " slot '" + sf.name + "'");
-                    const bool mask = sf.role == EG_ROLE_TERMINATED;    // read at entry, and marked in place by a finishing unit
-                    if (reads || mask) diff->nodes[i].kept_reads.push_back(kept_idx);
-                    if (writes || mask) diff->nodes[i].overwrites.push_back(kept_idx);
+                    if (reads || sf.role == EG_ROLE_TERMINATED) diff->nodes[i].kept_reads.push_back(kept_idx);    // every launch reads its mask at entry
+                    if (writes || marks_finished(*plan.unit, s)) diff->nodes[i].overwrites.push_back(kept_idx);
                     continue;
                 }
                 if (p == nullptr || sf.made || sf.dtype != EG_DTYPE_REAL || (!reads && !writes)) continue;
@@ -1327,20 +1336,20 @@ void graph_reverse(Context& ctx, eg_graph_s* graph,
                 if (node.reduce.op != EG_REDUCE_SUM) {
                     // The winner is found again by the forward's own reduce
                     // over the values it read, asked for its position: one
-                    // lane, the lowest among equals, none (the lane n) for a
+                    // sample index, the lowest among equals, none (the sample count n) for a
                     // column of NaN.
                     Bytes chosen(byte_count(plane_of(out))),
-                        lane(byte_count(plane_of(out)));
+                        winner_bytes(byte_count(plane_of(out)));
                     View x(plane_of(in), value_of(in, i)),
                         y(plane_of(out), chosen.data()),
-                        w(plane_of(out), lane.data());
+                        w(plane_of(out), winner_bytes.data());
                     host::ReduceOp r = node.reduce;
                     r.in             = x.get();
                     r.out            = y.get();
                     r.index          = w.get();
                     host::reduce_exec(r, threads);
                     const std::int32_t winner
-                        = *reinterpret_cast<const std::int32_t*>(lane.data());
+                        = *reinterpret_cast<const std::int32_t*>(winner_bytes.data());
                     Bytes bar(byte_count(plane_of(in)));
                     if (winner >= 0 && winner < r.n) {
                         const std::size_t es = element_bytes(plane_of(in));

@@ -9,7 +9,8 @@ set -u
 header=$1
 object=$2
 declared=$(grep -oE '\b(device_[a-z0-9_]+|pinned_alloc|pinned_free)\(' "$header" | tr -d '(' | sort -u)
-defined=$(nm -g "$object" | awk '$2 ~ /^[TtWw]$/ {print $3}' | sed 's/^_//' | c++filt | sed -n 's/^eagle::door::\([a-z0-9_]*\)(.*/\1/p')
+# A Mach-O object prefixes every symbol with one more underscore; an ELF object does not, and its mangled names start `_Z`.
+defined=$(nm -g "$object" | awk '$2 ~ /^[TtWw]$/ {print $3}' | sed 's/^__Z/_Z/' | c++filt | sed -n 's/^eagle::door::\([a-z0-9_]*\)(.*/\1/p')
 missing=""
 count=0
 for name in $declared; do

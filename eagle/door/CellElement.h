@@ -10,8 +10,8 @@ namespace door {
 enum class CellElement {
     Float32,      ///< a float
     Float64,      ///< a double
-    BandedSum,    ///< a banded unit's partial sum: the 16 bytes of a whole compensated accumulator; the cell takes it rounded once
-    BandedValue   ///< a banded unit's 8-byte cell, of a maximum or a minimum
+    EmulatedSum,  ///< an emulated unit's partial sum, carrying its own compensation; the cell takes it rounded once
+    EmulatedValue ///< an emulated unit's cell, of a maximum or a minimum
 };
 
 }  // namespace door

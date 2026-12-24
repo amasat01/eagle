@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
 /*
- * The device fixture's meta: units over the one kernel of fixture_device.cu, whose fatbin (sm_61) the build
+ * The device fixture's meta: units over the one kernel of fixture_device.cu, whose fatbin (for FIXTURE_ARCH) the build
  * embeds as fixture__image / fixture__image_size.
  *
  *   axpy     y = fma(a, x, v[0]) + n * v[1]: MUTABLE y, PLANE_IN x, VEC_IN v (2 components), UNIFORM a,
@@ -16,11 +16,14 @@
  *   dts      a split unit: a team stage, a stage with a SUM cell, then a stage that reads both and folds a companion.
  *   dsco     an ordered scatter over chunks, with its drop flags.
  *   dsplit   the "axpy" body as a split unit of one stage, itself.
+ *   dwin32, dwin64  a winner split unit whose ONCE team plane of sample numbers (uint32; uint64 with 8-byte addresses) is filled all ones.
+ *   dfill    a split unit whose ONCE team plane of doubles is filled 3.0 and overwritten by its once stage.
  *   dcells   MIN and MAX cells over rows of 4 samples (slots tot, mx, x).
  *   dkeyed   a keyed accumulate with a companion and its device fold function (slots acc, acc_c, x).
  *   dkeyednf the same naming a fold function the image does not have (eg_unit_load: FAULT).
  *   dauto    an automatic unit with a persist entry; dautorange the same with a range entry; dautoactive the same under an active set.
- *   dosc     an automatic oscillator with a fused and a persistent entry; dosc2 the same stating a costly step (the shortest persistent chunk).
+ *   dosc     an automatic oscillator with a fused and a persistent entry; dosc2 the same stating a costly step (the shortest persistent chunk);
+ *            dosc8c32 dosc with 8-byte addresses and its uint32 finished counter.
  *   dkeyedh  the same with a host fold entry and no device fold function (a DEVICE plan: NOT_WRITTEN).
  *   dcount   a finishing unit, one step per launch (slots k, limit, mask, finished, geom); geom holds the launch's
  *            threads per block and blocks as the kernel saw them.
@@ -49,9 +52,16 @@ SLOT(slot_a, EG_ROLE_UNIFORM, EG_DTYPE_REAL, 0, NULL, "a");
 SLOT(slot_n, EG_ROLE_NSAMPLES, EG_DTYPE_UINT32, 0, NULL, "n");
 
 static const struct eg_unit_slot* const slots[] = { &slot_y, &slot_x, &slot_v, &slot_a, &slot_n };
+/* the same slots with the sample count as an 8-byte unit's address type */
+SLOT(slot_n64, EG_ROLE_NSAMPLES, EG_DTYPE_UINT64, 0, NULL, "n");
+static const struct eg_unit_slot* const wide_slots[] = { &slot_y, &slot_x, &slot_v, &slot_a, &slot_n64 };
 
 static const struct eg_unit_body body = {
     .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 5, .slots = slots,
+};
+
+static const struct eg_unit_body wide_body = {
+    .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 5, .slots = wide_slots,
 };
 
 static const struct eg_unit_box box = { .struct_size = sizeof(struct eg_unit_box), .axis = 0, .t = 2, .stride = 1 };
@@ -69,25 +79,49 @@ LAUNCH(launch_box, 0);
 #define UNIT(var, name_, byte, scalar_, image_, function_, launch_, box_)                                       \
     static const struct eg_unit_meta var = {                                                                \
         .struct_size = sizeof(struct eg_unit_meta), .name = name_, .digest = DIGEST(byte),                 \
-        .pattern = EG_PATTERN_PURE, .scalar_type = scalar_, CUDA_TARGET(.entry = function_, .box = box_, IMAGE_FACTS(image_ "__image", image_ "__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)), \
+        .pattern = EG_PATTERN_PURE, .precision = scalar_, CUDA_TARGET(.entry = function_, .box = box_, IMAGE_FACTS(image_ "__image", image_ "__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)), \
         .body = &body, .launch = &launch_, \
         }
-UNIT(unit_axpy, "axpy", 0xC1, EG_SCALAR_FLOAT64, "fixture", "axpy", launch_any, NULL);
-UNIT(unit_axpy64, "axpy64", 0xC2, EG_SCALAR_FLOAT64, "fixture", "axpy", launch_64, NULL);
-UNIT(unit_boxdev, "boxdev", 0xC3, EG_SCALAR_FLOAT64, "fixture", "axpy", launch_box, &box);
-UNIT(unit_banded, "banded", 0xC4, EG_SCALAR_BANDED, "fixture", "axpy", launch_any, NULL);
-UNIT(unit_nofn, "nofn", 0xC5, EG_SCALAR_FLOAT64, "fixture", "missing", launch_any, NULL);
-UNIT(unit_noimg, "noimg", 0xC6, EG_SCALAR_FLOAT64, "absent", "axpy", launch_any, NULL);
+UNIT(unit_axpy, "axpy", 0xC1, EG_PRECISION_FLOAT64, "fixture", "axpy", launch_any, NULL);
+UNIT(unit_axpy64, "axpy64", 0xC2, EG_PRECISION_FLOAT64, "fixture", "axpy", launch_64, NULL);
+UNIT(unit_boxdev, "boxdev", 0xC3, EG_PRECISION_FLOAT64, "fixture", "axpy", launch_box, &box);
+UNIT(unit_banded, "banded", 0xC4, EG_PRECISION_EMULATED, "fixture", "axpy", launch_any, NULL);
+UNIT(unit_nofn, "nofn", 0xC5, EG_PRECISION_FLOAT64, "fixture", "missing", launch_any, NULL);
+UNIT(unit_noimg, "noimg", 0xC6, EG_PRECISION_FLOAT64, "absent", "axpy", launch_any, NULL);
+/* axpy with a "cuda" and a "host" record, the host entry absent from this library; and axpy with two "cuda" records */
+static const struct eg_unit_meta unit_axpyhosted = {
+    .struct_size = sizeof(struct eg_unit_meta), .name = "axpyhosted", .digest = DIGEST(0xC7), .pattern = EG_PATTERN_PURE,
+    .precision = EG_PRECISION_FLOAT64,
+    CUDA_AND_HOST_TARGETS((.entry = "axpy", IMAGE_FACTS("fixture__image", "fixture__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)),
+        (.entry = "axpy_host")),
+    .body = &body, .launch = &launch_any };
+/* axpy of 8-byte addresses (its NSAMPLES slot is UINT64), and a unit of 4-byte addresses that states a UINT64 NSAMPLES slot */
+#define WIDE_UNIT(var, name_, byte, bytes_, body_, entry_)                                                                      \
+    static const struct eg_unit_meta var = {                                                                                   \
+        .struct_size = sizeof(struct eg_unit_meta), .name = name_, .digest = DIGEST(byte), .pattern = EG_PATTERN_PURE,         \
+        .precision = EG_PRECISION_FLOAT64, .address_bytes = bytes_, .n_targets = 1,                                              \
+        .targets = (const struct eg_unit_target* const[]){ EG_TEST_TARGET(EG_TARGET_KEY_CUDA, .entry = entry_,                  \
+            IMAGE_FACTS("fixture__image", "fixture__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)) },                               \
+        .body = &body_, .launch = &launch_any }
+WIDE_UNIT(unit_axpywide, "axpywide", 0xC9, 8, wide_body, "axpy_wide");
+WIDE_UNIT(unit_axpywrongn, "axpywrongn", 0xCA, 4, wide_body, "axpy_wide");
+static const struct eg_unit_meta unit_axpytwocuda = {
+    .struct_size = sizeof(struct eg_unit_meta), .name = "axpytwocuda", .digest = DIGEST(0xC8), .pattern = EG_PATTERN_PURE,
+    .precision = EG_PRECISION_FLOAT64, .address_bytes = EG_TEST_ADDRESS_BYTES, .n_targets = 2,
+    .targets = (const struct eg_unit_target* const[]){
+        EG_TEST_TARGET(EG_TARGET_KEY_CUDA, .entry = "axpy", IMAGE_FACTS("fixture__image", "fixture__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)),
+        EG_TEST_TARGET(EG_TARGET_KEY_CUDA, .entry = "axpy", IMAGE_FACTS("fixture__image", "fixture__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)) },
+    .body = &body, .launch = &launch_any };
 
 static const struct eg_unit_ref split_ref = { .struct_size = sizeof(struct eg_unit_ref), .name = "dsplit", .digest = DIGEST(0xF1) };
 static const struct eg_unit_stage split_stage = { .struct_size = sizeof(struct eg_unit_stage), .unit = &split_ref };
 static const struct eg_unit_stage* const split_stages[] = { &split_stage };
 static const struct eg_unit_meta unit_dsplit = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "dsplit", .digest = DIGEST(0xF1), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, CUDA_TARGET(.entry = "axpy", IMAGE_FACTS("fixture__image", "fixture__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)), .n_stages = 1, .stages = split_stages, .body = &body, .launch = &launch_any,
+    .precision = EG_PRECISION_FLOAT64, CUDA_TARGET(.entry = "axpy", IMAGE_FACTS("fixture__image", "fixture__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)), .n_stages = 1, .stages = split_stages, .body = &body, .launch = &launch_any,
     };
 
-/* cells and a companion: zeroed PLANE_OUT slots, cell rows of 4 samples, a keyed accumulate over the lane axis "key" */
+/* cells and a companion: zeroed PLANE_OUT slots, cell rows of 4 samples, a keyed accumulate over the sample axis "key" */
 #define ACC(var, name_) ZSLOT(var, EG_DTYPE_REAL, 0, NULL, name_)
 ACC(slot_tot, "tot");
 ACC(slot_mx, "mx");
@@ -115,21 +149,21 @@ static const struct eg_unit_slot* const keyed_slots[] = { &slot_acc, &slot_acc_c
 KEYED_BODY(keyed_ok_body, comp_ok_list);
 KEYED_BODY(keyed_nofn_body, comp_nofn_list);
 KEYED_BODY(keyed_host_body, comp_host_list);
-static const char* const key_lane_labels[] = { "key", NULL };
-static const int64_t key_lane_extents[] = { -1, 4 };
+static const char* const key_sample_labels[] = { "key", NULL };
+static const int64_t key_sample_extents[] = { -1, 4 };
 static const char* const key_axis_labels[] = { "key" };
 static const int64_t key_axis_extents[] = { -1 };
 static const struct eg_unit_plane_axes key_axes = { .struct_size = sizeof(struct eg_unit_plane_axes), .slot = 0, .n_axes = 1,
                                                     .labels = key_axis_labels, .extents = key_axis_extents };
 static const struct eg_unit_plane_axes* const key_axes_list[] = { &key_axes };
 static const struct eg_unit_launch launch_keyed = {
-    .struct_size = sizeof(struct eg_unit_launch), .n_lane_axes = 2, .active_map_slot = -1, .active_count_slot = -1,
-    .index_map_slot = -1, .index_count_slot = -1, .n_plane_axes = 1, .group = 1, .lane_labels = key_lane_labels,
-    .lane_extents = key_lane_extents, .plane_axes = key_axes_list };
+    .struct_size = sizeof(struct eg_unit_launch), .n_sample_axes = 2, .active_map_slot = -1, .active_count_slot = -1,
+    .index_map_slot = -1, .index_count_slot = -1, .n_plane_axes = 1, .group = 1, .sample_labels = key_sample_labels,
+    .sample_extents = key_sample_extents, .plane_axes = key_axes_list };
 #define MADE_UNIT_OF(var, name_, byte, targets_, body_, launch_)                                           \
     static const struct eg_unit_meta var = {                                                                \
         .struct_size = sizeof(struct eg_unit_meta), .name = name_, .digest = DIGEST(byte),                 \
-        .pattern = EG_PATTERN_PURE, .scalar_type = EG_SCALAR_FLOAT64, targets_,                             \
+        .pattern = EG_PATTERN_PURE, .precision = EG_PRECISION_FLOAT64, targets_,                             \
         .body = &body_, .launch = &launch_ }
 #define MADE_UNIT(var, name_, byte, function_, body_, launch_)                                              \
     MADE_UNIT_OF(var, name_, byte, CUDA_TARGET(.entry = function_, IMAGE_FACTS("fixture__image", "fixture__image_size", \
@@ -139,8 +173,8 @@ static const struct eg_unit_launch launch_keyed = {
     MADE_UNIT_OF(var, name_, byte, CUDA_TARGET(.entry = function_, .n_folds = 1,                          \
         .folds = (const char* const[]){ device_fold_ },                                                    \
         IMAGE_FACTS("fixture__image", "fixture__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)), body_, launch_)
-/* The images of nvcc 12.9 (the R4 rows): a fatbin (sm_61 code and compute_61 PTX) that loads, PTX only (the 12.6 driver refuses
- * it: PTX 8.8), and a cubin for sm_70 alone (no machine code for an sm_61 device). Same kernel, function "axpy". */
+/* The images of nvcc 12.9 (the R4 rows): a fatbin (FIXTURE_ARCH code and PTX) that loads, PTX only (the 12.6 driver refuses
+ * it: PTX 8.8), and code for FIXTURE_OTHER_ARCH alone (no machine code for the test device). Same kernel, function "axpy". */
 #define IMAGE_FACT_ROWS(sym, format_)                                                                        \
     EG_TEST_FACT(EG_FACT_TEXT, EG_FACT_COMPILER, .text = "nvcc 12.9"), EG_TEST_FACT(EG_FACT_TEXT, EG_FACT_IMAGE, .text = sym "__image"), \
     EG_TEST_FACT(EG_FACT_NUMBER, EG_FACT_IMAGE_FORMAT, .number = format_),                                    \
@@ -148,7 +182,7 @@ static const struct eg_unit_launch launch_keyed = {
 #define IMAGE_UNIT(var, name_, byte, sym, format_, isa_)                                                    \
     static const struct eg_unit_meta var = {                                                                \
         .struct_size = sizeof(struct eg_unit_meta), .name = name_, .digest = DIGEST(byte),                 \
-        .pattern = EG_PATTERN_PURE, .scalar_type = EG_SCALAR_FLOAT64,                                        \
+        .pattern = EG_PATTERN_PURE, .precision = EG_PRECISION_FLOAT64,                                        \
         CUDA_TARGET(.entry = "axpy", .n_facts = 5,                                                          \
             .facts = (const struct eg_unit_fact* const[]){ IMAGE_FACT_ROWS(sym, format_),                    \
                 EG_TEST_FACT(EG_FACT_NUMBER, EG_FACT_PTX_ISA, .number = isa_) }),                            \
@@ -157,13 +191,13 @@ static const struct eg_unit_launch launch_keyed = {
 #define IMAGE_UNIT_NO_PTX(var, name_, byte, sym, format_)                                                   \
     static const struct eg_unit_meta var = {                                                                \
         .struct_size = sizeof(struct eg_unit_meta), .name = name_, .digest = DIGEST(byte),                 \
-        .pattern = EG_PATTERN_PURE, .scalar_type = EG_SCALAR_FLOAT64,                                        \
+        .pattern = EG_PATTERN_PURE, .precision = EG_PRECISION_FLOAT64,                                        \
         CUDA_TARGET(.entry = "axpy", .n_facts = 4,                                                          \
             .facts = (const struct eg_unit_fact* const[]){ IMAGE_FACT_ROWS(sym, format_) }),                 \
         .body = &body, .launch = &launch_any }
 IMAGE_UNIT(unit_fat129, "fat129", 0xE1, "fat129", EG_FACT_IMAGE_FORMAT_FATBIN, 88);
 IMAGE_UNIT(unit_ptx129, "ptx129", 0xE2, "ptx129", EG_FACT_IMAGE_FORMAT_PTX, 88);
-IMAGE_UNIT_NO_PTX(unit_sass70, "sass70", 0xE3, "sass70", EG_FACT_IMAGE_FORMAT_FATBIN);
+IMAGE_UNIT_NO_PTX(unit_otherarch, "otherarch", 0xE3, "otherarch", EG_FACT_IMAGE_FORMAT_FATBIN);
 
 MADE_UNIT(unit_dcells, "dcells", 0xD2, "dcells", cells_body, launch_any);
 FOLD_UNIT(unit_dkeyed, "dkeyed", 0xD3, "dkeyed", keyed_ok_body, launch_keyed, "dkeyed__fold_acc");
@@ -210,7 +244,7 @@ static const struct eg_unit_finish count_finish = {
     .steps = 1, .steps_max = 0, .step_ops = -1, .fp64_ops_ir = -1 };
 static const struct eg_unit_meta unit_dcount = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "dcount", .digest = DIGEST(0xD7), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, CUDA_TARGET(.entry = "dcount", IMAGE_FACTS("fixture__image", "fixture__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)), .body = &count_body, .launch = &launch_any, .finish = &count_finish,
+    .precision = EG_PRECISION_FLOAT64, CUDA_TARGET(.entry = "dcount", IMAGE_FACTS("fixture__image", "fixture__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)), .body = &count_body, .launch = &launch_any, .finish = &count_finish,
     };
 
 SLOT(slot_map, EG_ROLE_LOOKUP, EG_DTYPE_INT32, 0, NULL, "active_map");
@@ -230,11 +264,20 @@ static const struct eg_unit_finish finish_one = {
 #define COUNT_UNIT(var, name_, byte, function_, body_, launch_)                                             \
     static const struct eg_unit_meta var = {                                                                \
         .struct_size = sizeof(struct eg_unit_meta), .name = name_, .digest = DIGEST(byte),                 \
-        .pattern = EG_PATTERN_PURE, .scalar_type = EG_SCALAR_FLOAT64, CUDA_TARGET(.entry = function_, IMAGE_FACTS("fixture__image", "fixture__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)), \
+        .pattern = EG_PATTERN_PURE, .precision = EG_PRECISION_FLOAT64, CUDA_TARGET(.entry = function_, IMAGE_FACTS("fixture__image", "fixture__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)), \
         .body = &body_, .launch = &launch_, \
         .finish = &finish_one, }
 COUNT_UNIT(unit_dcount1, "dcount1", 0xD9, "dcount1", count1_body, launch_any);
 COUNT_UNIT(unit_dcount1a, "dcount1a", 0xDA, "dcount1a", count_active_body, launch_count_active);
+
+/** The facts of a device image that also names one fast entry of an automatic unit (@p fact_ is EG_FACT_PERSIST_FUNCTION or
+ *  EG_FACT_RANGE_FUNCTION), sorted by name. */
+#define IMAGE_AND_ENTRY_FACTS(fact_, function_) \
+    .n_facts = 4, \
+    .facts = (const struct eg_unit_fact* const[]){ EG_TEST_FACT(EG_FACT_TEXT, EG_FACT_IMAGE, .text = "fixture__image"), \
+        EG_TEST_FACT(EG_FACT_NUMBER, EG_FACT_IMAGE_FORMAT, .number = EG_FACT_IMAGE_FORMAT_FATBIN), \
+        EG_TEST_FACT(EG_FACT_TEXT, EG_FACT_IMAGE_SIZE, .text = "fixture__image_size"), \
+        EG_TEST_FACT(EG_FACT_TEXT, fact_, .text = function_) }
 
 /* dauto / dautorange: an automatic unit (finish steps AUTO) with a persist entry (dauto), and with a range entry (dautorange).
  * Slots: hits (uint32 per sample), geo (int64 per sample: the persist launch's grid, block, chunk), done (the mask), the
@@ -249,14 +292,14 @@ static const struct eg_unit_body auto_body = {
 static const struct eg_unit_finish auto_finish = {
     .struct_size = sizeof(struct eg_unit_finish), .flags = EG_FINISH_ENTRY_COUNTS, .mask_slot = 2, .counter_slot = 3,
     .steps_slot = 4, .steps = EG_STEPS_AUTO, .steps_max = 1, .step_ops = -1, .fp64_ops_ir = -1 };
-#define AUTO_UNIT(var, name_, byte, function_)                                                              \
+#define AUTO_UNIT(var, name_, byte, function_, fact_, fast_)                                                              \
     static const struct eg_unit_meta var = {                                                                \
         .struct_size = sizeof(struct eg_unit_meta), .name = name_, .digest = DIGEST(byte),                 \
-        .pattern = EG_PATTERN_PURE, .scalar_type = EG_SCALAR_FLOAT64, CUDA_TARGET(.entry = function_, IMAGE_FACTS("fixture__image", "fixture__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)), \
+        .pattern = EG_PATTERN_PURE, .precision = EG_PRECISION_FLOAT64, CUDA_TARGET(.entry = function_, IMAGE_AND_ENTRY_FACTS(fact_, fast_)), \
         .body = &auto_body,           \
         .launch = &launch_any, .finish = &auto_finish, }
-AUTO_UNIT(unit_dauto, "dauto", 0xDB, "dauto");
-AUTO_UNIT(unit_dautorange, "dautorange", 0xDC, "dautorange");
+AUTO_UNIT(unit_dauto, "dauto", 0xDB, "dauto", EG_FACT_PERSIST_FUNCTION, "dauto_persist");
+AUTO_UNIT(unit_dautorange, "dautorange", 0xDC, "dautorange", EG_FACT_RANGE_FUNCTION, "dautorange_range");
 
 /* dautoactive: dauto's slots with an active set (map and live count), its entry never launched: the door refuses an active set under an
  * automatic step count when the runner is made. */
@@ -268,7 +311,7 @@ static const struct eg_unit_launch launch_auto_active = {
     .index_count_slot = -1, .group = 1 };
 static const struct eg_unit_meta unit_dautoactive = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "dautoactive", .digest = DIGEST(0xE6), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, CUDA_TARGET(.entry = "dauto", IMAGE_FACTS("fixture__image", "fixture__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)), .body = &auto_active_body, .launch = &launch_auto_active, .finish = &auto_finish, };
+    .precision = EG_PRECISION_FLOAT64, CUDA_TARGET(.entry = "dauto", IMAGE_FACTS("fixture__image", "fixture__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)), .body = &auto_active_body, .launch = &launch_auto_active, .finish = &auto_finish, };
 
 /* dosc and dosc2: an automatic oscillator (slots x, v, k, nstop, term, finished, step_word) with a fused and a persistent entry; dosc2
  * states a step so costly that the door sizes the persistent chunk at its shortest, dosc at its longest. */
@@ -288,20 +331,48 @@ OSC_FINISH(osc_costly_finish, 1000000000000000000LL);
 #define OSC_UNIT(var, name_, byte, finish_)                                                                         \
     static const struct eg_unit_meta var = {                                                                        \
         .struct_size = sizeof(struct eg_unit_meta), .name = name_, .digest = DIGEST(byte), .pattern = EG_PATTERN_PURE, \
-        .scalar_type = EG_SCALAR_FLOAT64, CUDA_TARGET(.entry = "dosc", IMAGE_FACTS("fixture__image", "fixture__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)), \
+        .precision = EG_PRECISION_FLOAT64, CUDA_TARGET(.entry = "dosc", IMAGE_AND_ENTRY_FACTS(EG_FACT_PERSIST_FUNCTION, "dosc_persist")), \
         .body = &osc_body, .launch = &launch_any, .finish = &finish_,        \
         }
 OSC_UNIT(unit_dosc, "dosc", 0xE4, osc_finish);
 OSC_UNIT(unit_dosc2, "dosc2", 0xE5, osc_costly_finish);
 
+/* dosc32: dosc with an int32 steps word. doscwide: dosc as a unit of 8-byte addresses, whose finished counter is a uint64. */
+SLOT(slot_stepword32, EG_ROLE_LOOKUP, EG_DTYPE_INT32, 0, NULL, "step_word");
+SLOT(slot_finished64, EG_ROLE_LOOKUP, EG_DTYPE_UINT64, 0, NULL, "finished");
+static const struct eg_unit_slot* const osc32_slots[] = { &slot_ox, &slot_ov, &slot_ok, &slot_onstop, &slot_done, &slot_finished, &slot_stepword32 };
+static const struct eg_unit_slot* const oscwide_slots[] = { &slot_ox, &slot_ov, &slot_ok, &slot_onstop, &slot_done, &slot_finished64, &slot_stepword };
+static const struct eg_unit_body osc32_body = {
+    .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 7, .slots = osc32_slots };
+static const struct eg_unit_body oscwide_body = {
+    .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 7, .slots = oscwide_slots };
+#define OSC_WIDTH_UNIT(var, name_, byte, bytes_, body_, function_, persist_)                                          \
+    static const struct eg_unit_meta var = {                                                                         \
+        .struct_size = sizeof(struct eg_unit_meta), .name = name_, .digest = DIGEST(byte), .pattern = EG_PATTERN_PURE, \
+        .precision = EG_PRECISION_FLOAT64, .address_bytes = bytes_, .n_targets = 1,                                     \
+        .targets = (const struct eg_unit_target* const[]){ EG_TEST_TARGET(EG_TARGET_KEY_CUDA, .entry = function_,      \
+            IMAGE_AND_ENTRY_FACTS(EG_FACT_PERSIST_FUNCTION, persist_)) },                                              \
+        .body = &body_, .launch = &launch_any, .finish = &osc_finish, }
+OSC_WIDTH_UNIT(unit_dosc32, "dosc32", 0xCB, EG_TEST_ADDRESS_BYTES, osc32_body, "dosc32", "dosc32_persist");
+OSC_WIDTH_UNIT(unit_doscwide, "doscwide", 0xCC, 8, oscwide_body, "doscwide", "doscwide_persist");
+/* dosc8c32: "dosc" in a unit of 8-byte addresses: its uint32 finished counter is read at its stated width and caps the plan at 2^32 - 1. */
+OSC_WIDTH_UNIT(unit_dosc8c32, "dosc8c32", 0xBA, 8, osc_body, "dosc", "dosc_persist");
+
 SLOT(slot_imap, EG_ROLE_LOOKUP, EG_DTYPE_INT32, 0, NULL, "index_map");
-static const struct eg_unit_slot* const lookup_slots[] = { &slot_y, &slot_x, &slot_imap, &slot_icount };
+static const int64_t lookup_fault_shape[] = { 2 };
+static const struct eg_unit_slot slot_lfault = { .struct_size = sizeof(struct eg_unit_slot), .flags = EG_SLOT_SHARED, .role = EG_ROLE_LOOKUP, .dtype = EG_DTYPE_INT64,
+                                                 .rank = 1, .like_slot = -1, .shape = lookup_fault_shape, .name = "active_fault" };
+static const struct eg_unit_slot* const lookup_slots[] = { &slot_y, &slot_x, &slot_imap, &slot_icount, &slot_lfault };
 static const struct eg_unit_body lookup_body = {
-    .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 4, .slots = lookup_slots };
+    .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 5, .slots = lookup_slots };
 static const struct eg_unit_launch launch_lookup = {
     .struct_size = sizeof(struct eg_unit_launch), .active_map_slot = -1, .active_count_slot = -1, .index_map_slot = 2,
     .index_count_slot = 3, .group = 1 };
-MADE_UNIT(unit_dlookup, "dlookup", 0xDD, "dlookup", lookup_body, launch_lookup);
+/* dlookup is checked: a map entry past the samples claims the fault cell (slot 4) for the map's slot, 2 (see fixture_device.cu). */
+static const struct eg_unit_meta unit_dlookup = {
+    .struct_size = sizeof(struct eg_unit_meta), .flags = EG_UNIT_CHECKED, .name = "dlookup", .digest = DIGEST(0xDD), .pattern = EG_PATTERN_PURE,
+    .precision = EG_PRECISION_FLOAT64, CUDA_TARGET(.entry = "dlookup", IMAGE_FACTS("fixture__image", "fixture__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)), .body = &lookup_body,
+    .launch = &launch_lookup, .fault_slot = 4 };
 
 
 /* SEGMENTED groups, as the host fixture's "sg" (static selector) and "dg" (dynamic selector, class = k >= 4): see test/fixture_unit.c. */
@@ -346,7 +417,7 @@ SEG_BODY(dg_sweep_body, dg_sweep_slots, 6, dg_sweep_list);
 #define SEG_UNIT(var, name_, byte, function_, body_, launch_, finish_)                                              \
     static const struct eg_unit_meta var = {                                                                       \
         .struct_size = sizeof(struct eg_unit_meta), .name = name_, .digest = DIGEST(byte),                        \
-        .pattern = EG_PATTERN_PURE, .scalar_type = EG_SCALAR_FLOAT64, CUDA_TARGET(.entry = function_, IMAGE_FACTS("fixture__image", "fixture__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)), \
+        .pattern = EG_PATTERN_PURE, .precision = EG_PRECISION_FLOAT64, CUDA_TARGET(.entry = function_, IMAGE_FACTS("fixture__image", "fixture__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)), \
         .body = &body_, .launch = &launch_, \
         .finish = finish_, }
 SEG_UNIT(unit_sg_cls, "dsg__cls", 0xF1, "sgCls", sg_cls_body, launch_any, NULL);
@@ -357,6 +428,40 @@ SEG_UNIT(unit_dg_k0, "ddg__k0", 0xF5, "dgK0", dg_branch_body, launch_any, &finis
 SEG_UNIT(unit_dg_k1, "ddg__k1", 0xF6, "dgK1", dg_branch_body, launch_any, &finish_one);
 SEG_UNIT(unit_dg_sweep, "ddg__sweep", 0xF7, "dgSweep", dg_sweep_body, launch_count_active, &finish_one);
 COUNT_UNIT(unit_dgf, "ddgf", 0xF8, "dgf", count1_body, launch_any);
+
+/* dsg32 and ddg32: dsg and ddg with int32 class slots (the class plane eagle makes is then int32); the same branch kernels, the classes
+ * written as int by sgCls32, dgK0_32 and dgK1_32. */
+SLOT(slot_sg32_class, EG_ROLE_MUTABLE, EG_DTYPE_INT32, 0, NULL, "sg_class");
+SLOT(slot_dg32_class, EG_ROLE_MUTABLE, EG_DTYPE_INT32, 0, NULL, "dg_class");
+static const struct eg_unit_slot* const sg32_cls_slots[] = { &slot_limit, &slot_sg32_class };
+static const struct eg_unit_slot* const dg32_k_slots[] = { &slot_k, &slot_limit, &slot_mask, &slot_finished, &slot_dg_offsets,
+                                                           &slot_dg32_class, &slot_dg_stale, &slot_pos };
+SEG_REF(ref_sg32_cls, "dsg32__cls", 0xA1);
+SEG_REF(ref_sg32_k0, "dsg32__k0", 0xA2);
+SEG_REF(ref_sg32_k1, "dsg32__k1", 0xA3);
+SEG_REF(ref_dg32_k0, "ddg32__k0", 0xA5);
+SEG_REF(ref_dg32_k1, "ddg32__k1", 0xA6);
+SEG_REF(ref_dg32_sweep, "ddg32__sweep", 0xA7);
+static const struct eg_unit_ref* const sg32_branches[] = { &ref_sg32_k0, &ref_sg32_k1 };
+static const struct eg_unit_ref* const dg32_branches[] = { &ref_dg32_k0, &ref_dg32_k1 };
+DISPATCH(disp_sg32_cls, EG_DISPATCH_SEGMENTED, 1, -1, -1, NULL, "dsg32", NULL, NULL);
+DISPATCH(disp_sg32_branch, EG_DISPATCH_SEGMENTED, -1, -1, 4, &ref_sg32_cls, "dsg32", sg32_branches, NULL);
+DISPATCH(disp_dg32_branch, EG_DISPATCH_SEGMENTED, 5, 6, 4, NULL, "ddg32", dg32_branches, &ref_dg32_sweep);
+DISPATCH(disp_dg32_sweep, EG_DISPATCH_SWITCH, -1, -1, -1, NULL, "ddg32", NULL, NULL);
+static const struct eg_unit_dispatch* const sg32_cls_list[] = { &disp_sg32_cls };
+static const struct eg_unit_dispatch* const sg32_branch_list[] = { &disp_sg32_branch };
+static const struct eg_unit_dispatch* const dg32_branch_list[] = { &disp_dg32_branch };
+static const struct eg_unit_dispatch* const dg32_sweep_list[] = { &disp_dg32_sweep };
+SEG_BODY(sg32_cls_body, sg32_cls_slots, 2, sg32_cls_list);
+SEG_BODY(sg32_branch_body, sg_k_slots, 5, sg32_branch_list);
+SEG_BODY(dg32_branch_body, dg32_k_slots, 8, dg32_branch_list);
+SEG_BODY(dg32_sweep_body, dg_sweep_slots, 6, dg32_sweep_list);
+SEG_UNIT(unit_sg32_cls, "dsg32__cls", 0xA1, "sgCls32", sg32_cls_body, launch_any, NULL);
+SEG_UNIT(unit_sg32_k0, "dsg32__k0", 0xA2, "sgK0", sg32_branch_body, launch_any, &finish_one);
+SEG_UNIT(unit_sg32_k1, "dsg32__k1", 0xA3, "sgK1", sg32_branch_body, launch_any, &finish_one);
+SEG_UNIT(unit_dg32_k0, "ddg32__k0", 0xA5, "dgK0_32", dg32_branch_body, launch_any, &finish_one);
+SEG_UNIT(unit_dg32_k1, "ddg32__k1", 0xA6, "dgK1_32", dg32_branch_body, launch_any, &finish_one);
+SEG_UNIT(unit_dg32_sweep, "ddg32__sweep", 0xA7, "dgSweep", dg32_sweep_body, launch_count_active, &finish_one);
 
 
 /* The AUTO group "dsga": the host fixture's "sga" on the device (see test/fixture_unit.c). */
@@ -413,11 +518,11 @@ static const struct eg_unit_body scatp_body = { .struct_size = sizeof(struct eg_
 MADE_UNIT(unit_dscatp, "dscatp", 0xF2, "dscatp", scatp_body, launch_any);
 static const struct eg_unit_meta unit_dscat = {
     .struct_size = sizeof(struct eg_unit_meta), .flags = EG_UNIT_CHECKED, .name = "dscat", .digest = DIGEST(0xF1), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, CUDA_TARGET(.entry = "dscat", IMAGE_FACTS("fixture__image", "fixture__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)), .body = &scat_body,
+    .precision = EG_PRECISION_FLOAT64, CUDA_TARGET(.entry = "dscat", IMAGE_FACTS("fixture__image", "fixture__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)), .body = &scat_body,
     .launch = &launch_any, .fault_slot = 5 };
 static const struct eg_unit_meta unit_dscat_badshape = {
     .struct_size = sizeof(struct eg_unit_meta), .flags = EG_UNIT_CHECKED, .name = "dscat_badshape", .digest = DIGEST(0xF3), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, CUDA_TARGET(.entry = "dscat", IMAGE_FACTS("fixture__image", "fixture__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)), .body = &scat_body,
+    .precision = EG_PRECISION_FLOAT64, CUDA_TARGET(.entry = "dscat", IMAGE_FACTS("fixture__image", "fixture__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)), .body = &scat_body,
     .launch = &launch_any, .fault_slot = 4 };
 
 /* dbrkat: sets the uint32 cell `stop` to 1 when the uint32 cell `counter` (a WHILE's iteration index) reads 3. */
@@ -451,11 +556,11 @@ PREFIX_LAUNCH(launch_pallb, 6);
 #define TYPED_UNIT(var, name_, byte, scalar_, body_, launch_)                                               \
     static const struct eg_unit_meta var = {                                                                \
         .struct_size = sizeof(struct eg_unit_meta), .name = name_, .digest = DIGEST(byte),                 \
-        .pattern = EG_PATTERN_PURE, .scalar_type = scalar_, CUDA_TARGET(.entry = name_, IMAGE_FACTS("fixture__image", "fixture__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)), \
+        .pattern = EG_PATTERN_PURE, .precision = scalar_, CUDA_TARGET(.entry = name_, IMAGE_FACTS("fixture__image", "fixture__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)), \
         .body = &body_, .launch = &launch_ }
-TYPED_UNIT(unit_dpall, "dpall", 0xF2, EG_SCALAR_FLOAT64, pall_body, launch_pall);
-TYPED_UNIT(unit_dpallf, "dpallf", 0xF3, EG_SCALAR_FLOAT32, pall_body, launch_pall);
-TYPED_UNIT(unit_dpallb, "dpallb", 0xF4, EG_SCALAR_BANDED, pallb_body, launch_pallb);
+TYPED_UNIT(unit_dpall, "dpall", 0xF2, EG_PRECISION_FLOAT64, pall_body, launch_pall);
+TYPED_UNIT(unit_dpallf, "dpallf", 0xF3, EG_PRECISION_FLOAT32, pall_body, launch_pall);
+TYPED_UNIT(unit_dpallb, "dpallb", 0xF4, EG_PRECISION_EMULATED, pallb_body, launch_pallb);
 
 /* dsetcells: the SUM cell over a set with a map and a count (refused in a recording before any launch). */
 static const struct eg_unit_slot* const setcells_slots[] = { &slot_tot, &slot_tot_c, &slot_x, &slot_map, &slot_live };
@@ -465,7 +570,7 @@ static const struct eg_unit_launch launch_setcells = { .struct_size = sizeof(str
     .active_count_slot = 4, .index_map_slot = -1, .index_count_slot = -1, .group = 1 };
 static const struct eg_unit_meta unit_dsetcells = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "dsetcells", .digest = DIGEST(0xFA), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, CUDA_TARGET(.entry = "dprefixsum", IMAGE_FACTS("fixture__image", "fixture__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)), .body = &setcells_body, .launch = &launch_setcells,
+    .precision = EG_PRECISION_FLOAT64, CUDA_TARGET(.entry = "dprefixsum", IMAGE_FACTS("fixture__image", "fixture__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)), .body = &setcells_body, .launch = &launch_setcells,
     };
 
 /* dts: a split unit of a team stage "dteam" that writes the plane "cross", a stage "dsum" with a SUM cell "tot" of rows of 4 over it,
@@ -484,10 +589,10 @@ COMP(comp_tread);
 static const struct eg_unit_companion* const comp_tread_list[] = { &comp_tread };
 static const struct eg_unit_body tread_body = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL,
     .n_slots = 6, .n_companions = 1, .slots = tread_slots, .companions = comp_tread_list };
-TYPED_UNIT(unit_dteam, "dteam", 0xF5, EG_SCALAR_FLOAT64, team_body, launch_any);
-TYPED_UNIT(unit_dsum, "dsum", 0xFB, EG_SCALAR_FLOAT64, sum_body, launch_any);
+TYPED_UNIT(unit_dteam, "dteam", 0xF5, EG_PRECISION_FLOAT64, team_body, launch_any);
+TYPED_UNIT(unit_dsum, "dsum", 0xFB, EG_PRECISION_FLOAT64, sum_body, launch_any);
 static const struct eg_unit_meta unit_dtread = { .struct_size = sizeof(struct eg_unit_meta), .name = "dtread", .digest = DIGEST(0xF6),
-    .pattern = EG_PATTERN_PURE, .scalar_type = EG_SCALAR_FLOAT64,
+    .pattern = EG_PATTERN_PURE, .precision = EG_PRECISION_FLOAT64,
     CUDA_TARGET(.entry = "dtread", .n_folds = 1, .folds = (const char* const[]){ "dtread__fold" },
         IMAGE_FACTS("fixture__image", "fixture__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)),
     .body = &tread_body, .launch = &launch_any };
@@ -507,7 +612,7 @@ static const struct eg_unit_cell dts_cell = { .struct_size = sizeof(struct eg_un
                                               .columns = 1, .name = "tot" };
 static const struct eg_unit_cell* const dts_cells[] = { &dts_cell };
 static const struct eg_unit_team_plane dts_cross = { .struct_size = sizeof(struct eg_unit_team_plane), .dtype = EG_DTYPE_REAL,
-    .unit = EG_UNIT_LANE, .layout = EG_LAYOUT_PLANE_MAJOR, .wide = EG_WIDE_NONE, .keyed = -1, .target_slot = -1, .per_lane = 1,
+    .unit = EG_UNIT_SAMPLE, .layout = EG_LAYOUT_PLANE_MAJOR, .wide = EG_WIDE_NONE, .keyed = -1, .target_slot = -1, .size = 1,
     .name = "cross", .target_stage = -1 };
 static const struct eg_unit_team_plane* const dts_planes[] = { &dts_cross };
 static const struct eg_unit_slot* const dts_slots[] = { &slot_y, &slot_x, &slot_acc, &slot_acc_c };
@@ -515,7 +620,7 @@ static const struct eg_unit_body dts_body = { .struct_size = sizeof(struct eg_un
     .n_slots = 4, .n_cells = 1, .n_team_planes = 1, .slots = dts_slots, .cells = dts_cells, .team_planes = dts_planes };
 static const struct eg_unit_meta unit_dts = {
     .struct_size = sizeof(struct eg_unit_meta), .address_bytes = EG_TEST_ADDRESS_BYTES, .name = "dts", .digest = DIGEST(0xF7), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, .n_stages = 3, .stages = dts_stages, .body = &dts_body,
+    .precision = EG_PRECISION_FLOAT64, .n_stages = 3, .stages = dts_stages, .body = &dts_body,
     .launch = &launch_any };
 
 /* dbadteamcell: "dts" with its SUM cell's stage run by a team, which the loader refuses. */
@@ -524,7 +629,7 @@ static const struct eg_unit_stage dbadteamcell_stage2 = { .struct_size = sizeof(
 static const struct eg_unit_stage* const dbadteamcell_stages[] = { &dts_stage0, &dbadteamcell_stage2, &dts_stage1 };
 static const struct eg_unit_meta unit_dbadteamcell = {
     .struct_size = sizeof(struct eg_unit_meta), .address_bytes = EG_TEST_ADDRESS_BYTES, .name = "dbadteamcell", .digest = DIGEST(0xFC), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, .n_stages = 3, .stages = dbadteamcell_stages, .body = &dts_body,
+    .precision = EG_PRECISION_FLOAT64, .n_stages = 3, .stages = dbadteamcell_stages, .body = &dts_body,
     .launch = &launch_any };
 
 /* donce: a split unit of a sample stage "donca" (y = 2 x) and a stage "doncb" that runs once and stores the sample count plus 100 into the
@@ -539,8 +644,8 @@ static const struct eg_unit_body doncb_body = { .struct_size = sizeof(struct eg_
     .n_slots = 1, .slots = doncb_slots };
 static const struct eg_unit_body donce_body = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL,
     .n_slots = 3, .slots = donce_slots };
-TYPED_UNIT(unit_donca, "donca", 0xE7, EG_SCALAR_FLOAT64, donca_body, launch_any);
-TYPED_UNIT(unit_doncb, "doncb", 0xE8, EG_SCALAR_FLOAT64, doncb_body, launch_any);
+TYPED_UNIT(unit_donca, "donca", 0xE7, EG_PRECISION_FLOAT64, donca_body, launch_any);
+TYPED_UNIT(unit_doncb, "doncb", 0xE8, EG_PRECISION_FLOAT64, doncb_body, launch_any);
 static const struct eg_unit_ref donca_ref = { .struct_size = sizeof(struct eg_unit_ref), .name = "donca", .digest = DIGEST(0xE7) };
 static const struct eg_unit_ref doncb_ref = { .struct_size = sizeof(struct eg_unit_ref), .name = "doncb", .digest = DIGEST(0xE8) };
 static const struct eg_unit_stage donce_stage0 = { .struct_size = sizeof(struct eg_unit_stage), .keyed = -1, .unit = &donca_ref };
@@ -548,10 +653,10 @@ static const struct eg_unit_stage donce_stage1 = { .struct_size = sizeof(struct 
 static const struct eg_unit_stage* const donce_stages[] = { &donce_stage0, &donce_stage1 };
 static const struct eg_unit_meta unit_donce = {
     .struct_size = sizeof(struct eg_unit_meta), .address_bytes = EG_TEST_ADDRESS_BYTES, .name = "donce", .digest = DIGEST(0xE9), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, .n_stages = 2, .stages = donce_stages, .body = &donce_body,
+    .precision = EG_PRECISION_FLOAT64, .n_stages = 2, .stages = donce_stages, .body = &donce_body,
     .launch = &launch_any };
 
-/* dsco: an ordered scatter, a team stage "dord" over chunks of the lanes; its drop flags are the team plane "status". */
+/* dsco: an ordered scatter, a team stage "dord" over chunks of the samples; its drop flags are the team plane "status". */
 SLOT(slot_o, EG_ROLE_MUTABLE, EG_DTYPE_REAL, 0, NULL, "o");
 SLOT(slot_key, EG_ROLE_PLANE_IN, EG_DTYPE_INT32, 0, NULL, "key");
 SLOT(slot_w, EG_ROLE_PLANE_IN, EG_DTYPE_REAL, 0, NULL, "w");
@@ -559,14 +664,14 @@ SLOT(slot_status, EG_ROLE_MUTABLE, EG_DTYPE_INT32, 0, NULL, "status");
 static const struct eg_unit_slot* const dord_slots[] = { &slot_o, &slot_key, &slot_w, &slot_status };
 static const struct eg_unit_body dord_body = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_CROSS_SAMPLE_WRITE,
     .n_slots = 4, .slots = dord_slots };
-TYPED_UNIT(unit_dord, "dord", 0xF8, EG_SCALAR_FLOAT64, dord_body, launch_any);
+TYPED_UNIT(unit_dord, "dord", 0xF8, EG_PRECISION_FLOAT64, dord_body, launch_any);
 static const struct eg_unit_team team_chunks = { .struct_size = sizeof(struct eg_unit_team), .grid = EG_GRID_CHUNKS, .threads = 32,
     .warps = 1, .lanes = 32, .groups = 1, .keyed = -1, .of_slot = 0, .status_plane = 0, .of_stage = -1 };
 static const struct eg_unit_ref dord_ref = { .struct_size = sizeof(struct eg_unit_ref), .name = "dord", .digest = DIGEST(0xF8) };
 static const struct eg_unit_stage dsco_stage = { .struct_size = sizeof(struct eg_unit_stage), .unit = &dord_ref, .team = &team_chunks };
 static const struct eg_unit_stage* const dsco_stages[] = { &dsco_stage };
 static const struct eg_unit_team_plane dsco_status = { .struct_size = sizeof(struct eg_unit_team_plane), .dtype = EG_DTYPE_INT32,
-    .unit = EG_UNIT_LANE, .layout = EG_LAYOUT_PLANE_MAJOR, .wide = EG_WIDE_NONE, .keyed = -1, .target_slot = -1, .per_lane = 1,
+    .unit = EG_UNIT_SAMPLE, .layout = EG_LAYOUT_PLANE_MAJOR, .wide = EG_WIDE_NONE, .keyed = -1, .target_slot = -1, .size = 1,
     .fill_promised = 1, .name = "status", .target_stage = -1 };
 static const struct eg_unit_team_plane* const dsco_planes[] = { &dsco_status };
 static const struct eg_unit_slot* const dsco_slots[] = { &slot_o, &slot_key, &slot_w };
@@ -574,12 +679,97 @@ static const struct eg_unit_body dsco_body = { .struct_size = sizeof(struct eg_u
     .n_slots = 3, .n_team_planes = 1, .scatter_chunks = 4, .slots = dsco_slots, .team_planes = dsco_planes };
 static const struct eg_unit_meta unit_dsco = {
     .struct_size = sizeof(struct eg_unit_meta), .address_bytes = EG_TEST_ADDRESS_BYTES, .name = "dsco", .digest = DIGEST(0xF9), .pattern = EG_PATTERN_PURE,
-    .scalar_type = EG_SCALAR_FLOAT64, .n_stages = 1, .stages = dsco_stages, .body = &dsco_body,
+    .precision = EG_PRECISION_FLOAT64, .n_stages = 1, .stages = dsco_stages, .body = &dsco_body,
+    .launch = &launch_any };
+
+/* dwin32 / dwin64: the device twins of the host "winsplit": a team stage "dwinw.." offers each sample number to the winner of its key
+ * through the ONCE team plane "win" of 4 sample numbers (uint32 in a unit of 4-byte addresses, uint64 in one of 8), promised all ones at
+ * the start of every run; the sample stage "dwinr.." reads key i % 4 back as y[i], -1 where no sample won. */
+SLOT(slot_win32, EG_ROLE_LOOKUP, EG_DTYPE_UINT32, 0, NULL, "win");
+SLOT(slot_win64, EG_ROLE_LOOKUP, EG_DTYPE_UINT64, 0, NULL, "win");
+static const struct eg_unit_slot* const dwinw32_slots[] = { &slot_x, &slot_win32 };
+static const struct eg_unit_slot* const dwinw64_slots[] = { &slot_x, &slot_win64 };
+static const struct eg_unit_slot* const dwinr32_slots[] = { &slot_y, &slot_win32 };
+static const struct eg_unit_slot* const dwinr64_slots[] = { &slot_y, &slot_win64 };
+static const struct eg_unit_body dwinw32_body = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_CROSS_SAMPLE_WRITE,
+    .n_slots = 2, .slots = dwinw32_slots };
+static const struct eg_unit_body dwinw64_body = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_CROSS_SAMPLE_WRITE,
+    .n_slots = 2, .slots = dwinw64_slots };
+static const struct eg_unit_body dwinr32_body = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL,
+    .n_slots = 2, .slots = dwinr32_slots };
+static const struct eg_unit_body dwinr64_body = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL,
+    .n_slots = 2, .slots = dwinr64_slots };
+/* A stage unit of @p bytes_ addresses whose kernel is its own name. */
+#define WIDTH_STAGE_UNIT(var, name_, byte, bytes_, body_)                                                              \
+    static const struct eg_unit_meta var = {                                                                         \
+        .struct_size = sizeof(struct eg_unit_meta), .name = name_, .digest = DIGEST(byte), .pattern = EG_PATTERN_PURE, \
+        .precision = EG_PRECISION_FLOAT64, .address_bytes = bytes_, .n_targets = 1,                                     \
+        .targets = (const struct eg_unit_target* const[]){ EG_TEST_TARGET(EG_TARGET_KEY_CUDA, .entry = name_,          \
+            IMAGE_FACTS("fixture__image", "fixture__image_size", EG_FACT_IMAGE_FORMAT_FATBIN)) },                     \
+        .body = &body_, .launch = &launch_any }
+WIDTH_STAGE_UNIT(unit_dwinw32, "dwinw32", 0xB1, EG_TEST_ADDRESS_BYTES, dwinw32_body);
+WIDTH_STAGE_UNIT(unit_dwinr32, "dwinr32", 0xB2, EG_TEST_ADDRESS_BYTES, dwinr32_body);
+WIDTH_STAGE_UNIT(unit_dwinw64, "dwinw64", 0xB3, 8, dwinw64_body);
+WIDTH_STAGE_UNIT(unit_dwinr64, "dwinr64", 0xB4, 8, dwinr64_body);
+#define WIN_REF(var, name_, byte) \
+    static const struct eg_unit_ref var = { .struct_size = sizeof(struct eg_unit_ref), .name = name_, .digest = DIGEST(byte) }
+WIN_REF(dwinw32_ref, "dwinw32", 0xB1);
+WIN_REF(dwinr32_ref, "dwinr32", 0xB2);
+WIN_REF(dwinw64_ref, "dwinw64", 0xB3);
+WIN_REF(dwinr64_ref, "dwinr64", 0xB4);
+static const struct eg_unit_stage dwin32_stage0 = { .struct_size = sizeof(struct eg_unit_stage), .unit = &dwinw32_ref, .team = &team_lanes32 };
+static const struct eg_unit_stage dwin32_stage1 = { .struct_size = sizeof(struct eg_unit_stage), .unit = &dwinr32_ref };
+static const struct eg_unit_stage dwin64_stage0 = { .struct_size = sizeof(struct eg_unit_stage), .unit = &dwinw64_ref, .team = &team_lanes32 };
+static const struct eg_unit_stage dwin64_stage1 = { .struct_size = sizeof(struct eg_unit_stage), .unit = &dwinr64_ref };
+static const struct eg_unit_stage* const dwin32_stages[] = { &dwin32_stage0, &dwin32_stage1 };
+static const struct eg_unit_stage* const dwin64_stages[] = { &dwin64_stage0, &dwin64_stage1 };
+#define ONCE_PLANE(var, dtype_, fill_, name_)                                                                                 \
+    static const struct eg_unit_team_plane var = { .struct_size = sizeof(struct eg_unit_team_plane), .dtype = dtype_,         \
+        .unit = EG_UNIT_ONCE, .layout = EG_LAYOUT_FLAT, .wide = EG_WIDE_NONE, .keyed = -1, .target_slot = -1, .size = 4,  \
+        .fill = fill_, .name = name_, .target_stage = -1, .fill_promised = 1 };                                               \
+    static const struct eg_unit_team_plane* const var##_list[] = { &var }
+ONCE_PLANE(dwin32_plane, EG_DTYPE_UINT32, -1, "win");
+ONCE_PLANE(dwin64_plane, EG_DTYPE_UINT64, -1, "win");
+static const struct eg_unit_slot* const dwin_slots[] = { &slot_y, &slot_x };
+#define WIN_SPLIT_UNIT(var, name_, byte, bytes_, plane_, stages_)                                                              \
+    static const struct eg_unit_body var##_body = { .struct_size = sizeof(struct eg_unit_body),                               \
+        .access = EG_ACCESS_CROSS_SAMPLE_WRITE, .n_slots = 2, .slots = dwin_slots, .n_team_planes = 1, .team_planes = plane_##_list }; \
+    static const struct eg_unit_meta var = { .struct_size = sizeof(struct eg_unit_meta), .address_bytes = bytes_, .name = name_, \
+        .digest = DIGEST(byte), .pattern = EG_PATTERN_PURE, .precision = EG_PRECISION_FLOAT64, .n_stages = 2, .stages = stages_, \
+        .body = &var##_body, .launch = &launch_any }
+WIN_SPLIT_UNIT(unit_dwin32, "dwin32", 0xB5, EG_TEST_ADDRESS_BYTES, dwin32_plane, dwin32_stages);
+WIN_SPLIT_UNIT(unit_dwin64, "dwin64", 0xB6, 8, dwin64_plane, dwin64_stages);
+
+/* dfill: a split unit of a sample stage "dfillr" (y[i] = f[i % 4]) and a once stage "dfillw" that overwrites the ONCE team plane "f"
+ * of 4 doubles with -7; "f" is promised 3.0 at the start of every run, so every run reads 3.0. */
+SLOT(slot_fill_r, EG_ROLE_LOOKUP, EG_DTYPE_REAL, 0, NULL, "f");
+SLOT(slot_fill_w, EG_ROLE_MUTABLE, EG_DTYPE_REAL, 0, NULL, "f");
+static const struct eg_unit_slot* const dfillr_slots[] = { &slot_y, &slot_fill_r };
+static const struct eg_unit_slot* const dfillw_slots[] = { &slot_fill_w };
+static const struct eg_unit_body dfillr_body = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL,
+    .n_slots = 2, .slots = dfillr_slots };
+static const struct eg_unit_body dfillw_body = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL,
+    .n_slots = 1, .slots = dfillw_slots };
+TYPED_UNIT(unit_dfillr, "dfillr", 0xB7, EG_PRECISION_FLOAT64, dfillr_body, launch_any);
+TYPED_UNIT(unit_dfillw, "dfillw", 0xB8, EG_PRECISION_FLOAT64, dfillw_body, launch_any);
+WIN_REF(dfillr_ref, "dfillr", 0xB7);
+WIN_REF(dfillw_ref, "dfillw", 0xB8);
+static const struct eg_unit_stage dfill_stage0 = { .struct_size = sizeof(struct eg_unit_stage), .keyed = -1, .unit = &dfillr_ref };
+static const struct eg_unit_stage dfill_stage1 = { .struct_size = sizeof(struct eg_unit_stage), .space = EG_STAGE_RUN, .keyed = -1,
+    .unit = &dfillw_ref };
+static const struct eg_unit_stage* const dfill_stages[] = { &dfill_stage0, &dfill_stage1 };
+ONCE_PLANE(dfill_plane, EG_DTYPE_REAL, 3, "f");
+static const struct eg_unit_slot* const dfill_slots[] = { &slot_y };
+static const struct eg_unit_body dfill_body = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL,
+    .n_slots = 1, .slots = dfill_slots, .n_team_planes = 1, .team_planes = dfill_plane_list };
+static const struct eg_unit_meta unit_dfill = {
+    .struct_size = sizeof(struct eg_unit_meta), .address_bytes = EG_TEST_ADDRESS_BYTES, .name = "dfill", .digest = DIGEST(0xB9),
+    .pattern = EG_PATTERN_PURE, .precision = EG_PRECISION_FLOAT64, .n_stages = 2, .stages = dfill_stages, .body = &dfill_body,
     .launch = &launch_any };
 
 static const struct eg_unit_meta* const units[] = { &unit_dpall, &unit_dpallf, &unit_dpallb, &unit_dsetcells, &unit_dteam, &unit_dsum,
-                                                    &unit_dtread, &unit_dts, &unit_donca, &unit_doncb, &unit_donce, &unit_dbadteamcell, &unit_dord, &unit_dsco, &unit_axpy, &unit_axpy64, &unit_boxdev, &unit_banded, &unit_nofn,
-                                                    &unit_noimg, &unit_dcells, &unit_dkeyed, &unit_dkeyednf, &unit_dkeyedh, &unit_dsplit, &unit_fat129, &unit_ptx129, &unit_sass70, &unit_dprefix, &unit_dprefixsum, &unit_dcount, &unit_dcount1, &unit_dcount1a, &unit_dauto, &unit_dautorange, &unit_dautoactive, &unit_dosc, &unit_dosc2, &unit_dlookup,
+                                                    &unit_dtread, &unit_dts, &unit_donca, &unit_doncb, &unit_donce, &unit_dbadteamcell, &unit_dord, &unit_dsco, &unit_axpy, &unit_axpy64, &unit_axpyhosted, &unit_axpytwocuda, &unit_axpywide, &unit_axpywrongn, &unit_boxdev, &unit_banded, &unit_nofn,
+                                                    &unit_noimg, &unit_dcells, &unit_dkeyed, &unit_dkeyednf, &unit_dkeyedh, &unit_dsplit, &unit_fat129, &unit_ptx129, &unit_otherarch, &unit_dprefix, &unit_dprefixsum, &unit_dcount, &unit_dcount1, &unit_dcount1a, &unit_dauto, &unit_dautorange, &unit_dautoactive, &unit_dosc, &unit_dosc2, &unit_dosc32, &unit_doscwide, &unit_dosc8c32, &unit_dwinw32, &unit_dwinr32, &unit_dwinw64, &unit_dwinr64, &unit_dwin32, &unit_dwin64, &unit_dfillr, &unit_dfillw, &unit_dfill, &unit_sg32_cls, &unit_sg32_k0, &unit_sg32_k1, &unit_dg32_k0, &unit_dg32_k1, &unit_dg32_sweep, &unit_dlookup,
                                                     &unit_sg_cls, &unit_sg_k0, &unit_sg_k1, &unit_sgf, &unit_dg_k0, &unit_dg_k1, &unit_dg_sweep, &unit_dgf,
                                                     &unit_sga_cls, &unit_sga_k0, &unit_sga_k1, &unit_sga_rare, &unit_sga_even, &unit_sga_scalar, &unit_sga_heavy, &unit_dscat, &unit_dscatp, &unit_dscat_badshape, &unit_dbrkat };
 

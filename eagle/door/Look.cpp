@@ -65,14 +65,16 @@ void live_mix(Context& ctx, eg_plan_s& first, eg_plan_s& seg, bool device,
     const unsigned char* mask = static_cast<const unsigned char*>(t.data) + t.byte_offset;
     if (device) {
         if (classify) device_classify(seg);
-        const DLTensor& ct = seg.segdev[1]->tensor->dl_tensor;
-        device_read(ctx, static_cast<const char*>(ct.data) + ct.byte_offset, classes.data(), classes.size() * sizeof(std::int64_t));
+        const DLTensor& ct = seg.segdev[1]->tensor->dl_tensor;    // the class plane at the width the unit states
+        std::vector<unsigned char> cls(classes.size() * seg.seg.cls_bytes);
+        device_read(ctx, static_cast<const char*>(ct.data) + ct.byte_offset, cls.data(), cls.size());
+        for (std::size_t i = 0; i < classes.size(); ++i) classes[i] = index_at(cls.data(), seg.seg.cls_bytes, i);
         mask_bytes.resize(static_cast<std::size_t>(n) * width);
         device_read(ctx, mask, mask_bytes.data(), mask_bytes.size());
         mask = mask_bytes.data();
     } else {
         if (classify) host::classify_host(seg, host::team_threads(ctx));
-        classes = seg.seg.cls;
+        for (std::size_t i = 0; i < classes.size(); ++i) classes[i] = seg.seg.cls_at(i);    // the class plane at the width the unit states
     }
     count_live(classes, mask, width, n, mix);
 }
@@ -152,6 +154,7 @@ void look_attach(Context& ctx, eg_runner_s& runner)
     d.unit = first.unit->auto_seg;
     d.structure = first.structure;
     d.n_samples = first.n_samples;
+    const Replay holding; // the runner's own plan of a unit it holds: the caller may have freed its handle to it
     plan_new(ctx, &d, &look->seg);
 }
 
@@ -238,21 +241,15 @@ void look_run(Context& ctx, eg_runner_s* runner, eg_run_report* report)
     if (finished != n && total > 0) {
         look(0, true);
         if (L.state.current == pol::Policy::Segmented) {
-            seg.finished = static_cast<std::uint32_t>(finished);
-            if (device) device_mask_count(ctx, static_cast<const char*>(mt.data) + mt.byte_offset, n, mt.dtype.bits / 8u, seg.device_counter);
+            seg.finished = finished;
+            if (device) device_mask_count(ctx, seg, static_cast<const char*>(mt.data) + mt.byte_offset, n, mt.dtype.bits / 8u);
             const int threads = host::team_threads(ctx);
             while (L.state.current == pol::Policy::Segmented && steps < total && finished != n) {
                 if (device) device_launch(seg);
                 else host::run_plan(seg, threads);
                 steps += K;
                 ++launches;
-                if (device) {
-                    unsigned c = 0;
-                    device_read(ctx, reinterpret_cast<const void*>(seg.device_counter), &c, sizeof(c));
-                    finished = c;
-                } else {
-                    finished = seg.finished;
-                }
+                finished = device ? device_finished(ctx, seg) : static_cast<std::int64_t>(seg.finished);
                 if (pol::due(L.state, static_cast<int>(K)) && finished != n && steps < total) look(steps, false);
             }
         }

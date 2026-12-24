@@ -9,6 +9,8 @@
  */
 #include "pair_util.h"
 
+#include "plugin/graph_handoff.h"
+
 #include <math.h>
 #include <stdlib.h>
 
@@ -732,7 +734,7 @@ static void fork_reverse_row(struct rig* r, const struct units* u) {
     release(r);
 }
 
-/* y = w1 x always, then under a test on lane 2 of a flag array y = w2 x2 (IF), or either one (IF_ELSE): the gradient follows the arm
+/* y = w1 x always, then under a test on sample 2 of a flag array y = w2 x2 (IF), or either one (IF_ELSE): the gradient follows the arm
  * that ran, whatever the flag is when the reverse starts. */
 static void if_row(struct rig* r, const struct units* u, eg_cond_kind kind, int negate, int rewrite_before_reverse) {
     eg_ctx* ctx = r->ctx;
@@ -769,18 +771,18 @@ static void if_row(struct rig* r, const struct units* u, eg_cond_kind kind, int 
     ok = ok && eg_record_cond_end(ctx) == EG_OK && end_diff(ctx, 2, vjps, &g) == EG_OK;
     eg_plane* in[] = { px, px2 };
     eg_plane* gr[] = { pgx, pgx2 };
-    for (int lane = 1; ok && lane >= 0; --lane) {
-        flags[2] = lane;
+    for (int sample = 1; ok && sample >= 0; --sample) {
+        flags[2] = sample;
         up(r);
         ok = eg_graph_launch(ctx, g) == EG_OK && eg_sync(ctx) == EG_OK;
         if (rewrite_before_reverse) {
-            flags[2] = lane ? 0 : 1;
+            flags[2] = sample ? 0 : 1;
             up(r);
             eg_sync(ctx);
         }
         ok = ok && reverse(ctx, g, py, p1, 2, in, gr) == EG_OK;
         down(r);
-        const int truth = (lane != 0) != (negate != 0);
+        const int truth = (sample != 0) != (negate != 0);
         const int second = kind == EG_COND_IF ? truth : !truth;     /* the arm of f2 ran */
         const int first = kind == EG_COND_IF ? 1 : !second;          /* f1 ran: always for IF, else the other arm */
         const int overwritten = kind == EG_COND_IF && second;        /* f2 replaced what f1 wrote */
@@ -791,7 +793,7 @@ static void if_row(struct rig* r, const struct units* u, eg_cond_kind kind, int 
         ok = ok && close_to(gx, want, N) && close_to(gx2, want2, N);
     }
     char what[200];
-    snprintf(what, sizeof(what), "%s%s, flag lane 2 %s: the gradient follows the arm that ran, lane 1 and 0",
+    snprintf(what, sizeof(what), "%s%s, flag sample 2 %s: the gradient follows the arm that ran, sample 1 and 0",
              kind == EG_COND_IF ? "an IF" : "an IF_ELSE", negate ? " negated" : "", rewrite_before_reverse ? "rewritten after the replay" : "set for the replay");
     verdict(r, ok, what);
     eg_graph_free(ctx, g);
@@ -804,8 +806,8 @@ static eg_status reverse_with(eg_ctx* ctx, eg_graph* g, eg_plane* out, eg_plane*
                               uint32_t flags, uint8_t* bitwise, int32_t* passes);
 
 /* x <- a x per pass (t = a x, x = 1 t), a counter plane ticking down: the loop stops at zero or at its cap. With @p guarded the two
- * launches sit in an IF on lane 2 of a flag array, inside the loop. */
-static void while_row(struct rig* r, const struct units* u, int32_t start, int guarded, int lane, int cap, eg_unit* vjp0) {
+ * launches sit in an IF on sample 2 of a flag array, inside the loop. */
+static void while_row(struct rig* r, const struct units* u, int32_t start, int guarded, int sample, int cap, eg_unit* vjp0) {
     eg_ctx* ctx = r->ctx;
     double x[N], x0[N], t[N], a[1] = { 0.9 }, one1[1] = { 1.0 }, seed[N], gx[N], ga[1], want[N], want_a = 0.0;
     int32_t c[N], flags[4] = { 7, 7, 7, 7 };
@@ -830,11 +832,11 @@ static void while_row(struct rig* r, const struct units* u, int32_t start, int g
     if (guarded) ok = ok && eg_record_cond_end(ctx) == EG_OK;
     ok = ok && eg_launch(ctx, tk, NULL) == EG_OK && eg_record_cond_end(ctx) == EG_OK && end_diff(ctx, 2, vjps, &g) == EG_OK;
     for (int i = 0; i < N; ++i) c[i] = start;
-    flags[2] = lane;
+    flags[2] = sample;
     up(r);
     ok = ok && eg_graph_launch(ctx, g) == EG_OK;
     const int passes = start > cap ? cap : start;
-    const int ran = guarded && lane == 0 ? 0 : passes;     /* passes that multiplied */
+    const int ran = guarded && sample == 0 ? 0 : passes;     /* passes that multiplied */
     eg_plane* in[] = { px, pa };
     eg_plane* gr[] = { pgx, pga };
     uint8_t bitwise[2] = { 9, 9 };
@@ -848,7 +850,7 @@ static void while_row(struct rig* r, const struct units* u, int32_t start, int g
     char what[200];
     snprintf(what, sizeof(what), "a WHILE with cap %d whose counter starts at %d%s%s%s: %d pass(es), dJ/dx0 = a^%d, dJ/da the closed form", cap, (int)start,
              vjp0 == u->scale_vjp ? "" : ", a scatter-add vjp (bitwise 0)",
-             guarded ? ", an IF around the body, lane " : "", guarded ? (lane ? "set" : "clear") : "", ran, ran);
+             guarded ? ", an IF around the body, sample " : "", guarded ? (sample ? "set" : "clear") : "", ran, ran);
     verdict(r, ok, what);
     eg_graph_free(ctx, g);
     eg_plan_free(ctx, f1);
@@ -969,7 +971,7 @@ static void window_reader_row(struct rig* r, const struct units* u) {
     release(r);
 }
 
-/* Under a test on lane 2, a fork of y1 = w1 x and y2 = w2 x, then z = y1 y2 (y1, y2 preset): the fork's gradient flows when the arm ran. */
+/* Under a test on sample 2, a fork of y1 = w1 x and y2 = w2 x, then z = y1 y2 (y1, y2 preset): the fork's gradient flows when the arm ran. */
 static void fork_in_arm_row(struct rig* r, const struct units* u) {
     eg_ctx* ctx = r->ctx;
     double x[N], y1[N], y2[N], z[N], w1[1] = { 1.7 }, w2[1] = { -0.6 }, one[N], gx[N], want[N];
@@ -997,12 +999,12 @@ static void fork_in_arm_row(struct rig* r, const struct units* u) {
              eg_launch(ctx, m, NULL) == EG_OK && end_diff(ctx, 3, vjps, &g) == EG_OK;
     eg_plane* in[] = { px };
     eg_plane* gr[] = { pgx };
-    for (int lane = 1; ok && lane >= 0; --lane) {
-        flags[2] = lane;
+    for (int sample = 1; ok && sample >= 0; --sample) {
+        flags[2] = sample;
         up(r);
         ok = eg_graph_launch(ctx, g) == EG_OK && reverse(ctx, g, pz, p1, 1, in, gr) == EG_OK;
         down(r);
-        for (int i = 0; i < N; ++i) want[i] = lane ? 2.0 * w1[0] * w2[0] * x[i] : 0.0;
+        for (int i = 0; i < N; ++i) want[i] = sample ? 2.0 * w1[0] * w2[0] * x[i] : 0.0;
         ok = ok && close_to(gx, want, N);
     }
     verdict(r, ok, "a fork inside an IF arm: dJ/dx = 2 w1 w2 x when the arm ran, 0 when it did not (y1, y2 keep their preset values)");
@@ -1250,11 +1252,11 @@ static void scatter_if_row(struct rig* r, const struct units* u) {
              eg_launch(ctx, f2, NULL) == EG_OK && eg_record_cond_end(ctx) == EG_OK && end_diff(ctx, 2, vjps, &g) == EG_OK;
     eg_plane* in[] = { px, px2 };
     eg_plane* gr[] = { pgx, pgx2 };
-    for (int lane = 1; ok && lane >= 0; --lane) {
+    for (int sample = 1; ok && sample >= 0; --sample) {
         uint8_t bitwise[2] = { 9, 9 };
-        flags[2] = lane;
+        flags[2] = sample;
         up(r);
-        ok = eg_graph_launch(ctx, g) == EG_OK && reverse_with(ctx, g, py, p1, 2, in, gr, 0, bitwise, NULL) == EG_OK && bitwise[0] == 1 && bitwise[1] == !lane;
+        ok = eg_graph_launch(ctx, g) == EG_OK && reverse_with(ctx, g, py, p1, 2, in, gr, 0, bitwise, NULL) == EG_OK && bitwise[0] == 1 && bitwise[1] == !sample;
     }
     verdict(r, ok, "a scatter-add vjp under an IF arm taints x2 only when the arm ran; x, overwritten or alone, stays bitwise");
     eg_graph_free(ctx, g);
@@ -1589,7 +1591,7 @@ static void reduce_row(struct rig* r, const struct units* u) {
     release(r);
 }
 
-/* y = w x, s = max y, J = c s, with the largest value twice: the adjoint goes to the lower of the two lanes, so dJ/dx_i = c w
+/* y = w x, s = max y, J = c s, with the largest value twice: the adjoint goes to the lower of the two samples, so dJ/dx_i = c w
  * there and 0 elsewhere, and dJ/dw = c times that x. A device recording ends and runs, and refuses the reverse by name. */
 static void max_reduce_row(struct rig* r, const struct units* u) {
     eg_ctx* ctx = r->ctx;
@@ -1620,7 +1622,7 @@ static void max_reduce_row(struct rig* r, const struct units* u) {
         wx[2] = seed[0] * w[0];
         ww[0] = seed[0] * x[2];
         verdict(r, ok && s[0] == w[0] * x[2] && close_to(gx, wx, N) && close_to(gw, ww, 1),
-                "eg_graph_reverse through a max reduce (y = w x, s = max y, J = 1.3 s) with the largest value in lanes 2 and 5: dJ/dx is 1.3 w in lane 2 and 0 elsewhere, dJ/dw = 1.3 x_2");
+                "eg_graph_reverse through a max reduce (y = w x, s = max y, J = 1.3 s) with the largest value in samples 2 and 5: dJ/dx is 1.3 w in sample 2 and 0 elsewhere, dJ/dw = 1.3 x_2");
     }
     eg_graph_free(ctx, graph);
     eg_plan_free(ctx, f);
@@ -3753,13 +3755,35 @@ static void host_overwrite_rows(struct rig* r, const struct units* u) {
 }
 
 #ifdef EG_TEST_CUDA
+/* The host side of a row's copies: page-locked memory, which a captured copy reaches by DMA, or plain memory, which the graph stages. */
+enum host_memory { PAGE_LOCKED, PLAIN };
+
+static double* host_memory_new(enum host_memory kind) {
+    void* data = NULL;
+    if (kind == PLAIN) return calloc(N, sizeof(double));
+    return cudaMallocHost(&data, N * sizeof(double)) == cudaSuccess ? data : NULL;
+}
+
+static void host_memory_free(enum host_memory kind, double* data) {
+    if (kind == PLAIN) free(data);
+    else cudaFreeHost(data);
+}
+
+/* A verdict that names the memory of the row's host planes. */
+static void memory_verdict(struct rig* r, enum host_memory kind, int ok, const char* what) {
+    char text[400];
+    snprintf(text, sizeof(text), "%s (%s host memory)", what, kind == PLAIN ? "plain" : "page-locked");
+    verdict(r, ok, text);
+}
+
 /* A host input copied to the device, scaled by a launch (y = w x), and copied back to a host plane, J = sum of the host output: the reverse runs the copies back
  * across memory kinds. dJ/dx (a host plane) = w per element and dJ/dw = sum x, the closed form. Device contexts only. */
-static void host_copy_row(struct rig* r, const struct units* u) {
+static void host_copy_row(struct rig* r, const struct units* u, enum host_memory kind) {
     eg_ctx* ctx = r->ctx;
     double *hx = NULL, *hy = NULL;
     double w[1], x0[N], dx_host[N], dy_host[N], one[N], gx[N], gw[1] = { 0.0 }, want_gw = 0.0;
-    int ok = cudaMallocHost((void**)&hx, N * sizeof(double)) == cudaSuccess && cudaMallocHost((void**)&hy, N * sizeof(double)) == cudaSuccess;
+    hx = host_memory_new(kind), hy = host_memory_new(kind);
+    int ok = hx && hy;
     fill(x0, w, 0.5);
     memset(dx_host, 0, sizeof(dx_host));
     memset(dy_host, 0, sizeof(dy_host));
@@ -3781,7 +3805,7 @@ static void host_copy_row(struct rig* r, const struct units* u) {
     double want_gx[N];
     int forward = ok;
     for (int i = 0; i < N; ++i) want_gx[i] = w[0], forward = forward && hy[i] == w[0] * x0[i];
-    verdict(r, ok && forward && close_to(gx, want_gx, N) && close_to(gw, &want_gw, 1),
+    memory_verdict(r, kind, ok && forward && close_to(gx, want_gx, N) && close_to(gw, &want_gw, 1),
             "eg_graph_reverse through host->device copy, launch, device->host copy: the host output is w x, and dJ/dx (a host plane) and dJ/dw match the closed form");
     if (graph) eg_graph_free(ctx, graph);
     if (f) eg_plan_free(ctx, f);
@@ -3790,18 +3814,18 @@ static void host_copy_row(struct rig* r, const struct units* u) {
     eg_plane_free(ctx, p1);
     eg_plane_free(ctx, pgx);
     release(r);
-    cudaFreeHost(hx);
-    cudaFreeHost(hy);
+    host_memory_free(kind, hx);
+    host_memory_free(kind, hy);
 }
 
 /* y = w1 x (a DEVICE launch), z = w2 y (a HOST launch over host planes), o = w3 z (a DEVICE launch), the data crossing memory by copies, J = sum o. The
  * launches are numbered in call order whatever their structure: the host launch is 1 and the DEVICE launch after it is 2. dJ/dx = w1 w2 w3, dJ/dw1 =
  * w2 w3 sum x, dJ/dw2 = w1 w3 sum x, dJ/dw3 = w1 w2 sum x. With @p with_after false the recording ends with the host launch and J = sum z. */
-static void host_launch_row(struct rig* r, const struct units* u, int with_after) {
+static void host_launch_row(struct rig* r, const struct units* u, int with_after, enum host_memory kind) {
     eg_ctx* ctx = r->ctx;
     double *hx = NULL, *hy = NULL, *hz = NULL;
-    int ok = cudaMallocHost((void**)&hx, N * sizeof(double)) == cudaSuccess && cudaMallocHost((void**)&hy, N * sizeof(double)) == cudaSuccess &&
-             cudaMallocHost((void**)&hz, N * sizeof(double)) == cudaSuccess;
+    hx = host_memory_new(kind), hy = host_memory_new(kind), hz = host_memory_new(kind);
+    int ok = hx && hy && hz;
     double x0[N], w1[1], w2[1] = { 1.5 }, w3[1] = { 0.75 }, dxd[N], dyd[N], dzd[N], dod[N], one[N], gx[N], g1[1] = { 0.0 }, g2[1] = { 0.0 }, g3[1] = { 0.0 };
     fill(x0, w1, 0.5);
     double sum_x = 0.0;
@@ -3837,7 +3861,7 @@ static void host_launch_row(struct rig* r, const struct units* u, int with_after
     want_g[1] = w1[0] * (with_after ? w3[0] : 1.0) * sum_x;
     want_g[2] = w1[0] * w2[0] * sum_x;
     double got_g[3] = { g1[0], g2[0], g3[0] };
-    verdict(r, ok && forward && close_to(gx, want_gx, N) && close_to(got_g, want_g, with_after ? 3 : 2),
+    memory_verdict(r, kind, ok && forward && close_to(gx, want_gx, N) && close_to(got_g, want_g, with_after ? 3 : 2),
             with_after ? "eg_graph_reverse through a DEVICE launch, a HOST launch and a DEVICE launch (vjps by call order 0, 1, 2): dJ/dx and the three dJ/dw match the closed form"
                        : "eg_graph_reverse through a DEVICE launch and a HOST launch of a device recording: dJ/dx and dJ/dw match the closed form");
     if (graph) eg_graph_free(ctx, graph);
@@ -3852,19 +3876,19 @@ static void host_launch_row(struct rig* r, const struct units* u, int with_after
     if (pgx) eg_plane_free(ctx, pgx);
     if (phone) eg_plane_free(ctx, phone);
     release(r);
-    cudaFreeHost(hx);
-    cudaFreeHost(hy);
-    cudaFreeHost(hz);
+    host_memory_free(kind, hx);
+    host_memory_free(kind, hy);
+    host_memory_free(kind, hz);
 }
 
 /* A host plane a HOST launch reads is written again by a later copy: the tape keeps its first contents (in host memory, by a host node of the capture) and the
  * reverse reads them. y = w1 x (DEVICE), hy <- y, z = w2 hy (HOST), then hy <- v where v = w3 x (a second DEVICE launch) overwrites hy; J = sum z, so
  * dJ/dx = w1 w2, dJ/dw1 = w2 sum x, dJ/dw2 = w1 sum x, and dJ/dw3 = 0. A tape that missed the copy would give dJ/dw2 = w3 sum x. */
-static void host_overwrite_row(struct rig* r, const struct units* u) {
+static void host_overwrite_row(struct rig* r, const struct units* u, enum host_memory kind) {
     eg_ctx* ctx = r->ctx;
     double *hx = NULL, *hy = NULL, *hz = NULL;
-    int ok = cudaMallocHost((void**)&hx, N * sizeof(double)) == cudaSuccess && cudaMallocHost((void**)&hy, N * sizeof(double)) == cudaSuccess &&
-             cudaMallocHost((void**)&hz, N * sizeof(double)) == cudaSuccess;
+    hx = host_memory_new(kind), hy = host_memory_new(kind), hz = host_memory_new(kind);
+    int ok = hx && hy && hz;
     double x0[N], w1[1], w2[1] = { 1.5 }, w3[1] = { 0.25 }, dxd[N], dyd[N], dvd[N], one[N], gx[N], g1[1] = { 0.0 }, g2[1] = { 0.0 }, sum_x = 0.0;
     fill(x0, w1, 0.5);
     for (int i = 0; i < N; ++i) one[i] = 1.0, hx[i] = x0[i], hy[i] = hz[i] = 0.0, dxd[i] = dyd[i] = dvd[i] = 0.0, sum_x += x0[i];
@@ -3893,7 +3917,7 @@ static void host_overwrite_row(struct rig* r, const struct units* u) {
     for (int i = 0; i < N; ++i) forward = forward && hz[i] == w2[0] * (w1[0] * x0[i]) && hy[i] == w3[0] * x0[i];
     double want_gx[N], want_g[2] = { w2[0] * sum_x, w1[0] * sum_x }, got_g[2] = { g1[0], g2[0] };
     for (int i = 0; i < N; ++i) want_gx[i] = w1[0] * w2[0];
-    verdict(r, ok && forward && close_to(gx, want_gx, N) && close_to(got_g, want_g, 2),
+    memory_verdict(r, kind, ok && forward && close_to(gx, want_gx, N) && close_to(got_g, want_g, 2),
             "eg_graph_reverse through a HOST launch whose host input a later copy overwrites: the tape's host copy gives dJ/dx, dJ/dw1 and dJ/dw2 of the first contents");
     if (graph) eg_graph_free(ctx, graph);
     if (f1) eg_plan_free(ctx, f1);
@@ -3907,9 +3931,9 @@ static void host_overwrite_row(struct rig* r, const struct units* u) {
     if (pgx) eg_plane_free(ctx, pgx);
     if (phone) eg_plane_free(ctx, phone);
     release(r);
-    cudaFreeHost(hx);
-    cudaFreeHost(hy);
-    cudaFreeHost(hz);
+    host_memory_free(kind, hx);
+    host_memory_free(kind, hy);
+    host_memory_free(kind, hz);
 }
 #endif
 
@@ -4316,9 +4340,9 @@ static void add_row(struct rig* r, const struct units* u,
     const int has[4]         = { strchr(c->ops, '1') != NULL,
                 strpbrk(c->ops, "2D") != NULL, c->ops[strcspn(c->ops, "12DSR")] != 'S',
                 strchr(c->ops, 'S') != NULL };
-    for (int lane = 1; ok && lane >= (strchr(c->ops, '(') != NULL ? 0 : 1);
-        --lane) {
-        v.flags[2] = lane;
+    for (int sample = 1; ok && sample >= (strchr(c->ops, '(') != NULL ? 0 : 1);
+        --sample) {
+        v.flags[2] = sample;
         double j = 0.0, side[2], fd[4][N] = { { 0 } };
         for (int k = 0; ok && k < 4; ++k)
             for (int i = 0; ok && has[k] && i < N; ++i) {
@@ -4359,7 +4383,7 @@ static void add_row(struct rig* r, const struct units* u,
                     const int key = v.key[i];
                     want          = (k == 0 ? c->x1_t : c->x2_t) * v.t[key]
                         + (k == 0 ? c->x1_s : c->x2_s) * ws * v.s[key];
-                    if (k == 1 && lane == 0)
+                    if (k == 1 && sample == 0)
                         want = 0.0;
                 } else {
                     want = (k == 2 ? c->a_t : c->z_t) * v.t[i]
@@ -4377,7 +4401,7 @@ static void add_row(struct rig* r, const struct units* u,
                             : k == 1 ? "x2"
                             : k == 2 ? "acc0"
                                      : "z",
-                        i, lane, v.grad[k][i], want, fd[k][i]);
+                        i, sample, v.grad[k][i], want, fd[k][i]);
             }
     }
     char what[256];
@@ -4461,7 +4485,7 @@ static struct units load_units(struct rig* r) {
 /* Stores that may leave elements as they were. y = a^2 (square), then a second leaf stores part of y; J = <s, y>. The second
  * leaf is mscale (y = 2 x where the mask t is clear) or kset (y[key[i]] = 2 x[i] for key[i] >= 0). Closed forms: dJ/da = 2 a s at
  * the elements the second leaf did not store, else 0; dJ/dx = 2 s of the element the sample stored, else 0. */
-enum partial_case { MASKED, KEYED, MASK_REWRITTEN, MASK_RETIRED_IN_WHILE, NO_EARLIER_WRITER, UNSTATED, UNSTATED_ALONE };
+enum partial_case { MASKED, KEYED, MASK_REWRITTEN, MASK_RETIRED_IN_WHILE, MASK_MARKED_AFTER_WHILE, NO_EARLIER_WRITER, UNSTATED, UNSTATED_ALONE };
 
 static void partial_store_row(struct rig* r, enum partial_case which, const char* what) {
     eg_ctx* ctx = r->ctx;
@@ -4470,7 +4494,7 @@ static void partial_store_row(struct rig* r, enum partial_case which, const char
     int32_t key[N] = { 4, -1, 1, 2, -1, -1, -1 }, count[N];
     double left[N] = { 1, 9, 2, 9, 3, 1, 9 };
     struct tensor ta, tx, ty, ts, tga, tgx, tgy, tt, tk, tl, tc;
-    const int keyed = which == KEYED, loop = which == MASK_RETIRED_IN_WHILE;
+    const int keyed = which == KEYED, loop = which == MASK_RETIRED_IN_WHILE || which == MASK_MARKED_AFTER_WHILE;
     const int alone = which == NO_EARLIER_WRITER || which == UNSTATED_ALONE;
     const int unstated = which == UNSTATED || which == UNSTATED_ALONE;
     for (int i = 0; i < N; ++i) {
@@ -4479,7 +4503,7 @@ static void partial_store_row(struct rig* r, enum partial_case which, const char
         s[i] = 1.25 - 0.5 * i + 0.1 * i * i;
         t[i] = i == 1 || i == 3 || i == 6;
         count[i] = 3;
-        if (which == MASK_REWRITTEN) left[i] = 0;
+        if (which == MASK_REWRITTEN || which == MASK_MARKED_AFTER_WHILE) left[i] = 0;
         y[i] = 0.3 + i;
         ga[i] = gx[i] = gy[i] = -7.0;
     }
@@ -4509,8 +4533,9 @@ static void partial_store_row(struct rig* r, enum partial_case which, const char
     int ok = f1 && f2 && f3 && f4 && eg_record_begin(ctx) == EG_OK && (alone || eg_launch(ctx, f1, NULL) == EG_OK);
     if (loop) ok = ok && cond_open(ctx, EG_COND_WHILE, 0, pc, 0, 3) == EG_OK;
     ok = ok && eg_launch(ctx, f2, NULL) == EG_OK;
-    if (loop || which == MASK_REWRITTEN) ok = ok && eg_launch(ctx, f3, NULL) == EG_OK;
+    if (which == MASK_RETIRED_IN_WHILE || which == MASK_REWRITTEN) ok = ok && eg_launch(ctx, f3, NULL) == EG_OK;
     if (loop) ok = ok && eg_launch(ctx, f4, NULL) == EG_OK && eg_record_cond_end(ctx) == EG_OK;
+    if (which == MASK_MARKED_AFTER_WHILE) ok = ok && eg_launch(ctx, f3, NULL) == EG_OK;
     ok = ok && end_diff(ctx, alone ? 1 : 2, alone ? only : vjps, &g) == EG_OK && eg_graph_launch(ctx, g) == EG_OK;
     eg_plane *in[] = { px, alone ? py : pa }, *gr[] = { pgx, alone ? pgy : pga };
     if (which == UNSTATED) {
@@ -4539,11 +4564,125 @@ static void partial_store_row(struct rig* r, enum partial_case which, const char
     release(r);
 }
 
+/* A mask is read by every launch that has one and written only by a finishing launch: mscale (y = 2 x where the mask t is clear)
+ * reads it, retire marks it. Two readers may sit in two branches of a fork; a branch that marks beside one that reads, in either
+ * order, or two that mark, race. In recording order two readers have no edge between them and each has a WAR edge to the marker. */
+static void shared_mask_rows(struct rig* r) {
+    eg_ctx* ctx = r->ctx;
+    double x[N], y1[N] = { 0 }, y2[N] = { 0 }, z[N] = { 0 }, one[N], gx[N], want_z[N], want_g[N], left[N], left2[N];
+    uint8_t t[N];
+    struct tensor tx, t1, t2, tz, tone, tgx, tt, tl, tl2;
+    for (int i = 0; i < N; ++i) {
+        x[i] = 0.75 - 0.2 * i;
+        t[i] = i == 1 || i == 4;
+        one[i] = 1.0, left[i] = left2[i] = 9.0, gx[i] = -7.0;
+        want_z[i] = t[i] ? 0.0 : 4.0 * x[i] * x[i];
+        want_g[i] = t[i] ? 0.0 : 8.0 * x[i];
+    }
+    eg_plane *px = mk(r, &tx, N, x), *p1 = mk(r, &t1, N, y1), *p2 = mk(r, &t2, N, y2), *pz = mk(r, &tz, N, z);
+    eg_plane *pone = mk(r, &tone, N, one), *pgx = mk(r, &tgx, N, gx), *pt = mk_typed(r, &tt, N, t, kDLBool, 8);
+    eg_plane *pl = mk(r, &tl, N, left), *pl2 = mk(r, &tl2, N, left2);
+    eg_unit *mscale = load(r, "mscale", 0x2b), *mscale_vjp = load(r, "mscale_vjp", 0x2c), *retire = load(r, "retire", 0x30);
+    eg_unit *mul2 = load(r, "mul2", 0x14), *mul2_vjp = load(r, "mul2_vjp", 0x15);
+    eg_plane *a1[] = { px, pt, p1 }, *a2[] = { px, pt, p2 }, *b[] = { p1, p2, pz }, *m1[] = { pl, pt }, *m2[] = { pl2, pt };
+    eg_plan *f1 = plan_with(r, mscale, 3, a1, NULL), *f2 = plan_with(r, mscale, 3, a2, NULL), *join = plan_with(r, mul2, 3, b, NULL);
+    eg_plan *mark = plan_with(r, retire, 2, m1, NULL), *mark2 = plan_with(r, retire, 2, m2, NULL);
+    const int made = f1 && f2 && join && mark && mark2;
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, mscale_vjp },
+              { sizeof(struct eg_node_vjp), 1, mscale_vjp },
+              { sizeof(struct eg_node_vjp), 2, mul2_vjp } };
+    eg_graph* g = NULL;
+    up(r);
+    int ok = made && eg_record_begin(ctx) == EG_OK && eg_record_fork_begin(ctx) == EG_OK && eg_launch(ctx, f1, NULL) == EG_OK &&
+             eg_record_fork_branch(ctx) == EG_OK && eg_launch(ctx, f2, NULL) == EG_OK && eg_record_fork_end(ctx) == EG_OK;
+    if (made && !ok) (void)reason_has(ctx, "\1");    /* prints the refusal */
+    ok = ok && eg_launch(ctx, join, NULL) == EG_OK && end_diff(ctx, 3, vjps, &g) == EG_OK && eg_graph_launch(ctx, g) == EG_OK;
+    eg_plane *in[] = { px }, *gr[] = { pgx };
+    ok = ok && reverse(ctx, g, pz, pone, 1, in, gr) == EG_OK;
+    down(r);
+    verdict(r, ok && close_to(z, want_z, N) && close_to(gx, want_g, N),
+            "two branches that only read one mask: accepted, z = 4 x^2 and dz/dx = 8 x for the live samples, 0 for the masked ones");
+    if (!ok) (void)eg_record_abort(ctx);
+    if (g) eg_graph_free(ctx, g);
+
+    eg_plan* const pairs[3][2] = { { f1, mark }, { mark, f1 }, { mark, mark2 } };
+    ok = made;
+    for (int k = 0; k < 3; ++k) {
+        ok = ok && eg_record_begin(ctx) == EG_OK && eg_record_fork_begin(ctx) == EG_OK && eg_launch(ctx, pairs[k][0], NULL) == EG_OK &&
+             eg_record_fork_branch(ctx) == EG_OK && eg_launch(ctx, pairs[k][1], NULL) == EG_OK &&
+             refused(eg_record_fork_end(ctx), EG_BAD_REQUEST, ctx, "slot 't' of different branches");
+        (void)eg_record_abort(ctx);
+    }
+    verdict(r, ok, "a branch that marks a mask beside one that reads it, in either order, and two that mark it: each refused as a race over slot 't'");
+
+    ok = made && eg_record_begin(ctx) == EG_OK && eg_record_fork_begin(ctx) == EG_OK && eg_launch(ctx, f1, NULL) == EG_OK &&
+         eg_record_fork_branch(ctx) == EG_OK && refused(eg_record_wait(ctx, 1, &pt), EG_BAD_REQUEST, ctx, "is written by no earlier sibling branch");
+    (void)eg_record_abort(ctx);
+    verdict(r, ok, "a wait that names a mask the earlier branch only reads: refused, nothing writes it");
+
+    eg_graph* line = NULL;
+    struct eg_graph_description d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    ok = made && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, f1, NULL) == EG_OK && eg_launch(ctx, f2, NULL) == EG_OK &&
+         eg_launch(ctx, mark, NULL) == EG_OK && eg_record_end(ctx, NULL, &line) == EG_OK && eg_graph_describe(ctx, line, &d) == EG_OK &&
+         d.n_nodes == 3;
+    int access[3] = { 0, 0, 0 }, war = 0, between = 0;
+    for (int i = 0; ok && i < 3; ++i)
+        for (int j = 0; j < d.nodes[i].n_planes; ++j)
+            if (d.nodes[i].planes[j] == pt) access[i] = d.nodes[i].access[j];
+    for (int e = 0; ok && e < d.n_edges; ++e) {
+        between += d.edges[e].from == 0 && d.edges[e].to == 1;
+        war += d.edges[e].kind == EG_GEDGE_WAR && d.edges[e].to == 2 && d.edges[e].plane == pt;
+    }
+    verdict(r, ok && access[0] == 1 && access[1] == 1 && access[2] == 3 && between == 0 && war == 2,
+            "a description states a mask read by the launches that only read it and read and written by the one that marks it: no edge between the readers, a WAR edge from each to the marker");
+    if (line) eg_graph_free(ctx, line);
+    eg_plan_free(ctx, f1);
+    eg_plan_free(ctx, f2);
+    eg_plan_free(ctx, join);
+    eg_plan_free(ctx, mark);
+    eg_plan_free(ctx, mark2);
+    release(r);
+}
+
+/* The host table of two launches whose masks are overlapping views one sample apart, each only read: no launch writes what
+ * another reads, so a caller's thread may run a sample range of it. */
+static void shifted_mask_range_row(struct rig* r) {
+    eg_ctx* ctx = r->ctx;
+    double x[N], y1[N], y2[N], want1[N], want2[N];
+    uint8_t t[N + 1];
+    struct tensor tx, t1, t2, ta, tb;
+    for (int i = 0; i <= N; ++i) t[i] = i == 1 || i == 4;
+    for (int i = 0; i < N; ++i) {
+        x[i] = 0.75 - 0.2 * i, y1[i] = y2[i] = -7.0;
+        want1[i] = t[i] ? -7.0 : 2.0 * x[i], want2[i] = t[i + 1] ? -7.0 : 2.0 * x[i];
+    }
+    eg_plane *px = mk(r, &tx, N, x), *p1 = mk(r, &t1, N, y1), *p2 = mk(r, &t2, N, y2);
+    eg_plane *pa = mk_typed(r, &ta, N, t, kDLBool, 8), *pb = mk_typed(r, &tb, N, t + 1, kDLBool, 8);
+    eg_unit* mscale = load(r, "mscale", 0x2b);
+    eg_plane *a1[] = { px, pa, p1 }, *a2[] = { px, pb, p2 };
+    eg_plan *f1 = plan_in(r, EG_STRUCTURE_HOST_TEAM, mscale, 3, a1, NULL), *f2 = plan_in(r, EG_STRUCTURE_HOST_TEAM, mscale, 3, a2, NULL);
+    eg_graph* g = NULL;
+    const void* table = NULL;
+    int ok = f1 && f2 && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, f1, NULL) == EG_OK && eg_launch(ctx, f2, NULL) == EG_OK &&
+             eg_record_end(ctx, NULL, &g) == EG_OK && eg_graph_host_table(ctx, g, &table) == EG_OK;
+    ok = ok && eagle_host_table_run_range((const eagle_host_table*)table, 0, N) == EAGLE_HOST_TABLE_OK;
+    verdict(r, ok && close_to(y1, want1, N) && close_to(y2, want2, N),
+            "the host table of two launches that only read overlapping masks one sample apart runs as a sample range");
+    if (g) eg_graph_free(ctx, g);
+    eg_plan_free(ctx, f1);
+    eg_plan_free(ctx, f2);
+    release(r);
+}
+
 static void partial_store_rows(struct rig* r) {
     partial_store_row(r, MASKED, "a store that skips masked samples passes the adjoint of the elements it left to the earlier writer");
     partial_store_row(r, KEYED, "a keyed store passes the adjoint of the elements no key names to the earlier writer");
     partial_store_row(r, MASK_REWRITTEN, "a mask a later launch rewrites is read by the vjp as the store read it");
     partial_store_row(r, MASK_RETIRED_IN_WHILE, "samples that retire between the passes of a WHILE: every pass's vjp reads that pass's mask");
+    partial_store_row(r, MASK_MARKED_AFTER_WHILE, "a mask the passes of a WHILE only read and a launch after it marks: every pass's vjp reads the mask as it was before the loop");
     partial_store_row(r, NO_EARLIER_WRITER, "a partial store with no earlier writer makes the value before the graph an input of the elements it left");
     partial_store_row(r, UNSTATED, "a vjp that states no ADJOINT_OUT of a store that may leave elements over an earlier writer is refused by name, and no gradient is written");
     partial_store_row(r, UNSTATED_ALONE, "the same vjp reverses where nothing before the store made the plane's value");
@@ -4734,9 +4873,9 @@ static void set_rows(struct rig* r)
         "BAD_REQUEST by name when the graph is reversed");
 }
 
-/* A reverse that is a split unit and reads the plane the launch finished (FINISHED): kset stores y[key[i]] = 2 x[i] with lanes that share a
- * key, and its reverse is two stages over a plane eagle makes, the first claiming each element for the lowest lane whose value has the
- * bits of the element as kset left it, the second giving only that lane the element's cotangent. A unit that gives every lane that names the
+/* A reverse that is a split unit and reads the plane the launch finished (FINISHED): kset stores y[key[i]] = 2 x[i] with samples that share a
+ * key, and its reverse is two stages over a plane eagle makes, the first claiming each element for the lowest sample whose value has the
+ * bits of the element as kset left it, the second giving only that sample the element's cotangent. A unit that gives every sample that names the
  * element its cotangent is the closed form it differs from. In a WHILE of cap 40 (windows of 16) that runs 20 passes the key plane is ticked
  * down before every store, so every pass stores other cells and an element's cotangent belongs to the last pass that stored it: each
  * pass's reverse reads y as that pass left it, the pass that ends a window included. */
@@ -4758,12 +4897,12 @@ static void finished_winner_row(struct rig* r, int in_loop) {
         int last_pass[CELLS];
         for (int c = 0; c < cells; ++c) last_pass[c] = -1;
         for (int pass = 0; pass < PASSES; ++pass)
-            for (int i = 0; i < N; ++i)    /* the lanes arrive in order: the last of a cell leaves its value */
+            for (int i = 0; i < N; ++i)    /* the samples arrive in order: the last of a cell leaves its value */
                 if (key[i] - pass - 1 >= 0) {
                     stored[pass][key[i] - pass - 1] = 2.0 * x[i];
                     last_pass[key[i] - pass - 1] = pass;
                 }
-        /* a cell's cotangent goes to the lowest lane of the last pass that stored it whose value is the one it kept */
+        /* a cell's cotangent goes to the lowest sample of the last pass that stored it whose value is the one it kept */
         for (int c = 0; c < cells; ++c) {
             const int pass = last_pass[c];
             for (int i = 0; pass >= 0 && i < N; ++i) {
@@ -4775,7 +4914,7 @@ static void finished_winner_row(struct rig* r, int in_loop) {
             }
         }
     } else {
-        /* the lanes of key 1 store 2, 4, 2: the first and the last hold the value the last left; key 2 stores 6, 10; key 0 stores 1 */
+        /* the samples of key 1 store 2, 4, 2: the first and the last hold the value the last left; key 2 stores 6, 10; key 0 stores 1 */
         const int winner_of_cell[3] = { 5, 0, 4 };
         for (int i = 0; i < N; ++i) want[i] = key[i] >= 0 && winner_of_cell[key[i]] == i ? 2.0 * s[key[i]] : 0.0;
     }
@@ -4816,8 +4955,8 @@ static void finished_winner_row(struct rig* r, int in_loop) {
     ok = ok && reverse(ctx, g, py, ps, 1, in, gr) == EG_OK;
     down(r);
     ok = ok && close_to(gx, want, N);
-    verdict(r, ok, in_loop ? "a split reverse of a keyed store in a WHILE of windows reads the plane as each pass left it: a cell's cotangent goes to the lowest lane of the last pass that stored it"
-                           : "a split reverse that reads the plane the launch finished gives an element's cotangent to the lowest lane whose value is the one it kept");
+    verdict(r, ok, in_loop ? "a split reverse of a keyed store in a WHILE of windows reads the plane as each pass left it: a cell's cotangent goes to the lowest sample of the last pass that stored it"
+                           : "a split reverse that reads the plane the launch finished gives an element's cotangent to the lowest sample whose value is the one it kept");
     if (g) eg_graph_free(ctx, g);
     if (tick_keys) eg_plan_free(ctx, tick_keys);
     if (tick_guard) eg_plan_free(ctx, tick_guard);
@@ -5040,14 +5179,14 @@ static void value_if_row(struct rig* r, const struct units* u)
     const int32_t launches[] = { 0, 1 },
                   slots[]    = { UNIFORM_SLOT, UNIFORM_SLOT };
     eg_plane* cells[]        = { pc1, pc2 };
-    for (int lane = 1; ok && lane >= 0; --lane) {
-        flags[2] = lane;
+    for (int sample = 1; ok && sample >= 0; --sample) {
+        flags[2] = sample;
         ok       = eg_graph_launch(ctx, graph) == EG_OK && eg_sync(ctx) == EG_OK
             && reverse_values(ctx, graph, 2, outputs, seeds, 2, launches, slots,
                    cells, NULL, 0)
                 == EG_OK;
         want1[0] = sum_x;
-        want2[0] = lane ? sum_x : 0.0;
+        want2[0] = sample ? sum_x : 0.0;
         ok       = ok && close_to(c1, want1, 1) && close_to(c2, want2, 1);
     }
     verdict(r, ok,
@@ -5352,6 +5491,8 @@ int main(int argc, char** argv) {
     leaf_rows(&host, &u);
     int_read_rows(&host, &u);
     partial_store_rows(&host);
+    shared_mask_rows(&host);
+    shifted_mask_range_row(&host);
     set_rows(&host);
     finished_winner_row(&host, 0);
     finished_winner_row(&host, 1);
@@ -5377,14 +5518,17 @@ int main(int argc, char** argv) {
         leaf_rows(&dev, &du);
         int_read_rows(&dev, &du);
         partial_store_rows(&dev);
+        shared_mask_rows(&dev);
         add_rows(&dev, &du);
         run_rows(&dev, &du);
         host_node_rows(&dev, &du);
 #ifdef EG_TEST_CUDA
-        host_copy_row(&dev, &du);
-        host_launch_row(&dev, &du, 0);
-        host_launch_row(&dev, &du, 1);
-        host_overwrite_row(&dev, &du);
+        for (enum host_memory kind = PAGE_LOCKED; kind <= PLAIN; ++kind) {
+            host_copy_row(&dev, &du, kind);
+            host_launch_row(&dev, &du, 0, kind);
+            host_launch_row(&dev, &du, 1, kind);
+            host_overwrite_row(&dev, &du, kind);
+        }
 #endif
         device_host_scope_row(&dev, &du);
         tape_refusal_rows(&dev, &du);

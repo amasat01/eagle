@@ -17,7 +17,7 @@
  * elsewhere in this suite (test_DeviceErrorNothrow.cu) for teardown-only
  * proofs.
  *
- * Two checks, mirroring existing idioms in this suite:
+ * Three checks, the first two mirroring existing idioms in this suite:
  *  1. Type (test_DeviceErrorNothrow.cu's EXPECT_THROW/EXPECT_NO_THROW
  *     contrast idiom): the allocation must THROW the typed
  *     `aether::Error` -- pre-conversion, the release-mode-silent
@@ -70,10 +70,9 @@ TEST(DeviceErrorReleaseGate, FormerEagleCheckSiteThrowsTyped)
            "message, not just the English description; got: "
         << thrownWhat;
 
-    // The two failed cudaMalloc calls left the runtime's per-thread last
-    // error set; consume it so a later test's cudaGetLastError() check does
-    // not report this test's deliberate failure as its own.
-    EXPECT_EQ(cudaGetLastError(), cudaErrorMemoryAllocation);
+    // 3. The thrown check cleared the runtime's per-thread last error, so the
+    //    next cudaGetLastError() check does not report this failure as its own.
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
 }
 
 } // namespace DeviceErrorReleaseGateTest

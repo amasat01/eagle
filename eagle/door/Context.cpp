@@ -203,8 +203,7 @@ void ctx_free_all(Context& ctx)
     for (eg_event_s* event : ctx.events) delete event;
     ctx.events.clear();
     for (eg_plane_s* plane : ctx.planes) {
-        if (!child && plane->source == nullptr && plane->tensor != nullptr && plane->tensor->deleter != nullptr)
-            ctx.owed.add(plane);
+        if (!child && plane->source == nullptr) plane_end(ctx, plane);
         else delete plane;
     }
     ctx.planes.clear();

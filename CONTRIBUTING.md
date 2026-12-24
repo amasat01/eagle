@@ -31,7 +31,8 @@ tests/check_gate.sh cpp build/tests/eagle_tests     # or: cuda
 ```
 
 Never run the test binary or `ctest` bare. eagle has no `ctest` wiring, and an empty run exits 0. `tests/check_gate.sh` checks the run
-and the listing against `tests/expected_tests_<mode>.txt`; commit the manifest diff with your tests.
+and the listing against `tests/expected_tests_<mode>.txt`; commit the manifest diff with your tests. It leaves out the rows that time
+two arms against each other (`HostScheduleWall`): `make gate-wall` runs them, and only an idle machine with at least eight cores judges them.
 
 The door (`eagle/door/`): `cmake -S . -B build -DEAGLE_BUILD_DOOR=ON ...`, then `cmake --build build --target eagle_door`; `make gate-door-cmake` does it and checks the exported names.
 

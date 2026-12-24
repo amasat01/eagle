@@ -271,7 +271,7 @@ public:
                     "'float32'. Launch it through eagle's Python/torch "
                     "device path (eagle.LoadedVector / eagle.LoadedPure), "
                     "which supports float32");
-            // banded: planes are 8-byte cells of eagle dtype code 13 (eagle::array::DType::Banded); the binding
+            // banded: planes are 8-byte cells of eagle dtype code 13 (eagle::array::DType::Emulated); the binding
             // surface (double* of 8-byte words, by-value 8-byte uniforms) is byte-compatible, so a banded artifact
             // loads and launches through it unmodified
             // (tests/test_PluginRegistryDtype.cu, PluginRegistryDtypeTest.BandedLoadsAndLaunches).

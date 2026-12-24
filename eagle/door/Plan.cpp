@@ -9,6 +9,8 @@
 
 #include "eagle/door/host/Team.h"
 
+#include <aether/emulated.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -47,30 +49,41 @@ std::int64_t row_grain(const eg_unit_s& unit) {
     return grain;
 }
 
-/** @brief Whether @p unit, a stage of it or a member of its segmented group takes the sample count as an NSAMPLES uniform. */
-bool takes_nsamples(const eg_unit_s& unit) {
-    for (const SlotFacts& s : unit.slots)
-        if (s.role == EG_ROLE_NSAMPLES) return true;
+/** @brief Whether @p unit, a stage of it or a member of its segmented group is a unit for which @p holds is true. */
+template<typename Holds>
+bool any_unit_run(const eg_unit_s& unit, const Holds& holds) {
+    if (holds(unit)) return true;
     for (const StageFacts& st : unit.stages)
-        if (st.unit != &unit && takes_nsamples(*st.unit)) return true;
+        if (st.unit != &unit && any_unit_run(*st.unit, holds)) return true;
     if (unit.seg.present) {
         for (const eg_unit_s* m : unit.seg.branches)
-            if (m != &unit && takes_nsamples(*m)) return true;
+            if (m != &unit && any_unit_run(*m, holds)) return true;
         for (const eg_unit_s* m : { unit.seg.classify, unit.seg.sweep })
-            if (m != nullptr && m != &unit && takes_nsamples(*m)) return true;
+            if (m != nullptr && m != &unit && any_unit_run(*m, holds)) return true;
     }
     return false;
 }
 
-/** @brief The most samples a host plan of @p unit counts, and the 32-bit holder that sets it (nullptr: nothing narrow, any count).
- *  A host structure keeps a lane in 64 bits except where a unit states a narrower holder; the holders on the host path:
- *  - the NSAMPLES uniform (by the unit ABI) and the finished counter of a unit with a finish: uint32, 2^32 - 1;
+/** @brief Whether @p unit, a stage of it or a member of its segmented group takes the sample count in a 32-bit NSAMPLES slot (a UINT32
+ *  slot: a unit of 4-byte addresses; a UINT64 slot holds any count). */
+bool takes_nsamples(const eg_unit_s& unit) {
+    return any_unit_run(unit, [](const eg_unit_s& u) {
+        return std::any_of(u.slots.begin(), u.slots.end(),
+                           [](const SlotFacts& s) { return s.role == EG_ROLE_NSAMPLES && s.dtype == EG_DTYPE_UINT32; });
+    });
+}
+
+/** @brief The most samples a plan of @p unit counts, on any structure, and the 32-bit holder that sets it (nullptr: nothing
+ *  narrow, any count). A sample is kept in 64 bits except where a unit states a narrower holder:
+ *  - the NSAMPLES uniform of a unit of 4-byte addresses (UINT32) and a uint32 finished counter, whatever the address width: 2^32 - 1;
  *    a runner's counters and the segmented group's member calls share them;
- *  - the active map (Context.h ActiveState, Runner.cpp compact), a 32-bit index map, the key-order plane of a KEY group, the lane a
+ *  - the address type of a unit of 4-byte addresses (it, a stage or a member), with no other holder: uint32, 2^32 - 1;
+ *  - the active map (Context.h ActiveState, Runner.cpp compact), a 32-bit index map, the key-order plane of a KEY group, the sample a
  *    cell that takes a position stores (Ops.cpp ScanWinner), a segmented group's permutation and stale map (Context.h SegState):
- *    int32 lanes, 2^31 - 1.
- *  A unit with a 64-bit index map and none of these runs over any count. A device structure is not decided here. */
-std::int64_t host_most_samples(const eg_unit_s& unit, const char*& holder) {
+ *    int32 samples, 2^31 - 1.
+ *  A unit of 8-byte addresses with a 64-bit index map and none of these runs over any count. A holder named first keeps the name
+ *  when the address type sets the same limit. */
+std::int64_t most_samples(const eg_unit_s& unit, const char*& holder) {
     constexpr std::int64_t most32 = std::numeric_limits<std::int32_t>::max(), most_u32 = std::numeric_limits<std::uint32_t>::max();
     std::int64_t most = std::numeric_limits<std::int64_t>::max();
     holder = nullptr;
@@ -83,28 +96,30 @@ std::int64_t host_most_samples(const eg_unit_s& unit, const char*& holder) {
     if (unit.seg.present) narrow(most32, "32-bit segment permutation");
     if (std::any_of(unit.cells.begin(), unit.cells.end(), [](const CellFacts& c) { return c.position; }) ||
         std::any_of(unit.split_cells.begin(), unit.split_cells.end(), [](const SplitCell& c) { return c.position; }))
-        narrow(most32, "32-bit lane of a cell's position");
-    if (unit.finish.present) narrow(most_u32, "32-bit finished counter");
+        narrow(most32, "32-bit sample of a cell's position");
+    if (unit.finish.present && unit.slots[static_cast<std::size_t>(unit.finish.counter_slot)].dtype == EG_DTYPE_UINT32)
+        narrow(most_u32, "32-bit finished counter");
     if (takes_nsamples(unit)) narrow(most_u32, "32-bit NSAMPLES uniform");
+    if (any_unit_run(unit, [](const eg_unit_s& u) { return u.address_bytes == 4; })) narrow(most_u32, "32-bit address");
     return most;
 }
 
-/** @brief The groups of a launch over @p n lanes of a unit with a group: the unit's entry runs a range of GROUPS, a group wholly in one
+/** @brief The groups of a launch over @p n samples of a unit with a group: the unit's entry runs a range of GROUPS, a group wholly in one
  *  call. A COUNT group takes @p count consecutive lanes (the last may be partial); an AXES group takes the lanes along the spanned
- *  lane axes, the other axes tell the groups apart, so the launch must hold a whole number of them; a KEY group is the lanes of one
+ *  sample axes, the other axes tell the groups apart, so the launch must hold a whole number of them; a KEY group is the lanes of one
  *  key, so there is one group per key of [0, key_bound), empty for a key no lane holds. */
 std::int64_t group_count(const eg_unit_s& unit, std::int64_t n) {
     const GroupFacts& g = unit.group_record;
     if (g.membership == EG_GROUP_KEY) return g.key_bound;
     if (g.membership == EG_GROUP_COUNT) return (n + g.count - 1) / g.count;
     std::int64_t fixed = 1;    // the lanes of the static axes: a run-time axis takes the launch's n over them
-    for (std::int64_t e : unit.lane_extents) fixed *= e > 0 ? e : 1;
+    for (std::int64_t e : unit.sample_extents) fixed *= e > 0 ? e : 1;
     if (n % fixed != 0)
         refuse(EG_BAD_REQUEST, "unit '" + unit.name + "': n_samples " + std::to_string(n) + " is not a whole number of the " +
-               std::to_string(fixed) + " lanes its static lane axes hold");
+               std::to_string(fixed) + " lanes its static sample axes hold");
     std::int64_t size = 1;
     for (std::int32_t axis : g.axes) {
-        const std::int64_t e = unit.lane_extents[static_cast<std::size_t>(axis)];
+        const std::int64_t e = unit.sample_extents[static_cast<std::size_t>(axis)];
         size *= e > 0 ? e : n / fixed;
     }
     return size > 0 ? n / size : 0;
@@ -155,16 +170,16 @@ std::vector<exec::Partition> read_partitions(const eg_plan_desc& d) {
 }
 
 /** @brief What a uniform slot holds on the wire (the slot's dtype, and for a
- * real the unit's scalar). */
-enum class Wire { Int32, UInt32, Int64, Float32, Float64, Banded, Bool };
+ * real the unit's precision). */
+enum class Wire { Int32, UInt32, Int64, Float32, Float64, Emulated, Bool };
 
-Wire wire_of(std::int32_t dtype, std::int32_t scalar)
+Wire wire_of(std::int32_t dtype, std::int32_t precision)
 {
     switch (dtype) {
     case EG_DTYPE_REAL:
-        return scalar == EG_SCALAR_FLOAT32 ? Wire::Float32
-            : scalar == EG_SCALAR_BANDED   ? Wire::Banded
-                                           : Wire::Float64;
+        return precision == EG_PRECISION_FLOAT32 ? Wire::Float32
+            : precision == EG_PRECISION_EMULATED ? Wire::Emulated
+                                                 : Wire::Float64;
     case EG_DTYPE_INT64:
         return Wire::Int64;
     case EG_DTYPE_INT32:
@@ -179,9 +194,10 @@ Wire wire_of(std::int32_t dtype, std::int32_t scalar)
 std::size_t wire_bytes(Wire w)
 {
     switch (w) {
+    case Wire::Emulated:
+        return aether::emulated::cell_bytes;
     case Wire::Int64:
     case Wire::Float64:
-    case Wire::Banded:
         return 8;
     case Wire::Int32:
     case Wire::UInt32:
@@ -205,8 +221,8 @@ const char* wire_name(Wire w)
         return "float32";
     case Wire::Float64:
         return "float64";
-    case Wire::Banded:
-        return "banded real";
+    case Wire::Emulated:
+        return "emulated real";
     default:
         return "bool";
     }
@@ -266,7 +282,7 @@ void uniform_from(const eg_unit_s& unit, int slot, eg_value_kind kind,
     const eg_value& v, unsigned char* out)
 {
     const SlotFacts& sf = unit.slots[static_cast<std::size_t>(slot)];
-    const Wire w        = wire_of(sf.dtype, unit.scalar_type);
+    const Wire w        = wire_of(sf.dtype, unit.precision);
     const auto no       = [&](const std::string& reason) {
         refuse(EG_BAD_REQUEST,
             "unit '" + unit.name + "': slot " + std::to_string(slot) + " ('"
@@ -304,7 +320,7 @@ void uniform_from(const eg_unit_s& unit, int slot, eg_value_kind kind,
     }
     case Wire::Float32:
     case Wire::Float64:
-    case Wire::Banded: {
+    case Wire::Emulated: {
         if (kind == EG_VALUE_BOOL)
             no("is a bool");
         double r = v.r;
@@ -319,11 +335,11 @@ void uniform_from(const eg_unit_s& unit, int slot, eg_value_kind kind,
         } else if (!std::isfinite(r)) {
             no("is not finite");
         }
-        if (w == Wire::Banded) {
-            const std::uint64_t cell = banded_cell(r,
+        if (w == Wire::Emulated) {
+            emulated_cell(r,
                 "unit '" + unit.name + "': slot " + std::to_string(slot) + " ('"
-                    + sf.name + "'): " + value_text(kind, v));
-            std::memcpy(out, &cell, sizeof cell);
+                    + sf.name + "'): " + value_text(kind, v),
+                out);
         } else if (w == Wire::Float32) {
             // beyond float32's range the cast is undefined: compare first
             if (std::fabs(r)
@@ -347,60 +363,63 @@ void uniform_from(const eg_unit_s& unit, int slot, eg_value_kind kind,
     }
 }
 
-/** @brief The wire element type of a REAL slot of a unit of @p scalar: float32, float64, or for a banded unit
- *  the 8-byte cell as unsigned 64-bit. */
-DLDataType real_dtype(std::int32_t scalar) {
-    if (scalar == EG_SCALAR_BANDED) return DLDataType{ kDLUInt, 64, 1 };
-    return DLDataType{ kDLFloat, static_cast<std::uint8_t>(scalar == EG_SCALAR_FLOAT32 ? 32 : 64), 1 };
+/** @brief The wire element type of a REAL slot of a unit of @p precision: float32, float64, or for an emulated unit
+ *  the cell as one unsigned integer of its width. */
+DLDataType real_dtype(std::int32_t precision) {
+    if (precision == EG_PRECISION_EMULATED) return DLDataType{ kDLUInt, aether::emulated::cell_bytes * 8, 1 };
+    return DLDataType{ kDLFloat, static_cast<std::uint8_t>(precision == EG_PRECISION_FLOAT32 ? 32 : 64), 1 };
 }
 
-/** @brief The element type of a scratch plane eagle makes (a group's, or a team plane) of wire type @p dtype in a unit of @p scalar;
- *  the 16-byte partial sum of a banded unit is one unsigned 128-bit element. */
-DLDataType scratch_dtype(std::int32_t dtype, std::int32_t scalar) {
+/** @brief The element type of a scratch plane eagle makes (a group's, or a team plane) of wire type @p dtype in a unit of @p precision;
+ *  the partial sum of an emulated unit is one unsigned element of its width. */
+DLDataType scratch_dtype(std::int32_t dtype, std::int32_t precision) {
     switch (dtype) {
         case EG_DTYPE_INT64: return DLDataType{ kDLInt, 64, 1 };
         case EG_DTYPE_INT32: return DLDataType{ kDLInt, 32, 1 };
+        case EG_DTYPE_UINT32: return DLDataType{ kDLUInt, 32, 1 };
+        case EG_DTYPE_UINT64: return DLDataType{ kDLUInt, 64, 1 };
         case EG_DTYPE_BOOL: return DLDataType{ kDLBool, 8, 1 };
-        case EG_DTYPE_BAND_PARTIAL: return DLDataType{ kDLUInt, 128, 1 };
-        default: return real_dtype(scalar);    // REAL: the record check lets no other type through
+        case EG_DTYPE_EMULATED_PARTIAL: return DLDataType{ kDLUInt, aether::emulated::partial_bytes * 8, 1 };
+        default: return real_dtype(precision);    // REAL: the record check lets no other type through
     }
 }
 
 /** @brief True for the roles whose plane has a runtime row count (the handle's extent is the trailing one). */
 bool wide(const SlotFacts& s) { return s.role == EG_ROLE_WIDE_IN || kept_out(s); }
 
-/** @brief True when @p t carries the element type slot @p s of a unit of @p scalar declares. */
-bool dtype_ok(const DLDataType& t, const SlotFacts& s, std::int32_t scalar) {
+/** @brief True when @p t carries the element type slot @p s of a unit of @p precision declares. */
+bool dtype_ok(const DLDataType& t, const SlotFacts& s, std::int32_t precision) {
     if (t.lanes != 1) return false;
     switch (s.dtype) {
         case EG_DTYPE_REAL: {
-            const DLDataType real = real_dtype(scalar);
+            const DLDataType real = real_dtype(precision);
             return s.role != EG_ROLE_TERMINATED && t.code == real.code && t.bits == real.bits;
         }
         case EG_DTYPE_INT64: return t.code == kDLInt && t.bits == 64;
         case EG_DTYPE_INT32: return t.code == kDLInt && t.bits == 32;
         case EG_DTYPE_UINT32: return t.code == kDLUInt && t.bits == 32;
-        case EG_DTYPE_BAND_PARTIAL: return t.code == kDLUInt && t.bits == 128;
+        case EG_DTYPE_UINT64: return t.code == kDLUInt && t.bits == 64;
+        case EG_DTYPE_EMULATED_PARTIAL: return t.code == kDLUInt && t.bits == aether::emulated::partial_bytes * 8;
         default: return (t.code == kDLBool || t.code == kDLUInt) && t.bits == 8;  // EG_DTYPE_BOOL (a mask too)
     }
 }
 
 /** @brief The extent of each named axis of the plane @p t bound at slot @p s, and the refusal of a shape that does not fit.
  *  The rule, for every plane with axes: (i) an array of the exact shape (*payload, *axes) is accepted (a runtime axis takes the
- *  array's extent; a lane axis's label shares that axis's extent); (ii) any other array is a compact plane, accepted when its
+ *  array's extent; a sample axis's label shares that axis's extent); (ii) any other array is a compact plane, accepted when its
  *  element count is the payload times the stated axes times at most one runtime axis, whose extent is the quotient; a count that
  *  does not divide is refused, and with two or more runtime axes only (i) is accepted. */
 std::vector<std::int64_t> axis_extents(const eg_plan_s& plan, const SlotFacts& s, const DLTensor& t, const std::string& what) {
     const std::size_t payload = s.shape.size(), named = s.axes.size();
     if (t.ndim < 1) refuse(EG_BAD_REQUEST, what + ": a plane of one dimension or more is expected");
     std::int64_t fixed = 1;
-    for (std::int64_t e : plan.unit->lane_extents) fixed *= e > 0 ? e : 1;
+    for (std::int64_t e : plan.unit->sample_extents) fixed *= e > 0 ? e : 1;
     std::vector<std::int64_t> want(named);    // the extent the unit states for each axis, -1 for a runtime one
     for (std::size_t i = 0; i < named; ++i) {
         const SlotFacts::Axis& a = s.axes[i];
-        want[i] = a.lane < 0 ? a.extent
-                  : plan.unit->lane_extents[static_cast<std::size_t>(a.lane)] > 0
-                      ? plan.unit->lane_extents[static_cast<std::size_t>(a.lane)] : plan.n_samples / fixed;
+        want[i] = a.sample_axis < 0 ? a.extent
+                  : plan.unit->sample_extents[static_cast<std::size_t>(a.sample_axis)] > 0
+                      ? plan.unit->sample_extents[static_cast<std::size_t>(a.sample_axis)] : plan.n_samples / fixed;
     }
     std::vector<std::int64_t> got(named);
     std::string exact;    // why the exact shape does not fit, empty when it does
@@ -452,25 +471,25 @@ void check_plane(const eg_plan_s& plan, int slot, const eg_plane_s& plane) {
     if ((t.device.device_type == kDLCUDA) != (plan.structure == EG_STRUCTURE_DEVICE))
         refuse(EG_BAD_REQUEST, what + (t.device.device_type == kDLCUDA ? ": a device plane in a host plan"
                                                                        : ": a host plane in a DEVICE plan"));
-    if (plan.unit->scalar_type == EG_SCALAR_BANDED && s.dtype == EG_DTYPE_REAL && s.role != EG_ROLE_TERMINATED && t.dtype.code == kDLFloat)
-        refuse(EG_BAD_REQUEST, what + ": a banded cell is not a double; pack it with eg_banded_pack");
-    if (!dtype_ok(t.dtype, s, plan.unit->scalar_type))
+    if (plan.unit->precision == EG_PRECISION_EMULATED && s.dtype == EG_DTYPE_REAL && s.role != EG_ROLE_TERMINATED && t.dtype.code == kDLFloat)
+        refuse(EG_BAD_REQUEST, what + ": an emulated cell is not a double; pack it with eg_emulated_pack");
+    if (!dtype_ok(t.dtype, s, plan.unit->precision))
         refuse(EG_BAD_REQUEST, what + ": dtype (code " + std::to_string(t.dtype.code) + ", bits " +
                std::to_string(t.dtype.bits) + ") is not the slot's");
-    if (s.gathered) {                    // compact along the kept lane axes: m = the product of their extents
+    if (s.gathered) {                    // compact along the kept sample axes: m = the product of their extents
         std::int64_t m = 1, fixed = 1;
-        for (std::int64_t e : plan.unit->lane_extents) fixed *= e > 0 ? e : 1;
+        for (std::int64_t e : plan.unit->sample_extents) fixed *= e > 0 ? e : 1;
         for (std::size_t i = 0; i < s.keep.size(); ++i)
-            if (s.keep[i]) m *= plan.unit->lane_extents[i] > 0 ? plan.unit->lane_extents[i] : plan.n_samples / fixed;
-        if (s.role == EG_ROLE_LOOKUP) {  // read flat by the kernel's index over the kept axes: (*shape) values per kept lane
+            if (s.keep[i]) m *= plan.unit->sample_extents[i] > 0 ? plan.unit->sample_extents[i] : plan.n_samples / fixed;
+        if (s.role == EG_ROLE_LOOKUP) {  // read flat by the kernel's index over the kept axes: (*shape) values per kept sample
             std::int64_t want = m;
             for (std::int64_t e : s.shape) want *= e;
             if (t.ndim < 1 || elements(t) != want)
                 refuse(EG_BAD_REQUEST, what + ": a table of " + std::to_string(want) + " elements is expected (" + std::to_string(m) +
-                       " for the lane axes it varies along)");
+                       " for the sample axes it varies along)");
         } else if (t.ndim != 3 || t.shape[0] != s.shape[0] || t.shape[1] != s.shape[1] || t.shape[2] != m) {    // (rows, cols, m)
             refuse(EG_BAD_REQUEST, what + ": a plane of shape (" + std::to_string(s.shape[0]) + ", " + std::to_string(s.shape[1]) +
-                   ", " + std::to_string(m) + ") is expected (m: the columns of the lane axes it varies along)");
+                   ", " + std::to_string(m) + ") is expected (m: the columns of the sample axes it varies along)");
         }
     } else if (s.keys_of >= 0) {                // a block sum's output: width entries per key, the keys' count along the last axis
         const KeyedFacts& k = plan.unit->keyed[static_cast<std::size_t>(s.keys_of)];
@@ -525,8 +544,8 @@ void check_plane(const eg_plan_s& plan, int slot, const eg_plane_s& plane) {
         refuse(EG_BAD_REQUEST, what + ": a read-only plane in a written slot");
 }
 
-/** @brief The planes an index set will have after @p d: refuse a count above the map, a lane outside
- *  [0, n) and a lane listed twice (``_index_set.check_index_set``). */
+/** @brief The planes an index set will have after @p d: refuse a count above the map, a sample outside
+ *  [0, n) and a sample listed twice (``_index_set.check_index_set``). */
 void check_index_set(const eg_plan_s& plan, const eg_bind_desc& d) {
     const auto prospect = [&](int slot) -> const eg_plane_s* {
         for (int i = 0; i < d.n_planes; ++i)
@@ -553,19 +572,19 @@ void check_index_set(const eg_plan_s& plan, const eg_bind_desc& d) {
     const char* data = words.data();
     std::vector<bool> seen(static_cast<std::size_t>(plan.n_samples), false);
     for (std::uint64_t i = 0; i < held; ++i) {
-        const std::int64_t lane = mt.dtype.bits == 64 ? reinterpret_cast<const std::int64_t*>(data)[i]
+        const std::int64_t sample = mt.dtype.bits == 64 ? reinterpret_cast<const std::int64_t*>(data)[i]
                                              : reinterpret_cast<const std::int32_t*>(data)[i];
-        if (lane < 0 || lane >= plan.n_samples)
-            refuse(EG_BAD_REQUEST, "the index set: map[" + std::to_string(i) + "] = " + std::to_string(lane) +
-                   " is outside the dense lanes [0, " + std::to_string(plan.n_samples) + ")");
-        if (seen[static_cast<std::size_t>(lane)])
-            refuse(EG_BAD_REQUEST, "the index set: map[" + std::to_string(i) + "] = " + std::to_string(lane) +
-                   " repeats an earlier entry; each lane may be listed once");
-        seen[static_cast<std::size_t>(lane)] = true;
+        if (sample < 0 || sample >= plan.n_samples)
+            refuse(EG_BAD_REQUEST, "the index set: map[" + std::to_string(i) + "] = " + std::to_string(sample) +
+                   " is outside the dense samples [0, " + std::to_string(plan.n_samples) + ")");
+        if (seen[static_cast<std::size_t>(sample)])
+            refuse(EG_BAD_REQUEST, "the index set: map[" + std::to_string(i) + "] = " + std::to_string(sample) +
+                   " repeats an earlier entry; each sample may be listed once");
+        seen[static_cast<std::size_t>(sample)] = true;
     }
 }
 
-/** @brief The unit's gemm calls with the extents of a plan over @p n_samples lanes resolved and m, n, k set; refuses a record the
+/** @brief The unit's gemm calls with the extents of a plan over @p n_samples samples resolved and m, n, k set; refuses a record the
  *  shapes contradict (the contracted extents, C's stored shape, an extent that is empty or too large for cuBLAS). */
 std::vector<GemmCall> resolve_gemm(const eg_unit_s& unit, std::int64_t n_samples) {
     const GemmFacts& g = unit.gemm;
@@ -574,10 +593,10 @@ std::vector<GemmCall> resolve_gemm(const eg_unit_s& unit, std::int64_t n_samples
         GemmCall& c = calls[i];
         const std::string at = "unit '" + unit.name + "' gemm calls[" + std::to_string(i) + "]";
         for (std::int64_t* e : { &c.a_rows, &c.a_cols, &c.b_rows, &c.b_cols, &c.c_rows, &c.c_cols }) {
-            if (*e == EG_GEMM_PER_LANE) {
-                if (n_samples % g.lane_fanin != 0)
-                    refuse(EG_BAD_REQUEST, at + ": n_samples " + std::to_string(n_samples) + " is not divisible by lane_fanin " + std::to_string(g.lane_fanin));
-                *e = n_samples / g.lane_fanin;
+            if (*e == EG_GEMM_PER_SAMPLE) {
+                if (n_samples % g.sample_fanin != 0)
+                    refuse(EG_BAD_REQUEST, at + ": n_samples " + std::to_string(n_samples) + " is not divisible by sample_fanin " + std::to_string(g.sample_fanin));
+                *e = n_samples / g.sample_fanin;
             }
             if (*e < 1 || *e > kGemmMaxExtent)
                 refuse(EG_BAD_REQUEST, at + ": the extent " + std::to_string(*e) + " (n_samples " + std::to_string(n_samples) + ") is outside 1 .. " +
@@ -758,22 +777,22 @@ void bind_handle(eg_plan_s& plan, int slot, void* data, std::uint64_t count) {
 
 }  // namespace
 
-CellElement cell_element(std::int32_t scalar, eg_reduce_op op) {
-    if (scalar == EG_SCALAR_BANDED) return op == EG_REDUCE_SUM ? CellElement::BandedSum : CellElement::BandedValue;
-    return scalar == EG_SCALAR_FLOAT32 ? CellElement::Float32 : CellElement::Float64;
+CellElement cell_element(std::int32_t precision, eg_reduce_op op) {
+    if (precision == EG_PRECISION_EMULATED) return op == EG_REDUCE_SUM ? CellElement::EmulatedSum : CellElement::EmulatedValue;
+    return precision == EG_PRECISION_FLOAT32 ? CellElement::Float32 : CellElement::Float64;
 }
 
 DLDataType cell_row_dtype(CellElement element) {
     switch (element) {
         case CellElement::Float32: return DLDataType{ kDLFloat, 32, 1 };
         case CellElement::Float64: return DLDataType{ kDLFloat, 64, 1 };
-        case CellElement::BandedSum: return scratch_dtype(EG_DTYPE_BAND_PARTIAL, EG_SCALAR_BANDED);
-        case CellElement::BandedValue: return real_dtype(EG_SCALAR_BANDED);
+        case CellElement::EmulatedSum: return scratch_dtype(EG_DTYPE_EMULATED_PARTIAL, EG_PRECISION_EMULATED);
+        case CellElement::EmulatedValue: return real_dtype(EG_PRECISION_EMULATED);
     }
     refuse(EG_FAULT, "a row of a cell with an element this door does not know");
 }
 
-/** @brief The scratch plane of team plane @p t: per_lane elements per unit, the units counted by the plane's unit (a TARGET plane's from @p cells, the
+/** @brief The scratch plane of team plane @p t: size elements per unit, the units counted by the plane's unit (a TARGET plane's from @p cells, the
  *  cells of the caller's target plane); a placed wide value is one unit on the host, whole warps of 32 on the device. Full of its fill, made once. */
 static eg_plane_s* make_team_plane(Context& ctx, const eg_unit_s& unit,
     const TeamPlaneFacts& t, std::int64_t n, bool device, std::int64_t cells)
@@ -781,11 +800,32 @@ static eg_plane_s* make_team_plane(Context& ctx, const eg_unit_s& unit,
     const std::int64_t count = t.unit == EG_UNIT_ONCE ? 1 : t.unit == EG_UNIT_KEY ? key_count(unit, unit.keyed[static_cast<std::size_t>(t.keyed)], n)
                              : t.unit == EG_UNIT_TARGET ? chunks_of(n, cells, unit.scatter_chunks) * cells : n;
     const std::int64_t units = t.wide != EG_WIDE_WARP_TILED ? count : device ? (count + 31) / 32 * 32 : 1;
-    const std::int64_t size = std::max<std::int64_t>(1, t.per_lane * units);
-    const DLDataType elem = scratch_dtype(t.dtype, unit.scalar_type);
+    const std::int64_t size = std::max<std::int64_t>(1, t.size * units);
+    const DLDataType elem = scratch_dtype(t.dtype, unit.precision);
     std::vector<std::int64_t> shape{ size };
-    if (t.layout == EG_LAYOUT_PLANE_MAJOR && t.per_lane != 1) shape = { t.per_lane, size / t.per_lane };
+    if (t.layout == EG_LAYOUT_PLANE_MAJOR && t.size != 1) shape = { t.size, size / t.size };
     return make_plane(ctx, elem, shape, device);
+}
+
+/** @brief Refuse a plan over part of the range of a split unit one of whose stages reads values of every sample: a team stage
+ *  runs over every sample, a stage over the run or the keys and a cell fold read every sample's rows, and a scratch plane shared
+ *  across samples gathers them (run_split, launch_split), so a sample's result would depend on samples outside the range. */
+static void refuse_partial_stages(const eg_unit_s& unit, std::int64_t n)
+{
+    const auto refuse_stage = [&](const std::string& stage, const char* why) {
+        refuse(EG_BAD_REQUEST, "unit '" + unit.name + "' stage '" + stage + "' " + why + ", so the unit reads every sample: plan the whole range [0, " +
+               std::to_string(n) + ")");
+    };
+    for (const StageFacts& st : unit.stages) {
+        if (st.team) refuse_stage(st.ref_name, "runs a team over every sample");
+        if (st.space == EG_STAGE_RUN) refuse_stage(st.ref_name, "runs once over the run");
+        if (st.space == EG_STAGE_KEYS) refuse_stage(st.ref_name, "ranges over the keys");
+        if (!st.cells_in.empty() || !st.cells_out.empty()) refuse_stage(st.ref_name, "folds or reads a cell over every sample");
+    }
+    for (const TeamPlaneFacts& t : unit.team_planes)
+        if (t.unit != EG_UNIT_SAMPLE)
+            refuse(EG_BAD_REQUEST, "unit '" + unit.name + "' passes the scratch plane '" + t.name + "' between its stages, one slice for more than one "
+                   "sample, so the unit reads every sample: plan the whole range [0, " + std::to_string(n) + ")");
 }
 
 /** @brief eg_plan_new: a host or DEVICE plan of the unit over checked partitions. */
@@ -810,20 +850,30 @@ void plan_new(Context& ctx, const eg_plan_desc* desc, eg_plan** out)
     if (d.policy != EG_REDUCE_COMPENSATED && d.policy != EG_REDUCE_FIXED)
         refuse(EG_BAD_REQUEST, "unknown reduce policy " + std::to_string(d.policy));
     if (d.n_samples < 0) refuse(EG_BAD_REQUEST, "n_samples " + std::to_string(d.n_samples) + " < 0");
-    // A plan counts what the structures it will use hold. A device structure counts samples in uint32 (the NSAMPLES uniform and
-    // a runner's finished counter). A host structure keeps lanes in 64 bits; only a unit's stated 32-bit holder (see
-    // host_most_samples) limits its plan, so a unit with a 64-bit index map runs over more than 2^31 - 1 lanes.
+    // A plan keeps samples in 64 bits on every structure; only a unit's stated 32-bit holders and its own address type (see
+    // most_samples) limit it, so a unit of 8-byte addresses with a 64-bit index map runs over more than 2^32 - 1 samples.
     const char* holder = nullptr;
-    const std::int64_t most_samples = device ? static_cast<std::int64_t>(std::numeric_limits<std::uint32_t>::max())
-                                             : host_most_samples(*d.unit, holder);
-    if (d.n_samples > most_samples)
-        refuse(EG_BAD_REQUEST, "unit '" + d.unit->name + "': n_samples " + std::to_string(d.n_samples) + " is above " + std::to_string(most_samples) +
-               ", the most " + (device ? "a device plan counts (the unit ABI's NSAMPLES uniform and a runner's finished counter are uint32)"
-                                       : std::string("its ") + holder + " counts"));
-    if (!device && d.unit->scalar_type == EG_SCALAR_BANDED)
-        refuse(EG_NOT_WRITTEN, "unit '" + d.unit->name + "': a BANDED unit on a host structure");
-    if (!device && d.unit->host_entry == nullptr && d.unit->stages.empty())
-        refuse(EG_NOT_WRITTEN, "unit '" + d.unit->name + "' has no host entry");
+    const std::int64_t most = most_samples(*d.unit, holder);
+    if (d.n_samples > most)
+        refuse(EG_BAD_REQUEST, "unit '" + d.unit->name + "': n_samples " + std::to_string(d.n_samples) + " is above " +
+               std::to_string(most) + ", the most its " + holder + " counts");
+    if (!device && d.unit->precision == EG_PRECISION_EMULATED)
+        refuse(EG_NOT_WRITTEN, "unit '" + d.unit->name + "': an EMULATED unit on a host structure");
+    if (!device) {
+        // a plan over host memory runs each host entry; a unit built for the
+        // device alone has none (a split source has none of its own)
+        const std::string no_entry
+            = " has no host entry: this backend's library holds none for it, "
+              "so a plan over host memory cannot run it; "
+              "build the kernel for the host target too, or pass device arrays";
+        if (d.unit->stages.empty() && d.unit->host_entry == nullptr)
+            refuse(EG_NOT_WRITTEN, "unit '" + d.unit->name + "'" + no_entry);
+        for (const StageFacts& st : d.unit->stages)
+            if (st.unit->host_entry == nullptr)
+                refuse(EG_NOT_WRITTEN,
+                    "unit '" + d.unit->name + "' stage '" + st.ref_name + "'"
+                        + no_entry);
+    }
     if (!device) {
         for (const CompanionFacts& c : d.unit->companions)
             if (c.fold == nullptr)
@@ -858,10 +908,13 @@ void plan_new(Context& ctx, const eg_plan_desc* desc, eg_plan** out)
     std::vector<exec::Partition> parts = read_partitions(d);
     if (d.unit->seg.present && (parts.size() != 1 || parts[0].base != 0 || parts[0].count != d.n_samples))
         refuse(EG_BAD_REQUEST, "unit '" + d.unit->name + "' runs a SEGMENTED dispatch group over the sorted samples: one whole partition");
-    if (d.structure == EG_STRUCTURE_DEVICE)    // the device fold of a min or max does not carry the lane of the winner
+    std::int64_t covered = 0;
+    for (const exec::Partition& p : parts) covered += p.count;
+    if (covered != d.n_samples) refuse_partial_stages(*d.unit, d.n_samples);
+    if (d.structure == EG_STRUCTURE_DEVICE)    // the device fold of a min or max does not carry the index of the winner
         for (const CellFacts& c : d.unit->cells)
             if (c.op != EG_REDUCE_SUM && c.comp >= 0)
-                refuse(EG_NOT_WRITTEN, "unit '" + d.unit->name + "': the cell '" + c.name + "' folds a minimum or maximum with the lane that won (a position); not written for a device plan");
+                refuse(EG_NOT_WRITTEN, "unit '" + d.unit->name + "': the cell '" + c.name + "' folds a minimum or maximum with the index of the winner (a position); not written for a device plan");
     for (const exec::Partition& p : parts)    // a row of a cell has one writer: a partition that runs samples starts on a row
         if (d.unit->cell_row > 0 && p.count > 0 && p.base % d.unit->cell_row != 0)
             refuse(EG_BAD_REQUEST, "unit '" + d.unit->name + "' reduces over samples in rows of " + std::to_string(d.unit->cell_row) +
@@ -891,6 +944,10 @@ void plan_new(Context& ctx, const eg_plan_desc* desc, eg_plan** out)
     plan->unit = d.unit;
     plan->structure = d.structure;
     plan->n_samples = d.n_samples;
+    if (d.unit->finish.present)    // the finished counter at the width its slot states
+        plan->finished.set_bytes(d.unit->slots[static_cast<std::size_t>(d.unit->finish.counter_slot)].dtype == EG_DTYPE_UINT64 ? 8 : 4);
+    if (takes_nsamples(*d.unit)) plan->samples32 = static_cast<std::uint32_t>(d.n_samples);    // checked against the uniform above
+    plan->samples64 = static_cast<std::uint64_t>(d.n_samples);    // n_samples >= 0, checked above
     try {
         plan->parts = std::move(parts);
         plan->gemm = std::move(gemm);
@@ -900,13 +957,13 @@ void plan_new(Context& ctx, const eg_plan_desc* desc, eg_plan** out)
             device_plan_cells(*plan);
             bind_handle(*plan, d.unit->finish.counter_slot, reinterpret_cast<void*>(plan->device_counter), 1);
         } else if (d.unit->finish.present) {    // the finished counter: one uint32 cell (its element count)
-            bind_handle(*plan, d.unit->finish.counter_slot, &plan->finished, 1);
+            bind_handle(*plan, d.unit->finish.counter_slot, plan->finished.data(), 1);
         }
         for (std::size_t i = 0; i < d.unit->slots.size(); ++i)    // eagle passes the sample count
             if (d.unit->slots[i].role == EG_ROLE_NSAMPLES) {
                 eg_plan_s::Binding& b = plan->bindings[i];
-                const std::uint32_t n32 = static_cast<std::uint32_t>(d.n_samples);
-                std::memcpy(b.value, &n32, sizeof(n32));
+                const bool wide = d.unit->slots[i].dtype == EG_DTYPE_UINT64;
+                std::memcpy(b.value, nsamples_param(*plan, d.unit->slots[i]), wide ? sizeof(plan->samples64) : sizeof(plan->samples32));
                 b.bound = true;
                 plan->params[i] = b.value;
             }
@@ -922,11 +979,11 @@ void plan_new(Context& ctx, const eg_plan_desc* desc, eg_plan** out)
             }
             std::int64_t cells = 0;
             if (__builtin_mul_overflow(group_count(*d.unit, d.n_samples), sc.elements, &cells))
-                refuse(EG_BAD_REQUEST, "unit '" + d.unit->name + "': the scratch plane '" + sc.name + "' of " + std::to_string(d.n_samples) + " lanes does not fit 64 bits");
-            plan->group_scratch.push_back(make_plane(ctx, scratch_dtype(sc.dtype, d.unit->scalar_type), { std::max<std::int64_t>(cells, 1) }, device, false, false));
+                refuse(EG_BAD_REQUEST, "unit '" + d.unit->name + "': the scratch plane '" + sc.name + "' of " + std::to_string(d.n_samples) + " samples does not fit 64 bits");
+            plan->group_scratch.push_back(make_plane(ctx, scratch_dtype(sc.dtype, d.unit->precision), { std::max<std::int64_t>(cells, 1) }, device, false, false));
             bind_handle(*plan, sc.slot, plan->group_scratch.back()->tensor->dl_tensor.data, static_cast<std::uint64_t>(cells));
         }
-        if (d.unit->group_record.membership == EG_GROUP_KEY) {    // the lanes in the stable order of their keys, and where each key's run starts: derived at every launch
+        if (d.unit->group_record.membership == EG_GROUP_KEY) {    // the samples in the stable order of their keys, and where each key's run starts: derived at every launch
             const GroupFacts& g = d.unit->group_record;
             const DLDataType i32{ kDLInt, 32, 1 };
             plan->key_order = make_plane(ctx, i32, { std::max<std::int64_t>(d.n_samples, 1) }, device);
@@ -937,10 +994,10 @@ void plan_new(Context& ctx, const eg_plan_desc* desc, eg_plan** out)
         if (d.unit->finish.present && d.unit->finish.steps_slot >= 0)    // the steps word of an AUTO unit
             bind_handle(*plan, d.unit->finish.steps_slot, steps_cell(*plan), 1);
         if (!d.unit->cells.empty()) {    // the rows of every cell component, zeroed
-            const DLDataType real = real_dtype(d.unit->scalar_type);
+            const DLDataType real = real_dtype(d.unit->precision);
             const std::int64_t rows = std::max<std::int64_t>(1, (d.n_samples + d.unit->cell_row - 1) / d.unit->cell_row);
             for (const CellFacts& c : d.unit->cells) {
-                plan->row_elements.push_back(cell_element(d.unit->scalar_type, c.op));
+                plan->row_elements.push_back(cell_element(d.unit->precision, c.op));
                 plan->rows.push_back(make_plane(ctx, cell_row_dtype(plan->row_elements.back()), { rows }, device));
                 plan->comps.push_back(c.comp >= 0 ? make_plane(ctx, real, { rows }, device) : nullptr);
                 bind_handle(*plan, c.slot, plan->rows.back()->tensor->dl_tensor.data, static_cast<std::uint64_t>(rows));
@@ -949,19 +1006,19 @@ void plan_new(Context& ctx, const eg_plan_desc* desc, eg_plan** out)
             }
             if (device) device_cell_work(*plan);
         }
-        std::vector<std::int64_t> sizes;    // the scratch the stages share: per_lane elements per unit; a placed wide value is one unit on the host, whole warps of 32 on the device
+        std::vector<std::int64_t> sizes;    // the scratch the stages share: size elements per unit; a placed wide value is one unit on the host, whole warps of 32 on the device
         for (const TeamPlaneFacts& t : d.unit->team_planes) {
             const std::int64_t count = t.unit == EG_UNIT_ONCE ? 1 : t.unit == EG_UNIT_KEY ? key_count(*d.unit, d.unit->keyed[static_cast<std::size_t>(t.keyed)], d.n_samples) : d.n_samples;
             const std::int64_t units = t.wide != EG_WIDE_WARP_TILED ? count : device ? (count + 31) / 32 * 32 : 1;
-            sizes.push_back(t.unit == EG_UNIT_TARGET ? 0 : std::max<std::int64_t>(1, t.per_lane * units));    // a TARGET plane is made when its target is bound
-            if (device && t.fill_promised && t.wide == EG_WIDE_NONE && t.dtype == EG_DTYPE_REAL && d.unit->scalar_type != EG_SCALAR_FLOAT32 && t.fill != 0)
-                refuse(EG_NOT_WRITTEN, "unit '" + d.unit->name + "': team plane '" + t.name + "' is refilled with a nonzero double on the device, which is not written");
+            sizes.push_back(t.unit == EG_UNIT_TARGET ? 0 : std::max<std::int64_t>(1, t.size * units));    // a TARGET plane is made when its target is bound
+            if (device && t.fill_promised && t.wide == EG_WIDE_NONE && t.dtype == EG_DTYPE_REAL && d.unit->precision == EG_PRECISION_EMULATED && t.fill != 0)
+                refuse(EG_NOT_WRITTEN, "unit '" + d.unit->name + "': team plane '" + t.name + "' is refilled with a nonzero emulated value on the device, which is not written");
         }
         if (device && !sizes.empty()) {    // the planes together must fit the device (the old bind's refusal, naming the stage that needs most)
             std::vector<std::int64_t> bytes;
             std::int64_t total = 0;
             for (std::size_t k = 0; k < sizes.size(); ++k) {
-                bytes.push_back(sizes[k] * scratch_dtype(d.unit->team_planes[k].dtype, d.unit->scalar_type).bits / 8);
+                bytes.push_back(sizes[k] * scratch_dtype(d.unit->team_planes[k].dtype, d.unit->precision).bits / 8);
                 total += bytes.back();
             }
             const std::int64_t free_bytes = device_free_bytes(ctx);
@@ -981,7 +1038,7 @@ void plan_new(Context& ctx, const eg_plan_desc* desc, eg_plan** out)
                     if (need > most) { most = need; stage = st.ref_name; }
                 }
                 refuse(EG_BAD_REQUEST, "unit '" + d.unit->name + "' needs " + group(total) + " bytes of team scratch (" + list + ") at " +
-                       group(d.n_samples) + " lanes, but the device has " + group(free_bytes) + " bytes free; stage '" + stage +
+                       group(d.n_samples) + " samples, but the device has " + group(free_bytes) + " bytes free; stage '" + stage +
                        "' alone needs " + group(most));
             }
         }
@@ -998,14 +1055,16 @@ void plan_new(Context& ctx, const eg_plan_desc* desc, eg_plan** out)
             const SegFacts& g = d.unit->seg;
             SegState& st = plan->seg;
             const DLDataType i64{ kDLInt, 64, 1 };
+            st.cls_bytes = index_bytes(d.unit->slots[static_cast<std::size_t>(g.class_slot)].dtype);    // the class plane at the width the unit states
             if (device) {    // the offsets and class planes live in device memory; the sort's own buffers are made at the first launch
                 plan->segdev.push_back(make_plane(ctx, i64, { g.k + 1 }, true));
-                plan->segdev.push_back(make_plane(ctx, i64, { std::max<std::int64_t>(d.n_samples, 1) }, true));
+                const DLDataType cls{ kDLInt, static_cast<std::uint8_t>(st.cls_bytes * 8), 1 };
+                plan->segdev.push_back(make_plane(ctx, cls, { std::max<std::int64_t>(d.n_samples, 1) }, true));
                 bind_handle(*plan, g.offsets_slot, plan->segdev[0]->tensor->dl_tensor.data, static_cast<std::uint64_t>(g.k) + 1);
                 bind_handle(*plan, g.class_slot, plan->segdev[1]->tensor->dl_tensor.data, static_cast<std::uint64_t>(d.n_samples));
             } else {
                 st.offsets.assign(static_cast<std::size_t>(g.k) + 1, 0);
-                st.cls.assign(static_cast<std::size_t>(d.n_samples), 0);
+                st.cls.assign(static_cast<std::size_t>(d.n_samples) * st.cls_bytes, 0);
                 bind_handle(*plan, g.offsets_slot, st.offsets.data(), static_cast<std::uint64_t>(g.k) + 1);
                 bind_handle(*plan, g.class_slot, st.cls.data(), static_cast<std::uint64_t>(d.n_samples));
             }
@@ -1018,10 +1077,10 @@ void plan_new(Context& ctx, const eg_plan_desc* desc, eg_plan** out)
                 for (const TeamPlaneFacts& t : m->team_planes) {
                     const std::int64_t count = t.unit == EG_UNIT_ONCE ? 1 : d.n_samples;
                     const std::int64_t units = t.wide != EG_WIDE_WARP_TILED ? count : device ? (count + 31) / 32 * 32 : 1;
-                    const std::int64_t size = std::max<std::int64_t>(1, t.per_lane * units);
+                    const std::int64_t size = std::max<std::int64_t>(1, t.size * units);
                     std::vector<std::int64_t> shape{ size };
-                    if (t.layout == EG_LAYOUT_PLANE_MAJOR && t.per_lane != 1) shape = { t.per_lane, size / t.per_lane };
-                    const DLDataType elem = scratch_dtype(t.dtype, d.unit->scalar_type);
+                    if (t.layout == EG_LAYOUT_PLANE_MAJOR && t.size != 1) shape = { t.size, size / t.size };
+                    const DLDataType elem = scratch_dtype(t.dtype, d.unit->precision);
                     plan->segteam.back().push_back(make_plane(ctx, elem, shape, device));
                 }
             }
@@ -1054,11 +1113,11 @@ void plan_new(Context& ctx, const eg_plan_desc* desc, eg_plan** out)
         for (std::size_t i = 0; i < d.unit->slots.size(); ++i)    // a source slot of a split unit that eagle makes (scratch, a compensation row): bound from the start
             if (!d.unit->stages.empty() && d.unit->slots[i].made) plan->bindings[i].bound = true;
         if (!d.unit->split_cells.empty()) {    // the rows of each stage's cell columns, their compensation rows, and the cell planes eagle folds into
-            const DLDataType real = real_dtype(d.unit->scalar_type);
+            const DLDataType real = real_dtype(d.unit->precision);
             for (const SplitCell& sc : d.unit->split_cells) {
                 const StageFacts& st = d.unit->stages[static_cast<std::size_t>(sc.stage)];
                 const std::int64_t rows = std::max<std::int64_t>(1, (d.n_samples + st.cell_row - 1) / st.cell_row);
-                plan->row_elements.push_back(cell_element(d.unit->scalar_type, sc.op));
+                plan->row_elements.push_back(cell_element(d.unit->precision, sc.op));
                 plan->rows.push_back(make_plane(ctx, cell_row_dtype(plan->row_elements.back()), { rows }, device));
                 plan->comps.push_back(sc.comp_slot >= 0 ? make_plane(ctx, real, { rows }, device) : nullptr);
                 plan->outs.push_back(sc.source < 0 ? make_plane(ctx, real, { 1 }, device) : nullptr);
@@ -1302,7 +1361,7 @@ void set_count(Context& ctx, eg_plan_s* plan, std::uint32_t m)
 
 bool gemm_routed(const eg_plan_s& plan) {
     return plan.structure == EG_STRUCTURE_DEVICE && plan.unit->gemm.present && gemm_routable(*plan.unit, plan.parts.size()) &&
-           plan.ctx->gemm_by_cublas[plan.unit->scalar_type == EG_SCALAR_FLOAT64];
+           plan.ctx->gemm_by_cublas[plan.unit->precision == EG_PRECISION_FLOAT64];
 }
 
 /** @brief eg_plan_entry_figures: the device entries of the plan's unit as read at load; a host plan, a routed gemm unit or a
@@ -1337,6 +1396,14 @@ void* steps_cell(const eg_plan_s& plan) {
     return plan.structure == EG_STRUCTURE_DEVICE ? reinterpret_cast<void*>(plan.device_steps) : static_cast<void*>(const_cast<std::int64_t*>(&plan.steps_word));
 }
 
+std::int64_t steps_of(const eg_plan_s& plan) {
+    return index_at(steps_cell(plan), index_bytes(plan.unit->slots[static_cast<std::size_t>(plan.unit->finish.steps_slot)].dtype), 0);
+}
+
+void set_steps(eg_plan_s& plan, std::int64_t steps) {
+    put_index(steps_cell(plan), index_bytes(plan.unit->slots[static_cast<std::size_t>(plan.unit->finish.steps_slot)].dtype), 0, steps);
+}
+
 namespace {
 /** @brief Read @p bytes at @p at into @p out: device memory (ordered after the context's queued work) for a DEVICE plan, else host memory. */
 void read_cell(const eg_plan_s& plan, const void* at, void* out, std::size_t bytes) {
@@ -1365,10 +1432,16 @@ void plan_counters(Context& ctx, const eg_plan_s* plan,
     c.finished = -1;
     c.steps = -1;
     if (u.finish.present) {
-        std::uint32_t finished = 0;
-        read_cell(*plan, plan->structure == EG_STRUCTURE_DEVICE ? reinterpret_cast<const void*>(plan->device_counter) : &plan->finished, &finished, sizeof(finished));
+        FinishCell finished = plan->finished;    // the counter's width
+        read_cell(*plan, plan->structure == EG_STRUCTURE_DEVICE ? reinterpret_cast<const void*>(plan->device_counter) : plan->finished.data(),
+                  finished.data(), finished.bytes());
         c.finished = finished;
-        if (u.finish.steps_slot >= 0) read_cell(*plan, steps_cell(*plan), &c.steps, sizeof(c.steps));
+        if (u.finish.steps_slot >= 0) {
+            const std::size_t bytes = index_bytes(u.slots[static_cast<std::size_t>(u.finish.steps_slot)].dtype);
+            unsigned char word[8] = {};
+            read_cell(*plan, steps_cell(*plan), word, bytes);
+            c.steps = index_at(word, bytes, 0);
+        }
     }
     if (mix_cap > 0) {
         std::size_t group = 0;
@@ -1390,7 +1463,7 @@ std::uint64_t bound_count(const eg_plan_s& plan, int slot, const DLTensor& t) {
     const SlotFacts& sf = plan.unit->slots[static_cast<std::size_t>(slot)];
     if (sf.mirror) return static_cast<std::uint64_t>(sf.gathered ? t.shape[t.ndim - 1] : plan.n_samples);
     if (sf.role == EG_ROLE_LOOKUP) return static_cast<std::uint64_t>(elements(t));
-    if (zeroed_out(sf)) return static_cast<std::uint64_t>(elements(t));    // an accumulate target is a flat plane of its own length, not of the lane count
+    if (zeroed_out(sf)) return static_cast<std::uint64_t>(elements(t));    // an accumulate target is a flat plane of its own length, not of the sample count
     if (sf.keys_of >= 0) return static_cast<std::uint64_t>(key_count(*plan.unit, plan.unit->keyed[static_cast<std::size_t>(sf.keys_of)], plan.n_samples));
     return static_cast<std::uint64_t>(wide(sf) ? t.shape[t.ndim - 1] : plan.n_samples);
 }

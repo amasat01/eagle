@@ -10,13 +10,14 @@
 # -Wall, -Wextra, -Wpedantic and -Werror must be absent from the nvcc line, the consumer's -march present exactly once, and
 # the language standard, the definitions and OpenMP present. Needs cmake, nvcc and a host compiler nvcc takes.
 #
-# Usage: AETHER_SRC=<aether repository root> AETHER_FACTS_DIR=<dir holding the cuda raptor_facts.h> NVCC=<nvcc> tests/packaging/check_consumer_flags_cuda.sh
+# Usage: AETHER_SRC=<aether repository root> AETHER_FACTS_DIR=<dir holding the cuda raptor_facts.h> AETHER_INTEGERS_DIR=<dir holding raptor_integers.h> NVCC=<nvcc> tests/packaging/check_consumer_flags_cuda.sh
 # Override the two -march values with LIB_MARCH and CONSUMER_MARCH, the host compiler with CUDAHOSTCXX and the
 # consumer's device architecture with CUDA_ARCH (default 61).
 set -eu -o pipefail
 
 : "${AETHER_SRC:?set AETHER_SRC to the aether repository root}"
 : "${AETHER_FACTS_DIR:?set AETHER_FACTS_DIR to the directory holding the cuda raptor_facts.h}"
+: "${AETHER_INTEGERS_DIR:?set AETHER_INTEGERS_DIR to the directory holding raptor_integers.h}"
 : "${NVCC:?set NVCC to the nvcc of the toolkit}"
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 
@@ -34,7 +35,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cuda_flags="-DCMAKE_CUDA_COMPILER=$NVCC -DCMAKE_CUDA_HOST_COMPILER=$host_cxx"
 
-cmake -S "$AETHER_SRC" -B "$work/aether" -DAETHER_CPP_MODE=OFF -DAETHER_FACTS_DIR="$AETHER_FACTS_DIR" $cuda_flags \
+cmake -S "$AETHER_SRC" -B "$work/aether" -DAETHER_CPP_MODE=OFF -DAETHER_FACTS_DIR="$AETHER_FACTS_DIR" -DAETHER_INTEGERS_DIR="$AETHER_INTEGERS_DIR" $cuda_flags \
     -DAETHER_MARCH="$lib_march" -DAETHER_WARN_AS_ERR=ON -DCMAKE_INSTALL_PREFIX="$work/prefix" > "$work/aether.log"
 cmake --install "$work/aether" > "$work/aether_install.log"
 cmake -S "$repo" -B "$work/eagle" -DEAGLE_CPP_MODE=OFF -DEAGLE_MARCH="$lib_march" -DEAGLE_WARN_AS_ERR=ON $cuda_flags \

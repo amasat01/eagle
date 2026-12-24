@@ -25,6 +25,13 @@ inline bool reads_role(std::int32_t r) {
 }
 inline bool writes_role(std::int32_t r) { return r == EG_ROLE_MUTABLE || r == EG_ROLE_PLANE_OUT || r == EG_ROLE_OUT; }
 
+/** @brief Whether a launch of @p u marks samples in its slot @p slot: the mask its finish record names, or, for a SEGMENTED group, a
+ *  mask the finish record of any unit of the group names. A TERMINATED slot of a unit with no finish is only read. */
+bool marks_finished(const eg_unit_s& u, std::size_t slot);
+
+/** @brief How a launch of @p u touches the plane of its slot @p slot: 0 read, 1 write, 2 in place (graph::PlaneRef access); -1: not a plane. */
+int slot_access(const eg_unit_s& u, std::size_t slot);
+
 /** @brief One recorded call, or one conditional with an arm list per arm. */
 struct Node {
     enum Kind {
@@ -209,6 +216,37 @@ void node_drop(Context& ctx, const Node& n);
 /** @brief eg_host_call while a device recording is open: the capture ends before the call and the call becomes a step of the graph that eg_graph_launch runs between
  *  that capture and the next; refused NOT_WRITTEN inside a conditional arm, a fork branch or a WHILE (device/Device.cpp). */
 void device_record_host_node(Context& ctx, Node&& node);
+
+/** @brief A request to record a child graph (eg_record_child_graph) after every
+ * check that needs no driver has passed: the planes are live handles of the
+ *  context, each declared once, the reverse's members consistent with them. */
+struct ChildGraph {
+    std::string name;
+    std::uint32_t flags = 0;
+    std::uint64_t graph = 0,
+                  vjp
+        = 0; ///< the driver graphs the caller captured, still to be cloned
+    std::vector<eg_plane_s*> planes;
+    std::vector<std::uint32_t>
+        access; ///< per plane: EG_ACCESS_READ, EG_ACCESS_WRITE or both
+    std::vector<eg_plane_s*> vjp_planes;
+    std::vector<std::int32_t>
+        vjp_of; ///< per reverse buffer: its forward plane's index in ``planes``
+    std::vector<std::uint32_t>
+        vjp_role; ///< per reverse buffer: EG_CHILD_VALUE, EG_CHILD_COTANGENT or
+                  ///< EG_CHILD_GRADIENT
+};
+/** @brief eg_record_child_graph: check the request (host/Record.cpp), then
+ * record it on a device context (device_record_child_graph) or refuse it on a
+ * host one. */
+void record_child_graph(Context& ctx, const eg_child_graph_desc* desc);
+/** @brief Refuse NOT_WRITTEN, naming child graph @p name: a host context
+ * records no driver graph. */
+[[noreturn]] void refuse_child_graph_on_host(const std::string& name);
+/** @brief Record the checked child graph @p child on the open recording of the
+ * device context @p ctx (device/Device.cpp); a library with no device group
+ * refuses it as a host context does (device/Absent.cpp). */
+void device_record_child_graph(Context& ctx, const ChildGraph& child);
 
 /** @brief What one launch of a step graph left for its reverse: the tape's snapshots (the planes a later leaf overwrote), the windowed loops'
  *  checkpoints, the tests the launch saw and the value of every plane of the graph after it. Kept per step of a checkpoint window. */

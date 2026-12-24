@@ -60,6 +60,39 @@ void* alloc_async(std::uint64_t stream, std::size_t bytes, bool zero);
  *  @p current before this call has run (0-safe); no host wait. */
 void free_async(std::uint64_t alloc_stream, std::uint64_t current, void* data) noexcept;
 
+/** @brief While it lives, the calling thread may allocate, free and wait beside an open CUDA stream capture, its own or another
+ *  thread's: in the driver's stricter capture modes any of the three ends the capture. */
+class RelaxedCapture {
+public:
+    RelaxedCapture() noexcept;
+    ~RelaxedCapture();
+    RelaxedCapture(const RelaxedCapture&) = delete;
+    RelaxedCapture& operator=(const RelaxedCapture&) = delete;
+
+private:
+    int outer_;    ///< the thread's own capture mode, put back at the end
+};
+
+/** @brief An allocation whose free waits for a caller's stream capture to end. It names no stream, so none need outlive it. */
+struct HeldFree {
+    void* data = nullptr;
+    void* after[2] = { nullptr, nullptr };    ///< events marking what the free comes after on the streams that took work when it was asked
+};
+
+/** @brief ``free_async``, or, while a caller's capture keeps either stream from taking work, nothing: false, with the free in
+ *  @p held. What a captured non-blocking stream ran before its capture began is the one thing a held free does not wait for. */
+bool free_or_hold(std::uint64_t alloc_stream, std::uint64_t current, void* data, HeldFree& held) noexcept;
+
+/** @brief Queue a held free on the driver's default stream, which must take work again. */
+void free_held(const HeldFree& held) noexcept;
+
+/** @brief Mark on @p stream, in the event @p mark (made when null), that the work queued so far has run; nothing on a stream under
+ *  capture, whose work does not run now. */
+void queue_mark(std::uint64_t stream, void*& mark);
+
+/** @brief Wait for the work @p mark was queued behind, whatever stream it is on, and destroy the mark (NULL-safe). */
+void wait_mark(void* mark) noexcept;
+
 /** @brief Write @p count host values into device @p cells, stream-ordered on @p stream. */
 void cells_write(std::uint64_t stream, std::uint64_t cells, const unsigned* values, unsigned count);
 
@@ -67,15 +100,16 @@ void cells_write(std::uint64_t stream, std::uint64_t cells, const unsigned* valu
 void cells_read(std::uint64_t stream, std::uint64_t cells, unsigned* values, unsigned count);
 
 /** @brief Queue on @p stream: ``*counter`` = the samples of the @p n-sample mask whose @p width-byte element
- *  is nonzero (the old path's mask count, re-syncing the finished counter to the mask). */
-void mask_count(std::uint64_t stream, const void* mask, std::int64_t n, unsigned width, unsigned* counter);
+ *  is nonzero (re-syncing the finished counter to the mask), the counter a uint32 or a uint64 by @p counter_bytes. */
+void mask_count(std::uint64_t stream, const void* mask, std::int64_t n, unsigned width, void* counter,
+                std::size_t counter_bytes);
 
 /** @brief Elements of the row type each of the two work buffers of a ``cell_fold`` over @p rows rows of @p element holds. */
 std::int64_t cell_work_elems(CellElement element, std::int64_t rows);
 
 /** @brief Queue on @p stream: ``*out`` = the sum (@p op 0, with the compensation rows @p comp of float rows, or none when null), max (1)
- *  or min (2) of the @p rows rows of @p element at @p in, by a fixed reduction tree; @p wa and @p wb are the work buffers. A banded
- *  sum writes the rounded 8-byte cell, a banded maximum or minimum compares by the banded fmax and fmin. */
+ *  or min (2) of the @p rows rows of @p element at @p in, by a fixed reduction tree; @p wa and @p wb are the work buffers. An emulated
+ *  sum writes its cell rounded once; an emulated maximum or minimum compares by the precision's own fmax and fmin. */
 void cell_fold(std::uint64_t stream, CellElement element, const void* in, const void* comp, std::int64_t rows, int op, void* out,
                void* wa, void* wb);
 
@@ -136,36 +170,36 @@ enum class ScanElement { kInt32, kInt64, kUint32, kUint64, kFloat32, kFloat64 };
 
 /** @brief The bytes of working memory a device scan of @p n values of the width @p bits (32 or 64) needs; a scan clears it itself. */
 std::size_t scan_state_bytes(unsigned bits, std::int64_t n);
-/** @brief Zeroed device memory of @p bytes for the working memory of scans (NOT stream-ordered: never inside a capture); a scan leaves
- *  it zero. */
-void* scan_state_make(std::size_t bytes);
+/** @brief Device memory of @p bytes for the working memory of scans (NOT stream-ordered: never inside a capture), its zeroing
+ *  queued on @p stream; a scan leaves it zero. */
+void* scan_state_make(std::uint64_t stream, std::size_t bytes);
 /** @brief Free scan working memory (NULL-safe): waits for the device. */
 void scan_state_free(void* state) noexcept;
 
-/** @brief The bytes of working memory a device compaction over @p n lanes needs (zeroed, like a scan's, and left zero). */
+/** @brief The bytes of working memory a device compaction over @p n samples needs (zeroed, like a scan's, and left zero). */
 std::size_t compact_state_bytes(std::int64_t n);
 
-/** @brief The bytes of temporary memory (any state) a device sort by key of @p n lanes with the key bound @p bound needs. */
+/** @brief The bytes of temporary memory (any state) a device sort by key of @p n samples with the key bound @p bound needs. */
 std::size_t order_temp_bytes(std::int64_t n, std::int64_t bound);
 
-/** @brief Queue on @p stream the stable sort by key of the @p n (above 0) lanes whose integer keys are @p keys (@p bits wide, signed or
- *  not): ``order[j]`` (32-bit) is the lane that lands at place j and ``starts[k]`` (32-bit, ``bound + 1`` of them) the first place of
+/** @brief Queue on @p stream the stable sort by key of the @p n (above 0) samples whose integer keys are @p keys (@p bits wide, signed or
+ *  not): ``order[j]`` (32-bit) is the sample that lands at place j and ``starts[k]`` (32-bit, ``bound + 1`` of them) the first place of
  *  key k. @p temp is ``order_temp_bytes``; the 32-bit word at @p temp is left holding the number
  *  of keys outside [0, @p bound), and ``order`` and ``starts`` are then unspecified. Nothing waits. */
 void order_step(std::uint64_t stream, unsigned bits, bool is_signed, const void* keys, std::int64_t n, std::int64_t bound, void* order, void* starts,
                 void* temp);
 
-/** @brief The bytes of temporary memory (any state) ``permute_step`` needs for @p n lanes of planes whose widest element is @p widest bytes:
+/** @brief The bytes of temporary memory (any state) ``permute_step`` needs for @p n samples of planes whose widest element is @p widest bytes:
  *  a 32-bit count of out-of-range entries, then the staging of one plane. */
 std::size_t permute_temp_bytes(std::int64_t n, unsigned widest);
 
-/** @brief Queue on @p stream the reorder of the lanes of @p planes (rows already split, each ``n`` lanes) by the 32-bit @p order: afterwards
+/** @brief Queue on @p stream the reorder of the samples of @p planes (rows already split, each ``n`` samples) by the 32-bit @p order: afterwards
  *  ``p[j]`` holds what ``p[order[j]]`` held. The entries of @p order outside [0, n) are counted into the 32-bit word at @p temp, and while it is
  *  not 0 no plane changes. @p temp is ``permute_temp_bytes``. Nothing waits. */
 void permute_step(std::uint64_t stream, const std::vector<DevicePlane>& planes, const void* order, std::int64_t n, void* temp);
 
 /** @brief Queue on @p stream the compaction of the @p n (above 0) mask bytes of @p keep: ``kept[j]`` (32-bit) is the index of the
- *  j-th lane whose byte is non-zero, for j below ``*count`` (32-bit), which receives their number; the rest of @p kept is not
+ *  j-th sample whose byte is non-zero, for j below ``*count`` (32-bit), which receives their number; the rest of @p kept is not
  *  written. @p state is ``compact_state_bytes`` of zeroed working memory, left zero. Nothing waits. */
 void compact_step(std::uint64_t stream, const void* keep, void* kept, void* count, std::int64_t n, void* state);
 
@@ -207,6 +241,16 @@ void event_op(std::uint64_t stream, unsigned bytes, unsigned op, const void* pla
 
 /** @brief The free bytes of the current device. */
 std::int64_t free_bytes();
+
+/** @brief Whether a CUDA stream capture of any thread keeps the driver's default stream from taking work: the capture of a
+ *  blocking stream, which the default stream orders with. Asking leaves the capture as it is. */
+bool default_stream_blocked() noexcept;
+
+/** @brief Whether a CUDA stream capture is recording @p stream, which is not the driver's default stream. */
+bool stream_captured(std::uint64_t stream);
+
+/** @brief Refuse (EG_BAD_REQUEST, naming the capture) while ``default_stream_blocked``. */
+void refuse_blocked_default_stream();
 
 /** @brief Refuse (EG_BAD_REQUEST, with @p why) when a CUDA stream capture is recording @p stream. */
 void refuse_recorded_stream(std::uint64_t stream, const char* why);

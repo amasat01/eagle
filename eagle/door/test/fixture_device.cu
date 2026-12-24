@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// The device fixture's kernel (built to a fatbin for sm_61 and embedded in libfixture_device.so):
+// The device fixture's kernel (built to a fatbin for FIXTURE_ARCH and embedded in libfixture_device.so):
 // y = fma(a, x, v[0]) + n * v[1], every operation rounded on its own (the test's plain-C oracle
 // computes the same), over the partition triple a DEVICE launch appends.
 #include "plugin/gref_layout.h"
@@ -10,6 +10,19 @@ using eagle::plugin::ScalarHandle;
 
 extern "C" __global__ void axpy(ScalarHandle y, ScalarHandle x, GRefMirror v, double a, unsigned n,
                                 long long base, long long count, long long nSamples) {
+    const long long flat = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (flat >= count) return;
+    const long long i = base + flat;
+    (void)nSamples;
+    const double* xs = static_cast<const double*>(x.data);
+    const double* vs = v.data_;
+    static_cast<double*>(y.data)[i] =
+        __dadd_rn(__fma_rn(a, xs[i], vs[i]), __dmul_rn(static_cast<double>(n), vs[v.compStride_ + i]));
+}
+
+// axpy_wide: axpy of a unit of 8-byte addresses, whose sample count crosses as an unsigned 64-bit value.
+extern "C" __global__ void axpy_wide(ScalarHandle y, ScalarHandle x, GRefMirror v, double a, unsigned long long n,
+                                     long long base, long long count, long long nSamples) {
     const long long flat = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (flat >= count) return;
     const long long i = base + flat;
@@ -51,7 +64,7 @@ extern "C" __global__ void dcells(ScalarHandle tot, ScalarHandle mx, ScalarHandl
     }
 }
 
-// dprefixsum: the row of 4 samples a live lane leads sums the live lanes of the row (tot) and has no compensation (tot_comp).
+// dprefixsum: the row of 4 samples a live sample leads sums the live samples of the row (tot) and has no compensation (tot_comp).
 extern "C" __global__ void dprefixsum(ScalarHandle tot, ScalarHandle comp, ScalarHandle x, ScalarHandle cnt, long long base,
                                       long long count, long long nSamples) {
     const long long flat = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -66,7 +79,7 @@ extern "C" __global__ void dprefixsum(ScalarHandle tot, ScalarHandle comp, Scala
     static_cast<double*>(comp.data)[i / 4] = 0.0;
 }
 
-// dkeyed: acc[i / 4] += x[i] and comp[i / 4] += 0.5 for the 4 samples of the key the lane leads; the fold:
+// dkeyed: acc[i / 4] += x[i] and comp[i / 4] += 0.5 for the 4 samples of the key the sample leads; the fold:
 // acc += comp, comp = 0.125 over the target's slots.
 extern "C" __global__ void dkeyed(ScalarHandle acc, ScalarHandle comp, ScalarHandle x, long long base, long long count,
                                   long long nSamples) {
@@ -114,7 +127,7 @@ extern "C" __global__ void dcount(ScalarHandle k, ScalarHandle limit, ScalarHand
     }
 }
 
-// dprefix: the first *cnt lanes (the live prefix count, a uint32 cell) hold y = 2 x + 1.
+// dprefix: the first *cnt samples (the live prefix count, a uint32 cell) hold y = 2 x + 1.
 extern "C" __global__ void dprefix(ScalarHandle y, ScalarHandle x, ScalarHandle cnt, long long base, long long count,
                                    long long nSamples) {
     const long long flat = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -216,7 +229,8 @@ extern "C" __global__ void dauto_persist(DAUTO_SLOTS, long long base, long long 
 // (one atomic per claim), every lane then runs up to `chunk` steps of its sample, and a lane whose sample ended (or hit the budget)
 // sits masked until the next head, where it commits and claims again. It counts the samples finished on entry itself, writes the
 // longest per-sample trip into `steps`, and when `util` is set adds the lane-steps run to util[0] and the slots offered (32 lanes
-// times the chunk, per head a warp ran) to util[1].
+// times the chunk, per head a warp ran) to util[1]. dosc32 reads an int32 steps word; doscwide is a unit of 8-byte addresses, whose
+// finished counter is a uint64.
 #define DOSC_SLOTS ScalarHandle x, ScalarHandle v, ScalarHandle k, ScalarHandle nstop, ScalarHandle term,       \
                    ScalarHandle finished, ScalarHandle stepWord
 
@@ -227,14 +241,21 @@ __device__ void doscStep(double* x, double* v, int* k, long long i) {
     k[i] += 1;
 }
 
+template <typename WordT>
 __device__ long long doscBudget(const ScalarHandle& stepWord) {
-    const long long w = *static_cast<const long long*>(stepWord.data);
+    const long long w = *static_cast<const WordT*>(stepWord.data);
     return w > 2147483647LL ? 2147483647LL : w;
 }
 
-extern "C" __global__ void dosc(DOSC_SLOTS, long long base, long long count, long long nSamples) {
+/** @brief Add one finished sample to the counter, a uint32 or (a unit of 8-byte addresses) a uint64. */
+template <typename CountT>
+__device__ void doscFinished(const ScalarHandle& finished) {
+    atomicAdd(static_cast<CountT*>(finished.data), static_cast<CountT>(1));
+}
+
+template <typename WordT, typename CountT>
+__device__ void doscFused(DOSC_SLOTS, long long base, long long count) {
     const long long flat = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
-    (void)nSamples;
     if (flat >= count) return;
     const long long i = base + flat;
     unsigned char* t = static_cast<unsigned char*>(term.data);
@@ -243,18 +264,17 @@ extern "C" __global__ void dosc(DOSC_SLOTS, long long base, long long count, lon
     double* vs = static_cast<double*>(v.data);
     int* ks = static_cast<int*>(k.data);
     const int* stop = static_cast<const int*>(nstop.data);
-    const long long budget = doscBudget(stepWord);
+    const long long budget = doscBudget<WordT>(stepWord);
     for (long long ran = 0; ran < budget && ks[i] < stop[i]; ++ran) doscStep(xs, vs, ks, i);
     if (ks[i] >= stop[i]) {
         t[i] = 1;
-        atomicAdd(static_cast<unsigned*>(finished.data), 1u);
+        doscFinished<CountT>(finished);
     }
 }
 
-extern "C" __global__ void dosc_persist(DOSC_SLOTS, long long base, long long count, long long nSamples, unsigned* next,
-                                        unsigned long long* util, unsigned* steps, unsigned* stepsum, unsigned chunk) {
-    (void)nSamples;
-    (void)stepsum;
+template <typename WordT, typename CountT>
+__device__ void doscPersist(DOSC_SLOTS, long long base, long long count, unsigned* next, unsigned long long* util, unsigned* steps,
+                            unsigned chunk) {
     constexpr unsigned kFull = 0xFFFFFFFFu;
     const unsigned lane = threadIdx.x & 31u;
     unsigned char* t = static_cast<unsigned char*>(term.data);
@@ -262,7 +282,7 @@ extern "C" __global__ void dosc_persist(DOSC_SLOTS, long long base, long long co
     double* vs = static_cast<double*>(v.data);
     int* ks = static_cast<int*>(k.data);
     const int* stop = static_cast<const int*>(nstop.data);
-    const long long budget = doscBudget(stepWord);
+    const long long budget = doscBudget<WordT>(stepWord);
     long long sample = -1, trips = 0;
     bool exhausted = false;
     for (;;) {
@@ -278,7 +298,7 @@ extern "C" __global__ void dosc_persist(DOSC_SLOTS, long long base, long long co
                 if (at >= count) {
                     exhausted = true;
                 } else if (t[base + at]) {
-                    atomicAdd(static_cast<unsigned*>(finished.data), 1u);
+                    doscFinished<CountT>(finished);
                 } else {
                     sample = base + at;
                     trips = 0;
@@ -297,7 +317,7 @@ extern "C" __global__ void dosc_persist(DOSC_SLOTS, long long base, long long co
             const bool ended = ks[sample] >= stop[sample];
             if (ended) {
                 t[sample] = 1;
-                atomicAdd(static_cast<unsigned*>(finished.data), 1u);
+                doscFinished<CountT>(finished);
             }
             if (ended || trips >= budget) {
                 atomicMax(steps, static_cast<unsigned>(trips));
@@ -310,6 +330,21 @@ extern "C" __global__ void dosc_persist(DOSC_SLOTS, long long base, long long co
     }
 }
 
+#define DOSC_ARGS x, v, k, nstop, term, finished, stepWord
+#define DOSC_ENTRIES(name_, WordT, CountT)                                                                              \
+    extern "C" __global__ void name_(DOSC_SLOTS, long long base, long long count, long long nSamples) {                         \
+        (void)nSamples;                                                                                                     \
+        doscFused<WordT, CountT>(DOSC_ARGS, base, count);                                                                   \
+    }                                                                                                                       \
+    extern "C" __global__ void name_##_persist(DOSC_SLOTS, long long base, long long count, long long nSamples, unsigned* next,  \
+                                               unsigned long long* util, unsigned* steps, unsigned* stepsum, unsigned chunk) { \
+        (void)nSamples, (void)stepsum;                                                                                      \
+        doscPersist<WordT, CountT>(DOSC_ARGS, base, count, next, util, steps, chunk);                                       \
+    }
+DOSC_ENTRIES(dosc, long long, unsigned)
+DOSC_ENTRIES(dosc32, int, unsigned)
+DOSC_ENTRIES(doscwide, long long, unsigned long long)
+
 // dbrkat: *stop = 1 once the iteration index *counter reads 3 (the break of the fourth iteration of a WHILE).
 extern "C" __global__ void dbrkat(ScalarHandle counter, ScalarHandle stop, long long base, long long count, long long nSamples) {
     (void)base, (void)nSamples;
@@ -317,15 +352,18 @@ extern "C" __global__ void dbrkat(ScalarHandle counter, ScalarHandle stop, long 
     if (*static_cast<const unsigned*>(counter.data) == 3u) *static_cast<unsigned*>(stop.data) = 1u;
 }
 
-// dlookup: the first *cnt lanes (a uint32 cell the caller owns) write y at the sample map[lane]: y[s] = 2 x[s] + 1.
-extern "C" __global__ void dlookup(ScalarHandle y, ScalarHandle x, ScalarHandle map, ScalarHandle cnt, long long base,
+// dlookup: the first *cnt lanes (a uint32 cell the caller owns) write y at the sample map[lane]: y[s] = 2 x[s] + 1. It is a CHECKED unit: a map
+// entry that names no sample of y skips the lane and claims the fault cell (scat_claim, below) for the map's slot, 2, with the entry as the word.
+__device__ inline void scat_claim(ScalarHandle fault, long long slot, long long index);
+extern "C" __global__ void dlookup(ScalarHandle y, ScalarHandle x, ScalarHandle map, ScalarHandle cnt, ScalarHandle fault, long long base,
                                    long long count, long long nSamples) {
     const long long flat = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (flat >= count) return;
     const long long i = base + flat;
     (void)nSamples;
     if (i >= static_cast<long long>(*static_cast<const unsigned*>(cnt.data))) return;
-    const int s = static_cast<const int*>(map.data)[i];
+    const long long s = static_cast<const int*>(map.data)[i];
+    if (s < 0 || s >= static_cast<long long>(y.samples)) { scat_claim(fault, 2, s); return; }
     static_cast<double*>(y.data)[s] = 2.0 * static_cast<const double*>(x.data)[s] + 1.0;
 }
 
@@ -344,10 +382,20 @@ __device__ static void segStep(ScalarHandle k, ScalarHandle limit, ScalarHandle 
     }
 }
 
-extern "C" __global__ void sgCls(ScalarHandle limit, ScalarHandle cls, long long base, long long count, long long nSamples) {
+// The class plane is an int64 (sgCls) or an int32 (sgCls32: the twin groups dsg32 and ddg32 state int32 class slots).
+template <typename ClassT>
+__device__ static void sgClassify(ScalarHandle limit, ScalarHandle cls, long long base, long long count) {
     SEG_HEAD(base + flat)
+    static_cast<ClassT*>(cls.data)[i] = static_cast<const double*>(limit.data)[i] >= 6.0 ? 1 : 0;
+}
+
+extern "C" __global__ void sgCls(ScalarHandle limit, ScalarHandle cls, long long base, long long count, long long nSamples) {
     (void)nSamples;
-    static_cast<long long*>(cls.data)[i] = static_cast<const double*>(limit.data)[i] >= 6.0 ? 1 : 0;
+    sgClassify<long long>(limit, cls, base, count);
+}
+extern "C" __global__ void sgCls32(ScalarHandle limit, ScalarHandle cls, long long base, long long count, long long nSamples) {
+    (void)nSamples;
+    sgClassify<int>(limit, cls, base, count);
 }
 
 __device__ static void sgBranch(int j, ScalarHandle k, ScalarHandle limit, ScalarHandle mask, ScalarHandle finished, ScalarHandle offsets,
@@ -374,6 +422,7 @@ extern "C" __global__ void sgf(ScalarHandle k, ScalarHandle limit, ScalarHandle 
 }
 
 // dg: slots k, limit, mask, finished, offsets (4), class (5), stale (6), pos (7); the class of a sample is k >= 4.
+template <typename ClassT>
 __device__ static void dgBranch(int j, ScalarHandle k, ScalarHandle limit, ScalarHandle mask, ScalarHandle finished, ScalarHandle offsets,
                                 ScalarHandle cls, ScalarHandle stale, ScalarHandle pos, long long count) {
     const long long* off = static_cast<const long long*>(offsets.data);
@@ -382,7 +431,7 @@ __device__ static void dgBranch(int j, ScalarHandle k, ScalarHandle limit, Scala
     const long long i = off[j] + flat;
     if (i >= off[j + 1] || static_cast<char*>(mask.data)[i] != 0) return;
     const int c = static_cast<const double*>(k.data)[i] >= 4.0 ? 1 : 0;
-    static_cast<long long*>(cls.data)[i] = c;
+    static_cast<ClassT*>(cls.data)[i] = c;
     static_cast<char*>(stale.data)[i] = c != j;
     static_cast<double*>(pos.data)[i] = static_cast<double>(i);
     if (c == j) segStep(k, limit, mask, finished, i, 0.125 * (j + 1));
@@ -391,12 +440,22 @@ __device__ static void dgBranch(int j, ScalarHandle k, ScalarHandle limit, Scala
 extern "C" __global__ void dgK0(ScalarHandle k, ScalarHandle limit, ScalarHandle mask, ScalarHandle finished, ScalarHandle offsets,
                                 ScalarHandle cls, ScalarHandle stale, ScalarHandle pos, long long base, long long count, long long nSamples) {
     (void)base; (void)nSamples;
-    dgBranch(0, k, limit, mask, finished, offsets, cls, stale, pos, count);
+    dgBranch<long long>(0, k, limit, mask, finished, offsets, cls, stale, pos, count);
 }
 extern "C" __global__ void dgK1(ScalarHandle k, ScalarHandle limit, ScalarHandle mask, ScalarHandle finished, ScalarHandle offsets,
                                 ScalarHandle cls, ScalarHandle stale, ScalarHandle pos, long long base, long long count, long long nSamples) {
     (void)base; (void)nSamples;
-    dgBranch(1, k, limit, mask, finished, offsets, cls, stale, pos, count);
+    dgBranch<long long>(1, k, limit, mask, finished, offsets, cls, stale, pos, count);
+}
+extern "C" __global__ void dgK0_32(ScalarHandle k, ScalarHandle limit, ScalarHandle mask, ScalarHandle finished, ScalarHandle offsets,
+                                   ScalarHandle cls, ScalarHandle stale, ScalarHandle pos, long long base, long long count, long long nSamples) {
+    (void)base; (void)nSamples;
+    dgBranch<int>(0, k, limit, mask, finished, offsets, cls, stale, pos, count);
+}
+extern "C" __global__ void dgK1_32(ScalarHandle k, ScalarHandle limit, ScalarHandle mask, ScalarHandle finished, ScalarHandle offsets,
+                                   ScalarHandle cls, ScalarHandle stale, ScalarHandle pos, long long base, long long count, long long nSamples) {
+    (void)base; (void)nSamples;
+    dgBranch<int>(1, k, limit, mask, finished, offsets, cls, stale, pos, count);
 }
 
 extern "C" __global__ void dgSweep(ScalarHandle k, ScalarHandle limit, ScalarHandle mask, ScalarHandle finished, ScalarHandle map,
@@ -447,7 +506,7 @@ extern "C" __global__ void sga(ScalarHandle k, ScalarHandle limit, ScalarHandle 
 }
 
 // dscat / dscatp: acc[idx[i]] += val[i] * tbl[jdx[i]] with a data-indexed zeroed PLANE_OUT write (acc) and table read (tbl). dscat is the CHECKED build: an
-// index outside its slot's length skips the lane and claims the fault cell with one atomic compare-and-swap of cell 0 (the slot), the winner writing
+// index outside its slot's length skips the sample and claims the fault cell with one atomic compare-and-swap of cell 0 (the slot), the winner writing
 // cell 1 (the index), as the lowering will emit it; dscatp is the same unit built unchecked.
 __device__ inline void scat_claim(ScalarHandle fault, long long slot, long long index) {
     auto* cell = static_cast<unsigned long long*>(fault.data);
@@ -480,7 +539,7 @@ extern "C" __global__ void dscatp(ScalarHandle idx, ScalarHandle jdx, ScalarHand
     scat_body<false>(idx, jdx, val, acc, tbl, none, base, count);
 }
 
-// dpall, dpallf: the row of 4 samples a live lane leads holds the sum (tot, no compensation), min and max of the row's live lanes.
+// dpall, dpallf: the row of 4 samples a live sample leads holds the sum (tot, no compensation), min and max of the row's live samples.
 template <class T>
 __device__ void prefix_row(ScalarHandle tot, ScalarHandle comp, ScalarHandle mn, ScalarHandle mx, ScalarHandle x, ScalarHandle cnt,
                            long long base, long long count, long long nSamples) {
@@ -513,7 +572,7 @@ extern "C" __global__ void dpallf(ScalarHandle tot, ScalarHandle comp, ScalarHan
 }
 
 // dpallb: the banded twin. A sum row is a partial of four floats (hi, lo, tail, error) holding the sum of the small integers ik;
-// the min and max rows copy the 8-byte cells of the first and last live lane of the row (x rises along a row).
+// the min and max rows copy the 8-byte cells of the first and last live sample of the row (x rises along a row).
 extern "C" __global__ void dpallb(ScalarHandle tot, ScalarHandle comp, ScalarHandle mn, ScalarHandle mx, ScalarHandle x,
                                   ScalarHandle ik, ScalarHandle cnt, long long base, long long count, long long nSamples) {
     const long long flat = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -560,7 +619,7 @@ extern "C" __global__ void doncb(ScalarHandle t, long long base, long long count
     static_cast<double*>(t.data)[0] = static_cast<double>(nSamples) + 100.0;
 }
 
-// dsum: the row of 4 samples a lane leads holds the sum of cross over the row (tot, no compensation).
+// dsum: the row of 4 samples a sample leads holds the sum of cross over the row (tot, no compensation).
 extern "C" __global__ void dsum(ScalarHandle tot, ScalarHandle comp, ScalarHandle cross, long long base, long long count,
                                 long long nSamples) {
     const long long flat = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -599,7 +658,7 @@ extern "C" __global__ void dtread__fold(ScalarHandle acc, ScalarHandle comp, Sca
     static_cast<double*>(comp.data)[i] = 0.125;
 }
 
-// dord: an ordered scatter of one chunk per block: o[key] += v in lane order; key -1 is skipped, another key outside the cells of o
+// dord: an ordered scatter of one chunk per block: o[key] += v in sample order; key -1 is skipped, another key outside the cells of o
 // drops the add and sets flag 1.
 extern "C" __global__ void dord(ScalarHandle o, ScalarHandle key, ScalarHandle v, ScalarHandle status, long long base,
                                 long long chunks, long long nSamples) {
@@ -615,4 +674,56 @@ extern "C" __global__ void dord(ScalarHandle o, ScalarHandle key, ScalarHandle v
         }
         static_cast<double*>(o.data)[k] += static_cast<const double*>(v.data)[j];
     }
+}
+
+// dwinw: the team stage of "dwin32" / "dwin64": each sample offers its number to the winner of its key (x read as an
+// integer, keys 0 to 3); the least number wins. A plane refilled with anything but all ones keeps that value where no sample won.
+template <typename WordT>
+__device__ void winScatter(ScalarHandle x, ScalarHandle win, long long nSamples) {
+    const long long i = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (i >= nSamples) return;
+    const long long key = static_cast<long long>(static_cast<const double*>(x.data)[i]);
+    if (key >= 0 && key < 4) atomicMin(static_cast<WordT*>(win.data) + key, static_cast<WordT>(i));
+}
+
+// dwinr: the sample stage: y[i] is the winner of key i % 4, -1 where the plane holds all ones (no sample won).
+template <typename WordT>
+__device__ void winRead(ScalarHandle y, ScalarHandle win, long long base, long long count) {
+    const long long flat = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (flat >= count) return;
+    const long long i = base + flat;
+    const WordT w = static_cast<const WordT*>(win.data)[i % 4];
+    static_cast<double*>(y.data)[i] = w == static_cast<WordT>(~WordT{ 0 }) ? -1.0 : static_cast<double>(w);
+}
+
+extern "C" __global__ void dwinw32(ScalarHandle x, ScalarHandle win, long long base, long long count, long long nSamples) {
+    (void)base, (void)count;
+    winScatter<unsigned>(x, win, nSamples);
+}
+extern "C" __global__ void dwinw64(ScalarHandle x, ScalarHandle win, long long base, long long count, long long nSamples) {
+    (void)base, (void)count;
+    winScatter<unsigned long long>(x, win, nSamples);
+}
+extern "C" __global__ void dwinr32(ScalarHandle y, ScalarHandle win, long long base, long long count, long long nSamples) {
+    (void)nSamples;
+    winRead<unsigned>(y, win, base, count);
+}
+extern "C" __global__ void dwinr64(ScalarHandle y, ScalarHandle win, long long base, long long count, long long nSamples) {
+    (void)nSamples;
+    winRead<unsigned long long>(y, win, base, count);
+}
+
+// dfillr: the sample stage of "dfill": y[i] = f[i % 4], the team plane refilled with 3.0 at the start of every run.
+extern "C" __global__ void dfillr(ScalarHandle y, ScalarHandle f, long long base, long long count, long long nSamples) {
+    (void)nSamples;
+    const long long flat = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
+    if (flat >= count) return;
+    static_cast<double*>(y.data)[base + flat] = static_cast<const double*>(f.data)[(base + flat) % 4];
+}
+
+// dfillw: the once stage of "dfill": overwrites the plane with -7, so a run that skipped the refill would read -7.
+extern "C" __global__ void dfillw(ScalarHandle f, long long base, long long count, long long nSamples) {
+    (void)nSamples;
+    if (base != 0 || count != 1) return;
+    for (int k = 0; k < 4; ++k) static_cast<double*>(f.data)[k] = -7.0;
 }

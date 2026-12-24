@@ -724,7 +724,7 @@ def test_the_a100_trim_skips_simulate_and_the_chunk_ties_and_the_features_carry_
         assert "eagle_simulate" not in {r["arm"] for r in csv.DictReader(fh)}
     ours = {c[:4] for c in mod.feature_cells(False)}
     assert set(mod.FEATURE_EXPECT) <= ours and {k[3] for k in mod.FEATURE_EXPECT} >= {"team_k8", "vjp_K8_auto", "jvp_K8", "ordered"}
-    assert {k[:2] for k in mod.FEATURE_EXPECT if k[0] == "linalg_lane"} == {("linalg_lane", "n32")}
+    assert {k[:2] for k in mod.FEATURE_EXPECT if k[0] == "linalg_sample"} == {("linalg_sample", "n32")}
     mod.feature_capture(types.SimpleNamespace(quick=False, out=tmp_path, ncu="n", ncu_sudo=False),
                         [("sample_sum", "all", "float64", "ordered", 1)], "x")
     with (tmp_path / "x.csv").open() as fh:

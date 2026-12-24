@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// The device functions of fixture_graph.c (built to a fatbin for sm_61 and embedded in libfixture_graph.so): the same closed-form
+// The device functions of fixture_graph.c (built to a fatbin for FIXTURE_ARCH and embedded in libfixture_graph.so): the same closed-form
 // units and vjps as its host entries, one thread per sample over the partition triple a DEVICE launch appends.
 #include "plugin/gref_layout.h"
 
@@ -152,9 +152,12 @@ __global__ void kset_vjp(ScalarHandle key, ScalarHandle bar_y, ScalarHandle bar_
     at(bar_x)[i] = k >= 0 ? 2.0 * at(bar_y)[k] : 0.0;
     if (k >= 0) at(kept)[k] = 0.0;
 }
-__global__ void retire(ScalarHandle left, ScalarHandle t, TRIPLE) {
+__global__ void retire(ScalarHandle left, ScalarHandle t, ScalarHandle finished, TRIPLE) {
     SAMPLE(i);
-    if (!mask(t)[i] && (at(left)[i] -= 1.0) <= 0.0) mask(t)[i] = 1;
+    if (!mask(t)[i] && (at(left)[i] -= 1.0) <= 0.0) {
+        mask(t)[i] = 1;
+        atomicAdd(static_cast<unsigned*>(finished.data), 1u);
+    }
 }
 __global__ void iscale(ScalarHandle x, ScalarHandle n, ScalarHandle y, TRIPLE) {
     SAMPLE(i);

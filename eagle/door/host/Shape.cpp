@@ -381,7 +381,7 @@ void GraphShape::describe(DescribeStore& store, std::uint32_t flags, eg_graph_de
         g.plane_ndim = store.ndim[at(i)].data();
         g.plane_shape = store.shape[at(i)].data();
         g.side = side;
-        g.lanes = side == EG_GSIDE_HOST ? nd.facts.lanes : 0;
+        g.n_samples = side == EG_GSIDE_HOST ? nd.facts.n_samples : 0;
         store.nodes.push_back(g);
     }
     out = eg_graph_description{};

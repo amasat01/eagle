@@ -65,7 +65,11 @@ inline std::uint64_t run_split(const eg_plan_s& plan, int threads) {
         const std::int64_t count = elements(d);
         if (t.dtype == EG_DTYPE_INT32)
             std::fill_n(static_cast<std::int32_t*>(d.data), count, static_cast<std::int32_t>(t.fill));
-        else if (plan.unit->scalar_type == EG_SCALAR_FLOAT32)
+        else if (t.dtype == EG_DTYPE_UINT32)    // -1 is all ones (the load allows no other negative fill)
+            std::fill_n(static_cast<std::uint32_t*>(d.data), count, static_cast<std::uint32_t>(t.fill));
+        else if (t.dtype == EG_DTYPE_UINT64)
+            std::fill_n(static_cast<std::uint64_t*>(d.data), count, static_cast<std::uint64_t>(t.fill));
+        else if (plan.unit->precision == EG_PRECISION_FLOAT32)
             std::fill_n(static_cast<float*>(d.data), count, static_cast<float>(t.fill));
         else
             std::fill_n(static_cast<double*>(d.data), count, static_cast<double>(t.fill));
@@ -76,7 +80,9 @@ inline std::uint64_t run_split(const eg_plan_s& plan, int threads) {
         std::vector<void*> params(n_slots);
         std::vector<plugin::ScalarHandle> handles(n_slots);
         std::vector<plugin::GRefMirror> mirrors(n_slots);
+        // the stage's sample count (its key count for a stage over keys) in either width: an NSAMPLES slot reads its own
         std::uint32_t n32 = static_cast<std::uint32_t>(plan.n_samples);
+        std::uint64_t n64 = static_cast<std::uint64_t>(plan.n_samples);
         for (std::size_t j = 0; j < n_slots; ++j) {
             if (st.row_of[j] >= 0 || st.comp_of[j] >= 0) {    // the rows this stage writes into a cell: eagle's
                 const std::size_t c = static_cast<std::size_t>(st.row_of[j] >= 0 ? st.row_of[j] : st.comp_of[j]);
@@ -117,7 +123,7 @@ inline std::uint64_t run_split(const eg_plan_s& plan, int threads) {
                 h.deviceId = 0;
                 params[j] = &h;
             } else {
-                params[j] = &n32;
+                params[j] = st.unit->slots[j].dtype == EG_DTYPE_UINT64 ? static_cast<void*>(&n64) : static_cast<void*>(&n32);
             }
         }
         if (st.space == EG_STAGE_RUN) {    // a run-wide value: one call, after the folds of the stages before it, whatever the sample count (a call
@@ -129,6 +135,7 @@ inline std::uint64_t run_split(const eg_plan_s& plan, int threads) {
         if (st.space == EG_STAGE_KEYS) {    // a value per key: one serial call over the keys of the keyed plane, whose index is the key's, after its fold
             const std::int64_t keys = key_count(*plan.unit, plan.unit->keyed[static_cast<std::size_t>(st.keyed)], plan.n_samples);
             n32 = static_cast<std::uint32_t>(keys);
+            n64 = static_cast<std::uint64_t>(keys);
             if (keys > 0) {
                 exec::HostTeam::run_serial(st.unit->host_entry, params.data(), exec::Partition{ 0, keys, keys });
                 ++tiles;
@@ -166,14 +173,14 @@ inline std::uint64_t run_split(const eg_plan_s& plan, int threads) {
             rd.out = sc.source >= 0 ? plan.bindings[static_cast<std::size_t>(sc.source)].plane : plan.outs[c];
             rd.comp = plan.comps[c];
             rd.op = sc.op;
-            reduce_exec(cell_reduce_check(*plan.ctx, rd, sc.position, plan.n_samples), threads);
+            reduce_exec(cell_reduce_check(rd, sc.position, plan.n_samples), threads);
         }
     }
     check_scatter_status(plan);
     return tiles;
 }
 
-/** @brief The pre-phase of a launch of a unit with a group by key: the lanes put in the stable order of their keys (``order``) with
+/** @brief The pre-phase of a launch of a unit with a group by key: the samples put in the stable order of their keys (``order``) with
  *  the first place of each key's run (``starts``), by the runtime's own sort, so a key outside [0, key_bound) is refused with the
  *  sort's message. The groups are the runs, so a run longer than the bound the group states is refused here, before any body runs. */
 inline void order_groups(const eg_plan_s& plan, int threads) {
@@ -184,7 +191,7 @@ inline void order_groups(const eg_plan_s& plan, int threads) {
         std::fill_n(first, g.key_bound + 1, 0);
         return;
     }
-    order_exec(order_check(*plan.ctx, key_order_desc(plan)), threads);
+    order_exec(order_of(key_order_desc(plan)), threads);    // the plan's own key plane (Context.h: plan-held planes)
     const std::string why = long_key_run(*plan.unit, first);
     if (!why.empty()) refuse(EG_BAD_REQUEST, why);
 }
@@ -211,7 +218,7 @@ inline std::uint64_t run_plan(const eg_plan_s& plan, int threads) {
         const exec::Partition& range = plan.parts[0];
         const std::int64_t end = std::min<std::int64_t>(range.base + range.count, static_cast<std::int64_t>(live));
         if (end > range.base) run_prefix(plan, threads, end, range.base);
-        else fold_plan(plan, threads, 0, 0);    // no position ran: a cell is the reduction over no lane
+        else fold_plan(plan, threads, 0, 0);    // no position ran: a cell is the reduction over no sample
         return end > range.base ? 1 : 0;
     }
     for (const exec::Partition& part : plan.parts) {

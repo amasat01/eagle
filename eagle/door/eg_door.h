@@ -59,8 +59,13 @@
  *    ``eg_graph_host_table``).
  *  - PROCESS-WIDE STATE, all of it: the host worker pool, shared by all
  *    contexts (each context states its own thread count, passed per launch);
- *    and, per library copy, the table of open unit libraries, under its own
- *    lock. Everything else lives in a context.
+ *    and, per library copy, the table of open unit libraries and the list of
+ *    device frees a caller's stream capture holds back (see
+ *    EG_STREAM_DRIVER_DEFAULT), each under its own lock. Everything else
+ *    lives in a context, among it the table of child graphs: the handle of
+ *    every driver graph that a live graph or the open recording holds as a
+ *    child graph, with the memory it was declared over
+ * (``eg_record_child_graph``).
  *  - Fork: a context belongs to the process that made it. In a forked child
  *    every call on it is refused except ``eg_error`` and ``eg_ctx_free``
  *    (which then frees host memory only: no device call, no thread join).
@@ -97,7 +102,7 @@ extern "C" {
 
 /* ---- version ------------------------------------------------------------- */
 
-#define EG_DOOR_VERSION_MAJOR 3u
+#define EG_DOOR_VERSION_MAJOR 10u
 
 /* ---- status: one value per refusal kind ---------------------------------- */
 
@@ -272,7 +277,7 @@ struct eg_library_info {
 /** INPUT to ``eg_plan_new``. The range the partitions cut is the samples [0, n_samples); for a thread-box unit it is
  *  its threads, [0, ceil(n_samples / (t * stride)) * stride), so a partition counts threads and never splits a box.
  *  A unit that reads an index set or a prefix count takes ONE partition, whose [base, base + count) are POSITIONS of
- *  the set (the first entries of its map, or the first lanes of a prefix); a launch runs those below the live count. */
+ *  the set (the first entries of its map, or the first samples of a prefix); a launch runs those below the live count. */
 struct eg_plan_desc {
     uint32_t struct_size;
     uint32_t flags;               /**< EG_PLAN_SPLIT_EVENLY or 0 */
@@ -280,13 +285,16 @@ struct eg_plan_desc {
     eg_structure structure;
     eg_reduce_policy policy;      /**< order of the unit's sums over samples */
     int64_t n_samples;            /**< 0 up to what the unit's holders count, else BAD_REQUEST naming the holder. A device structure counts up to
-                                       2^32 - 1 (the NSAMPLES uniform is uint32). A host structure keeps lanes in 64 bits, so a unit whose index
-                                       map is 64-bit runs over any count; a unit with an NSAMPLES uniform or a finish (a uint32 finished counter)
-                                       is limited to 2^32 - 1, and one with an active map, a 32-bit index map, a KEY group, a segmented group or
-                                       a cell that takes a position (int32 lanes) to 2^31 - 1 */
+                                       2^32 - 1. A host structure keeps sample indices in 64 bits, so a unit of 8-byte addresses whose index map is
+                                       64-bit runs over any count; a unit of 4-byte addresses (its address type and its NSAMPLES uniform are
+                                       uint32) or with a uint32 finished counter is limited to 2^32 - 1, and one with an active map,
+                                       a 32-bit index map, a KEY group, a segmented group or a cell that takes a position (int32 sample indices) to
+                                       2^31 - 1 */
     int64_t n_partitions;         /**< 0: one partition, the whole range; with EG_PLAN_SPLIT_EVENLY the number of parts (>= 1) */
     const int64_t* part_base;     /**< n_partitions entries, else NULL (always NULL with EG_PLAN_SPLIT_EVENLY) */
-    const int64_t* part_count;    /**< n_partitions entries, else NULL (always NULL with EG_PLAN_SPLIT_EVENLY) */
+    const int64_t* part_count;    /**< n_partitions entries, else NULL (always NULL with EG_PLAN_SPLIT_EVENLY). Partitions that leave part of
+                                       [0, n_samples) out are refused BAD_REQUEST for a split unit one of whose stages reads every sample (a team,
+                                       a stage over the run or the keys, a cell, a scratch plane shared across samples) */
 };
 
 /** How a uniform's number is stated: a whole number, a real number, or a bool.
@@ -306,15 +314,15 @@ typedef union eg_value {
 /** INPUT to ``eg_bind`` and ``eg_reverse``: planes and uniforms by SLOT, the
  *  index in the unit meta's slot table (the caller resolves names to slots).
  *  A uniform is given as a kind and a number and converts to the slot's wire
- *  type (int32, uint32, int64, float32, float64, banded real, bool) exactly,
+ *  type (int32, uint32, int64, float32, float64, emulated real, bool) exactly,
  *  or is refused naming the unit, the slot and the reason:
  *    - an integer slot takes INT in its range, a whole finite REAL in its
  *      range, and BOOL as 0 or 1;
  *    - a float slot takes INT that converts back to itself, REAL as is (a
  *      float32 slot rounds to nearest and refuses a finite value past its
  *      range), and refuses NaN, infinities and BOOL;
- *    - a banded slot takes INT exact in float64 and REAL inside the band, and
- *      refuses BOOL;
+ *    - an emulated slot takes INT exact in float64 and REAL the precision
+ *      holds (eg_emulated_pack's rule), and refuses BOOL;
  *    - a bool slot takes INT and BOOL 0 or 1, and refuses REAL.
  *  A kind other than the three, a uniform array that is NULL with
  *  ``n_uniforms > 0``, a slot named twice, and a slot that is a plane are
@@ -591,10 +599,11 @@ struct eg_plan_counters {
 /** INPUT to ``eg_reduce``: ``in`` is (columns, n) samples-last; ``out`` holds
  * columns.
  *  ``index`` (write; int32, ``columns`` elements; NULL: no position) receives
- * the lane of each column's winner and is legal for EG_REDUCE_MIN and
- * EG_REDUCE_MAX only. Min and max then fold pairs (value, lane): the smaller
- * (larger) value wins, equal values go to the lower lane, and a NaN is never a
- * candidate. A column whose elements are all NaN has position ``n`` (no lane)
+ * the index of the winning sample of each column and is legal for
+ * EG_REDUCE_MIN and EG_REDUCE_MAX only. Min and max then fold pairs (value,
+ * index): the smaller (larger) value wins, equal values go to the lower index,
+ * and a NaN is never a candidate. A column whose elements are all NaN has
+ * position ``n`` (no sample)
  *  and its value is NaN, as the reduction without ``index`` returns there. The
  * result does not depend on the thread count. */
 struct eg_reduce_desc {
@@ -605,7 +614,7 @@ struct eg_reduce_desc {
     eg_plane* comp;          /**< compensation companion, or NULL */
     eg_reduce_op op;
     eg_reduce_policy policy;
-    eg_plane* index;         /**< the winner's lane per column (int32), or NULL */
+    eg_plane* index;         /**< the index of the winning sample per column (int32), or NULL */
 };
 
 /** What ``eg_scan`` folds: the running sum, minimum or maximum. */
@@ -621,11 +630,11 @@ typedef int32_t eg_scan_op;
  * run-time axis, one scalar type and one extent.
  *  ``index`` (write; int32 of the same extent; NULL: no winner) receives the
  * running winner of a minimum or maximum scan:
- *  ``index[i]`` is the lowest lane among the winners of ``in[0..i]`` (of
- * ``in[0..i-1]`` when exclusive), the pairs (value, lane) folded as
+ *  ``index[i]`` is the lowest index among the winners of ``in[0..i]`` (of
+ * ``in[0..i-1]`` when exclusive), the pairs (value, index) folded as
  * ``eg_reduce_desc.index`` folds them, a NaN never a candidate. A prefix with
- * no candidate (the first lane of an exclusive scan, or a prefix of nothing but
- * NaN) has the lane count ``n``, the value a reduce gives for no lane. It is
+ * no candidate (the first sample of an exclusive scan, or a prefix of nothing
+ * but NaN) has the sample count ``n``, the value a reduce gives for no sample. It is
  * legal for EG_SCAN_MIN and EG_SCAN_MAX only, and does not depend on the thread
  * count. */
 struct eg_scan_desc {
@@ -635,7 +644,7 @@ struct eg_scan_desc {
     eg_plane* out;
     eg_scan_op op;
     int32_t reserved0;
-    eg_plane* index; /**< the running winner's lane (int32), or NULL */
+    eg_plane* index; /**< the running winner's index (int32), or NULL */
 };
 
 /** INPUT to ``eg_compact``: ``keep`` is a bool plane of n bytes, ``kept`` n 32-bit indices (int32 or uint32), ``count`` a
@@ -648,7 +657,7 @@ struct eg_compact_desc {
     eg_plane* count;
 };
 
-/** INPUT to ``eg_order_by_key``: ``keys`` is an integer plane of n lanes (8 to
+/** INPUT to ``eg_order_by_key``: ``keys`` is an integer plane of n samples (8 to
  * 64 bits), ``order`` n 32-bit indices (int32 or uint32), ``starts`` ``bound +
  * 1`` 32-bit indices of the same type as ``order``. */
 struct eg_order_desc {
@@ -661,7 +670,7 @@ struct eg_order_desc {
 };
 
 /** INPUT to ``eg_reorder``: ``planes`` holds ``n_planes`` (1 or more) planes
- * whose last axis, the lanes, has extent n; a plane of a vector value,
+ * whose last axis, the samples, has extent n; a plane of a vector value,
  * (rows..., n) samples-last, moves every row by the same order. ``order`` is an
  * int32 or uint32 plane of n indices. */
 struct eg_reorder_desc {
@@ -842,10 +851,10 @@ eg_status eg_host_threads(eg_ctx* ctx, int32_t threads);
  * zero cost to the caller). The door sets both cells to -1 before each
  * ``eg_launch``, graph replay and ``eg_run`` (not each inner launch of a run:
  * the first violation wins) and reads them after, on a device after the work
- * queued on the stream. A violating lane claims cell 0 with one atomic
+ * queued on the stream. A violating sample claims cell 0 with one atomic
  * compare-and-swap from -1 to its slot ordinal and only the winner writes cell
  * 1 (the offending index), so the pair always describes one violation; which
- * violation is reported when several lanes violate is unspecified. The door
+ * violation is reported when several samples violate is unspecified. The door
  * reads cell 1 only when cell 0 is not -1, and then the call returns FAULT
  * "unit 'u': slot k ('name'): index i outside its N elements" (N: the slot's
  * plane length); a replay or run stops there. The next launch starts from
@@ -917,7 +926,9 @@ eg_status eg_unit_free(eg_ctx* ctx, eg_unit* unit);
  */
 eg_status eg_plane_wrap(eg_ctx* ctx, struct DLManagedTensorVersioned* tensor, eg_plane** out);
 
-/** Drop the caller's reference to a plane. NULL-safe. */
+/** Drop the caller's reference to a plane. NULL-safe. A graph holds the planes
+ * of its nodes, those a child graph declares and its reverse buffers included,
+ * until ``eg_graph_free``. */
 eg_status eg_plane_free(eg_ctx* ctx, eg_plane* plane);
 
 /** Where a plane eagle makes lives (``eg_plane_desc.kind``). */
@@ -934,7 +945,7 @@ typedef int32_t eg_mem;
 
 /** INPUT to ``eg_plane_new``. The dtype is the DLPack code and bit width a
  *  plane may carry (as ``eg_plane_wrap`` accepts): float 64/32, int 64/32/16/8,
- *  uint 128/64/32/16/8 (128 holds a banded partial sum), bool 8, one lane. A node runs on the device of its planes: a plane
+ *  uint 128/64/32/16/8 (128 holds an emulated partial sum), bool 8, one lane. A node runs on the device of its planes: a plane
  *  states its member by ``device`` when made and by its DLPack device (type and
  *  id) when wrapped, and a node whose planes sit on two members is refused by
  *  name with ``eg_copy`` as the way. */
@@ -995,7 +1006,9 @@ eg_status eg_plane_dlpack(eg_ctx* ctx, eg_plane* plane, struct DLManagedTensorVe
  * the finished counter) when the plan is bound.
  * Status: OK; BAD_REQUEST (partitions that
  * overlap or leave the range, the range named; EG_PLAN_SPLIT_EVENLY with arrays
- * or with n_partitions < 1); NOT_WRITTEN (DEVICE without the device group).
+ * or with n_partitions < 1); NOT_WRITTEN (DEVICE without the device group; a
+ * host structure over a unit, or a stage of a split unit, that has no host
+ * entry).
  */
 eg_status eg_plan_new(eg_ctx* ctx, const struct eg_plan_desc* desc, eg_plan** out);
 
@@ -1028,8 +1041,8 @@ eg_status eg_plan_free(eg_ctx* ctx, eg_plan* plan);
  * whatever its rank (the target is a flat plane of its own length, which a
  * generated bounds check compares an index with), and not the sample count; the
  * cell rows eagle makes state theirs. Status: OK; BAD_REQUEST (unknown slot,
- * wrong shape/dtype/device, read-only plane in a written slot, an eagle-made
- * plane passed).
+ * wrong shape/dtype/device, a plane that is not contiguous, read-only plane in
+ * a written slot, an eagle-made plane passed).
  */
 eg_status eg_bind(eg_ctx* ctx, eg_plan* plan, const struct eg_bind_desc* desc);
 
@@ -1073,7 +1086,7 @@ eg_status eg_clear(eg_ctx* ctx, eg_plan* plan, int32_t n_slots, const int32_t* s
  * nothing. Call it between launches or replays, not while recording. A
  * recorded launch of an index set (host or DEVICE) reads the count plane at
  * every replay, never a copy taken at record time: the grid is the capacity,
- * the unit's own guard skips the lanes at or above the count, so a replay runs
+ * the unit's own guard skips the samples at or above the count, so a replay runs
  * at the count last written, with no new recording. A replay does not check the
  * count (a plain DEVICE launch reads it back and does); a lookup set's count
  * is the caller's plane to keep within its map's entries.
@@ -1083,29 +1096,47 @@ eg_status eg_clear(eg_ctx* ctx, eg_plan* plan, int32_t n_slots, const int32_t* s
 eg_status eg_set_count(eg_ctx* ctx, eg_plan* plan, uint32_t m);
 
 /**
- * Host float64 to 8-byte banded cells: ``out[i]`` is the cell of ``in[i]``,
- * for ``n`` values, on the host, before return. Stops at the first value
- * outside the band (its reason names the element and carries the band's own
- * text); ``out`` is then undefined. ``n == 0`` is OK and touches nothing.
- * Status: OK; BAD_REQUEST (``in`` or ``out`` NULL with ``n`` > 0, a value
- * outside the band).
+ * The widths of the emulated precision: ``*cell_bytes`` gets the bytes of one
+ * cell (one emulated real: an element of a REAL plane of an EMULATED unit, and
+ * what eg_emulated_pack writes), ``*partial_bytes`` the bytes of one partial
+ * sum (an element of an EMULATED_PARTIAL plane). A caller sizes its buffers
+ * from them and never states a width of its own.
+ * Status: OK; BAD_REQUEST (``cell_bytes`` or ``partial_bytes`` NULL).
  */
-eg_status eg_banded_pack(eg_ctx* ctx, const double* in, uint64_t* out, uint64_t n);
+eg_status eg_emulated_layout(eg_ctx* ctx, uint32_t* cell_bytes, uint32_t* partial_bytes);
 
 /**
- * Banded cells to host float64: ``out[i]`` is the value of ``in[i]``, for
- * ``n`` cells, on the host, before return. Every cell decodes. ``n == 0`` is
+ * Host float64 to emulated cells: cell ``i`` of ``out`` is the cell of
+ * ``in[i]``, for ``n`` values, on the host, before return. ``out`` holds
+ * ``out_bytes`` bytes, which must be ``n`` times ``cell_bytes``
+ * (eg_emulated_layout); it needs no alignment. NaN and the infinities are
+ * held, each in a cell of its own that unpacks to it; a finite value the
+ * precision cannot hold stops the pack (its reason names the element and
+ * carries the precision's own text), and ``out`` is then undefined. ``n == 0`` with
+ * ``out_bytes == 0`` is OK and touches nothing.
+ * Status: OK; BAD_REQUEST (``out_bytes`` not ``n`` cells, ``in`` or ``out``
+ * NULL with ``n`` > 0, a value the precision cannot hold).
+ */
+eg_status eg_emulated_pack(eg_ctx* ctx, const double* in, uint64_t n, void* out, uint64_t out_bytes);
+
+/**
+ * Emulated cells to host float64: ``out[i]`` is the value of cell ``i`` of
+ * ``in``, for ``n`` cells, on the host, before return. ``in`` holds
+ * ``in_bytes`` bytes, which must be ``n`` times ``cell_bytes``; it needs no
+ * alignment. Every cell decodes, exactly. ``n == 0`` with ``in_bytes == 0`` is
  * OK and touches nothing.
- * Status: OK; BAD_REQUEST (``in`` or ``out`` NULL with ``n`` > 0).
+ * Status: OK; BAD_REQUEST (``in_bytes`` not ``n`` cells, ``in`` or ``out``
+ * NULL with ``n`` > 0).
  */
-eg_status eg_banded_unpack(eg_ctx* ctx, const uint64_t* in, double* out, uint64_t n);
+eg_status eg_emulated_unpack(eg_ctx* ctx, const void* in, uint64_t in_bytes, double* out, uint64_t n);
 
 /**
- * One float64 to one banded cell, as ``eg_banded_pack`` with ``n == 1``;
- * ``*out`` is untouched on a refusal.
- * Status: OK; BAD_REQUEST (``out`` NULL, ``x`` outside the band).
+ * One float64 to one emulated cell, as ``eg_emulated_pack`` with ``n == 1``:
+ * ``out_bytes`` must be ``cell_bytes``; ``out`` is untouched on a refusal.
+ * Status: OK; BAD_REQUEST (``out_bytes`` not one cell, ``out`` NULL, ``x`` a
+ * value the precision cannot hold).
  */
-eg_status eg_banded_pack_scalar(eg_ctx* ctx, double x, uint64_t* out);
+eg_status eg_emulated_pack_scalar(eg_ctx* ctx, double x, void* out, uint64_t out_bytes);
 
 /**
  * Launch the bound plan once over each of its partitions. ``*tiles`` gets the
@@ -1266,8 +1297,8 @@ eg_status eg_reverse(eg_ctx* ctx, eg_runner* runner, const struct eg_bind_desc* 
 
 /**
  * Reduce ``in`` over samples into ``out``. Recordable.
- * Status: OK; BAD_REQUEST (shape/dtype, ``index`` with an op other than min and max); NOT_WRITTEN (an op/dtype pair; on a device
- * context ``index``, EG_REDUCE_ANY and uint32).
+ * Status: OK; BAD_REQUEST (shape/dtype, ``index`` with an op other than min and max); NOT_WRITTEN (an op/dtype pair: a uint32 or
+ * uint64 plane takes min and max only; on a device context ``index``, EG_REDUCE_ANY and uint32 and uint64).
  */
 eg_status eg_reduce(eg_ctx* ctx, const struct eg_reduce_desc* desc);
 
@@ -1299,9 +1330,9 @@ eg_status eg_reduce(eg_ctx* ctx, const struct eg_reduce_desc* desc);
 eg_status eg_scan(eg_ctx* ctx, const struct eg_scan_desc* desc);
 
 /**
- * Stream compaction of the lanes ``keep`` marks. Recordable (node kind EG_GNODE_COMPACT, reading ``keep`` and writing ``kept`` and
- * ``count``). ``keep`` is a bool plane (one byte per lane): a non-zero byte keeps the lane. ``count`` receives the number of kept
- * lanes and ``kept[j]`` the index of the j-th kept lane, in lane order, for j below ``count``: the same result on every run and at
+ * Stream compaction of the samples ``keep`` marks. Recordable (node kind EG_GNODE_COMPACT, reading ``keep`` and writing ``kept`` and
+ * ``count``). ``keep`` is a bool plane (one byte per sample): a non-zero byte keeps the sample. ``count`` receives the number of kept
+ * samples and ``kept[j]`` the index of the j-th kept sample, in sample order, for j below ``count``: the same result on every run and at
  * any thread count. The entries of ``kept`` from ``count`` on are NOT written: they hold what they held. ``kept`` is int32 or
  * uint32 of the extent of ``keep``; ``count`` is a one-element uint32 plane, which is a valid cell of a conditional
  * (``eg_cond_desc.cell``) and a valid loop limit (``eg_cond_desc.limit``) of a recording that holds the node. The three planes
@@ -1314,12 +1345,12 @@ eg_status eg_scan(eg_ctx* ctx, const struct eg_scan_desc* desc);
 eg_status eg_compact(eg_ctx* ctx, const struct eg_compact_desc* desc);
 
 /**
- * Stable sort of the lanes by integer key. Recordable (node kind
+ * Stable sort of the samples by integer key. Recordable (node kind
  * EG_GNODE_ORDER, reading ``keys`` and writing ``order`` and
- * ``starts``). Every key lies in [0, ``bound``). ``order[j]`` is the lane that
- * lands at sorted place j; lanes of equal key keep their lane order, so the
+ * ``starts``). Every key lies in [0, ``bound``). ``order[j]`` is the sample that
+ * lands at sorted place j; samples of equal key keep their sample order, so the
  * permutation is the same on every run and at any thread count. ``starts[k]``
- * is the first sorted place of key k and ``starts[bound]`` is the lane count.
+ * is the first sorted place of key k and ``starts[bound]`` is the sample count.
  * The host sorts 8 bits of the key per pass, only as many passes as
  * ``bound`` needs. A key outside [0, ``bound``) fails the call (eagerly) or the
  * replay (recorded) with the number of such keys;
@@ -1343,18 +1374,18 @@ eg_status eg_order_by_key(eg_ctx* ctx, const struct eg_order_desc* desc);
  * Afterwards ``p[j]`` holds what ``p[order[j]]`` held, for every plane p, so an
  * ``order`` that is the output of ``eg_order_by_key`` sorts every plane by that
  * key. The result is the same bytes at any thread count. A repeated entry of
- * ``order`` is the caller's broken promise (the planes then hold a lane twice
+ * ``order`` is the caller's broken promise (the planes then hold a sample twice
  * and another not at all) and is not detected; an entry outside [0, n) fails
  * the call (eagerly) or the replay (recorded) with the number of such entries,
  * found in one pass before anything moves, so the planes are then untouched.
  * The planes are distinct from each other and from ``order``, contiguous and
- * writable, and all have the lane extent n of ``order`` as their last axis; a
+ * writable, and all have the sample extent n of ``order`` as their last axis; a
  * plane of a vector value, (rows..., n), moves every row by the same order. The
  * runtime moves elements of 1, 2, 4, 8 or 16 bytes and a plane's element is at
  * most 8, so no plane meets that limit; its groups of 64 planes are not a limit
  * of the call. An extent above 2^31 - 1 is refused. Status: OK; BAD_REQUEST (a
  * NULL or foreign plane, unknown flag bits, ``n_planes`` 0, a plane with no
- * lane axis, planes whose last axis is not the extent of ``order``, an
+ * sample axis, planes whose last axis is not the extent of ``order``, an
  * ``order`` that is not an int32 or uint32 plane of one axis, planes that
  * overlap, an extent above 2^31 - 1, a plane that is not contiguous, a
  * read-only plane, an entry of ``order`` outside [0, n)). On a device context the planes are staged and
@@ -1370,23 +1401,31 @@ eg_status eg_reorder(eg_ctx* ctx, const struct eg_reorder_desc* desc);
  * returns once the copy has finished: the host plane may be pageable or
  * pinned and is the caller's again on return. ``eg_sync`` orders it like any
  * op. Recorded on a device context, a same-side copy is kept as it is, and a
- * host<->device copy is one memcpy node of the capture: it does not wait, it
- * reads or writes the host plane by DMA when the graph runs, so the host plane
- * must be page-locked (a plane made with ``eg_plane_new`` EG_MEM_PINNED, or a
- * range the driver knows as pinned) and stays the caller's, alive until the
- * graph has run; a pageable host plane is refused BAD_REQUEST by name, the
- * recording left open, with the way out in the reason (``eg_plane_new`` of
- * EG_MEM_HOST is pageable). ``eg_graph_describe`` shows it as an EG_GNODE_COPY
+ * host<->device copy does not wait: it reads or writes the host plane when the
+ * graph runs. On page-locked memory (a plane made with ``eg_plane_new``
+ * EG_MEM_PINNED, or a range the driver knows as pinned) it is one memcpy node of
+ * the capture and the plane stays the caller's, alive until the graph has run.
+ * On pageable memory (``eg_plane_new`` of EG_MEM_HOST, or a plain array) the
+ * graph copies through page-locked memory of its own, of the size of the plane,
+ * with a host node that moves the bytes to or from the plane: it holds the plane
+ * and that memory until ``eg_graph_free``, and a replay costs one host copy more.
+ * The driver runs no host node inside a conditional arm or a WHILE body, so a
+ * pageable host plane there is refused NOT_WRITTEN by name, the recording left
+ * open, with the way out in the reason; a graph that holds one is, as any graph
+ * with a host node, no step graph of a device runner. Either way
+ * ``eg_graph_describe`` shows one EG_GNODE_COPY
  * node reading ``src`` and writing ``dst``: the direction is the side of each
  * plane (kDLCPU or kDLCUDAHost against kDLCUDA). In a graph ended with
  * EG_RECORD_DIFF its reverse is the copy back: the adjoint of a host->device
  * copy is a device->host copy of the device plane's adjoint, added to the host
  * plane's adjoint, which lives in host memory the door makes;
  * ``eg_graph_reverse`` takes seeds and gradient planes of the side of the graph
- * plane they name. A host plane that a later leaf overwrites while an earlier
- * leaf of a DIFF recording reads it is refused NOT_WRITTEN at
- * ``eg_record_end``. Status: OK; BAD_REQUEST (shape, dtype, access, a pageable
- * host plane in a recording).
+ * plane they name. A host plane that a later leaf overwrites after an earlier
+ * leaf of a DIFF recording read it keeps its first contents in the tape; when
+ * the later leaf sits inside a WHILE, ``eg_record_end`` refuses it NOT_WRITTEN.
+ * Status: OK;
+ * BAD_REQUEST (shape, dtype, access); NOT_WRITTEN (a pageable host plane in a
+ * recorded arm or body); FAULT (no page-locked memory for it).
  */
 eg_status eg_copy(eg_ctx* ctx, eg_plane* src, eg_plane* dst);
 
@@ -1605,9 +1644,109 @@ eg_status eg_host_node_free(eg_ctx* ctx, eg_host_node* node);
  * ``eg_graph_reverse``) returns FAULT "host node '<name>' failed (<code>)"; a replay stops there, and the planes written so far stay
  * written. The caller keeps its own exception.
  * Status: OK; BAD_REQUEST (a NULL or foreign handle, ``n_planes`` below 0 or planes or access missing, an access other than 1, 2 or 3,
- * a plane declared twice, a host-only context given a device plane); NOT_WRITTEN (the device refusals above); FAULT (the function failed).
+ * a plane declared twice, a plane that is not contiguous (the text names the array and a contiguous copy as the way), a host-only context given a
+ * device plane); NOT_WRITTEN (the device refusals above); FAULT (the function failed).
  */
 eg_status eg_host_call(eg_ctx* ctx, eg_host_node* node, int32_t n_planes, eg_plane* const* planes, const uint32_t* access);
+
+/* ---- child graphs -------------------------------------------------------- */
+
+/** ``eg_child_graph_desc.vjp_role``: how the reverse graph uses one of its
+ * buffers. */
+#define EG_CHILD_VALUE                                                         \
+    1u /**< a reverse buffer filled with the forward plane as the node read it \
+        */
+#define EG_CHILD_COTANGENT                                                     \
+    2u /**< a reverse buffer filled with the adjoint of a written float plane  \
+        */
+#define EG_CHILD_GRADIENT                                                      \
+    3u /**< a reverse buffer, zeroed, then added into the adjoint of a read    \
+          float plane */
+/** ``eg_child_graph_desc.flags``: the reverse graph is not bit-reproducible, so
+ * every gradient that flows through the node is reported not bitwise by
+ * ``eg_graph_reverse``, as for EG_HOST_NODE_NOT_BITWISE. */
+#define EG_CHILD_NOT_BITWISE (1u << 0)
+
+/** INPUT to ``eg_record_child_graph``: 80 bytes, no implicit padding (LP64, as
+ * the layout pin asserts). */
+struct eg_child_graph_desc {
+    uint32_t struct_size;
+    uint32_t flags; /**< EG_CHILD_NOT_BITWISE, or 0 */
+    uint64_t graph; /**< a CUgraph another library captured; the door clones it
+                       at the call */
+    uint64_t vjp;   /**< 0, or the CUgraph of its reverse; cloned at the call */
+    const char* name; /**< shown by ``eg_graph_describe`` and in refusals;
+                         copied; required, not empty */
+    eg_plane* const* planes; /**< ``n_planes``: the memory the graph reads or
+                                writes, as declared */
+    const uint32_t*
+        access; /**< per plane: EG_ACCESS_READ, EG_ACCESS_WRITE, or both */
+    eg_plane* const* vjp_planes; /**< ``n_vjp_planes``: the buffers the reverse
+                                    graph was captured over */
+    const int32_t* vjp_of;    /**< per vjp plane: the index in ``planes`` of the
+                                 forward plane it serves */
+    const uint32_t* vjp_role; /**< per vjp plane: EG_CHILD_VALUE,
+                                 EG_CHILD_COTANGENT or EG_CHILD_GRADIENT */
+    int32_t n_planes;         /**< at least 1 */
+    int32_t n_vjp_planes;     /**< 0 when ``vjp`` is 0 */
+};
+
+/**
+ * Record a driver graph that another library captured as ONE node of the open
+ * recording of a device context: recording only, never run now. The door clones
+ * ``graph`` (and ``vjp``) at the call and keeps the clones on the recording; it
+ * adds the clone as one child node at the capture tip of the stream being
+ * recorded (the main capture or a fork branch's): after the nodes before it in
+ * its branch, before those after it, in every replay, with no host step. A
+ * recording ended with EG_RECORD_DIFF captures twice, and the second capture
+ * adds the same clone again; the clones are freed at ``eg_record_end`` (after
+ * instantiation) or
+ * ``eg_record_abort``. The node holds each plane and vjp plane until
+ * ``eg_graph_free``. ``planes`` and ``access`` DECLARE what the captured
+ * kernels read and write: ordering, the race check of ``eg_record_fork_end``
+ * and the description follow from them, and a declaration that lies is the
+ * caller's fault, which the door cannot see. Per context the door keeps, for
+ * each graph handle recorded by a live graph or the open recording, the memory
+ * of its declared planes: the same handle recorded again over other memory is
+ * refused, because a captured graph keeps the arrays it was captured with; this
+ * table is state of the context.
+ * ``eg_graph_describe`` shows the node as EG_GNODE_CHILD, its ``unit`` the
+ * name; a child graph cannot be switched off with
+ * ``eg_graph_node_enable``.
+ * Reverse: with ``vjp`` set, the node is a leaf of the reverse of an
+ * EG_RECORD_DIFF graph. At each ``eg_graph_reverse`` the door fills every
+ * EG_CHILD_VALUE buffer with the forward plane as the node read it, every
+ * EG_CHILD_COTANGENT buffer with the adjoint of the written float plane it
+ * serves, zeroes every EG_CHILD_GRADIENT buffer, launches the reverse graph
+ * once on the context's stream, and adds each GRADIENT buffer into the adjoint
+ * of the float plane it serves (a plane declared READ|WRITE has its adjoint
+ * replaced). With no ``vjp``, a gradient that flows through the node is refused
+ * by name by ``eg_graph_reverse``. The checks run before the driver is asked,
+ * and a refusal changes nothing (the recording is as before the call, and the
+ * driver's last error is cleared):
+ * BAD_REQUEST: not recording; ``desc`` NULL or of another size; ``name`` NULL
+ * or empty; ``graph`` 0; ``n_planes`` below 1 or
+ * ``planes`` or ``access`` NULL; an access other than 1, 2 or 3; a plane NULL,
+ * freed, of another context, declared twice or not contiguous; ``vjp`` 0 with
+ * ``n_vjp_planes`` above 0; a negative ``n_vjp_planes``, or ``vjp_planes``,
+ * ``vjp_of`` or ``vjp_role`` NULL with ``n_vjp_planes`` above 0; per vjp plane:
+ * ``vjp_of`` outside ``planes``, a role other than 1, 2 or 3, VALUE of a plane
+ * the node does not read, COTANGENT of a plane it does not write or that is not
+ * float, GRADIENT of a plane it does not read or that is not float, the same
+ * (plane, role) twice, a dtype or shape different from the forward plane's, a
+ * buffer that is one of
+ * ``planes`` (except a VALUE buffer that is its own plane, declared read only),
+ * or a plane of another node of the recording; on a device context also a plane
+ * that is not memory of its device, a graph recorded before over other memory,
+ * and a handle the driver cannot add as a child graph (an executable graph).
+ * NOT_WRITTEN: a host context (a driver graph is device work); a graph that
+ * holds a memory allocation, a memory free or a conditional node, which the
+ * driver does not take inside a child graph; a node a conditional arm or loop
+ * body cannot hold; a node the driver does not take inside a child graph.
+ * FAULT: any other driver error.
+ */
+eg_status eg_record_child_graph(
+    eg_ctx* ctx, const struct eg_child_graph_desc* desc);
 
 /**
  * Start recording: until ``eg_record_end``, ``eg_launch``, ``eg_run``,
@@ -1634,7 +1773,7 @@ eg_status eg_host_call(eg_ctx* ctx, eg_host_node* node, int32_t n_planes, eg_pla
  * captured with its stages and folds; each replay adds into the companion the
  * plan holds, and an ordered scatter's dropped adds fail the replay as a host
  * node's failure does. NOT_WRITTEN by name: cells over a set with a map or over
- * no lanes; an ordered scatter inside a conditional. At ``eg_graph_launch`` a
+ * no samples; an ordered scatter inside a conditional. At ``eg_graph_launch`` a
  * rebound split plan or a rebound cell is BAD_REQUEST: record again. The
  * ``eg_run`` of a DEVICE runner on a device context is not a host node: the
  * capture ends there, and ``eg_graph_launch`` replays the graph as its captures
@@ -1819,9 +1958,9 @@ struct eg_record_end_desc {
  * scatter-add. A real sum scan gives the adjoint of ``in`` the suffix scan of
  * the adjoint of ``out`` (inclusive stays inclusive, exclusive stays
  * exclusive); a real minimum or maximum scan gives the adjoint of ``out[i]`` to
- * the running winner of i, the lowest lane among equals, each winner receiving
- * one run summed in lane order; a 1-D minimum or maximum reduce gives the
- * adjoint of the value to the lane it chose (the lowest among equals, none for
+ * the running winner of i, the lowest index among equals, each winner receiving
+ * one run summed in sample order; a 1-D minimum or maximum reduce gives the
+ * adjoint of the value to the sample it chose (the lowest among equals, none for
  * a column of NaN), found again over the values it read; a reorder scatters the
  * adjoint of every real plane through the ``order`` it ran with (an ``order`` a
  * later leaf overwrites is copied first, as any int plane a reverse reads). A
@@ -1967,6 +2106,9 @@ typedef int32_t eg_gnode_kind;
           ``starts`` */
 #define EG_GNODE_REORDER                                                       \
     16 /**< ``eg_reorder``: reads ``order``, reads and writes every plane */
+#define EG_GNODE_CHILD                                                         \
+    17 /**< ``eg_record_child_graph``: ``unit`` is its name, the planes are    \
+          the declared ones; side DEVICE */
 
 /** What an edge of a graph description is. */
 typedef int32_t eg_gedge_kind;
@@ -2001,7 +2143,7 @@ struct eg_graph_node {
     const int64_t* const* plane_shape;    /**< per plane: its ``ndim`` extents. A unit's plane is samples-last: its per-sample shape is every axis but the last */
     int32_t side;                         /**< EG_GSIDE_* */
     int32_t reserved0;
-    int64_t lanes;                        /**< a LAUNCH or RUN that side HOST runs: the samples (lanes) of its plan the host runtime covers; else 0 */
+    int64_t n_samples;                    /**< a LAUNCH or RUN that side HOST runs: the samples of its plan the host runtime covers; else 0 */
 };
 
 /** Where a node of a graph description runs (``eg_graph_node.side``). A call runs on the host when every plane it touches is host memory
@@ -2096,17 +2238,47 @@ eg_status eg_graph_node_enabled(eg_ctx* ctx, const eg_graph* graph, int32_t node
 eg_status eg_graph_node_enable(eg_ctx* ctx, eg_graph* graph, int32_t node, int32_t on);
 
 /**
- * Hand a built graph to another runtime. ``eg_graph_host_table`` writes to ``*table`` the ``eagle_host_table`` of a HOST graph (the type of
- * ``eagle/plugin/graph_handoff.h``: its first member is the entry ``eagle_host_table_run``, called from EVERY thread of the caller's OpenMP
- * region, or from one thread outside any region). The table holds the graph's launches in recording order, one barrier after each, over the
- * tiles of their plans. Only a graph of launches of HOST_TEAM plans of plain units (no stages, segments, groups, class dispatch, cells,
- * checks or live count) has one: any other node is refused NOT_WRITTEN by name, as is a graph ended with EG_RECORD_DIFF. The table
- * snapshots the plans' bindings: a ``eg_bind`` or ``eg_clear`` on one of them makes it stale, ``eagle_host_table_run`` then returns
- * EAGLE_HOST_TABLE_STALE and runs nothing, and the next ``eg_graph_host_table`` makes a new one. The table lives as long as the graph.
- * ``eg_graph_driver_graph`` writes to ``*handle`` the ``CUgraph`` of a DEVICE graph that is one capture (a run of a runner or a host call
- * splits a recording into steps: refused NOT_WRITTEN by name). The handle is borrowed: valid while the graph lives, to be added to another
- * CUDA graph as a child node (which copies it); the graph must outlive what runs the copy, whose host nodes hold the graph's references.
- * Status of both: OK; BAD_REQUEST (a NULL, freed or foreign graph, a NULL answer pointer, the other side's graph).
+ * Hand a built graph to another runtime. ``eg_graph_host_table`` writes to
+ * ``*table`` the ``eagle_host_table`` of a HOST graph (the type of
+ * ``eagle/plugin/graph_handoff.h``: its first member is the entry
+ * ``eagle_host_table_run``, which runs the whole graph once on the calling
+ * thread: one thread calls it, and a caller with a team of threads gives each
+ * its own sample range through ``eagle_host_table_run_range``). The table holds the graph's
+ * launches in recording order, one barrier after each, over the tiles of their
+ * plans. Only a graph of launches of HOST_TEAM plans of plain units (no stages,
+ * segments, groups, class dispatch, cells, checks or live count) has one: any
+ * other node is refused NOT_WRITTEN by name, as is a graph ended with
+ * EG_RECORD_DIFF. The table snapshots the plans' bindings: a ``eg_bind`` or
+ * ``eg_clear`` on one of them makes it stale, ``eagle_host_table_run`` then
+ * returns EAGLE_HOST_TABLE_STALE and runs nothing, and the next
+ * ``eg_graph_host_table`` makes a new one. A new table frees the arrays of the
+ * graph's stale tables and keeps their heads: a stale pointer answers
+ * EAGLE_HOST_TABLE_STALE as long as the graph lives.
+ * ``eagle_host_table_run_range`` runs the samples [base, base + count) on the
+ * calling thread when the table's launches read and write only their own
+ * samples' rows, decided once when the table is made from each unit's record
+ * and the planes its launches bind. It returns
+ * EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL and runs nothing when a unit writes other
+ * samples' rows (CROSS_SAMPLE_WRITE) or has a ZEROED slot; when a plane a
+ * launch writes overlaps a plane bound to a LOOKUP or WIDE_IN slot, or to a
+ * SHARED, PARAM_PLANE or GATHER slot, of any launch; when two overlapping
+ * planes, one of them written, are not the same view bound to per-sample slots;
+ * or when the launches count different samples. A rebinding (``eg_bind``,
+ * ``eg_clear``) of any plan of the context first closes the context's gate to
+ * new runs, which return EAGLE_HOST_TABLE_STALE (``eg_graph_host_table`` then
+ * hands back the same table while it is not stale), and waits only for the runs
+ * already inside. The caller's obligations, not checked: concurrent
+ * ``run_range`` calls name disjoint ranges; no ``run`` of a table while a
+ * ``run_range`` of it runs; no ``eg_launch``, ``eg_graph_launch`` or
+ * ``eg_reverse`` of a plan the table runs while a run of the table is inside;
+ * no ``eg_graph_free`` of the graph while a run of its table is inside.
+ * ``eg_graph_driver_graph`` writes to ``*handle`` the ``CUgraph`` of a DEVICE
+ * graph that is one capture (a run of a runner or a host call splits a
+ * recording into steps: refused NOT_WRITTEN by name). The handle is borrowed:
+ * valid while the graph lives, to be added to another CUDA graph as a child
+ * node (which copies it); the graph must outlive what runs the copy, whose host
+ * nodes hold the graph's references. Status of both: OK; BAD_REQUEST (a NULL,
+ * freed or foreign graph, a NULL answer pointer, the other side's graph).
  */
 eg_status eg_graph_host_table(eg_ctx* ctx, eg_graph* graph, const void** table);
 eg_status eg_graph_driver_graph(eg_ctx* ctx, const eg_graph* graph, uint64_t* handle);
@@ -2127,7 +2299,8 @@ eg_status eg_graph_free(eg_ctx* ctx, eg_graph* graph);
  * ``eg_stream_use`` is EG_BAD_REQUEST ("host-only context": it has no
  * stream), ``eg_stream_new``, ``eg_stream_free`` and ``eg_stream_sync`` are
  * EG_BAD_REQUEST ("host-only context: it has one queue") in either build,
- * ``eg_device_count`` and ``eg_device_props`` answer.
+ * ``eg_device_count`` and ``eg_device_props`` answer, and
+ * ``eg_stream_blocked`` answers EG_STREAM_FREE (in a door built without the device group too).
  */
 
 /** Number of devices the driver sees (seam ``device_count``): 0, with EG_OK, when the driver library cannot be
@@ -2143,13 +2316,42 @@ eg_status eg_device_count(eg_ctx* ctx, int32_t* count);
  * that failed after it opened). */
 eg_status eg_device_props(eg_ctx* ctx, int32_t device, struct eg_device_props* out);
 
-/** The raw stream that is the device driver's default stream (CUDA's legacy default stream, ``CU_STREAM_LEGACY``): the
- *  queue a caller means when its framework names none. Passed to ``eg_stream_use`` like any raw stream; 0 stays the
- *  library's own queue. */
+/** The raw stream that is the device driver's default stream (CUDA's legacy
+ * default stream, ``CU_STREAM_LEGACY``): the queue a caller means when its
+ * framework names none, and the context's own stream: what is launched with no
+ * stream in scope is ordered with the work CuPy and PyTorch queue there, with
+ * no host wait. Passed to ``eg_stream_use`` like any raw stream; 0 names the
+ * same queue. While a CUDA stream capture of a blocking stream of the device is
+ * open, by any thread, the driver takes no work on this queue and gives the
+ * capture up when work is tried: with this queue in scope, every call that
+ * queues work or waits is refused BAD_REQUEST naming the capture, before the
+ * driver is asked, and the capture goes on. A free is never refused: it is held
+ *  and done by the first later call of any context that queues work once the
+ * capture has ended. A call that queues work (a launch, run, copy, reduce,
+ * scan, compaction, order, reorder, transform or product, a plan's or runner's
+ *  run, a graph's launch or reverse) on a device context with no recording of
+ * its own open is refused BAD_REQUEST, before the driver is asked, also when
+ * the stream in scope is itself captured (EG_STREAM_CAPTURED) or a capture
+ * blocks the queue it orders with (EG_STREAM_BESIDE_CAPTURE), and the capture
+ * goes on: ``<call>: the stream in scope is being captured (or a capture blocks
+ * the queue it orders with), and work queued now would end that capture or run
+ * outside it; end the capture first, or add the graph's driver graph to it as a
+ * child graph``. With no capture in the way, or one the door cannot see, a call
+ * runs as it does with no capture open, and the capture goes on. What the door
+ * cannot do for a capture:
+ *   - one that another thread opens between the door's question and the work it
+ * queues is ended by that work;
+ *   - in a context that planned a matrix product, ``eg_ctx_free``, and
+ * ``eg_stream_free`` of a stream that was in scope, end a capture of a
+ * non-blocking stream: the vendor library waits for the whole device, and the
+ * driver does not show such a capture here;
+ *   - a free held back does not wait for what a non-blocking stream ran before
+ * its own capture began. */
 #define EG_STREAM_DRIVER_DEFAULT 1
 
-/** Make ``stream`` (a raw stream of the context's device, 0: eagle's own) the
- *  context's stream scope (seam ``stream_create`` over an external stream).
+/** Make ``stream`` (a raw stream of the context's device, 0: the context's
+ *  own, which is the driver's default stream) the context's stream scope
+ *  (seam ``stream_create`` over an external stream).
  *  Device memory eagle makes while a stream is in scope is released on that
  *  stream, after the work queued there: the caller keeps a stream it passed
  *  alive until every plane and plan made while it was in scope is freed. */
@@ -2165,18 +2367,40 @@ eg_status eg_stream_use(eg_ctx* ctx, uint64_t stream);
  *  context: it has one queue"); NOT_WRITTEN (a device context of a library that has not written it). */
 eg_status eg_stream_new(eg_ctx* ctx, const char* device, uint64_t* stream);
 
-/** Release a queue ``eg_stream_new`` made, after the work queued on it. If it is the stream in scope, the context's own
- *  stream is in scope again. The handle is dead on return. Status: OK; BAD_REQUEST (a handle the context did not make or
- *  already freed, a host-only context: "host-only context: it has one queue"); NOT_WRITTEN (as ``eg_stream_new``). */
+/** Release a queue ``eg_stream_new`` made, after the work queued on it. Every thread that has it in scope has the context's
+ *  own stream in scope again. The handle is dead on return. Status: OK; BAD_REQUEST (a handle the context did not make or
+ *  already freed, an open capture of a blocking stream, which the wait would end, a host-only context: "host-only context:
+ *  it has one queue"); NOT_WRITTEN (as ``eg_stream_new``). */
 eg_status eg_stream_free(eg_ctx* ctx, uint64_t stream);
 
 /** Block until every node queued on ``stream`` (a handle of ``eg_stream_new``, or a raw stream adopted with
  *  ``eg_stream_use``) has run; other streams are not waited for (``eg_sync`` waits for all). Status: OK; BAD_REQUEST (a
- *  handle the context does not know, a host-only context: "host-only context: it has one queue"); FAULT (the failure a
- *  host node of a device graph kept while the stream ran, as ``eg_sync``); NOT_WRITTEN (as ``eg_stream_new``). */
+ *  handle the context does not know, the driver's default stream beside an open capture of a blocking stream, a host-only
+ *  context: "host-only context: it has one queue"); FAULT (the failure a host node of a device graph kept while the stream
+ *  ran, as ``eg_sync``); NOT_WRITTEN (as ``eg_stream_new``). */
 eg_status eg_stream_sync(eg_ctx* ctx, uint64_t stream);
 
-/** Block until the context's stream is idle (seam ``stream_synchronize``). Status: OK; FAULT (also the failure a host
+/** @name The answers of ``eg_stream_blocked`` for the calling thread's stream in scope. */
+#define EG_STREAM_FREE 0           /**< no capture is in its way */
+#define EG_STREAM_BLOCKED 1        /**< it is the driver's default stream, which takes no work: a call that queues work or waits
+                                      is refused (see EG_STREAM_DRIVER_DEFAULT) */
+#define EG_STREAM_CAPTURED                                                     \
+    2 /**< it is itself under capture: a call that queues work is refused, the \
+         capture goes on */
+#define EG_STREAM_BESIDE_CAPTURE 3 /**< it takes work, but the driver's default stream does not, so its work cannot be ordered
+                                      behind work queued there */
+
+/** Whether a CUDA stream capture, opened by any thread, is in the way of the calling thread's stream in scope: ``*blocked`` is
+ *  one of the four EG_STREAM_ answers above. A caller that is about to ask another library to order its work with this stream
+ *  asks first: with any answer but EG_STREAM_FREE that library's call may end the capture. Asking queues nothing and leaves the
+ *  capture whole. The answer is of this moment: a capture may open after it. It is EG_STREAM_FREE in a recording of the door,
+ *  whose work goes to a stream of its own, and beside a capture of a non-blocking stream that is not in scope, which the driver
+ *  does not show here. Status: OK; BAD_REQUEST (``blocked`` NULL). */
+eg_status eg_stream_blocked(eg_ctx* ctx, int32_t* blocked);
+
+/** Block until every stream of the context is idle: the driver's default stream, each queue of ``eg_stream_new`` and the
+ *  caller's stream in scope (seam ``stream_synchronize``). Status: OK; BAD_REQUEST (an open capture of a blocking stream,
+ *  whatever stream is in scope: the wait covers the driver's default stream); FAULT (also the failure a host
  *  node of a device graph kept while the stream ran, see ``eg_record_begin``). */
 eg_status eg_sync(eg_ctx* ctx);
 

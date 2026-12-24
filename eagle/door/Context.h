@@ -30,6 +30,7 @@
 #include <initializer_list>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -213,15 +214,15 @@ struct SlotFacts {
     std::int32_t rank = 0;
     std::vector<std::int64_t> shape;          ///< ``rank`` extents; the plane is (*shape, n)
     bool mirror = false;                      ///< passed as the 40-byte GRefMirror, else the 32-byte handle
-    bool gathered = false;                    ///< a compact (rows, cols, m) matrix read at lane indices: m is not the lane count
-    std::vector<std::uint8_t> keep;           ///< gathered: 1 for each lane axis the matrix varies along (empty: m unchecked)
-    bool shared = false;                      ///< a LOOKUP with no lane axis: one value for every lane, bound flat
+    bool gathered = false;                    ///< a compact (rows, cols, m) matrix read at sample indices: m is not the sample count
+    std::vector<std::uint8_t> keep;           ///< gathered: 1 for each sample axis the matrix varies along (empty: m unchecked)
+    bool shared = false;                      ///< a LOOKUP with no sample axis: one value for every sample, bound flat
     bool param_plane = false;                 ///< a LOOKUP read at index 0 only (a parameter in a one-cell plane); validated, not acted on
-    /** @brief One named axis of a zeroed PLANE_OUT plane: a static extent, or -1 and the lane axis whose extent it shares. */
+    /** @brief One named axis of a zeroed PLANE_OUT plane: a static extent, or -1 and the sample axis whose extent it shares. */
     struct Axis {
         std::string label;
         std::int64_t extent      = -1;
-        int lane                 = -1;
+        int sample_axis          = -1;
         std::int32_t extent_slot = -1;
     };
     std::vector<Axis> axes; ///< a plane with named axes: they follow its
@@ -240,6 +241,35 @@ inline bool zeroed_out(const SlotFacts& s) { return s.role == EG_ROLE_PLANE_OUT 
 /** @brief A written plane the caller's own values stay in (a store target). */
 inline bool kept_out(const SlotFacts& s) { return s.role == EG_ROLE_PLANE_OUT && !s.zeroed; }
 
+/** @brief Whether @p dtype is a signed index width a control plane (a steps word or plane, a class plane, the tape switch) may
+ *  state: its table row's, int32, or int64. */
+inline bool index_dtype(std::int32_t dtype) { return dtype == EG_DTYPE_INT32 || dtype == EG_DTYPE_INT64; }
+/** @brief The bytes of one element of a control plane of index dtype @p dtype (index_dtype): 4 or 8. */
+inline std::size_t index_bytes(std::int32_t dtype) { return dtype == EG_DTYPE_INT32 ? 4 : 8; }
+/** @brief Element @p i of a signed integer plane of @p bytes (4 or 8) per element at @p data, widened to 64 bits. */
+inline std::int64_t index_at(const void* data, std::size_t bytes, std::size_t i) {
+    const char* at = static_cast<const char*>(data) + i * bytes;
+    if (bytes == 4) {
+        std::int32_t v = 0;
+        std::memcpy(&v, at, sizeof(v));
+        return v;
+    }
+    std::int64_t v = 0;
+    std::memcpy(&v, at, sizeof(v));
+    return v;
+}
+/** @brief Store @p v as element @p i of a signed integer plane of @p bytes (4 or 8) per element at @p data; the caller holds
+ *  @p v in the plane's range. */
+inline void put_index(void* data, std::size_t bytes, std::size_t i, std::int64_t v) {
+    char* at = static_cast<char*>(data) + i * bytes;
+    if (bytes == 4) {
+        const std::int32_t narrow = static_cast<std::int32_t>(v);
+        std::memcpy(at, &narrow, sizeof(narrow));
+    } else {
+        std::memcpy(at, &v, sizeof(v));
+    }
+}
+
 /** @brief The fact of target record @p t named @p name, nullptr: it states none. */
 inline const eg_unit_fact* find_fact(const eg_unit_target& t, const char* name)
 {
@@ -256,25 +286,25 @@ struct CompanionFacts {
     std::uint64_t device_fold = 0;            ///< that function (a CUfunction) once the image is loaded, 0: none
 };
 
-/** @brief What the rows of a cell folded by @p op hold in a unit of @p scalar: the one place that decides it. */
-CellElement cell_element(std::int32_t scalar, eg_reduce_op op);
+/** @brief What the rows of a cell folded by @p op hold in a unit of @p precision: the one place that decides it. */
+CellElement cell_element(std::int32_t precision, eg_reduce_op op);
 
-/** @brief The element type of a row plane holding @p element: a banded partial sum is one unsigned 128-bit element. */
+/** @brief The element type of a row plane holding @p element: one emulated partial is one unsigned element of its width. */
 DLDataType cell_row_dtype(CellElement element);
 
 /** @brief One component of a cell: its row slot and the fold (SUM is refused: the meta states no compensation slot). */
 struct CellFacts {
     std::int32_t slot = -1;
     eg_reduce_op op = EG_REDUCE_SUM;
-    std::int32_t comp = -1;                   ///< SUM: the row slot of its compensation; MAX, MIN: of the winners' lanes; else -1
-    bool position = false;                    ///< MAX, MIN: the cell takes the lane of the winner, not its value
+    std::int32_t comp = -1;                   ///< SUM: the row slot of its compensation; MAX, MIN: of the winners' indices; else -1
+    bool position = false;                    ///< MAX, MIN: the cell takes the index of the winner, not its value
     std::string name;                         ///< the cell's name (a column's slot is named <cell>_<k> when the cell has several)
 };
 
 /** @brief One cell column of a split unit's stages: the rows its stage writes and where they fold (a source slot of the caller's, or a
  *  cell plane eagle makes and later stages read by this name). */
 struct SplitCell {
-    bool position = false;                    ///< MAX, MIN: the cell takes the lane of the winner, not its value (see CellFacts)
+    bool position = false;                    ///< MAX, MIN: the cell takes the index of the winner, not its value (see CellFacts)
     std::int32_t stage = 0, row_slot = -1, comp_slot = -1, source = -1;
     eg_reduce_op op = EG_REDUCE_SUM;
     std::string name;
@@ -329,7 +359,7 @@ struct GemmCall {
 /** @brief A unit's gemm record (eg_unit_meta.gemm): the products a DEVICE plan runs instead of a kernel. */
 struct GemmFacts {
     bool present = false;
-    std::int64_t lane_fanin = 0;
+    std::int64_t sample_fanin = 0;
     std::vector<GemmCall> calls;
 };
 
@@ -354,7 +384,7 @@ struct GroupFacts {
     bool present            = false;
     std::int32_t membership = 0; ///< EG_GROUP_*
     std::int32_t phases     = 0;
-    std::int32_t key_slot = -1; ///< KEY: the slot of the per-lane key, else -1
+    std::int32_t key_slot = -1; ///< KEY: the slot of the per-sample key, else -1
     std::int64_t count    = 0;  ///< COUNT: the lanes of a group, else 0
     std::int64_t max_size
         = -1; ///< the size bound of a group in lanes, -1: not stated
@@ -364,7 +394,7 @@ struct GroupFacts {
     std::int32_t starts_slot = -1; ///< KEY: the slot of the made starts plane, else -1
     std::int64_t scratch_bytes
         = 0; ///< the bytes of all scratch entries of one group
-    std::vector<std::int32_t> axes; ///< AXES: the lane axes that span a group
+    std::vector<std::int32_t> axes; ///< AXES: the sample axes that span a group
     std::vector<GroupScratchFacts> scratch;
     std::vector<std::int32_t>
         distinct; ///< the slots the unit assumes are distinct memory, ascending
@@ -373,14 +403,14 @@ struct GroupFacts {
 /** @brief A team plane of a split unit (eg_unit_team_plane), copied at eg_unit_load. */
 struct TeamPlaneFacts {
     std::int32_t dtype = 0, unit = 0, layout = 0, wide = 0;
-    std::int64_t per_lane = 1, fill = 0;
+    std::int64_t size = 1, fill = 0;
     bool fill_promised = false;
     std::string name;
     std::int32_t keyed = -1;                  ///< unit KEY: the record in the unit's keyed table, else -1
     std::int32_t target = -1;                 ///< unit TARGET: the source slot whose cells the slices stand for, else -1
 };
 
-/** @brief A record of the keyed table (eg_unit_keyed): ``width`` payload entries over the kept lane axes. */
+/** @brief A record of the keyed table (eg_unit_keyed): ``width`` payload entries over the kept sample axes. */
 struct KeyedFacts {
     std::int64_t width = 1;
     std::vector<std::int64_t> extents;        ///< per kept axis, -1: runtime
@@ -394,7 +424,7 @@ struct StageFacts {
     bool held = false;                        ///< a reference to ``unit`` is held (a dep)
     std::string ref_name;                     ///< the stage reference, resolved against deps at load
     std::array<std::uint8_t, EG_DIGEST_BYTES> ref_digest{};
-    std::int32_t space = EG_STAGE_LANES;      ///< what the stage ranges over: the lanes, the run (one call after the folds before it) or the keys of ``keyed``
+    std::int32_t space = EG_STAGE_SAMPLES;    ///< what the stage ranges over: the samples, the run (one call after the folds before it) or the keys of ``keyed``
     bool team = false;
     std::int32_t grid = 0, threads = 1, warps = 1, lanes = 1, groups = 1;
     std::int32_t keyed = -1;                  ///< grid KEYS or space KEYS: the record in the source unit's keyed table, else -1
@@ -438,7 +468,7 @@ struct SegFacts {
     bool present = false;
     bool dynamic = false;                     ///< a stale slot and a sweep, no classify unit
     std::size_t own_slots = 0;                ///< the planned unit's own slot count: its kernel takes that many arguments, not the group's extra slots
-    std::int32_t k = 0, class_slot = -1, stale_slot = -1, offsets_slot = -1, mask_slot = -1;   ///< plan slots; mask: the TERMINATED slot, -1: every sample is live
+    std::int32_t k = 0, class_slot = -1, stale_slot = -1, offsets_slot = -1, mask_slot = -1;   ///< plan slots; mask: the slot a member's finish record names, -1: every sample is launched
     std::string name;
     std::vector<eg_unit_s*> branches;         ///< k units in class order; a reference may be the unit itself
     eg_unit_s* classify = nullptr;
@@ -456,22 +486,26 @@ inline std::int64_t elements(const DLTensor& t) {
 }
 
 /** @brief The 40-byte mirror of the team plane @p d (made by eagle for @p t) that a mirror slot reads: the plane's own pitches,
- *  plane-major (per_lane, units) or lane-major (units, per_lane). */
+ *  plane-major (size, units) or unit-major (units, size). */
 inline plugin::GRefMirror team_mirror(const DLTensor& d, const TeamPlaneFacts& t, std::int32_t device_type) {
-    const std::uint64_t units = static_cast<std::uint64_t>(elements(d) / t.per_lane);
+    const std::uint64_t units = static_cast<std::uint64_t>(elements(d) / t.size);
     plugin::GRefMirror m;
     m.data_ = reinterpret_cast<double*>(static_cast<char*>(d.data) + d.byte_offset);
     m.samples_ = units;
     m.compStride_ = t.layout == EG_LAYOUT_PLANE_MAJOR ? units : 1;
-    m.sampleStride_ = t.layout == EG_LAYOUT_PLANE_MAJOR ? 1 : static_cast<std::uint64_t>(t.per_lane);
+    m.sampleStride_ = t.layout == EG_LAYOUT_PLANE_MAJOR ? 1 : static_cast<std::uint64_t>(t.size);
     m.deviceType_ = device_type;
     m.deviceId_ = 0;
     return m;
 }
 
-/** @brief True when @p t is one compact row-major range (no strides, or the compact ones). */
+/** @brief True when @p t is one compact row-major range (no strides, or the
+ * compact ones; an array holding nothing is compact). */
 inline bool compact(const DLTensor& t) {
     if (t.strides == nullptr) return true;
+    for (int i = 0; i < t.ndim; ++i)
+        if (t.shape[i] == 0)
+            return true;
     std::int64_t expect = 1;
     for (int i = t.ndim - 1; i >= 0; --i) {
         if (t.shape[i] > 1 && t.strides[i] != expect) return false;
@@ -493,8 +527,10 @@ struct eg_unit_s {
     eagle::exec::HostEntryV2 host_entry = nullptr;
     std::string name;
     std::string path;                         ///< the library file the unit was loaded from, named by a refusal of its device image
-    std::int32_t scalar_type = 0;
+    std::int32_t precision = 0;
     std::int32_t access = 0;
+    std::int32_t address_bytes = 4;           ///< 4 or 8: the width of the unit's own addresses (its build's, eg_unit_meta.address_bytes),
+                                              ///< not the door's: it sets the most samples a plan of the unit counts and its NSAMPLES type
     std::vector<eagle::door::SlotFacts> slots;
     eagle::door::FinishFacts finish;
     eagle::door::DerivedFacts derived;        ///< a derived unit (eg_unit_meta.derived), else not present
@@ -520,10 +556,10 @@ struct eg_unit_s {
     std::int32_t active_map_slot = -1;        ///< the int32 LOOKUP of live sample slots a runner makes, -1: none
     std::int32_t active_count_slot = -1;      ///< the uint32 LOOKUP count of its live prefix
     std::int64_t group = 1;                   ///< lanes per group of the active set: the map holds group indices
-    std::vector<std::int64_t> lane_extents;   ///< one per lane axis, -1: runtime (the launch's n over the static ones)
+    std::vector<std::int64_t> sample_extents; ///< one per sample axis, -1: runtime (the launch's n over the static ones)
     std::int64_t box_t = 0, box_stride = 1;   ///< a host thread box: each thread serves box_t lanes box_stride apart; 0: none
-    std::int32_t index_map_slot = -1;         ///< the caller's int32/int64 LOOKUP of lanes to run (an index set), -1: none
-    std::int32_t index_count_slot = -1;       ///< the caller's uint32 LOOKUP count: lanes run (with no map: the prefix)
+    std::int32_t index_map_slot = -1;         ///< the caller's int32/int64 LOOKUP of samples to run (an index set), -1: none
+    std::int32_t index_count_slot = -1;       ///< the caller's uint32 LOOKUP count: samples run (with no map: the prefix)
     std::int32_t block = 0;                   ///< device threads per block the meta states, 0: eagle's choice
     std::int64_t dev_box_t = 0, dev_box_stride = 1;   ///< a device thread box: each thread serves dev_box_t lanes dev_box_stride apart; 0: none
     std::uint64_t module = 0;                 ///< the loaded device image (a CUmodule), 0: none
@@ -539,18 +575,18 @@ struct eg_unit_s {
 namespace eagle {
 namespace door {
 
-/** @brief The keys of keyed record @p k over @p n lanes: the product of the kept axes' extents, a runtime axis as long as the first lane
- *  axis (``n`` over the static extents of the other lane axes). */
+/** @brief The keys of keyed record @p k over @p n samples: the product of the kept axes' extents, a runtime axis as long as the first sample
+ *  axis (``n`` over the static extents of the other sample axes). */
 inline std::int64_t key_count(const eg_unit_s& unit, const KeyedFacts& k, std::int64_t n) {
     std::int64_t rest = 1;
-    for (std::size_t i = 1; i < unit.lane_extents.size(); ++i) rest *= std::max<std::int64_t>(1, unit.lane_extents[i]);
+    for (std::size_t i = 1; i < unit.sample_extents.size(); ++i) rest *= std::max<std::int64_t>(1, unit.sample_extents[i]);
     const std::int64_t runtime = n / rest;
     std::int64_t keys = 1;
     for (std::int64_t e : k.extents) keys *= e < 0 ? runtime : e;
     return keys;
 }
 
-/** @brief The chunks an ordered scatter of @p n lanes into @p cells cells adds in: ``clamp(n / cells, 1, cap)``. */
+/** @brief The chunks an ordered scatter of @p n samples into @p cells cells adds in: ``clamp(n / cells, 1, cap)``. */
 inline std::int64_t chunks_of(std::int64_t n, std::int64_t cells, std::int64_t cap) {
     return std::min(cap, std::max<std::int64_t>(1, n / std::max<std::int64_t>(cells, 1)));
 }
@@ -573,10 +609,51 @@ struct eg_plane_s {
 namespace eagle {
 namespace door {
 
+/** @brief The finished counter eagle makes for a finishing unit: one cell of the width the unit's counter slot states (4 bytes:
+ *  UINT32, a unit of 4-byte addresses; 8: UINT64, a unit of 8-byte addresses). The unit adds into it; the door reads and sets it
+ *  at that width. */
+class FinishCell {
+public:
+    /** @brief The cell's width: 4 or 8 bytes. */
+    void set_bytes(std::size_t bytes) { bytes_ = bytes; }
+    std::size_t bytes() const { return bytes_; }
+    void* data() { return cell_; }
+    const void* data() const { return cell_; }
+    /** @brief The count, read at the cell's width. */
+    operator std::int64_t() const {
+        if (bytes_ == 8) {
+            std::uint64_t v = 0;
+            std::memcpy(&v, cell_, sizeof(v));
+            return static_cast<std::int64_t>(v);
+        }
+        std::uint32_t v = 0;
+        std::memcpy(&v, cell_, sizeof(v));
+        return v;
+    }
+    /** @brief Set the count to @p count (0 up to the cell's range), written at the cell's width. */
+    FinishCell& operator=(std::int64_t count) {
+        if (bytes_ == 8) {
+            const std::uint64_t v = static_cast<std::uint64_t>(count);
+            std::memcpy(cell_, &v, sizeof(v));
+        } else {
+            const std::uint32_t v = static_cast<std::uint32_t>(count);
+            std::memcpy(cell_, &v, sizeof(v));
+        }
+        return *this;
+    }
+
+private:
+    alignas(8) unsigned char cell_[8] = {};
+    std::size_t bytes_ = 4;
+};
+
 /** @brief What a SEGMENTED plan keeps between launches: the planes eagle makes for the group and the sort of the last launch. */
 struct SegState {
     std::vector<std::int64_t> offsets;        ///< the k+1 run offsets of the live samples
-    std::vector<std::int64_t> cls;            ///< the class of the sample at each slot of the arrangement
+    std::vector<unsigned char> cls;           ///< the class of the sample at each slot of the arrangement, cls_bytes each
+    std::size_t cls_bytes = 8;                ///< the width of the class slot the unit states: 4 (int32) or 8 (int64)
+    /** @brief The class at slot @p i of the arrangement. */
+    std::int64_t cls_at(std::size_t i) const { return index_at(cls.data(), cls_bytes, i); }
     std::vector<std::uint8_t> stale;          ///< dynamic: the samples whose branch moved, by slot of the arrangement
     std::vector<std::int32_t> perm;           ///< slot -> sample of the kept sort (empty: the identity)
     std::vector<std::int32_t> map;            ///< dynamic: the stale live slots the sweep runs over
@@ -639,6 +716,10 @@ struct eg_plan_s {
     eg_unit_s* unit = nullptr;
     eg_structure structure = EG_STRUCTURE_HOST_TEAM;
     std::int64_t n_samples = 0;
+    std::uint32_t samples32 = 0;              ///< n_samples as a UINT32 NSAMPLES slot (a unit of 4-byte addresses) holds it: set by
+                                              ///< eg_plan_new for a unit that reads one, after refusing a count above 2^32 - 1
+    std::uint64_t samples64 = 0;              ///< n_samples as a UINT64 NSAMPLES slot (a unit of 8-byte addresses) holds it: set by
+                                              ///< eg_plan_new after the holder check
     std::vector<eagle::exec::Partition> parts;
     std::vector<eagle::door::GemmCall> gemm;  ///< the unit's gemm calls with this plan's extents (empty: not a gemm unit)
     std::vector<Binding> bindings;            ///< one per slot; never resized after eg_plan_new
@@ -649,7 +730,7 @@ struct eg_plan_s {
     std::vector<eg_plane_s*> outs;            ///< a split unit: the cell plane eagle makes for each internal cell column (nullptr: the caller's)
     std::vector<eg_plane_s*> team;            ///< one eagle-made scratch plane per team plane of a split unit, one reference each
     std::vector<eg_plane_s*> group_scratch;   ///< one eagle-made plane per group scratch plane realised as a plane (``unit->group_record.scratch``, in order, the others skipped), one reference each
-    eg_plane_s* key_order = nullptr;          ///< a KEY group: the made int32 plane of the lanes in the stable order of their keys, one reference
+    eg_plane_s* key_order = nullptr;          ///< a KEY group: the made int32 plane of the samples in the stable order of their keys, one reference
     eg_plane_s* key_starts = nullptr;         ///< a KEY group: the made int32 plane of the first place of each key in ``key_order``, one reference
     eg_plane_s* fault = nullptr;              ///< a checked unit: the two int64 cells (slot ordinal, index) of the generated checks, one reference
     std::vector<eg_plane_s*> work;            ///< DEVICE: the two reduction work buffers of each cell component, one reference each
@@ -659,7 +740,7 @@ struct eg_plan_s {
     mutable eagle::door::SegState seg;        ///< a SEGMENTED plan: its planes and sort
     /** @brief DEVICE: the scratch planes of SEGMENTED member @p mi, the unit @p m: the planned unit's are ``team``, another member's ``segteam``. */
     const std::vector<eg_plane_s*>& seg_team(const eg_unit_s& m, std::size_t mi) const { return &m == unit ? team : segteam[mi]; }
-    std::uint32_t finished = 0;               ///< the eagle-made finished counter of a finishing unit
+    eagle::door::FinishCell finished;         ///< the eagle-made finished counter of a finishing unit, at its counter slot's width
     std::int64_t steps_word = 0;              ///< eagle's own steps word of an AUTO unit, read when the caller binds none (`steps_cell`)
     std::uint64_t device_counter = 0;         ///< DEVICE with a finish: the device cell of the finished counter
     std::uint64_t device_steps = 0;           ///< DEVICE with steps AUTO: eagle's own device int64 steps word (`steps_cell`)
@@ -677,13 +758,19 @@ struct eg_plan_s {
 namespace eagle {
 namespace door {
 
+/** @brief The sample count an NSAMPLES slot @p slot of a unit @p plan runs reads, in the slot's own width: the 64-bit count for a
+ *  UINT64 slot (a unit of 8-byte addresses), else the checked 32-bit one (a UINT32 slot, a unit of 4-byte addresses). */
+inline const void* nsamples_param(const eg_plan_s& plan, const SlotFacts& slot) {
+    return slot.dtype == EG_DTYPE_UINT64 ? static_cast<const void*>(&plan.samples64) : static_cast<const void*>(&plan.samples32);
+}
+
 /** @brief The cells of the plane an ordered scatter stage @p st adds into: the elements of the caller's plane bound to its target slot. */
 inline std::int64_t scatter_cells(const eg_plan_s& plan, const StageFacts& st) {
     return elements(plan.bindings[static_cast<std::size_t>(st.of_slot)].plane->tensor->dl_tensor);
 }
 
 /** @brief The blocks team stage @p st of the split plan @p plan is launched over, on the host and the device: one per group of
- *  each key, one per cell or per chunk of an ordered scatter, else as many as hold the lanes. */
+ *  each key, one per cell or per chunk of an ordered scatter, else as many as hold the samples. */
 inline std::int64_t team_blocks(const eg_plan_s& plan, const StageFacts& st) {
     if (st.grid == EG_GRID_KEYS) return key_count(*plan.unit, plan.unit->keyed[static_cast<std::size_t>(st.keyed)], plan.n_samples) * st.groups;
     if (st.grid == EG_GRID_TARGETS) return scatter_cells(plan, st);
@@ -722,7 +809,7 @@ struct ActiveState {
     std::int64_t every_steps = 1;             ///< steps between two compactions
     std::vector<std::int32_t> map;            ///< ascending live slots; never resized (plans point into it)
     std::uint32_t count = 0;                  ///< the live prefix launched
-    std::uint32_t done_at_last = 0;           ///< the finished count at the last compaction
+    std::int64_t done_at_last = 0;            ///< the finished count at the last compaction
     bool reorder = false;                     ///< EG_RUN_REORDER over at least MIN_REORDER_SPAN samples
     double theta = 0.0;
     std::vector<std::int32_t> perm, inv;      ///< slot -> sample and sample -> slot, while reordered
@@ -730,8 +817,8 @@ struct ActiveState {
     bool fire = false;                        ///< the last compaction found a reorder worth running
     std::int64_t compactions = 0, reorders = 0, restored_at = 0;
     int threads = 0;                          ///< the host threads a compaction uses, set by the run; 0: the default budget
-    std::vector<std::uint64_t> scratch;       ///< the compaction's working memory, kept between compactions and grown with the lane count
-    std::vector<std::uint8_t> narrowed;       ///< a mask wider than a byte, one byte per lane, kept between compactions
+    std::vector<std::uint64_t> scratch;       ///< the compaction's working memory, kept between compactions and grown with the sample count
+    std::vector<std::uint8_t> narrowed;       ///< a mask wider than a byte, one byte per sample, kept between compactions
 };
 
 }  // namespace door
@@ -820,11 +907,16 @@ struct eg_runner_s {
 namespace eagle {
 namespace door {
 
+/** @brief Marks a handle of eg_stream_new: bit 63, which no driver pointer has. */
+inline constexpr std::uint64_t kMadeStreamTag = std::uint64_t{ 1 } << 63;
+
 /**
  * @brief The stream in scope of one context: a fact of the calling thread, so two threads that each call eg_stream_use
  * and then launch never put a launch on each other's stream. A thread that has not set one reads the context's own
- * stream. Assigning the context's own stream (or 0) puts the thread back on the default. A thread's entry for a context
- * stays until it sets that context's default again; it holds two integers.
+ * stream. Assigning the context's own stream (or 0) puts the thread back on the default. A stream the library made is kept
+ * by its handle and looked up when read: once any thread has freed it, every thread that had it in scope reads the
+ * context's own stream. A thread's entry for a context stays until it sets that context's default again; it holds two
+ * integers.
  */
 class ThreadStream {
 public:
@@ -833,6 +925,8 @@ public:
     ThreadStream& operator=(std::uint64_t stream);
     /** The stream a thread reads before it sets one (the context's own); also drops the calling thread's entry. */
     void set_default(std::uint64_t stream);
+
+    std::unordered_map<std::uint64_t, std::uint64_t> made;    ///< eg_stream_new handle (kMadeStreamTag set) -> its CUstream, while it lives
 
 private:
     std::uint64_t serial_;                    ///< names this context's entry in every thread's table
@@ -844,10 +938,9 @@ struct DeviceState {
     std::int32_t ordinal = -1;                ///< -1: a host-only context
     int handle = 0;                           ///< the driver's device (a CUdevice)
     std::uint64_t context = 0;                ///< its primary context (a CUcontext), retained while the context lives
-    ThreadStream stream;                      ///< the stream in scope for the calling thread (a CUstream): eagle's own, a queue of eg_stream_new, or the caller's (eg_stream_use)
+    ThreadStream stream;                      ///< the stream in scope for the calling thread (a CUstream): the context's own, a queue of eg_stream_new, or the caller's (eg_stream_use)
     std::uint64_t capture_stream = 0;         ///< made on the first capture of work on the driver's default stream, destroyed with the context
-    std::uint64_t own_stream = 0;             ///< eagle's own stream, destroyed with the context
-    std::unordered_map<std::uint64_t, std::uint64_t> made_streams;   ///< eg_stream_new handle (bit 63 set, never a driver pointer) -> its CUstream
+    std::uint64_t own_stream = 0;             ///< the stream with nothing in scope: the driver's default stream, never destroyed
     std::unordered_set<std::uint64_t> adopted_streams;               ///< raw streams the caller passed to eg_stream_use (never destroyed here)
     std::unordered_map<const void*, std::uint64_t> events;           ///< eg_event handle -> its CUevent (device/Device.cpp)
     struct ScanState {
@@ -949,43 +1042,47 @@ struct Owed {
 };
 
 /**
- * @brief Keeps a host table's run (``eagle_host_table_run``, from any thread,
- * outside the context lock) and a rebinding of a plan
- * (``eg_bind``, ``eg_clear``, under the lock) from overlapping: the binding
- * storage a table's launches read is rewritten in place.
+ * @brief Keeps a host table's runs (``eagle_host_table_run`` and
+ * ``eagle_host_table_run_range``, from any thread, outside the context lock)
+ * and a rebinding of a plan (``eg_bind``, ``eg_clear``, under the lock) from
+ * overlapping: the binding storage a table's launches read is rewritten in
+ * place.
  *
- * ``state`` counts the table runs inside, or is -1 while a rebinding runs. A
- * run enters while no rebinding runs and never waits for one to start (a run of
- * several threads waits at its own barrier for threads that have not entered
- * yet, so a late thread must still get in); a rebinding waits until no run is
- * inside. A run that finds a rebinding in progress, or finds its plans rebound,
- * is STALE.
+ * One word holds both: the high bit closes the gate, the low bits count the
+ * runs inside. A rebinding first closes the gate (one atomic or), so a run
+ * that tries to enter after that fails and answers STALE; then it waits for
+ * the runs already inside to leave. So it waits for at most one run per
+ * thread, never behind a stream of new ones. Only one rebinding runs at a
+ * time: each runs under the context lock. No run waits for another (the door
+ * is built without OpenMP, so a run is no team barrier), so a run refused at
+ * the closed gate leaves no thread inside waiting for it.
  */
 class TableGate {
 public:
-    /** @brief Enter a run: false while a rebinding runs. */
+    /** @brief Enter a run: false while the gate is closed. */
     bool enter() noexcept
     {
-        int s = state_.load();
-        while (s >= 0)
-            if (state_.compare_exchange_weak(s, s + 1))
+        std::uint32_t s = state_.load(std::memory_order_relaxed);
+        while ((s & closed_) == 0)
+            if (state_.compare_exchange_weak(s, s + 1,
+                    std::memory_order_acquire, std::memory_order_relaxed))
                 return true;
         return false;
     }
-    void leave() noexcept { state_.fetch_sub(1); }
-    /** @brief Wait until no run is inside, then keep new runs out. */
-    void begin_rebinding() noexcept
+    void leave() noexcept { state_.fetch_sub(1, std::memory_order_release); }
+    /** @brief Keep new runs out, then wait until no run is inside. */
+    void close() noexcept
     {
-        int idle = 0;
-        while (!state_.compare_exchange_weak(idle, -1)) {
-            idle = 0;
+        state_.fetch_or(closed_, std::memory_order_relaxed);
+        while (state_.load(std::memory_order_acquire) != closed_)
             std::this_thread::yield();
-        }
     }
-    void end_rebinding() noexcept { state_.store(0); }
+    /** @brief Let runs in again. */
+    void open() noexcept { state_.store(0, std::memory_order_release); }
 
 private:
-    std::atomic<int> state_{ 0 };
+    static constexpr std::uint32_t closed_ = 1u << 31;
+    std::atomic<std::uint32_t> state_{ 0 };
 };
 
 /** @brief A rebinding of a plan's slots in progress: no table run overlaps it.
@@ -995,9 +1092,9 @@ public:
     explicit TableRebinding(TableGate& gate) noexcept
         : gate_(gate)
     {
-        gate_.begin_rebinding();
+        gate_.close();
     }
-    ~TableRebinding() { gate_.end_rebinding(); }
+    ~TableRebinding() { gate_.open(); }
     TableRebinding(const TableRebinding&)            = delete;
     TableRebinding& operator=(const TableRebinding&) = delete;
 
@@ -1019,12 +1116,22 @@ struct eagle::door::Context {
     eg_ctx_s* head = nullptr; ///< the caller's handle of this context;
                               ///< ``eg_ctx_free`` tombstones it
     long pid = 0;                             ///< the process that made the context
-    /// One call runs at a time; a second thread waits here (never taken in a forked child).
+    /// One call runs at a time; a second thread waits here (never taken in a
+    /// forked child).
     ///
-    /// The lock rule, stated once: the door never runs code a caller gave it while it holds `lock`, except the callback
-    /// of a host node, which is the work of the call that runs it. A deleter or a ``release`` is not work of the call: it
-    /// is linked into `owed` and run by `Hold` after the unlock. A thread that waits for `lock` may hold any lock the
-    /// caller's code takes (the interpreter lock of a Python caller), and the deleter may wait for exactly that lock.
+    /// The lock rule, stated once: the door never runs code a caller gave it
+    /// while it holds `lock`, except the callback of a host node, which is the
+    /// work of the call that runs it. A deleter or a ``release`` is not work of
+    /// the call: it is linked into `owed` and run by `Hold` after the unlock. A
+    /// thread that waits for `lock` may hold any lock the caller's code takes
+    /// (the interpreter lock of a Python caller), and the deleter may wait for
+    /// exactly that lock.
+    ///
+    /// LOCK ORDER: `lock` is never held with the unit library table's lock
+    /// (``library_lock``, Unit.cpp), and neither is held across dlopen or
+    /// dlclose: a unit library is opened before ``eg_unit_load`` takes `lock`
+    /// (``LibraryOpening``) and closed through `owed`, so its constructors and
+    /// destructors may call the door.
     std::mutex lock;
     eagle::door::TableGate
         table_gate; ///< host table runs against eg_bind and eg_clear: the one
@@ -1234,7 +1341,7 @@ eg_status call(eg_ctx* head, F&& body, bool in_child = false,
 }
 
 /** @brief The rows of a unit's cells that a launch over the samples [@p base, @p end) wrote: [first, end) in rows of
- *  ``cell_row`` samples; empty when the launch ran no lane. A cell is the reduction over the rows written. */
+ *  ``cell_row`` samples; empty when the launch ran no sample. A cell is the reduction over the rows written. */
 inline std::pair<std::int64_t, std::int64_t> rows_written(const eg_plan_s& plan, std::int64_t base, std::int64_t end) {
     const std::int64_t row = plan.unit->cell_row;
     if (end <= base || row < 1) return { 0, 0 };
@@ -1309,9 +1416,10 @@ void check_member(const std::unordered_set<H*>& set, const H* handle,
                   "another context)");
 }
 
-/** @brief How many replays by holders (a runner's loop, a graph's launch) this
- * thread is inside: a handle the caller freed that a holder keeps is refused to
- * a caller's entry, never to the holder's replay of it. */
+/** @brief How many calls by holders (a runner's loop, a graph's launch, the plans
+ * a runner or a reverse makes of the units it holds) this thread is inside: a
+ * handle the caller freed that a holder keeps is refused to a caller's entry,
+ * never to the holder's own call on it. */
 inline thread_local int replay_depth = 0;
 struct Replay {
     Replay() { ++replay_depth; }
@@ -1323,6 +1431,12 @@ struct Replay {
 /** @brief ``check_member``, and refuse a handle the caller freed that a holder
  * (a graph, a runner, a plan) still keeps alive: every entry of the caller
  * checks its handles with this; the holders' own replays do not go through it.
+ *
+ * Plan-held planes: a plane bound into a plan is the plan's own until
+ * ``eg_plan_free`` or a rebind of that slot, so the plan's launches, folds,
+ * key sorts, waits and counters read it whatever the caller's reference, and
+ * never through this check (host::reduce_of, host::order_of); only a handle a
+ * caller hands to an entry is checked here.
  */
 template<class H>
 void check_handle(const std::unordered_set<H*>& set, const H* handle,
@@ -1348,7 +1462,32 @@ eg_status error_read(eg_ctx* ctx, char* buf, std::size_t cap, std::size_t* len) 
 void ctx_free_all(Context& ctx);
 bool ctx_close(Context& ctx);
 void ctx_info(Context& ctx, struct eg_ctx_info* out);
-void unit_load(Context& ctx, const eg_unit_load_desc* desc, eg_unit** out);
+/**
+ * @brief The unit library of one eg_unit_load, opened before the call takes the
+ * context's lock: a library's constructors are foreign code that may call the
+ * door (the lock order at ``library_lock``, Unit.cpp). It opens only when the
+ * call will run its body (a live context this thread is not inside, not a
+ * forked child's, a request that reads); the body takes the library or the
+ * open's refusal, and a library it did not take is closed when this object
+ * ends, after the call has opened the context's lock.
+ */
+class LibraryOpening {
+public:
+    LibraryOpening(
+        eg_ctx* head, const eg_unit_load_desc* desc, eg_unit** out) noexcept;
+    ~LibraryOpening();
+    LibraryOpening(const LibraryOpening&)            = delete;
+    LibraryOpening& operator=(const LibraryOpening&) = delete;
+    /** @brief The opened library, from now on the caller's to close; else the
+     * open's refusal. */
+    void* take();
+
+private:
+    void* library_ = nullptr;
+    std::optional<Refusal> refusal_;
+};
+void unit_load(Context& ctx, const eg_unit_load_desc* desc, eg_unit** out,
+    LibraryOpening& opening);
 void unit_release(Context& ctx, eg_unit_s* unit);
 /** @brief Why the caller may not bind slot @p slot of @p unit: the tail of the
  * refusal ("is the finished counter: ..."), or NULL when the caller may bind
@@ -1368,6 +1507,7 @@ void unit_slot_names(Context& ctx, const eg_unit_s* unit, std::int32_t cap,
 void close_library(void* library);
 void plane_wrap(Context& ctx, DLManagedTensorVersioned* tensor, eg_plane** out);
 void plane_release(Context& ctx, eg_plane_s* plane);
+void plane_end(Context& ctx, eg_plane_s* plane);
 eg_plane_s* make_plane(Context& ctx, const DLDataType& dtype,
     std::vector<std::int64_t> shape, bool device = false, bool pinned = false,
     bool zero = true);
@@ -1386,21 +1526,24 @@ void plan_counters(Context& ctx, const eg_plan_s* plan,
     std::int32_t* n_mix);
 /** @brief The steps word of an AUTO plan (its unit has ``finish.steps_slot``): the caller's bound plane, else eagle's own cell (a DEVICE plan's is a device address). */
 void* steps_cell(const eg_plan_s& plan);
+/** @brief The value of a host plan's steps word, read at the width its steps slot states. */
+std::int64_t steps_of(const eg_plan_s& plan);
+/** @brief Set a host plan's steps word to @p steps, written at the width its steps slot states. */
+void set_steps(eg_plan_s& plan, std::int64_t steps);
 void check_bound(const eg_plan_s& plan);
 void bind(Context& ctx, eg_plan_s* plan, const eg_bind_desc* desc);
 void unbind(Context& ctx, eg_plan_s* plan, std::int32_t n_slots,
     const std::int32_t* slots);
-/** @brief The 8-byte banded cell of @p x; a value outside the band is refused
- * with aether's reason, naming @p what. */
-std::uint64_t banded_cell(double x, const std::string& what);
+/** @brief Writes the emulated cell of @p x (``cell_bytes`` bytes, no alignment) at @p out; a value the precision cannot
+ * hold is refused with aether's reason, after @p what. */
+void emulated_cell(double x, const std::string& what, void* out);
 void clear(Context& ctx, eg_plan_s* plan, std::int32_t n_slots,
     const std::int32_t* slots);
 void set_count(Context& ctx, eg_plan_s* plan, std::uint32_t m);
-void banded_pack(
-    Context& ctx, const double* in, std::uint64_t* out, std::uint64_t n);
-void banded_unpack(
-    Context& ctx, const std::uint64_t* in, double* out, std::uint64_t n);
-void banded_pack_scalar(Context& ctx, double x, std::uint64_t* out);
+void emulated_layout(Context& ctx, std::uint32_t* cell_bytes, std::uint32_t* partial_bytes);
+void emulated_pack(Context& ctx, const double* in, std::uint64_t n, void* out, std::uint64_t out_bytes);
+void emulated_unpack(Context& ctx, const void* in, std::uint64_t in_bytes, double* out, std::uint64_t n);
+void emulated_pack_scalar(Context& ctx, double x, void* out, std::uint64_t out_bytes);
 void bind_raw(eg_plan_s& plan, int slot, void* data, std::uint64_t count);
 /** @brief The sample count the plane @p t bound at @p slot of @p plan states in its handle or mirror (eg_bind's rule). */
 std::uint64_t bound_count(const eg_plan_s& plan, int slot, const DLTensor& t);

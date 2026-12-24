@@ -127,6 +127,8 @@ Node host_node_check(Context& ctx, eg_host_node_s* node, std::int32_t n_planes,
         check_handle(ctx.planes, planes[i], at.c_str());
         if (access[i] < EG_ACCESS_READ || access[i] > (EG_ACCESS_READ | EG_ACCESS_WRITE))
             refuse(EG_BAD_REQUEST, at + ": access " + std::to_string(access[i]) + " is not EG_ACCESS_READ (1), EG_ACCESS_WRITE (2) or both (3)");
+        if (!compact(planes[i]->tensor->dl_tensor))
+            refuse(EG_BAD_REQUEST, at + ": the array must be contiguous (a host step refuses a strided array; pass a contiguous copy)");
         host::check_access(
             *planes[i], (access[i] & EG_ACCESS_WRITE) != 0, at.c_str());
         for (std::int32_t k = 0; k < i; ++k)
