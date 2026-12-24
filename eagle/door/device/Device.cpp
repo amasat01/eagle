@@ -930,13 +930,6 @@ eg_gnode_kind gnode_kind_of(Node::Kind k) {
     }
 }
 
-/** @brief How a unit slot's role touches its plane (graph::PlaneRef access: 0 read, 1 write, 2 in place); -1: not a plane. */
-int slot_access(std::int32_t role) {
-    if (role == EG_ROLE_MUTABLE || role == EG_ROLE_TERMINATED) return 2;
-    if (reads_role(role)) return 0;
-    return writes_role(role) ? 1 : -1;
-}
-
 /** @brief Record the call of kind @p kind that touches @p uses in the shape of the recording on @p ctx (none: nothing). */
 int note_node(Context& ctx, eg_gnode_kind kind, const std::string& label,
     std::vector<PlaneUse> uses, const std::string& unit = "",
@@ -2816,7 +2809,7 @@ void device_record_launch(Context& ctx, eg_plan_s& plan)
         refuse(EG_NOT_WRITTEN, who + "an ordered scatter inside a conditional of a device recording is not written: its check is a host step");
     std::vector<PlaneUse> uses;
     for (std::size_t i = 0; i < plan.bindings.size(); ++i)
-        uses.push_back({ plan.bindings[i].plane, slot_access(u.slots[i].role), static_cast<int>(i), u.slots[i].name });
+        uses.push_back({ plan.bindings[i].plane, slot_access(u, i), static_cast<int>(i), u.slots[i].name });
     NodeFacts facts;
     facts.n_samples = plan.n_samples;
     const int shape_node = note_node(ctx, EG_GNODE_LAUNCH, "eg_launch of unit '" + u.name + "'", std::move(uses), u.name, facts);
@@ -2851,7 +2844,7 @@ void device_record_run(Context& ctx, eg_runner_s* runner)
     std::vector<PlaneUse> uses;
     for (const eg_plan_s* plan : runner->plans)
         for (std::size_t i = 0; i < plan->bindings.size(); ++i)
-            uses.push_back({ plan->bindings[i].plane, slot_access(plan->unit->slots[i].role), static_cast<int>(i), plan->unit->slots[i].name });
+            uses.push_back({ plan->bindings[i].plane, slot_access(*plan->unit, i), static_cast<int>(i), plan->unit->slots[i].name });
     NodeFacts facts;
     facts.n_plans = static_cast<std::int32_t>(runner->plans.size());
     facts.n_samples = runner->plans.front()->n_samples;

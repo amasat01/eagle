@@ -9,6 +9,8 @@
  */
 #include "pair_util.h"
 
+#include "plugin/graph_handoff.h"
+
 #include <math.h>
 #include <stdlib.h>
 
@@ -4539,6 +4541,119 @@ static void partial_store_row(struct rig* r, enum partial_case which, const char
     release(r);
 }
 
+/* A mask is read by every launch that has one and written only by a finishing launch: mscale (y = 2 x where the mask t is clear)
+ * reads it, retire marks it. Two readers may sit in two branches of a fork; a branch that marks beside one that reads, in either
+ * order, or two that mark, race. In recording order two readers have no edge between them and each has a WAR edge to the marker. */
+static void shared_mask_rows(struct rig* r) {
+    eg_ctx* ctx = r->ctx;
+    double x[N], y1[N] = { 0 }, y2[N] = { 0 }, z[N] = { 0 }, one[N], gx[N], want_z[N], want_g[N], left[N], left2[N];
+    uint8_t t[N];
+    struct tensor tx, t1, t2, tz, tone, tgx, tt, tl, tl2;
+    for (int i = 0; i < N; ++i) {
+        x[i] = 0.75 - 0.2 * i;
+        t[i] = i == 1 || i == 4;
+        one[i] = 1.0, left[i] = left2[i] = 9.0, gx[i] = -7.0;
+        want_z[i] = t[i] ? 0.0 : 4.0 * x[i] * x[i];
+        want_g[i] = t[i] ? 0.0 : 8.0 * x[i];
+    }
+    eg_plane *px = mk(r, &tx, N, x), *p1 = mk(r, &t1, N, y1), *p2 = mk(r, &t2, N, y2), *pz = mk(r, &tz, N, z);
+    eg_plane *pone = mk(r, &tone, N, one), *pgx = mk(r, &tgx, N, gx), *pt = mk_typed(r, &tt, N, t, kDLBool, 8);
+    eg_plane *pl = mk(r, &tl, N, left), *pl2 = mk(r, &tl2, N, left2);
+    eg_unit *mscale = load(r, "mscale", 0x2b), *mscale_vjp = load(r, "mscale_vjp", 0x2c), *retire = load(r, "retire", 0x30);
+    eg_unit *mul2 = load(r, "mul2", 0x14), *mul2_vjp = load(r, "mul2_vjp", 0x15);
+    eg_plane *a1[] = { px, pt, p1 }, *a2[] = { px, pt, p2 }, *b[] = { p1, p2, pz }, *m1[] = { pl, pt }, *m2[] = { pl2, pt };
+    eg_plan *f1 = plan_with(r, mscale, 3, a1, NULL), *f2 = plan_with(r, mscale, 3, a2, NULL), *join = plan_with(r, mul2, 3, b, NULL);
+    eg_plan *mark = plan_with(r, retire, 2, m1, NULL), *mark2 = plan_with(r, retire, 2, m2, NULL);
+    const int made = f1 && f2 && join && mark && mark2;
+    const struct eg_node_vjp vjps[]
+        = { { sizeof(struct eg_node_vjp), 0, mscale_vjp },
+              { sizeof(struct eg_node_vjp), 1, mscale_vjp },
+              { sizeof(struct eg_node_vjp), 2, mul2_vjp } };
+    eg_graph* g = NULL;
+    up(r);
+    int ok = made && eg_record_begin(ctx) == EG_OK && eg_record_fork_begin(ctx) == EG_OK && eg_launch(ctx, f1, NULL) == EG_OK &&
+             eg_record_fork_branch(ctx) == EG_OK && eg_launch(ctx, f2, NULL) == EG_OK && eg_record_fork_end(ctx) == EG_OK;
+    if (made && !ok) (void)reason_has(ctx, "\1");    /* prints the refusal */
+    ok = ok && eg_launch(ctx, join, NULL) == EG_OK && end_diff(ctx, 3, vjps, &g) == EG_OK && eg_graph_launch(ctx, g) == EG_OK;
+    eg_plane *in[] = { px }, *gr[] = { pgx };
+    ok = ok && reverse(ctx, g, pz, pone, 1, in, gr) == EG_OK;
+    down(r);
+    verdict(r, ok && close_to(z, want_z, N) && close_to(gx, want_g, N),
+            "two branches that only read one mask: accepted, z = 4 x^2 and dz/dx = 8 x for the live samples, 0 for the masked ones");
+    if (!ok) (void)eg_record_abort(ctx);
+    if (g) eg_graph_free(ctx, g);
+
+    eg_plan* const pairs[3][2] = { { f1, mark }, { mark, f1 }, { mark, mark2 } };
+    ok = made;
+    for (int k = 0; k < 3; ++k) {
+        ok = ok && eg_record_begin(ctx) == EG_OK && eg_record_fork_begin(ctx) == EG_OK && eg_launch(ctx, pairs[k][0], NULL) == EG_OK &&
+             eg_record_fork_branch(ctx) == EG_OK && eg_launch(ctx, pairs[k][1], NULL) == EG_OK &&
+             refused(eg_record_fork_end(ctx), EG_BAD_REQUEST, ctx, "slot 't' of different branches");
+        (void)eg_record_abort(ctx);
+    }
+    verdict(r, ok, "a branch that marks a mask beside one that reads it, in either order, and two that mark it: each refused as a race over slot 't'");
+
+    ok = made && eg_record_begin(ctx) == EG_OK && eg_record_fork_begin(ctx) == EG_OK && eg_launch(ctx, f1, NULL) == EG_OK &&
+         eg_record_fork_branch(ctx) == EG_OK && refused(eg_record_wait(ctx, 1, &pt), EG_BAD_REQUEST, ctx, "is written by no earlier sibling branch");
+    (void)eg_record_abort(ctx);
+    verdict(r, ok, "a wait that names a mask the earlier branch only reads: refused, nothing writes it");
+
+    eg_graph* line = NULL;
+    struct eg_graph_description d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    ok = made && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, f1, NULL) == EG_OK && eg_launch(ctx, f2, NULL) == EG_OK &&
+         eg_launch(ctx, mark, NULL) == EG_OK && eg_record_end(ctx, NULL, &line) == EG_OK && eg_graph_describe(ctx, line, &d) == EG_OK &&
+         d.n_nodes == 3;
+    int access[3] = { 0, 0, 0 }, war = 0, between = 0;
+    for (int i = 0; ok && i < 3; ++i)
+        for (int j = 0; j < d.nodes[i].n_planes; ++j)
+            if (d.nodes[i].planes[j] == pt) access[i] = d.nodes[i].access[j];
+    for (int e = 0; ok && e < d.n_edges; ++e) {
+        between += d.edges[e].from == 0 && d.edges[e].to == 1;
+        war += d.edges[e].kind == EG_GEDGE_WAR && d.edges[e].to == 2 && d.edges[e].plane == pt;
+    }
+    verdict(r, ok && access[0] == 1 && access[1] == 1 && access[2] == 3 && between == 0 && war == 2,
+            "a description states a mask read by the launches that only read it and read and written by the one that marks it: no edge between the readers, a WAR edge from each to the marker");
+    if (line) eg_graph_free(ctx, line);
+    eg_plan_free(ctx, f1);
+    eg_plan_free(ctx, f2);
+    eg_plan_free(ctx, join);
+    eg_plan_free(ctx, mark);
+    eg_plan_free(ctx, mark2);
+    release(r);
+}
+
+/* The host table of two launches whose masks are overlapping views one sample apart, each only read: no launch writes what
+ * another reads, so a caller's thread may run a sample range of it. */
+static void shifted_mask_range_row(struct rig* r) {
+    eg_ctx* ctx = r->ctx;
+    double x[N], y1[N], y2[N], want1[N], want2[N];
+    uint8_t t[N + 1];
+    struct tensor tx, t1, t2, ta, tb;
+    for (int i = 0; i <= N; ++i) t[i] = i == 1 || i == 4;
+    for (int i = 0; i < N; ++i) {
+        x[i] = 0.75 - 0.2 * i, y1[i] = y2[i] = -7.0;
+        want1[i] = t[i] ? -7.0 : 2.0 * x[i], want2[i] = t[i + 1] ? -7.0 : 2.0 * x[i];
+    }
+    eg_plane *px = mk(r, &tx, N, x), *p1 = mk(r, &t1, N, y1), *p2 = mk(r, &t2, N, y2);
+    eg_plane *pa = mk_typed(r, &ta, N, t, kDLBool, 8), *pb = mk_typed(r, &tb, N, t + 1, kDLBool, 8);
+    eg_unit* mscale = load(r, "mscale", 0x2b);
+    eg_plane *a1[] = { px, pa, p1 }, *a2[] = { px, pb, p2 };
+    eg_plan *f1 = plan_in(r, EG_STRUCTURE_HOST_TEAM, mscale, 3, a1, NULL), *f2 = plan_in(r, EG_STRUCTURE_HOST_TEAM, mscale, 3, a2, NULL);
+    eg_graph* g = NULL;
+    const void* table = NULL;
+    int ok = f1 && f2 && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, f1, NULL) == EG_OK && eg_launch(ctx, f2, NULL) == EG_OK &&
+             eg_record_end(ctx, NULL, &g) == EG_OK && eg_graph_host_table(ctx, g, &table) == EG_OK;
+    ok = ok && eagle_host_table_run_range((const eagle_host_table*)table, 0, N) == EAGLE_HOST_TABLE_OK;
+    verdict(r, ok && close_to(y1, want1, N) && close_to(y2, want2, N),
+            "the host table of two launches that only read overlapping masks one sample apart runs as a sample range");
+    if (g) eg_graph_free(ctx, g);
+    eg_plan_free(ctx, f1);
+    eg_plan_free(ctx, f2);
+    release(r);
+}
+
 static void partial_store_rows(struct rig* r) {
     partial_store_row(r, MASKED, "a store that skips masked samples passes the adjoint of the elements it left to the earlier writer");
     partial_store_row(r, KEYED, "a keyed store passes the adjoint of the elements no key names to the earlier writer");
@@ -5352,6 +5467,8 @@ int main(int argc, char** argv) {
     leaf_rows(&host, &u);
     int_read_rows(&host, &u);
     partial_store_rows(&host);
+    shared_mask_rows(&host);
+    shifted_mask_range_row(&host);
     set_rows(&host);
     finished_winner_row(&host, 0);
     finished_winner_row(&host, 1);
@@ -5377,6 +5494,7 @@ int main(int argc, char** argv) {
         leaf_rows(&dev, &du);
         int_read_rows(&dev, &du);
         partial_store_rows(&dev);
+        shared_mask_rows(&dev);
         add_rows(&dev, &du);
         run_rows(&dev, &du);
         host_node_rows(&dev, &du);

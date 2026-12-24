@@ -91,6 +91,34 @@ struct eg_recording_s {
 namespace eagle {
 namespace door {
 
+bool marks_finished(const eg_unit_s& u, std::size_t slot)
+{
+    if (u.slots[slot].role != EG_ROLE_TERMINATED)
+        return false;
+    if (u.finish.present
+        && u.finish.mask_slot == static_cast<std::int32_t>(slot))
+        return true;
+    if (!u.seg.present || u.seg.mask_slot != static_cast<std::int32_t>(slot))
+        return false;
+    const auto finishes = [](const eg_unit_s* m) {
+        return m != nullptr && m->finish.present;
+    };
+    return finishes(u.seg.classify) || finishes(u.seg.sweep)
+        || std::any_of(u.seg.branches.begin(), u.seg.branches.end(), finishes);
+}
+
+int slot_access(const eg_unit_s& u, std::size_t slot)
+{
+    const std::int32_t role = u.slots[slot].role;
+    if (role == EG_ROLE_TERMINATED)
+        return marks_finished(u, slot) ? 2 : 0;
+    if (role == EG_ROLE_MUTABLE)
+        return 2;
+    if (reads_role(role))
+        return 0;
+    return writes_role(role) ? 1 : -1;
+}
+
 namespace {
 
 /** @brief What a replay of an EG_RECORD_DIFF graph keeps for the reverse: the copies before each leaf and what each test saw. */
@@ -130,13 +158,6 @@ std::string describe(const Node& n) {
     return "a host step";
 }
 
-/** @brief How a slot of role @p role touches its plane: 0 read, 1 write, 2 in place (graph::PlaneRef access); -1: not a plane. */
-int slot_access(std::int32_t role) {
-    if (role == EG_ROLE_MUTABLE || role == EG_ROLE_TERMINATED) return 2;
-    if (reads_role(role)) return 0;
-    return writes_role(role) ? 1 : -1;
-}
-
 /** @brief The planes @p n touches: one per bound plane of each launch, and the named planes of the other calls. */
 std::vector<PlaneUse> uses_of(const Node& n) {
     std::vector<PlaneUse> uses;
@@ -145,7 +166,7 @@ std::vector<PlaneUse> uses_of(const Node& n) {
     };
     const auto add_plan = [&](const eg_plan_s& plan) {
         for (std::size_t s = 0; s < plan.bindings.size(); ++s)
-            add(plan.bindings[s].plane, plan.unit->slots[s].name.c_str(), slot_access(plan.unit->slots[s].role), static_cast<int>(s));
+            add(plan.bindings[s].plane, plan.unit->slots[s].name.c_str(), slot_access(*plan.unit, s), static_cast<int>(s));
     };
     switch (n.kind) {
         case Node::Launch: add_plan(*n.plan); break;
@@ -986,7 +1007,7 @@ bool range_rule(
             if (slot.zeroed)
                 return false;
             const eg_plane_s* plane = plan->bindings[s].plane;
-            const int access        = slot_access(slot.role);
+            const int access        = slot_access(u, s);
             if (plane != nullptr && access >= 0)
                 planes.push_back({ &plane->tensor->dl_tensor, access >= 1,
                     per_sample_slot(slot) });

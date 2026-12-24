@@ -163,7 +163,7 @@ typedef int32_t eg_slot_role;
 #define EG_ROLE_LOOKUP 3      /**< a table indexed at run time; its length is the caller's */
 #define EG_ROLE_PLANE_OUT 4   /**< a plane the unit writes; runtime length. Without EG_SLOT_ZEROED the caller's plane is any compact plane of one dimension or more and its handle carries the trailing extent; with it the plane is an accumulate target (see EG_SLOT_ZEROED) */
 #define EG_ROLE_UNIFORM 5     /**< one value for all samples, by value */
-#define EG_ROLE_TERMINATED 8  /**< the mask that marks a sample finished */
+#define EG_ROLE_TERMINATED 8  /**< the mask that marks a sample finished: read at entry, and written only by a unit whose finish record names it (``eg_unit_finish.mask_slot``) */
 #define EG_ROLE_WIDE_IN 9     /**< several values per sample in; runtime length: as a PLANE_OUT slot that is not zeroed, a read clamps to the trailing extent */
 #define EG_ROLE_NSAMPLES 10   /**< the sample count, by value; eagle passes it */
 #define EG_ROLE_OUT 11        /**< a plain output plane */

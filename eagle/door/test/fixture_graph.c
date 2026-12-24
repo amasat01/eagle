@@ -32,7 +32,7 @@
  * y) zeroed where mscale stored 29 mscale_open_vjp  mscale_vjp without kept
  * 30 kset  y[key[i]] = 2 x[i] for key[i] >= 0, y a PLANE_OUT slot that is not
  * zeroed 31 kset_vjp  bar_x[i] = 2 bar_y[key[i]], kept zeroed at the keys
- * 32 retire  for a sample whose mask is clear: left -= 1, and the mask is set
+ * 32 retire  (finishing, steps 1) for a sample whose mask is clear: left -= 1, and the mask is set
  * once left <= 0
  * 33 kset_split_vjp  kset_vjp as a split unit: stage ksw 34 ksw  claims each
  * element for the lowest sample whose value has the bits of the element as kset
@@ -309,11 +309,15 @@ void kset_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n) 
         if (k >= 0) H(3)[k] = 0.0;
     }
 }
-/* slots: left, t */
+/* slots: left, t, finished */
 void retire_host(void* const* params, int64_t base, int64_t count, int64_t n) {
     (void)n;
+    eg_test_address* finished = (eg_test_address*)((const struct handle*)params[2])->data;
     for (int64_t i = base; i < base + count; ++i)
-        if (!MASK(1)[i] && (H(0)[i] -= 1.0) <= 0.0) MASK(1)[i] = 1;
+        if (!MASK(1)[i] && (H(0)[i] -= 1.0) <= 0.0) {
+            MASK(1)[i] = 1;
+            __atomic_fetch_add(finished, 1u, __ATOMIC_RELAXED);
+        }
 }
 static int same_bits(double a, double b) { return memcmp(&a, &b, sizeof(a)) == 0; }
 /* stage ksw, slots: key, x, y (as kset left it), win; win holds the lowest sample that claimed the element, unsigned, all ones before */
@@ -527,7 +531,16 @@ static const struct eg_unit_slot* const mscale_slots[] = { &s_x, &s_t, &s_y };
 static const struct eg_unit_slot* const mscale_vjp_slots[] = { &s_t, &s_bar_y, &s_bar_x, &s_kept };
 static const struct eg_unit_slot* const kset_slots[] = { &s_x, &s_at, &s_ky };
 static const struct eg_unit_slot* const kset_vjp_slots[] = { &s_at, &s_kbar, &s_bar_x, &s_kkept };
-static const struct eg_unit_slot* const retire_slots[] = { &s_left, &s_t };
+SLOT_T(s_finished, EG_ROLE_LOOKUP, EG_TEST_ADDRESS_DTYPE, "finished");
+static const struct eg_unit_slot* const retire_slots[] = { &s_left, &s_t, &s_finished };
+static const struct eg_unit_finish retire_finish
+    = { .struct_size     = sizeof(struct eg_unit_finish),
+          .mask_slot     = 1,
+          .counter_slot  = 2,
+          .steps_slot    = -1,
+          .steps         = 1,
+          .step_ops      = -1,
+          .fp64_ops_ir   = -1 };
 SLOT_T(s_win, EG_ROLE_MUTABLE, EG_DTYPE_INT32, "win");
 SLOT_T(s_win_in, EG_ROLE_PLANE_IN, EG_DTYPE_INT32, "win");
 SLOT(s_fin, EG_ROLE_LOOKUP, "y");
@@ -545,7 +558,7 @@ BODY(sset_plain_vjp_body, sset_vjp_slots, 3);
 BODY(mscale_body, mscale_slots, 3);
 BODY(mscale_vjp_body, mscale_vjp_slots, 4);
 BODY(mscale_open_vjp_body, mscale_vjp_slots, 3);
-BODY(retire_body, retire_slots, 2);
+BODY(retire_body, retire_slots, 3);
 #define CROSS_BODY(var, slots_, n_) \
     static const struct eg_unit_body var = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_CROSS_SAMPLE_WRITE, .n_slots = n_, .slots = slots_ }
 CROSS_BODY(kset_body, kset_slots, 3);
@@ -822,7 +835,16 @@ SET_UNIT(u_sset_vjp, "sset_vjp", 0x35, "sset_vjp_host", sset_vjp_body,
     set_vjp_launch, &d_sset_vjp, EG_UNIT_CHECKED, 5);
 SET_UNIT(u_sset_plain_vjp, "sset_plain_vjp", 0x36, "sset_plain_vjp_host",
     sset_plain_vjp_body, launch, &d_sset_vjp, 0u, 0);
-UNIT(u_retire, "retire", 0x30, "retire_host", retire_body, NULL, "retire");
+static const struct eg_unit_meta u_retire
+    = { .struct_size   = sizeof(struct eg_unit_meta),
+          .name        = "retire",
+          .digest      = DIGEST(0x30),
+          .pattern     = EG_PATTERN_PURE,
+          .precision   = EG_PRECISION_FLOAT64,
+          UNIT_TARGETS("retire_host", "retire"),
+          .body        = &retire_body,
+          .launch      = &launch,
+          .finish      = &retire_finish };
 
 /* the split reverse of kset: the two stages are units of their own over the slots they name, "win" the plane eagle makes beside the
  * target "bar_y" (slot 3) and fills with all ones at the start of every launch */

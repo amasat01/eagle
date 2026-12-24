@@ -152,9 +152,12 @@ __global__ void kset_vjp(ScalarHandle key, ScalarHandle bar_y, ScalarHandle bar_
     at(bar_x)[i] = k >= 0 ? 2.0 * at(bar_y)[k] : 0.0;
     if (k >= 0) at(kept)[k] = 0.0;
 }
-__global__ void retire(ScalarHandle left, ScalarHandle t, TRIPLE) {
+__global__ void retire(ScalarHandle left, ScalarHandle t, ScalarHandle finished, TRIPLE) {
     SAMPLE(i);
-    if (!mask(t)[i] && (at(left)[i] -= 1.0) <= 0.0) mask(t)[i] = 1;
+    if (!mask(t)[i] && (at(left)[i] -= 1.0) <= 0.0) {
+        mask(t)[i] = 1;
+        atomicAdd(static_cast<unsigned*>(finished.data), 1u);
+    }
 }
 __global__ void iscale(ScalarHandle x, ScalarHandle n, ScalarHandle y, TRIPLE) {
     SAMPLE(i);

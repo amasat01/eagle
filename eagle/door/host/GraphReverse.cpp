@@ -662,9 +662,8 @@ std::unique_ptr<GraphDiff> diff_plan(Context& ctx,
                     writes = writes_role(sf.role);
                 if (p != nullptr && !sf.made && sf.dtype != EG_DTYPE_REAL && kept.count(p) != 0) {    // no adjoint: its value is kept, a write of it is noted
                     const int kept_idx = track(p, writes, "launch " + std::to_string(i) + " slot '" + sf.name + "'", at + " slot '" + sf.name + "'");
-                    const bool mask = sf.role == EG_ROLE_TERMINATED;    // read at entry, and marked in place by a finishing unit
-                    if (reads || mask) diff->nodes[i].kept_reads.push_back(kept_idx);
-                    if (writes || mask) diff->nodes[i].overwrites.push_back(kept_idx);
+                    if (reads || sf.role == EG_ROLE_TERMINATED) diff->nodes[i].kept_reads.push_back(kept_idx);    // every launch reads its mask at entry
+                    if (writes || marks_finished(*plan.unit, s)) diff->nodes[i].overwrites.push_back(kept_idx);
                     continue;
                 }
                 if (p == nullptr || sf.made || sf.dtype != EG_DTYPE_REAL || (!reads && !writes)) continue;
