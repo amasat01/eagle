@@ -163,7 +163,7 @@ typedef int32_t eg_slot_role;
 #define EG_ROLE_LOOKUP 3      /**< a table indexed at run time; its length is the caller's */
 #define EG_ROLE_PLANE_OUT 4   /**< a plane the unit writes; runtime length. Without EG_SLOT_ZEROED the caller's plane is any compact plane of one dimension or more and its handle carries the trailing extent; with it the plane is an accumulate target (see EG_SLOT_ZEROED) */
 #define EG_ROLE_UNIFORM 5     /**< one value for all samples, by value */
-#define EG_ROLE_TERMINATED 8  /**< the mask that marks a sample finished: read at entry, and written only by a unit whose finish record names it (``eg_unit_finish.mask_slot``) */
+#define EG_ROLE_TERMINATED 8  /**< the mask that marks a sample finished: read at entry, and written only by a unit whose finish record names it (``eg_unit_finish.mask_slot``); a mask a unit changes otherwise is MUTABLE */
 #define EG_ROLE_WIDE_IN 9     /**< several values per sample in; runtime length: as a PLANE_OUT slot that is not zeroed, a read clamps to the trailing extent */
 #define EG_ROLE_NSAMPLES 10   /**< the sample count, by value; eagle passes it */
 #define EG_ROLE_OUT 11        /**< a plain output plane */
@@ -359,7 +359,8 @@ struct eg_unit_team_plane {
  *    - the sweep unit (dynamic selector): an ordinary SWITCH record with ``k``; its launch has ``active_map_slot`` and ``active_count_slot``.
  *  A group is planned from a branch unit loaded with the group's other units in deps (a branch may name itself). The plan's slots are that
  *  unit's, then each other unit's slot no earlier slot names, in order (branches, then the classify or sweep unit): the group's caller slots
- *  are joined by name, and the planes the records name are eagle's.
+ *  are joined by name, and the planes the records name are eagle's. The finishing units of a group finish one mask (joined by name): finish
+ *  records naming different masks are refused BAD_REQUEST by name.
  *  One launch of the plan is one step: the classify unit runs (static selector), the samples are sorted stably by (live, class) (live: the
  *  mask a finish record of the group's units names reads zero; no such record: every sample is live, and a unit applies its own guard), branch j runs over the first run-length-of-class-j threads
  *  and reads its run from the offsets, and a dynamic selector's sweep runs over the stale LIVE samples (the active set eagle fills each step); the

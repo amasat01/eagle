@@ -1781,6 +1781,7 @@ void resolve_segmented(
         };
         std::vector<eg_unit_s*> members = S.branches;
         members.push_back(other);
+        const eg_unit_s* first_finisher = nullptr;
         for (std::size_t mi = 0; mi < members.size(); ++mi) {
             const eg_unit_s& m = *members[mi];
             const DispatchFacts* rec = mi < records.size() ? records[mi] : other_rec;
@@ -1826,7 +1827,28 @@ void resolve_segmented(
             }
             // the mask that takes a sample out of the sort is one a member finishes samples in: it stops them in every launch. Another mask
             // may be a value the units read, so its samples are launched and each unit applies its own guard
-            if (m.finish.present && S.mask_slot < 0) S.mask_slot = join[static_cast<std::size_t>(m.finish.mask_slot)];
+            if (m.finish.present) {
+                const std::int32_t finished
+                    = join[static_cast<std::size_t>(m.finish.mask_slot)];
+                if (S.mask_slot < 0) {
+                    S.mask_slot    = finished;
+                    first_finisher = &m;
+                } else if (finished != S.mask_slot) {
+                    // the sort takes samples out by one mask: ones finished in
+                    // a second would stay in it
+                    refuse(EG_BAD_REQUEST,
+                        "meta that contradicts itself: unit '" + unit.name
+                            + "': the members '" + first_finisher->name
+                            + "' and '" + m.name + "' of dispatch group '"
+                            + group->name + "' finish different masks ('"
+                            + unit.slots[static_cast<std::size_t>(S.mask_slot)]
+                                .name
+                            + "', '"
+                            + unit.slots[static_cast<std::size_t>(finished)]
+                                .name
+                            + "'); a SEGMENTED group finishes one mask");
+                }
+            }
             S.join.push_back(std::move(join));
         }
         for (std::size_t mi = 0; mi < members.size(); ++mi)    // the unit itself: its slots now include the group's extra ones

@@ -12658,6 +12658,29 @@ static void check_segmented_members(eg_ctx* ctx) {
         eg_unit_free(ctx, run), eg_unit_free(ctx, keys);
 }
 
+/* The sort of a SEGMENTED group takes samples out by one mask, so branches that
+ * finish different masks are refused at load. The masks are compared as the
+ * group joins them, by name: both branches finish their slot 2, which is "mask"
+ * in one and "skip" in the other. */
+static void check_segmented_one_mask(eg_ctx* ctx)
+{
+    eg_unit *k1 = NULL, *cls = NULL, *out = NULL;
+    check(load(ctx, "sgx__k1", 0x3E, &k1) == EG_OK
+            && load(ctx, "sg__cls", 0xE1, &cls) == EG_OK,
+        "eg_unit_load of the members of the group 'sgx'");
+    eg_unit* deps[2] = { k1, cls };
+    check(load_with(ctx, "sgx__k0", 0x3D, deps, 2, &out) == EG_BAD_REQUEST
+            && out == NULL
+            && reason_has(ctx,
+                "meta that contradicts itself: unit 'sgx__k0': the members "
+                "'sgx__k0' and 'sgx__k1' of dispatch group 'sg' finish "
+                "different masks ('mask', 'skip'); a SEGMENTED group finishes "
+                "one mask"),
+        "a SEGMENTED group whose branches finish different masks is refused at "
+        "load, naming both members and both masks");
+    eg_unit_free(ctx, k1), eg_unit_free(ctx, cls);
+}
+
 static void check_segmented_runner(eg_ctx* ctx) {
     eg_unit *cls = NULL, *k1 = NULL, *k0 = NULL, *fused = NULL;
     check(load(ctx, "sg__cls", 0xE1, &cls) == EG_OK && load(ctx, "sg__k1", 0xE3, &k1) == EG_OK && load(ctx, "sgf", 0xE4, &fused) == EG_OK,
@@ -14317,6 +14340,7 @@ int main(int argc, char** argv) {
     check_auto_look_after_caller_free(ctx);
     check_auto_unpriced(ctx);
     check_segmented_members(ctx);
+    check_segmented_one_mask(ctx);
     check_team_stage_cell(ctx);
     check_segmented_runner(ctx);
     check_segmented_drift(ctx);

@@ -1829,6 +1829,33 @@ TWO_MASK_GROUP(sgr, 0x31, 5, NULL);
 TWO_MASK_GROUP(sgm, 0x33, 6, &finish_skip);
 TWO_MASK_GROUP(sgv, 0x35, 5, NULL);
 
+/* "sgx": a static group whose branches finish different masks at one slot
+ * index: "sgx__k0" finishes mask, "sgx__k1" (mask and skip swapped) skip. Its
+ * load is refused. */
+static const struct eg_unit_slot* const swapped_mask_slots[] = { &slot_k,
+    &slot_limit, &slot_skip, &slot_mask, &slot_sg_offsets, &slot_finished };
+static const struct eg_unit_finish finish_at_two
+    = { .struct_size    = sizeof(struct eg_unit_finish),
+          .mask_slot    = 2,
+          .counter_slot = 5,
+          .steps_slot   = -1,
+          .steps        = 1,
+          .step_ops     = -1,
+          .fp64_ops_ir  = -1 };
+SEG_REF(ref_sgx_k0, "sgx__k0", 0x3D);
+SEG_REF(ref_sgx_k1, "sgx__k1", 0x3E);
+static const struct eg_unit_ref* const sgx_branches[]
+    = { &ref_sgx_k0, &ref_sgx_k1 };
+DISPATCH(disp_sgx, EG_DISPATCH_SEGMENTED, -1, -1, 4, &ref_sg_cls, "sg",
+    sgx_branches, NULL);
+static const struct eg_unit_dispatch* const sgx_list[] = { &disp_sgx };
+SEG_BODY(sgx_k0_body, two_mask_slots, 6, sgx_list);
+SEG_BODY(sgx_k1_body, swapped_mask_slots, 6, sgx_list);
+SEG_UNIT(unit_sgx_k0, "sgx__k0", 0x3D, "sgm_k0_host", sgx_k0_body, launch,
+    &finish_at_two);
+SEG_UNIT(unit_sgx_k1, "sgx__k1", 0x3E, "sgm_k1_host", sgx_k1_body, launch,
+    &finish_at_two);
+
 /* Members a SEGMENTED group cannot launch, each in a group of "sg" or "dgs" members where it alone is wrong: a branch that is a team
  * stage ("badbranch__k0"), a sweep whose team runs over a scatter's targets ("badgrid__sweep"), a split classify unit ("badsplit__cls")
  * and a classify unit with a thread box ("badbox__cls"). Each "..__k0" is the head that names its bad member. */
@@ -2638,6 +2665,7 @@ static const struct eg_unit_meta* const units[] = { &unit_axpb, &unit_wait,
     &unit_cuda_only_width, &unit_axpb_host_folds, &unit_axpb_host_fact,
     &unit_axpb_host_size, &unit_sg_cls, &unit_sg_k0, &unit_sg_k1, &unit_sgf,
     &unit_sgr_k0, &unit_sgr_k1, &unit_sgm_k0, &unit_sgm_k1, &unit_sgv_k0, &unit_sgv_k1,
+    &unit_sgx_k0, &unit_sgx_k1,
     &unit_dg_k0, &unit_dg_k1, &unit_dg_sweep, &unit_dgf, &unit_dgs_k0,
     &unit_dgs_k1, &unit_dgs_sweep, &unit_badbranch_k0, &unit_badgrid_k0,
     &unit_badgrid_sweep, &unit_badsplit_k0, &unit_badsplit_cls, &unit_badbox_k0,

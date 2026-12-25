@@ -24,6 +24,8 @@ This section covers what changes from 0.7.3. eagle is no longer a Python package
 
 - **Host stages run on an eagle-owned thread pool.** Each stage is sized from its own first launch, one thread per 40 microseconds of serial time up to the budget, so a cheap stage stays on the calling thread and wakes nothing. Workers are pinned one per physical core, a launch wakes only the workers of its team, and a graph runs its host stages in one native call. `g.host_lanes` reports the threads per stage; rebinding measures again. The budget is still `eagle.exec.set_host_threads(N)`, else `OMP_NUM_THREADS`, else the physical cores the process may use.
 - CI runs the ThreadSanitizer rows with clang, and takes the release version from the top heading of `CHANGELOG.md`.
+- Door: a SEGMENTED dispatch group whose finishing units finish different masks is refused at load (`EG_BAD_REQUEST`), naming both units and both masks: the group's sort takes samples out by one mask. Two TERMINATED slots on one unit stay legal.
+- Door: a wait in a fork branch orders behind the earlier sibling branches that write the planes it names; a plane no earlier sibling branch writes is refused by name (`eg_record_wait: planes[k] is written by no earlier sibling branch`). Drop a wait that names only a mask the branches read.
 
 ### Added
 
