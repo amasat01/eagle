@@ -40,7 +40,8 @@
 #                       $(OUT)/gemm_route_test $(OUT)/libfixture_gemm.so (the gemm rows again, then the route table's)
 #   device-rows         the device rows over the device fixtures; run, each through the GPU pool, $(OUT)/launch_geometry_device_test and
 #                       $(OUT)/host_node_thread_device_test with $(OUT)/libfixture_device.so, and $(OUT)/launch_status_device_test with
-#                       $(OUT)/libfixture_launch.so; $(OUT)/graph_switch_handoff_device_test with $(OUT)/libfixture_device.so
+#                       $(OUT)/libfixture_launch.so; $(OUT)/graph_switch_handoff_device_test with $(OUT)/libfixture_device.so,
+#                       and $(OUT)/whole_scratch_device_test with $(OUT)/libfixture_scratch.so
 #   pair-device-<unit>  the unit's cuda kernel text (KERNEL_CUDA_<unit>, compiled by the old path's
 #                       device recipe, PAIR_DEVICE_FLAGS) and its meta (META_CUDA_<unit>) in one library, plus
 #                       pair_device_test; run $(OUT)/pair_device_test $(OUT)/libpair_dev_<unit>.so <oracle dir>
@@ -783,7 +784,7 @@ device: check-cuda symbols $(FIXTURE) $(FIXTURE_BAD) $(FIXTURE_ALT) $(FIXTURE_OT
 
 # Device rows over the device fixture: built by ``device-rows`` and run through the GPU pool (the library is built with the
 # CUDA toolchain and a device context needs the driver); ``device`` builds what they link.
-DEVICE_ROW_TESTS := launch_geometry_device launch_status_device host_node_thread_device graph_switch_handoff_device
+DEVICE_ROW_TESTS := launch_geometry_device launch_status_device host_node_thread_device graph_switch_handoff_device whole_scratch_device
 DEVICE_ROW_BINS := $(DEVICE_ROW_TESTS:%=$(OUT)/%_test)
 $(DEVICE_ROW_BINS): $(OUT)/%_test: test/%_test.c test/row_util.h $(LIB) | check-cuda
 	$(CC) $(DEPFLAGS) $(CFLAGS_C) -isystem $(CUDA)/include -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) $(CUDART) -ldl -lm -pthread
@@ -791,8 +792,15 @@ LAUNCH_FIXTURE := $(OUT)/libfixture_launch.so
 $(LAUNCH_FIXTURE): test/fixture_launch.c $(OUT)/fixture_device.fatbin
 	$(call embed,$(OUT)/fixture_device.fatbin,launch__image,$(OUT)/fixture_launch_image.o)
 	$(CC) $(DEPFLAGS) $(CFLAGS_C) -fPIC -shared -fvisibility=hidden -o $@ $< $(OUT)/fixture_launch_image.o
+SCRATCH_FIXTURE := $(OUT)/libfixture_scratch.so
+$(OUT)/fixture_scratch.fatbin: test/fixture_scratch.cu | check-integers check-cuda
+	@mkdir -p $(OUT)
+	$(NVCC) $(DEPFLAGS) -fatbin -arch=sm_$(FIXTURE_ARCH) -Wno-deprecated-gpu-targets -std=c++20 -ccbin $(CXX) -I$(ROOT) -I$(INTEGERS_DIR) $< -o $@
+$(SCRATCH_FIXTURE): test/fixture_scratch.c $(OUT)/fixture_scratch.fatbin
+	$(call embed,$(OUT)/fixture_scratch.fatbin,scratch__image,$(OUT)/fixture_scratch_image.o)
+	$(CC) $(DEPFLAGS) $(CFLAGS_C) -fPIC -shared -fvisibility=hidden -o $@ $< $(OUT)/fixture_scratch_image.o
 .PHONY: device-rows
-device-rows: $(DEVICE_ROW_BINS) $(DEVICE_FIXTURE) $(LAUNCH_FIXTURE)
+device-rows: $(DEVICE_ROW_BINS) $(DEVICE_FIXTURE) $(LAUNCH_FIXTURE) $(SCRATCH_FIXTURE)
 
 PAIR_DEVICE_TEST := $(OUT)/pair_device_test
 RUNNER_PAIR_TEST := $(OUT)/runner_pair_test
