@@ -2,6 +2,50 @@
 
 Releases after 0.6.4 are on [GitHub](https://github.com/amasat01/eagle/releases): the notes are the pull request body.
 
+## 0.8.0 (unreleased)
+
+This section covers what changes from 0.7.3. eagle is no longer a Python package: its runtime is a C door that the backend libraries carry and hawk calls. Host launches get their own thread pool, so small stages stop paying for threads they cannot use.
+
+### Breaking
+
+- **The `eagle` Python package is deleted.** `import eagle` no longer works and no wheel is published. Launching, planning, graphs, runners, recording and reverse are hawk calls (`hawk.deploy`, `plan.bind`, `hawk.Graph`, `hawk.simulate`, `hawk.reverse`); the hawk migration page gives the call that replaces each old one. The C door (`eagle/door/eg_door.h`) is the interface of the runtime; it is not a Python API.
+- **The sidecar `scalar_type` `softdouble` is now `banded`** (dtype code 13). Write `banded` in a hand-made sidecar.
+- **The run door and the unit record say sample for one of the N inputs** (door major 7, unit meta schema major 6): `EG_UNIT_SAMPLE`, `EG_STAGE_SAMPLES`, `EG_REGIME_SAMPLES`, `EG_GEMM_PER_SAMPLE`, `eg_unit_gemm.sample_fanin`, `eg_graph_node.n_samples`, and the team plane's `size` (was `per_lane`); a reduce or scan's `index` is the index of the winning sample. Values and layouts are unchanged; a unit library built for an earlier schema is refused by its major.
+- **One thread calls a host table's whole run.** `eagle_host_table_run` runs the whole graph once on the calling thread and shares no work with a parallel region the caller is in. A caller that called it from every thread of a region now gives each thread its own sample range with `eagle_host_table_run_range`.
+
+### Removed
+
+- The Python package with its tests, benchmarks, examples and build files, the wheel and Python suite legs of the Makefile, and the free-threading and Kaggle legs that ran through the wheel.
+- The OpenMP runtime from eagle's host launches and from the door build: the door's symbol check refuses a build that links one. Set the host thread count through the door (`hawk.set_host_threads` in hawk).
+
+### Changed
+
+**Host launches no longer ask the OpenMP runtime anything.** A launch issued from inside your own OpenMP parallel region is no longer run in place: the thread that takes the pool fans out and the others run in place; values are unchanged. Launching from a forked child no longer touches the OpenMP runtime.
+
+- **Host stages run on an eagle-owned thread pool.** Each stage is sized from its own first launch, one thread per 40 microseconds of serial time up to the budget, so a cheap stage stays on the calling thread and wakes nothing. Workers are pinned one per physical core, a launch wakes only the workers of its team, and a graph runs its host stages in one native call. `g.host_lanes` reports the threads per stage; rebinding measures again. The budget is still `eagle.exec.set_host_threads(N)`, else `OMP_NUM_THREADS`, else the physical cores the process may use.
+- CI runs the ThreadSanitizer rows with clang, and takes the release version from the top heading of `CHANGELOG.md`.
+- Door: a SEGMENTED dispatch group whose finishing units finish different masks is refused at load (`EG_BAD_REQUEST`), naming both units and both masks: the group's sort takes samples out by one mask. Two TERMINATED slots on one unit stay legal.
+- Door: a wait in a fork branch orders behind the earlier sibling branches that write the planes it names; a plane no earlier sibling branch writes is refused by name (`eg_record_wait: planes[k] is written by no earlier sibling branch`). Drop a wait that names only a mask the branches read.
+
+### Added
+
+- **Door: a CUDA stream capture of yours survives the door's calls.** A call that would end a capture you have open is refused by name first, a free is held until the capture ends, and beside a capture of a non-blocking stream every call runs. `eg_door.h` states what the door cannot do for a capture. A graph with host steps freed while its replay is queued keeps what the steps use until they have run, a context closed with planes still live gives their memory back, and planes may be freed on one thread while another makes or frees streams.
+- **Door: ask whether a capture is in the way.** `eg_stream_blocked` answers whether a CUDA stream capture is in the way of the stream in scope: not at all, the driver's default stream takes no work, the stream is itself under capture, or it runs beside a capture that holds the default stream. A caller can ask before it hands that stream to another library, whose call would end the capture.
+- **Door: planes are in sample order after a run.** The door states that after a run every plane is in sample order whatever compaction or reordering ran, and a row pins it: a run that compacts and reorders leaves the planes of a run that never reorders, bitwise.
+- **Door: read a launch before it runs, and shape it.** `eg_plan_partitions`, `eg_plan_tiles` and `eg_plan_device_capacity` read a plan's partitions, the tiles of its host launch and the lanes its unit keeps resident on the card; `eg_launch_block` launches a device plan with another block for that launch (also recorded); `eg_runner_graph` records one run of a runner as a graph.
+- **Door: a host kernel between device segments of one graph.** A host plan launched inside a device recording is a host node between the captured segments, its inputs and outputs crossing through pinned memory by the copy nodes (a pageable plane is refused by name); a device row pins device launch, copy down, host launch, copy up, device launch bitwise against a plain-C oracle.
+- **Door: hand a built graph to another runtime.** `eg_graph_host_table` gives a host graph of plain HOST_TEAM launches as the `eagle_host_table` of `plugin/graph_handoff.h` (stale after a rebind, anything else refused by name); `eg_graph_driver_graph` gives the driver's graph handle of a device graph that is one capture. The C++ handoff is unchanged.
+- **Door: switch the nodes of a built graph.** `eg_graph_member_nodes` lists the nodes that launch a unit, `eg_graph_node_toggleable` / `eg_graph_node_enabled` / `eg_graph_node_enable` read and set a node's enable bit: a host graph skips a switched-off node in its replay, a device graph clears the driver's node enable bit without capturing again; a node that cannot be switched is refused by name.
+- **Door: a graph description with planes and lanes.** `eg_graph_describe` nodes now carry, per plane, its name, dtype and shape, and per node the side it runs on (`EG_GSIDE_*`) and the host lanes it covers, for host and device graphs alike.
+- **Door: the slot fill of a persistent run.** `EG_RUN_SLOT_FILL` makes a device runner over an automatic unit pass its persistent entry a two-cell `util` array and report the ratio of lane-steps run to slots offered in `eg_run_report.slot_fill`; the door rows now pin the persistent entry against a fused launch, the chunk, the 64-bit budget word, the longest trip and the refusals by name.
+- A team plane whose spec says `plane_major` is made `(per_lane, lanes)` and bound like a caller's plane, so a value can pass from one stage of a fused kernel sequence to the next.
+- The CPU performance card runs on macOS, naming the CPU from `sysctl` and counting cores without an affinity mask.
+
+### Fixed
+
+- A host step refuses a strided array by name, in the forward pass and in a recording that gets a reverse, and says a contiguous copy is the way; `eg_host_call` and `eg_bind` list the refusal in their Status.
+- A lookup table carries its own element count on every launch path, so a read clamps to the table and not to the run's sample count.
+
 ## 0.7.11 (2026-12-03)
 
 ### Added

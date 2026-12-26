@@ -26,7 +26,7 @@ graph opening, proving two capabilities together:
 * a matrix (``mat_in``) input, bound through the device registry's
   ``bind_matrix`` (``plugin/plugin_registry/registry.h``) — a batch
   ``out[i] = trace(M[i])`` over 3x3 matrices;
-* a derivative (VJP) artifact carrying the optional ``derivative`` sidecar
+* a derivative (VJP) artifact carrying the optional ``derivative`` description
   block (``plugin/sidecar.h``) — a primal ``e = p * exp(-0.5*|x|^2)`` and its
   custom VJP, checked against a host **central-difference** reference (a
   check independent of the analytic formula the VJP kernel itself
@@ -51,7 +51,7 @@ The same program on a CPU
 ^^^^^^^^^^^^^^^^^^^^^^^^^
 
 No GPU? ``eagle::cpu::PluginRegistry`` (``plugin/host_registry.h``) is the
-host twin of the registry above: same sidecars, same ``arg_spec`` roles, same
+host twin of the registry above: same descriptions, same ``arg_spec`` roles, same
 binding calls, and each plugin is a shared object exporting ``<kernel>_host``
 that runs its own OpenMP loop. ``embedding_demo_cpu.cpp`` runs the same three
 plugins on the same inputs and holds them to the same references; there is no
@@ -63,7 +63,7 @@ CUDA in the build.
    cmake --build build_cpu && build_cpu/embedding_demo_cpu     # prints PASS
 
 ``PluginRegistry`` runs float64 plugins and ``PluginRegistry32`` float32 ones (the demo
-runs one of each): a sidecar whose ``scalar_type`` is the other one is refused at load by name. A host artifact is a ``.so``, so its manifest entries carry
+runs one of each): a description whose ``scalar_type`` is the other one is refused at load by name. A host artifact is a ``.so``, so its manifest entries carry
 ``"format": "host"`` (``fixtures/host_manifest.json``) and the demo loads them
 with ``load(manifest, dir)``, as on the device. The device registry refuses
 a ``host`` entry.
@@ -101,5 +101,5 @@ Next
 
 :doc:`../tutorials` — the three smaller C++ patterns (capture/replay, host
 dispatch, reduction) this example builds on. deeper:
-:doc:`../../devguide/plugin_schema` — the full manifest/sidecar schema
+:doc:`../../devguide/plugin_schema` — the full manifest and description schema
 ``embedding_demo.cu`` reads.

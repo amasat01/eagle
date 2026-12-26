@@ -7,6 +7,9 @@
 //              correct, and the default.
 //   segmented  samples are sorted into K runs by branch and each run executes
 //              one branch alone, so no lane pays for a branch it does not take.
+//   unpriced   a branch holds a loop whose trip count is not known, so the
+//              counts are no price: the group stays a switch and is not looked
+//              at.
 //
 // The rule compares the predicted time of the two over the branch mix actually
 // seen (`Mix`) and the structural cost of each branch (`CostVector`, counted
@@ -48,27 +51,14 @@ inline constexpr int WARP_LANES = 32;
 // `vectorWidth` times faster and hides the chain across its lanes, so it pays none;
 // one it leaves scalar pays the chain in full.
 //
-// Host defaults, fitted by benchmarks/reproduce/fit_profile.py to the calibration
-// of a 4-core Xeon W-2125 (relative RMS 0.19 over the isolated groups). The device
-// defaults are conservative priors until a device calibration fits within 0.20.
-inline constexpr double HOST_LANE_RATE = 24.5e9;        ///< plain 64-bit ops per second, all cores
-inline constexpr double HOST_MEMORY_RATE = 52.1e9;      ///< bytes per second a streaming loop reaches
-inline constexpr double HOST_CACHE_BYTES = 12.7e6;      ///< last-level plus per-core caches
-inline constexpr double HOST_CACHE_RATIO = 5.09;         ///< a cached gather's speed over memory
-inline constexpr double HOST_ARITH32 = 1.495;            ///< a 32-bit op, in 64-bit ops
-inline constexpr double HOST_SPECIAL32 = 25.2;        ///< a 32-bit transcendental or library call, in 64-bit ops
-inline constexpr double HOST_SPECIAL64 = 122.0;        ///< a 64-bit transcendental or library call, in 64-bit ops
-inline constexpr double HOST_CHAIN_SECONDS = 0.23e-9;  ///< one dependent op, across all cores: 4 cycles / 4.3 GHz / 4 cores, a default the host calibration refits per machine
-inline constexpr double HOST_VECTOR_WIDTH = 8;          ///< speed-up of a vectorised loop over a scalar one: the 8 fp64 lanes of AVX-512, as an effective width
-inline constexpr double HOST_SPLIT_SECONDS = 0.35e-9;   ///< one split step's bookkeeping, per sample
-inline constexpr double HOST_SORT_SECONDS = 13.2e-9;    ///< one class sort, per sample
-inline constexpr double DEVICE_SPLIT_SECONDS = 0.05e-9;  ///< one split step's bookkeeping, per sample; a prior
-inline constexpr double DEVICE_SORT_SECONDS = 10e-9;     ///< one class sort, per sample; a prior
+// The weights are rows of the door's row table, picked by the machine class (see weightRowIndex); the host rows were fitted by
+// benchmarks/reproduce/fit_profile.py to the calibration of a 4-core Xeon W-2125 (relative RMS 0.19 over the isolated groups). The device
+// built-in row is a conservative prior until a device calibration fits within 0.20.
 /// Warps per SM above which the issue pipe stays busy: a kernel resident in fewer runs the lanes slower.
 /// 8 is the knee measured on a P2000 (1:32 FP64 rate).
 inline constexpr int ISSUE_KNEE_WARPS = 8;
 
-enum class Policy { Switch, Segmented };
+enum class Policy { Switch, Segmented, Unpriced };
 enum class Target { Host, Device };
 
 /** @brief Work of one branch, per sample: counts of operations by class. */
@@ -86,6 +76,9 @@ struct BranchCost {
     bool vectorised = false;    ///< a host loop over samples running only this branch is vectorised
     /// plane elements written; negative: not counted, and every plane read is taken to be written too
     double stores = -1;
+    /// the counts leave out a loop whose trip count is a run-time value with no
+    /// stated maximum: they are not a price
+    bool unpriced = false;
 };
 
 /** @brief The branches of one dispatch group, as counted from its IR. */
@@ -99,6 +92,14 @@ struct CostVector {
     int regsPerThread = 0;  ///< registers the compiled kernel needs per thread; 0 when unknown (full rate)
     std::array<BranchCost, MAX_BRANCHES> branch{};
 };
+
+/** @brief Whether every branch of @p cost is priced: a group with an unpriced
+ * branch is not looked at. */
+inline bool priced(const CostVector& cost)
+{
+    return std::none_of(cost.branch.begin(), cost.branch.begin() + cost.count,
+        [](const BranchCost& b) { return b.unpriced; });
+}
 
 /** @brief How many samples took each branch (exact integer counts), and the run around them. */
 struct Mix {
@@ -116,7 +117,7 @@ struct Mix {
     }
 };
 
-/** @brief Per-target constants; see defaultWeights for where the numbers come from. */
+/** @brief Per-target constants; the built-in rows of the door hold the numbers. */
 struct Weights {
     Target target = Target::Host;
     double arith32 = 1;       ///< one 32-bit operation, in 64-bit operations
@@ -141,30 +142,84 @@ struct HysteresisState {
     int sinceDecision = 0;
 };
 
-/**
- * @brief Weights for @p target, measured on a 4-core Xeon W-2125 host and a
- *        Quadro P2000 (N = 2^21, fp64, warmed), until a fitted profile replaces them.
- */
-inline Weights defaultWeights(Target target) {
-    Weights w;
-    w.target = target;
-    if (target == Target::Host) {
-        w.launchSeconds = 1.4e-6;
-        w.laneRate = HOST_LANE_RATE;
-        w.memoryRate = HOST_MEMORY_RATE;
-        w.cacheBytes = HOST_CACHE_BYTES;
-        w.cacheRatio = HOST_CACHE_RATIO;
-        w.chainSeconds = HOST_CHAIN_SECONDS;
-        w.vectorWidth = HOST_VECTOR_WIDTH;
-        w.arith32 = HOST_ARITH32;
-        w.special32 = HOST_SPECIAL32;
-        w.special64 = HOST_SPECIAL64;
-        w.splitSeconds = HOST_SPLIT_SECONDS;
-        w.sortSeconds = HOST_SORT_SECONDS;
-    } else {
-        w.splitSeconds = DEVICE_SPLIT_SECONDS;
-        w.sortSeconds = DEVICE_SORT_SECONDS;
+/** @brief One row of the door's EG_WEIGHT_ROWS. */
+struct WeightRow {
+    int target, vendor, family, model;
+    double arith32, special32, special64, launchSeconds, splitSeconds, sortSeconds, laneRatePerCore, memoryRate, cacheRatio,
+        chainSecondsPerCore, vectorWidth;
+};
+
+/** @brief The row of the class (@p vendor, @p family, @p model) of @p target among @p rows, or -1 for the built-in row: an unknown class takes it, nothing
+ *         nearer, and a row of the other target never answers. The table is an argument so a test can pass its own. */
+inline int weightRowIndex(const WeightRow* rows, int count, Target target, int vendor, int family, int model) {
+    for (int i = 0; i < count; ++i) {
+        const WeightRow& r = rows[i];
+        if (r.target == static_cast<int>(target) && (r.vendor || r.family || r.model) && r.vendor == vendor && r.family == family && r.model == model)
+            return i;
     }
+    return -1;
+}
+
+/** @brief One row of the door's EG_GEMM_ROUTE_ROWS. */
+struct GemmRouteRow {
+    int target, family, model, dtypeBits, route;
+};
+
+/** @brief What is wrong with the route table @p rows (nullptr: nothing): a row that is not device, 32 or 64 bits, route 0 or 1; two rows of one
+ *         class and width; a width with no built-in row (class all zero). A table that fails must not route. */
+inline const char* gemmRouteRowsFault(const GemmRouteRow* rows, int count) {
+    for (const int bits : { 32, 64 }) {
+        bool builtin = false;
+        for (int i = 0; i < count; ++i) builtin = builtin || (rows[i].dtypeBits == bits && !rows[i].family && !rows[i].model);
+        if (!builtin) return "EG_GEMM_ROUTE_ROWS: a float width has no built-in row (family 0, model 0)";
+    }
+    for (int i = 0; i < count; ++i) {
+        const GemmRouteRow& r = rows[i];
+        if (r.target != 1 || (r.dtypeBits != 32 && r.dtypeBits != 64) || (r.route != 0 && r.route != 1))
+            return "EG_GEMM_ROUTE_ROWS: a row is not device (target 1), 32 or 64 bits, route 0 or 1";
+        for (int j = 0; j < i; ++j)
+            if (rows[j].family == r.family && rows[j].model == r.model && rows[j].dtypeBits == r.dtypeBits)
+                return "EG_GEMM_ROUTE_ROWS: two rows have one class and width";
+    }
+    return nullptr;
+}
+
+/** @brief The route (0 direct, 1 gemm) of the device class (@p family, @p model) at @p bits among the valid @p rows: its own row, else the built-in
+ *         row of the width (an unknown class takes it, nothing nearer; the all-zero class is never looked up as a class). The table is an
+ *         argument so a test can pass its own. */
+inline int gemmRoute(const GemmRouteRow* rows, int count, int family, int model, int bits) {
+    int builtin = 1;
+    for (int i = 0; i < count; ++i) {
+        const GemmRouteRow& r = rows[i];
+        if (r.dtypeBits != bits) continue;
+        if (!r.family && !r.model) builtin = r.route;
+        else if (r.family == family && r.model == model) return r.route;
+    }
+    return builtin;
+}
+
+/** @brief The facts of the live machine a row does not hold: physical cores (host; 1 on a device) and the bytes of cache a gathered plane may sit in. */
+struct Machine {
+    double physicalCores = 1;
+    double cacheBytes = 0;
+};
+
+/** @brief The weights of @p row on @p machine: the per-core rates scaled by the physical cores. */
+inline Weights weightsOfRow(const WeightRow& row, const Machine& machine) {
+    Weights w;
+    w.target = static_cast<Target>(row.target);
+    w.arith32 = row.arith32;
+    w.special32 = row.special32;
+    w.special64 = row.special64;
+    w.launchSeconds = row.launchSeconds;
+    w.splitSeconds = row.splitSeconds;
+    w.sortSeconds = row.sortSeconds;
+    w.laneRate = row.laneRatePerCore * machine.physicalCores;
+    w.memoryRate = row.memoryRate;
+    w.cacheBytes = machine.cacheBytes;
+    w.cacheRatio = row.cacheRatio;
+    w.chainSeconds = row.chainSecondsPerCore / machine.physicalCores;
+    w.vectorWidth = row.vectorWidth;
     return w;
 }
 
@@ -315,9 +370,12 @@ inline Policy decide(double gain, Policy current) {
 }
 
 /** @brief The policy for this mix: `predictedGain` through the hysteresis band
- *         (an empty mix says nothing, so the current policy stays). */
+ *         (an empty mix says nothing, so the current policy stays); a group
+ *         that is not priced is Unpriced whatever the mix. */
 inline Policy resolve(const CostVector& cost, const Mix& mix, const DeviceProps& props,
                       const Weights& w, const HysteresisState& state) {
+    if (!priced(cost))
+        return Policy::Unpriced;
     if (mix.total(cost.count) <= 0) return state.current;
     return decide(predictedGain(cost, mix, props, w), state.current);
 }

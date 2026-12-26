@@ -61,8 +61,15 @@ struct HostTeam {
     /** @brief The least work one claim of a team thread carries (microseconds). */
     static constexpr double HOST_LANE_US = 5.0;
 
-    /// What one tile of an entry cost when this thread last probed it.
-    struct Cost { HostEntryV2 fn = nullptr; std::int64_t tile = 0; double perTileUs = 0.0; std::uint32_t launches = 0; };
+    /** @brief What one tile of an entry cost when this thread last probed it. */
+    struct Cost {
+        HostEntryV2 fn = nullptr;
+        std::int64_t tile = 0;
+        double perTileUs = 0.0;
+        std::uint32_t launches = 0;
+    };
+
+    /** @brief The thread's remembered cost of @p fn: a small table keyed by the entry's address. */
     static Cost& remembered(HostEntryV2 fn) {
         static thread_local Cost table[16];
         return table[(reinterpret_cast<std::uintptr_t>(fn) >> 4) & 15];
@@ -98,6 +105,13 @@ struct HostTeam {
      */
     static std::size_t run(HostEntryV2 fn, void* const* args, const Partition& part,
                            std::size_t bytesPerSample = 0) {
+        return run_team(fn, args, part, host_max_threads(), bytesPerSample);
+    }
+
+    /** @brief :func:`run` on at most @p threads threads of the process pool, whatever
+     *  the process-wide or thread-local setting (a caller that states its own count). */
+    static std::size_t run_team(HostEntryV2 fn, void* const* args, const Partition& part,
+                                int threads, std::size_t bytesPerSample = 0) {
         if (fn == nullptr)
             throw std::runtime_error("HostTeam::run: null host entry");
         if (part.count <= 0) return 0;
@@ -111,7 +125,8 @@ struct HostTeam {
             const std::int64_t count = (t + 1 == s.ntiles) ? (s.part.base + s.part.count - base) : s.tile;
             s.fn(s.args, base, count, s.part.nSamples);
         };
-        if (ntiles == 1 || host_max_threads() <= 1) {   // no thread to wake
+        // One tile or a one-thread team runs in place: no thread to wake (the wake-up is most of an N=1 launch).
+        if (ntiles == 1 || threads <= 1) {
             for (std::int64_t t = 0; t < ntiles; ++t) oneTile(tiles, t);
             return static_cast<std::size_t>(ntiles);
         }
@@ -142,10 +157,9 @@ struct HostTeam {
         // GRAIN. A thread takes `grain` consecutive tiles per claim, so the claim (two shared atomics) is paid
         // once per HOST_LANE_US of work and not once per tile; never fewer than 4 claims per thread, so a
         // long tile still cannot hold the team.
-        const std::int64_t team = host_max_threads();
         tiles.first = done;
         tiles.grain = std::clamp<std::int64_t>(static_cast<std::int64_t>(HOST_LANE_US / perTile) + 1, 1,
-                                               std::max<std::int64_t>(1, rest / (4 * team)));
+                                               std::max<std::int64_t>(1, rest / (4 * static_cast<std::int64_t>(threads))));
         const auto runLane = [](const void* ctx, std::uint32_t lane) {
             const auto& s = *static_cast<const Tiles*>(ctx);
             const std::int64_t from = s.first + lane * s.grain;
@@ -158,7 +172,7 @@ struct HostTeam {
         };
         const std::int64_t lanes = (rest + tiles.grain - 1) / tiles.grain;
         const detail::HostPool::Job job{ static_cast<std::uint32_t>(lanes), nullptr, runLane, &tiles };
-        detail::HostPool::instance().run(job, static_cast<int>(team));
+        detail::HostPool::instance().run(job, threads);
         return static_cast<std::size_t>(ntiles);
     }
 

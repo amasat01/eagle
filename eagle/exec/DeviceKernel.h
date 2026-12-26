@@ -76,7 +76,9 @@ struct DeviceKernel {
                                   block, 1, 1, 0, stream, params.data(), nullptr);
         if (r == CUDA_ERROR_OUT_OF_MEMORY)
             throw std::runtime_error(std::string("DeviceKernel::run: cuLaunchKernel failed: ")
-                + detail::driver_error_text(r) + " (out of memory): " + cuda::detail::oom_context(fn));
+                + detail::driver_error_text(r) + " (out of memory): " + cuda::detail::oom_context(fn)
+                + "; the launch asked for " + std::to_string(grid(part.count, block)) + " blocks of "
+                + std::to_string(block) + " threads");
         if (r != CUDA_SUCCESS)
             throw std::runtime_error(std::string("DeviceKernel::run: cuLaunchKernel "
                 "failed: ") + detail::driver_error_text(r));

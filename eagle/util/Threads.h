@@ -32,9 +32,9 @@ struct Threads {
     }
 
     /** @brief Return the warp leader - i.e. the minimum active thread ID in the
-     * current warp that meets the given condition. By default, the lowest Lane
-     * ID in the warp of the active thread is returned (i.e. if return has not
-     * been invoked before this function)*/
+     * current warp that meets the given condition. By default, the lowest
+     * thread ID in the warp of the active thread is returned (i.e. if return
+     * has not been invoked before this function)*/
     AETHER_DEVICE() static inline idx_t warpLeader(const bool& condition = true)
     {
         // get the mask of active threads in the warp that meet the condition

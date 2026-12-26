@@ -17,10 +17,12 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <set>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -28,7 +30,7 @@
 #include <sched.h>
 #endif
 
-#if defined(__unix__)
+#if defined(__unix__) || defined(__APPLE__)
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -143,6 +145,55 @@ TEST(HostPoolTest, EveryTeamEqualsASerialRunBitwise)
                 for (std::size_t k = 0; k < 9; ++k)
                     EXPECT_EQ(want.a[k], got.a[k]) << "n=" << n << " team=" << team << " tasks=" << tasks;
             }
+}
+
+/** @brief hostFor entered from inside a body of another hostFor, and from several threads at once, runs the entered
+ *  loop in place as a team of one, so each element is written once and the bits equal a serial run for every team. */
+TEST(HostPoolTest, ANestedOrConcurrentHostForRunsInPlaceWithTheSerialBits)
+{
+    Deadline deadline(120);
+    constexpr std::int64_t kOuter = 24, kInner = 1000;
+    std::vector<std::int64_t> want(kOuter * kInner);
+    for (std::int64_t o = 0; o < kOuter; ++o)
+        for (std::int64_t i = 0; i < kInner; ++i) want[o * kInner + i] = o * 31 + i * 7;
+    for (const int team : { 1, 2, 7 }) {
+        std::vector<std::int64_t> nested(want.size(), -1);
+        hostFor(kOuter, team, [&](std::int64_t o) {
+            hostFor(kInner, team, [&](std::int64_t i) { nested[o * kInner + i] = o * 31 + i * 7; });
+        });
+        EXPECT_EQ(nested, want) << "nested, team=" << team;
+        std::vector<std::int64_t> concurrent(want.size(), -1);
+        std::vector<std::thread> callers;
+        for (std::int64_t o = 0; o < kOuter; ++o)
+            callers.emplace_back([&, o] {
+                hostFor(kInner, team, [&](std::int64_t i) { concurrent[o * kInner + i] = o * 31 + i * 7; });
+            });
+        for (std::thread& t : callers) t.join();
+        EXPECT_EQ(concurrent, want) << "concurrent, team=" << team;
+    }
+}
+
+/** @brief A team of one runs the loop on the caller without the pool: a floating-point block sum, its blocks fixed, gives
+ *  the same bits at team 1 as through the pool at team 7. */
+TEST(HostPoolTest, ATeamOfOneGivesThePoolBitsOfAFloatingPointBlockSum)
+{
+    Deadline deadline(120);
+    constexpr std::int64_t kBlocks = 97, kBlock = 1000;
+    std::vector<double> in(kBlocks * kBlock);
+    for (std::size_t i = 0; i < in.size(); ++i) in[i] = 1.0 / (1.0 + double(i % 977)) - 0.37;
+    const auto total = [&](int team) {
+        std::vector<double> sums(kBlocks);
+        hostFor(kBlocks, team, [&](std::int64_t b) {
+            double acc = 0.0;
+            for (std::int64_t i = b * kBlock; i < (b + 1) * kBlock; ++i) acc += in[i];
+            sums[b] = acc;
+        });
+        double sum = 0.0;
+        for (double s : sums) sum += s;
+        return sum;
+    };
+    const double one = total(1), seven = total(7);
+    EXPECT_EQ(std::memcmp(&one, &seven, sizeof one), 0) << one << " vs " << seven;
 }
 
 TEST(HostPoolTest, TheFloorKeepsLightStagesInPlace)
@@ -301,18 +352,25 @@ TEST(HostPoolTest, AStageWorthAWakeTakesItsWholeBudget)
     EXPECT_EQ(stage.lanes(), host_max_threads());   // 120 us is past 2 * HOST_FLOOR_US: not the 3 that us / floor gives
 }
 
-#if defined(__linux__)
 namespace {
+#if defined(__linux__)
+using Mask = cpu_set_t;
+void readMask(Mask& mask) { sched_getaffinity(0, sizeof(mask), &mask); }
+#else
+struct Mask {};   // this system has no thread affinity masks: only which threads ran is recorded
+void readMask(Mask&) {}
+#endif
+
 std::mutex g_masks_mu;
-std::map<std::thread::id, cpu_set_t> g_masks;
+std::map<std::thread::id, Mask> g_masks;
 std::atomic<int> g_started{ 0 };
 
 // Notes this thread's affinity, and holds the lane until every lane of the job has started (or a second passes),
 // so each lane runs on a thread of its own.
 void noteMask(const void* ctx, std::uint32_t)
 {
-    cpu_set_t mask;
-    sched_getaffinity(0, sizeof(mask), &mask);
+    Mask mask;
+    readMask(mask);
     {
         std::lock_guard<std::mutex> lock(g_masks_mu);
         g_masks[std::this_thread::get_id()] = mask;
@@ -324,7 +382,7 @@ void noteMask(const void* ctx, std::uint32_t)
 }
 
 // The affinity masks of the workers (not the caller) that ran a job of @p lanes lanes on a team of @p lanes.
-std::map<std::thread::id, cpu_set_t> workerMasks(int lanes)
+std::map<std::thread::id, Mask> workerMasks(int lanes)
 {
     g_masks.clear();
     g_started.store(0);
@@ -341,6 +399,7 @@ std::map<std::thread::id, cpu_set_t> workerMasks(int lanes)
 
 TEST(HostPoolTest, EachWorkerHasOnePhysicalCoreToItself)
 {
+#if defined(__linux__)
     Deadline deadline(60);
     const int cores = physical_cores();
     if (cores < 3) GTEST_SKIP() << "needs three physical cores";
@@ -362,10 +421,14 @@ TEST(HostPoolTest, EachWorkerHasOnePhysicalCoreToItself)
             EXPECT_EQ(CPU_COUNT(&both), 0) << "two workers share a physical core";
         }
     }
+#else
+    GTEST_SKIP() << "this system has no thread affinity masks";
+#endif
 }
 
 TEST(HostPoolTest, AWorkerBeyondTheCoresKeepsTheWholeMask)
 {
+#if defined(__linux__)
     Deadline deadline(60);
     const int cores = physical_cores();
     if (cores < 3) GTEST_SKIP() << "needs three physical cores";
@@ -374,6 +437,9 @@ TEST(HostPoolTest, AWorkerBeyondTheCoresKeepsTheWholeMask)
     const auto masks = workerMasks(cores + 1);
     const bool any = std::any_of(masks.begin(), masks.end(), [&](const auto& m) { return CPU_EQUAL(&whole, &m.second); });
     EXPECT_TRUE(any) << "no worker ran with the whole mask";
+#else
+    GTEST_SKIP() << "this system has no thread affinity masks";
+#endif
 }
 
 TEST(HostPoolTest, ALaunchWakesOnlyTheWorkersOfItsTeam)
@@ -395,6 +461,7 @@ TEST(HostPoolTest, ALaunchWakesOnlyTheWorkersOfItsTeam)
 
 TEST(HostPoolTest, AfterABiggerTeamASmallerOneStillHasACorePerWorker)
 {
+#if defined(__linux__)
     Deadline deadline(60);
     const int cores = physical_cores();
     if (cores < 3) GTEST_SKIP() << "needs three physical cores";
@@ -411,8 +478,10 @@ TEST(HostPoolTest, AfterABiggerTeamASmallerOneStillHasACorePerWorker)
             EXPECT_EQ(CPU_COUNT(&both), 0) << "two workers share a physical core";
         }
     }
-}
+#else
+    GTEST_SKIP() << "this system has no thread affinity masks";
 #endif
+}
 
 TEST(HostPoolTest, TheBudgetFollowsTheSettingTheEnvironmentAndTheCores)
 {
@@ -423,12 +492,14 @@ TEST(HostPoolTest, TheBudgetFollowsTheSettingTheEnvironmentAndTheCores)
     EXPECT_GE(physical_cores(), 1);
     EXPECT_LE(physical_cores(), static_cast<int>(std::max(1u, std::thread::hardware_concurrency())));
     EXPECT_LE(host_default_threads(), physical_cores());
+    EXPECT_EQ(detail::omp_num_threads_value("3,2"), 3);
+    EXPECT_EQ(detail::omp_num_threads_value("zero"), 0);
+    EXPECT_EQ(detail::omp_num_threads_value(nullptr), 0);
+    const int first = detail::omp_num_threads_env();
     const char* saved = std::getenv("OMP_NUM_THREADS");
     const std::string keep = saved ? saved : "";
-    ::setenv("OMP_NUM_THREADS", "3,2", 1);
-    EXPECT_EQ(detail::omp_num_threads_env(), 3);
-    ::setenv("OMP_NUM_THREADS", "zero", 1);
-    EXPECT_EQ(detail::omp_num_threads_env(), 0);
+    ::setenv("OMP_NUM_THREADS", std::to_string(first + 3).c_str(), 1);
+    EXPECT_EQ(detail::omp_num_threads_env(), first);    // read once: a later change is not seen
     if (saved) ::setenv("OMP_NUM_THREADS", keep.c_str(), 1); else ::unsetenv("OMP_NUM_THREADS");
     Threads threads(2);
     EXPECT_EQ(host_max_threads(), 2);
@@ -497,7 +568,7 @@ TEST(HostPoolTest, ConcurrentCallersEqualASerialRunBitwise)
         }
 }
 
-#if defined(__unix__)
+#if defined(__unix__) || defined(__APPLE__)
 TEST(HostPoolTest, AForkedChildLaunchesOnAFreshPool)
 {
     Deadline deadline(60);
@@ -524,6 +595,26 @@ TEST(HostPoolTest, AForkedChildLaunchesOnAFreshPool)
     hammer.join();
     EXPECT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0) << status;
     EXPECT_GT(parentLaunches.load(), 0);
+}
+#endif
+
+#if defined(__unix__) || defined(__APPLE__)
+/** @brief Runs host_noomp_probe, the host runtime built without OpenMP (tests/fixtures/host_noomp_probe.cpp), and
+ *  returns its exit status: 0 when its results equal a serial run, a build without OpenMP being a build of its own. */
+static int runWithoutOpenMP(const char* what)
+{
+    const int status = std::system((std::string("\"") + HOST_NOOMP_PROBE + "\" " + what).c_str());
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+TEST(HostPoolTest, WithoutOpenMPAPoolLoopEqualsASerialRunBitwise)
+{
+    EXPECT_EQ(runWithoutOpenMP("loop"), 0);
+}
+
+TEST(HostPoolTest, WithoutOpenMPAHostStageEqualsASerialRunBitwise)
+{
+    EXPECT_EQ(runWithoutOpenMP("stage"), 0);
 }
 #endif
 

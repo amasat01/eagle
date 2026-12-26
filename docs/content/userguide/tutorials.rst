@@ -6,8 +6,7 @@ C++ tutorials
    :depth: 1
 
 These tutorials build up eagle's core patterns as small, complete C++ programs
--- the C++ track alongside the Python tutorials that start at
-:doc:`quickstart_python`. Every code block below is ``literalinclude``\ d from a
+-- every code block below is ``literalinclude``\ d from a
 real source file under ``docs/examples/`` that is **compiled and run** by
 ``docs/examples/run_examples.sh`` (the ``exampletest`` gate) in both CUDA and
 pure-C++ / OpenMP mode. The code you read is exactly the code that produces the
@@ -57,16 +56,3 @@ The path, in order. Each page is a small program you can build and run:
 
 Embedding a compiled kernel in your own C++ program (the fourth C++ page) is
 a how-to: :doc:`cpp/c4_embed_a_kernel`.
-
-Python: composing several kernels into one step
--------------------------------------------------
-
-The Python tutorials under ``tutorials/`` (starting at :doc:`quickstart_python`)
-build the same core patterns from kernels loaded and compiled through hawk
-and eagle's Python face, one kernel at a time.
-:doc:`tutorials/04_multi_kernel_workflow` is the one to read for a *step*
-built from several kernels -- a propagation, a diagnostic and a termination
-event -- composed explicitly through ``eagle.plan.plan``,
-:class:`~eagle.GraphPipeline` and :class:`~eagle.ActiveSet`, the same
-declarative style as the single-kernel :func:`~eagle.run_until_done`
-convenience, one level below it.

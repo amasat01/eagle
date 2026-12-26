@@ -171,6 +171,10 @@ inline int persistChunk(const LaunchDevice& dev, bool fp64, double ops, double m
     return chunk;
 }
 
+/** @brief The steps of the first paced launch of a banded run and the fewest of
+ * any but the last: the host loop's and the device's. */
+inline constexpr std::int64_t kBandK0 = 16, kBandKMin = 8;
+
 /**
  * @brief Steps to the next compaction of a banded run: the power of two nearest
  *        sqrt(2R / h), held inside [@p kMin, @p kMax].
@@ -304,6 +308,23 @@ inline double persistOverFused(const LaunchDevice& dev, bool fp64, long long res
 /** @brief True when a launch asking for @p demandThreads would not fit at the unbounded residency. */
 inline bool boundDemanded(int demandThreads, int residentUnbounded) {
     return residentUnbounded > 0 && demandThreads > residentUnbounded;
+}
+
+/**
+ * @brief The block of a launch over @p n samples when no block is stated: 32 * ceil(n / (2 * SMs * 32)) threads, at least a warp,
+ *        at most 256 and what a function of @p maxThreads can launch, narrowed to the largest warp multiple one SM holds a block
+ *        of at @p regs registers. 256 when a fact is missing (no samples, SMs, register file, thread limit or registers).
+ */
+inline int resolvedBlock(const LaunchDevice& dev, int maxThreads, int regs, long long n) {
+    constexpr int warp = RESIDENCY_WARP_LANES, fallback = 256;
+    if (n <= 0 || dev.sms <= 0 || dev.residency.regsPerSm <= 0 || maxThreads <= 0 || regs <= 0) return fallback;
+    const int upper = std::min(fallback, maxThreads / warp * warp);
+    if (upper < warp) return fallback;
+    const long long denom = 2LL * dev.sms * warp;
+    const long long ideal = warp * ((n + denom - 1) / denom);
+    for (int block = static_cast<int>(std::min<long long>(std::max<long long>(ideal, warp), upper)); block >= warp; block -= warp)
+        if (residentBlocks(dev.residency, regs, block) >= 1) return block;
+    return fallback;
 }
 
 }  // namespace policy

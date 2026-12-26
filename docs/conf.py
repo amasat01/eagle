@@ -9,8 +9,6 @@
 import os
 import sys
 
-# -- Make the `eagle` Python package importable for autosummary + notebooks.
-sys.path.insert(0, os.path.abspath('../python'))
 # -- Make `_tools/gen_perf_pages.py` importable as a Sphinx extension (below).
 sys.path.insert(0, os.path.abspath('_tools'))
 
@@ -51,13 +49,8 @@ extensions = [
     'sphinx.ext.mathjax',
     'sphinx.ext.viewcode',
     'sphinx_design',
-    'myst_nb',             # markdown pages + executed notebooks (supersedes myst_parser)
+    'myst_parser',          # markdown pages
     'breathe',              # Doxygen integration (C++ API)
-    'sphinx.ext.autodoc',
-    'sphinx.ext.autosummary',
-    'sphinx.ext.napoleon',
-    'sphinx.ext.intersphinx',
-    'sphinx_autodoc_typehints',
     'sphinx_copybutton',
     'raptor_docs.sphinx',   # family skin: font, css, favicons, theme defaults, llms.txt
     'gen_perf_pages',       # regenerates content/_generated/*.md from the performance
@@ -73,50 +66,6 @@ myst_enable_extensions = [
     "dollarmath",
     "html_image",
 ]
-
-# -- Notebook execution (myst_nb) ---------------------------------------------
-# Tutorials/examples are executed LOCALLY on a GPU (`make nbexec`) and
-# committed WITH their outputs; the docs build itself never re-executes them
-# (`nb_execution_mode = "off"`) — `make nbcheck` is the gate that refuses an
-# unfilled notebook before it can reach a publish.
-nb_execution_mode = "off"
-nb_execution_timeout = 3600
-nb_merge_streams = True
-nb_output_stderr = "show"
-nb_render_markdown_format = "myst"
-
-# -----------------------------------------------------------------------------
-# Python API reference (autosummary/autodoc)
-# -----------------------------------------------------------------------------
-autosummary_generate = True
-# eagle's public surface is a pure re-export (`eagle/__init__.py` is entirely
-# `from .module import Name`), so excluding "imported" members would leave
-# the top-level `eagle` page and every re-exporting submodule page empty.
-autosummary_imported_members = True
-napoleon_google_docstring = True
-napoleon_numpy_docstring = True
-napoleon_include_special_with_doc = True
-autodoc_member_order = "bysource"
-autodoc_typehints = "description"
-autodoc_default_options = {
-    'members': True,
-    'member-order': 'bysource',
-    'undoc-members': True,
-    'show-inheritance': True,
-    'exclude-members': '__weakref__',
-}
-
-# -----------------------------------------------------------------------------
-# Intersphinx.
-# -----------------------------------------------------------------------------
-# Sibling sites (raptor, aether, hawk) are deliberately NOT mapped here: their
-# `objects.inv` is unreachable until the family's GitHub Pages flip, and an
-# unreachable inventory is a `make strict` (-W) failure, not merely a
-# linkcheck one. Cross-site references use plain absolute URLs instead (see
-# content/interop.md) — linkcheck lists those as expected-404 until the flip.
-intersphinx_mapping = {
-    'numpy': ('https://numpy.org/doc/stable/', None),
-}
 
 # Breathe configuration — point to the Doxygen XML output
 breathe_projects = {
@@ -158,7 +107,6 @@ html_title = f"eagle — run a million per-sample kernels on CPU or GPU ({versio
 
 suppress_warnings = [
     "cpp.parse",
-    "ref.python",
     "duplicate_declaration.cpp",
 ]
 

@@ -1,7 +1,7 @@
 # Copyright 2026 Alessandro Masat
 # SPDX-License-Identifier: Apache-2.0
 
-# Minimal makefile for the eagle Sphinx + Doxygen documentation.
+# Minimal makefile for the eagle Sphinx + Doxygen documentation (C++ and the C door).
 
 # `python -m sphinx`, not the bare `sphinx-build` script: in a layered env
 # (e.g. a lightweight venv over a conda env) the `sphinx-build` console
@@ -18,7 +18,7 @@ DOXYBUILDDIR  = _doxybuild
 help:
 	@$(SPHINXBUILD) -M help "$(SOURCEDIR)" "$(BUILDDIR)" $(SPHINXOPTS) $(O)
 
-.PHONY: help Makefile doxygen clean livehtml exampletest strict linkcheck nbexec nbcheck nbcheck-hosted nbcheck-floor nbcheck-hosted-gpu
+.PHONY: help Makefile doxygen clean livehtml exampletest strict linkcheck
 
 doxygen:
 	@EAGLE_VERSION=$$(python3 -c "import setuptools_scm; print(setuptools_scm.get_version(root='..', fallback_version='0.0.0'))") && \
@@ -35,8 +35,7 @@ exampletest:
 # The CI/local integrity gate: 0 Sphinx warnings allowed (-W), but keep going
 # past the first one so a single run reports every warning. Builds the
 # Doxygen XML first (standalone-usable: `make strict` alone is enough, no
-# separate `make doxygen` step needed) so every `breathe` directive and every
-# Python `autosummary` import resolves.
+# separate `make doxygen` step needed) so every `breathe` directive resolves.
 strict: doxygen
 	@$(SPHINXBUILD) -b html -W --keep-going "$(SOURCEDIR)" "$(BUILDDIR)/html" $(SPHINXOPTS) $(O)
 
@@ -45,25 +44,6 @@ strict: doxygen
 # not a failure; see docs/content/devguide/docs_guide.rst.
 linkcheck: doxygen
 	@$(SPHINXBUILD) -b linkcheck "$(SOURCEDIR)" "$(BUILDDIR)/linkcheck" $(SPHINXOPTS) $(O)
-
-# Execute every tutorial/example/interop notebook IN PLACE (outputs kept) —
-# run on a GPU before committing a notebook change. The filled notebooks are
-# what gets committed; the Sphinx build never re-executes them
-# (`nb_execution_mode = "off"` in conf.py).
-nbexec:
-	python -m raptor_docs.nb execute
-
-# Refuse to proceed unless every code cell in every notebook above has
-# actually run (an execution_count, not merely static source).
-#
-# nbcheck ALSO executes every notebook, in memory: on the CPU always, and again
-# on the GPU when one is present (raptor_docs.nb run_gate; a notebook declares
-# "gate" metadata for what it needs, and a GPU-only one skips cleanly on the CPU
-# leg). A committed notebook can no longer outlive the code that produced it.
-nbcheck:
-	python -m raptor_docs.nb colab_setup --check
-	python -m raptor_docs.nb check
-	python -m raptor_docs.nb run_gate
 
 clean:
 	rm -rf $(BUILDDIR) $(DOXYBUILDDIR)
@@ -78,22 +58,3 @@ livehtml: Makefile
 # Catch-all target: route unknown targets to Sphinx.
 %: Makefile
 	@$(SPHINXBUILD) -M $@ "$(SOURCEDIR)" "$(BUILDDIR)" $(SPHINXOPTS) $(O)
-
-# Run every docs notebook as a hosted (Colab) user does: wheels built from the checkouts, a pinned environment,
-# the setup cell included (raptor_docs.nb hosted). Needs uv, a Python 3.13 and a C++23 compiler (CXX).
-NBH_PYTHON ?= python3.13
-NBH_ARGS   ?=
-nbcheck-hosted:
-	python -m raptor_docs.nb hosted --python $(NBH_PYTHON) --lock colab --repos eagle --eagle $(abspath ..) $(NBH_ARGS)
-
-# The same against the oldest numpy and torch that have Python 3.13 wheels (raptor_docs/nb/hosted_env/floor-cpu.txt).
-nbcheck-floor:
-	python -m raptor_docs.nb hosted --python $(NBH_PYTHON) --lock floor --repos eagle --eagle $(abspath ..) $(NBH_ARGS)
-
-# The GPU runtime's lock (CUDA 12 builds: see the header of raptor_docs/nb/hosted_env/colab-gpu.txt): eagle's CUDA plugin is built for
-# NBH_GPU_ARCH, the GPU-only notebooks run too, on GPU NBH_GPU_INDEX, under the flock file NBH_GPU_LOCK if set. Needs ~5 GB free.
-NBH_GPU_ARCH  ?= 61
-NBH_GPU_INDEX ?= 1
-NBH_GPU_LOCK  ?=
-nbcheck-hosted-gpu:
-	python -m raptor_docs.nb hosted --python $(NBH_PYTHON) --lock colab-gpu --gpu --cuda-arch $(NBH_GPU_ARCH) --gpu-index $(NBH_GPU_INDEX) $(if $(NBH_GPU_LOCK),--gpu-lock $(NBH_GPU_LOCK)) --repos eagle --eagle $(abspath ..) $(NBH_ARGS)

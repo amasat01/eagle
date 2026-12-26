@@ -43,6 +43,9 @@
 #include <thread>
 #include <vector>
 
+#if defined(_OPENMP)
+#include <omp.h>
+#endif
 #if defined(__linux__)
 #include <sched.h>
 #endif
@@ -87,13 +90,19 @@ inline int cgroup_cpu_cap() {
     return std::getline(max, text) ? cgroup_cpu_cap(text) : 0;
 }
 
-/** @brief The first value of `OMP_NUM_THREADS` when it is a positive integer, else 0. */
-inline int omp_num_threads_env() {
-    const char* env = std::getenv("OMP_NUM_THREADS");
-    if (env == nullptr) return 0;
+/** @brief The first value of an `OMP_NUM_THREADS` text when it is a positive integer, else 0 (also for NULL). */
+inline int omp_num_threads_value(const char* text) {
+    if (text == nullptr) return 0;
     char* end = nullptr;
-    const long v = std::strtol(env, &end, 10);
-    return (end != env && v > 0 && v < (1 << 15)) ? static_cast<int>(v) : 0;
+    const long v = std::strtol(text, &end, 10);
+    return (end != text && v > 0 && v < (1 << 15)) ? static_cast<int>(v) : 0;
+}
+
+/** @brief omp_num_threads_value of `OMP_NUM_THREADS`, read once per process, so a launch never searches the
+ *  environment and never races a caller's setenv. */
+inline int omp_num_threads_env() {
+    static const int threads = omp_num_threads_value(std::getenv("OMP_NUM_THREADS"));
+    return threads;
 }
 
 inline void cpu_relax() {
@@ -192,13 +201,18 @@ inline int& host_thread_team() {
 
 }  // namespace detail
 
-/** @brief The most threads a host launch uses now: the process-wide setting, else this
- *  thread's team, else `OMP_NUM_THREADS` (read by eagle once), else the default budget. */
+/** @brief The most threads a host launch uses now: one from inside an OpenMP region (a region
+ *  of one thread means its caller chose no team; a team of k keeps every thread on its own, as a
+ *  nested region does), else the process-wide setting, else this thread's team, else
+ *  `OMP_NUM_THREADS` (read by eagle once), else the default budget. */
 inline int host_max_threads() {
+#if defined(_OPENMP)
+    if (omp_get_level() > 0) return 1;
+#endif
     const int set = host_threads_setting().load(std::memory_order_relaxed);
     if (set > 0) return set;
     if (detail::host_thread_team() > 0) return detail::host_thread_team();
-    static const int env = detail::omp_num_threads_env();
+    const int env = detail::omp_num_threads_env();
     return env > 0 ? env : detail::host_default_threads();
 }
 
@@ -237,7 +251,7 @@ public:
     }
 
     /** @brief Run @p job on at most @p team threads, the caller included. In place, in
-     *  lane order, when the team is one, the pool is busy, or the caller is a worker,
+     *  job order, when the team is one, the pool is busy, or the caller is a worker,
      *  or inside a lane. Lane bodies must not throw. */
     void run(const Job& job, int team) {
         team = static_cast<int>(std::min<std::int64_t>(team, job.lanes));
@@ -420,5 +434,39 @@ private:
 };
 
 }  // namespace detail
+
+/**
+ * @brief Run ``body(i)`` for ``i`` in ``[0, count)`` on eagle's host pool with at most ``team`` threads, the caller
+ *        included: the range is cut into contiguous blocks, a few per thread so a late thread takes fewer of them.
+ *        ``body`` must not throw. With a team of one the loop runs directly on the caller and never enters the pool.
+ *        In place, as one block on the calling thread, when the pool
+ *        is serving another call, and when the caller is a pool worker or inside a lane (a nested loop has a team of
+ *        one, as a nested OpenMP region does): the pool's lanes are never used twice at once. Each ``i`` runs once,
+ *        so a body that writes only its own element gives the same bits for every team.
+ */
+template <class F>
+inline void hostFor(std::int64_t count, int team, const F& body) {
+    if (count <= 0) return;
+    if (team <= 1) {
+        for (std::int64_t i = 0; i < count; ++i) body(i);
+        return;
+    }
+    const std::int64_t lanes = std::min<std::int64_t>(count, std::int64_t(std::max(team, 1)) * 4);
+    const std::int64_t block = (count + lanes - 1) / lanes;
+    struct Range {
+        const F* body;
+        std::int64_t count, block;
+    } range{ &body, count, block };
+    detail::HostPool::instance().run(
+        { static_cast<std::uint32_t>(lanes), nullptr,
+          [](const void* ctx, std::uint32_t lane) {
+              const Range& r = *static_cast<const Range*>(ctx);
+              const std::int64_t end = std::min(r.count, (std::int64_t(lane) + 1) * r.block);
+              for (std::int64_t i = std::int64_t(lane) * r.block; i < end; ++i) (*r.body)(i);
+          },
+          &range },
+        team);
+}
+
 }  // namespace exec
 }  // namespace eagle

@@ -12,10 +12,12 @@
 #include "eagle/filtering/ReorderClasses.h"
 #include "eagle/policy/Dispatch.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <initializer_list>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace eagle_tests {
@@ -24,6 +26,19 @@ namespace DispatchPolicyTest {
 using namespace eagle::policy;
 
 namespace {
+
+// The tests' own rows: a host and a device row of their own numbers (the door's built-in rows live in the generated eagle_door_rows.h and are
+// checked there), scaled by the machine the host row was written for.
+const WeightRow kSyntheticRows[] = {
+    { 0, 0, 0, 0, 1.495, 25.2, 122.0, 1.4e-6, 0.35e-9, 13.2e-9, 24.5e9 / 4, 52.1e9, 5.09, 0.23e-9 * 4, 8 },
+    { 1, 0, 0, 0, 1, 20, 20, 5e-6, 0.05e-9, 10e-9, 0, 0, 4, 0, 1 } };
+
+const WeightRow& syntheticRow(Target target) { return kSyntheticRows[static_cast<int>(target)]; }
+
+Weights syntheticWeights(Target target)
+{
+    return weightsOfRow(syntheticRow(target), target == Target::Host ? Machine{ 4, 12.7e6 } : Machine{ 1, 0 });
+}
 
 eagle::DeviceProps makeProps(int major, int minor, int sms, int clockKhz, int memKhz, int bus)
 {
@@ -127,7 +142,7 @@ TEST(DispatchPolicy, DecisionTable)
         { "device one branch takes all",       D, &datacenter(), costs({cheap(), plain40()}), mix({N, 0}, 400, 400), sg, sw },
     };
     for (const Row& r : table) {
-        const Weights w = defaultWeights(r.target);
+        const Weights w = syntheticWeights(r.target);
         HysteresisState s;
         s.current = r.current;
         EXPECT_EQ(resolve(r.cost, r.mix, *r.props, w, s), r.expect)
@@ -135,9 +150,118 @@ TEST(DispatchPolicy, DecisionTable)
     }
 }
 
+namespace {
+
+/// One look of 0.7.5's dispatch rule, with every input it used and its answer (recorded once from the old stack; frozen).
+struct Recorded075 {
+    const char* target;
+    int fusedVectorised;
+    double branch[2][12];   ///< arith32, arith64, special32, special64, loads, gathers, chain32, chain64, chainSpecial32, chainSpecial64, stores, vectorised
+    std::int64_t counts[2];
+    std::int64_t fusedSteps, remainingSteps;
+    double props[3];        ///< peak_flops_sp, peak_bytes_per_s, fp64_ratio
+    double weight[13];      ///< arith32, special32, special64, elem_bytes, launch, split, sort, lane_rate, memory_rate, cache_bytes, cache_ratio, chain, vector_width
+    double gain;
+    bool segmentedBefore, segmentedAfter;
+};
+
+const Recorded075 kRecorded075[] = {
+#include "dispatch_cases_075.inc"
+};
+
+}  // namespace
+
+TEST(DispatchPolicy, EveryLookRecordedFromTheOldStackGivesTheSameGainAndPolicy)
+{
+    ASSERT_GT(sizeof(kRecorded075) / sizeof(kRecorded075[0]), std::size_t{ 100 });
+    for (const Recorded075& r : kRecorded075) {
+        CostVector cost;
+        cost.count = 2;
+        cost.fusedVectorised = r.fusedVectorised != 0;
+        for (int j = 0; j < 2; ++j) {
+            const double* b = r.branch[j];
+            cost.branch[j] = BranchCost{ b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[11] != 0, b[10] };
+        }
+        Mix m;
+        m.counts[0] = r.counts[0];
+        m.counts[1] = r.counts[1];
+        m.fusedSteps = r.fusedSteps;
+        m.remainingSteps = r.remainingSteps;
+        eagle::DeviceProps props;
+        props.peak_flops_sp = r.props[0], props.peak_bytes_per_s = r.props[1], props.fp64_ratio = r.props[2];
+        Weights w;
+        w.target = std::string(r.target) == "host" ? Target::Host : Target::Device;
+        const double* v = r.weight;
+        w.arith32 = v[0], w.special32 = v[1], w.special64 = v[2], w.elemBytes = v[3], w.launchSeconds = v[4], w.splitSeconds = v[5];
+        w.sortSeconds = v[6], w.laneRate = v[7], w.memoryRate = v[8], w.cacheBytes = v[9], w.cacheRatio = v[10], w.chainSeconds = v[11], w.vectorWidth = v[12];
+        const double gain = predictedGain(cost, m, props, w);
+        EXPECT_NEAR(gain, r.gain, 1e-9 * std::abs(r.gain)) << r.target << " counts " << r.counts[0] << "/" << r.counts[1] << " remaining " << r.remainingSteps;
+        const Policy after = decide(gain, r.segmentedBefore ? Policy::Segmented : Policy::Switch);
+        EXPECT_EQ(after == Policy::Segmented, r.segmentedAfter) << r.target << " gain " << gain;
+    }
+}
+
+TEST(DispatchPolicy, WeightRowsAreFoundByClassAndAnUnknownClassTakesTheBuiltInRow)
+{
+    // a synthetic table: the two built-in rows, a host class row and a device class row
+    const WeightRow table[] = { syntheticRow(Target::Host), syntheticRow(Target::Device),
+                                { 0, 1, 6, 85, 1, 1, 1, 1e-6, 1e-9, 1e-8, 1e9, 1e10, 2, 1e-9, 4 },
+                                { 1, 0, 8, 6, 1, 1, 1, 1e-6, 1e-9, 1e-8, 0, 0, 2, 0, 1 } };
+    const int n = static_cast<int>(sizeof(table) / sizeof(table[0]));
+    EXPECT_EQ(weightRowIndex(table, n, Target::Host, 1, 6, 85), 2) << "a matching class gets its row";
+    EXPECT_EQ(weightRowIndex(table, n, Target::Device, 0, 8, 6), 3);
+    EXPECT_EQ(weightRowIndex(table, n, Target::Host, 1, 6, 86), -1) << "an unknown class takes the built-in row, not the nearest";
+    EXPECT_EQ(weightRowIndex(table, n, Target::Host, 2, 6, 85), -1) << "the vendor is part of the class";
+    EXPECT_EQ(weightRowIndex(table, n, Target::Device, 1, 6, 85), -1) << "a host row never answers a device key";
+    EXPECT_EQ(weightRowIndex(table, n, Target::Host, 0, 8, 6), -1) << "a device row never answers a host key";
+    EXPECT_EQ(weightRowIndex(table, n, Target::Host, 0, 0, 0), -1) << "the built-in row is not looked up by its zero class";
+    for (const Target t : { Target::Host, Target::Device }) {
+        const WeightRow& b = syntheticRow(t);
+        EXPECT_EQ(b.vendor + b.family + b.model, 0);
+    }
+}
+
+TEST(DispatchPolicy, GemmRoutesAreFoundByClassAndWidthAndAnUnknownClassTakesTheBuiltInRow)
+{
+    // a synthetic table: the two built-in rows, a direct row of class 6.1 at 32 bits and a gemm row of class 7.5 at 64 bits over a direct built-in
+    const GemmRouteRow table[] = { { 1, 0, 0, 32, 1 }, { 1, 0, 0, 64, 0 }, { 1, 6, 1, 32, 0 }, { 1, 7, 5, 64, 1 } };
+    const int n = static_cast<int>(sizeof(table) / sizeof(table[0]));
+    ASSERT_EQ(gemmRouteRowsFault(table, n), nullptr);
+    EXPECT_EQ(gemmRoute(table, n, 6, 1, 32), 0) << "a matching class gets its row";
+    EXPECT_EQ(gemmRoute(table, n, 7, 5, 64), 1);
+    EXPECT_EQ(gemmRoute(table, n, 6, 1, 64), 0) << "the width is part of the key: the 32-bit row does not answer 64 bits";
+    EXPECT_EQ(gemmRoute(table, n, 7, 5, 32), 1) << "the width is part of the key: the 64-bit row does not answer 32 bits";
+    EXPECT_EQ(gemmRoute(table, n, 6, 2, 32), 1) << "an unknown class takes the built-in row of its width, not the nearest";
+    EXPECT_EQ(gemmRoute(table, n, 8, 1, 64), 0);
+    EXPECT_EQ(gemmRoute(table, n, 0, 0, 32), 1) << "the zero class reads the built-in row; it is not looked up as a class";
+}
+
+TEST(DispatchPolicy, AGemmRouteTableThatCannotRouteIsNamedAndRefused)
+{
+    const GemmRouteRow no64[] = { { 1, 0, 0, 32, 1 } };
+    EXPECT_STREQ(gemmRouteRowsFault(no64, 1), "EG_GEMM_ROUTE_ROWS: a float width has no built-in row (family 0, model 0)");
+    const GemmRouteRow twice[] = { { 1, 0, 0, 32, 1 }, { 1, 0, 0, 64, 1 }, { 1, 6, 1, 32, 0 }, { 1, 6, 1, 32, 1 } };
+    EXPECT_STREQ(gemmRouteRowsFault(twice, 4), "EG_GEMM_ROUTE_ROWS: two rows have one class and width");
+    const GemmRouteRow odd[] = { { 1, 0, 0, 32, 1 }, { 1, 0, 0, 64, 1 }, { 1, 6, 1, 16, 0 } };
+    EXPECT_STREQ(gemmRouteRowsFault(odd, 3), "EG_GEMM_ROUTE_ROWS: a row is not device (target 1), 32 or 64 bits, route 0 or 1");
+    const GemmRouteRow host[] = { { 0, 0, 0, 32, 1 }, { 1, 0, 0, 32, 1 }, { 1, 0, 0, 64, 1 } };
+    EXPECT_NE(gemmRouteRowsFault(host, 3), nullptr) << "a host row is not a gemm route";
+}
+
+TEST(DispatchPolicy, TheRowsScaleTheHostRatesByThePhysicalCores)
+{
+    const WeightRow& row = syntheticRow(Target::Host);
+    const Weights four = weightsOfRow(row, Machine{ 4, 12.7e6 }), eight = weightsOfRow(row, Machine{ 8, 12.7e6 });
+    EXPECT_DOUBLE_EQ(four.laneRate, 24.5e9) << "4 cores of the fitted machine reproduce its all-core rate";
+    EXPECT_DOUBLE_EQ(four.chainSeconds, 0.23e-9);
+    EXPECT_DOUBLE_EQ(eight.laneRate, 2 * four.laneRate);
+    EXPECT_DOUBLE_EQ(eight.chainSeconds, four.chainSeconds / 2);
+    EXPECT_DOUBLE_EQ(eight.cacheBytes, 12.7e6) << "the cache is the machine's, not the row's";
+}
+
 TEST(DispatchPolicy, VectorisedFusedHostCostIsMixIndependent)
 {
-    const Weights w = defaultWeights(Target::Host);
+    const Weights w = syntheticWeights(Target::Host);
     const double rare = predictedSeconds(probe(), probeMix(1, Target::Host), host(), w).fused;
     const double all = predictedSeconds(probe(), probeMix(100, Target::Host), host(), w).fused;
     EXPECT_DOUBLE_EQ(rare, all) << "the vectorised fused loop evaluates both branches at any mix";
@@ -156,11 +280,11 @@ TEST(DispatchPolicy, ADependentChainBoundsHostComputeButNotTheDevice)
     one.chain64 = 512;
     four.chain64 = 128;
     const Mix m = mix({BATCH, 0}, 1);
-    const Weights hw = defaultWeights(Target::Host);
+    const Weights hw = syntheticWeights(Target::Host);
     const double hostOne = predictedSeconds(costs({one, one}), m, host(), hw).fused;
     const double hostFour = predictedSeconds(costs({four, four}), m, host(), hw).fused;
     EXPECT_GT(hostOne, 3.0 * hostFour) << "latency-bound: the chain is the limit";
-    const Weights dw = defaultWeights(Target::Device);
+    const Weights dw = syntheticWeights(Target::Device);
     EXPECT_DOUBLE_EQ(predictedSeconds(costs({one, one}), m, consumer(), dw).fused,
                      predictedSeconds(costs({four, four}), m, consumer(), dw).fused)
         << "a device interleaves the chains of its resident warps";
@@ -174,7 +298,7 @@ TEST(DispatchPolicy, ShortChainsLeaveHostComputeAtTheThroughputLimit)
     BranchCost c = b;
     c.chain64 = 0;
     const Mix m = mix({BATCH, 0}, 1);
-    const Weights w = defaultWeights(Target::Host);
+    const Weights w = syntheticWeights(Target::Host);
     EXPECT_DOUBLE_EQ(predictedSeconds(costs({b, b}), m, host(), w).fused,
                      predictedSeconds(costs({c, c}), m, host(), w).fused);
 }
@@ -188,7 +312,7 @@ TEST(DispatchPolicy, AVectorisedBranchPaysNoChain)
     free = chained;
     free.chain64 = 0;
     const Mix m = mix({BATCH, 0}, 1);
-    const Weights w = defaultWeights(Target::Host);
+    const Weights w = syntheticWeights(Target::Host);
     EXPECT_DOUBLE_EQ(predictedSeconds(costs({chained, chained}), m, host(), w).split,
                      predictedSeconds(costs({free, free}), m, host(), w).split);
 }
@@ -198,7 +322,7 @@ TEST(DispatchPolicy, AScalarBranchPaysTheFullChain)
     BranchCost b;
     b.arith64 = 4;
     b.chain64 = 4000;
-    Weights w = defaultWeights(Target::Host);
+    Weights w = syntheticWeights(Target::Host);
     w.launchSeconds = 0;
     w.splitSeconds = 0;
     w.sortSeconds = 0;
@@ -215,7 +339,7 @@ TEST(DispatchPolicy, ReadOnlyPlanesAreReadOnce)
     readOnly.stores = 0;
     BranchCost carried = readOnly;
     carried.stores = 8;
-    Weights w = defaultWeights(Target::Host);
+    Weights w = syntheticWeights(Target::Host);
     w.launchSeconds = 0;
     w.splitSeconds = 0;
     w.sortSeconds = 0;
@@ -231,7 +355,7 @@ TEST(DispatchPolicy, ACostRowWithoutStoresKeepsTwoLoads)
     uncounted.loads = 8;
     counted.loads = 8;
     counted.stores = 8;
-    Weights w = defaultWeights(Target::Host);
+    Weights w = syntheticWeights(Target::Host);
     w.launchSeconds = 0;
     w.splitSeconds = 0;
     w.sortSeconds = 0;
@@ -246,7 +370,7 @@ TEST(DispatchPolicy, AVectorisedHostBranchRunsWidthTimesFaster)
     scalar.arith64 = 400;
     BranchCost vec = scalar;
     vec.vectorised = true;
-    Weights w = defaultWeights(Target::Host);
+    Weights w = syntheticWeights(Target::Host);
     w.launchSeconds = 0;
     w.splitSeconds = 0;
     w.sortSeconds = 0;
@@ -254,7 +378,7 @@ TEST(DispatchPolicy, AVectorisedHostBranchRunsWidthTimesFaster)
     const double split = predictedSeconds(costs({scalar, scalar}), m, host(), w).split;
     const double splitVec = predictedSeconds(costs({vec, vec}), m, host(), w).split;
     EXPECT_NEAR(split / splitVec, w.vectorWidth, 1e-9);
-    Weights d = defaultWeights(Target::Device);
+    Weights d = syntheticWeights(Target::Device);
     EXPECT_DOUBLE_EQ(predictedSeconds(costs({scalar, scalar}), m, consumer(), d).split,
                      predictedSeconds(costs({vec, vec}), m, consumer(), d).split)
         << "the width is a host fact";
@@ -262,7 +386,7 @@ TEST(DispatchPolicy, AVectorisedHostBranchRunsWidthTimesFaster)
 
 TEST(DispatchPolicy, StateIsMovedOncePerLaunchGathersEveryStep)
 {
-    const Weights w = defaultWeights(Target::Host);
+    const Weights w = syntheticWeights(Target::Host);
     BranchCost state;   // memory-bound, carried planes only
     state.loads = 8;
     BranchCost gather;  // memory-bound, indexed reads only
@@ -278,7 +402,7 @@ TEST(DispatchPolicy, StateIsMovedOncePerLaunchGathersEveryStep)
 
 TEST(DispatchPolicy, GatherIsFasterWhenThePlaneFitsTheCache)
 {
-    Weights w = defaultWeights(Target::Host);
+    Weights w = syntheticWeights(Target::Host);
     w.launchSeconds = 0;
     BranchCost gather;
     gather.gathers = 8;
@@ -290,7 +414,7 @@ TEST(DispatchPolicy, GatherIsFasterWhenThePlaneFitsTheCache)
 
 TEST(DispatchPolicy, ArithmeticAndTrafficOverlapNotAdd)
 {
-    Weights w = defaultWeights(Target::Host);
+    Weights w = syntheticWeights(Target::Host);
     w.launchSeconds = 0;
     BranchCost both;
     both.arith64 = 40;
@@ -307,7 +431,7 @@ TEST(DispatchPolicy, ArithmeticAndTrafficOverlapNotAdd)
 
 TEST(DispatchPolicy, FewResidentWarpsSlowTheDeviceLanes)
 {
-    const Weights w = defaultWeights(Target::Device);
+    const Weights w = syntheticWeights(Target::Device);
     CostVector lean = costs({probeCheap(), probeHeavy()});
     CostVector fat = lean;
     lean.regsPerThread = 40;
@@ -325,7 +449,7 @@ TEST(DispatchPolicy, SplitOverheadScalesWithTheBatch)
 {
     // Zero work in both branches: the gain is the fixed terms alone, and the
     // per-sample split overhead keeps it under 1 at every batch size.
-    const Weights w = defaultWeights(Target::Device);
+    const Weights w = syntheticWeights(Target::Device);
     const CostVector none = costs({BranchCost{}, BranchCost{}});
     for (std::int64_t n = 1 << 10; n <= (1 << 26); n <<= 4)
         EXPECT_LT(predictedGain(none, mix({n / 2, n / 2}, 1, 1 << 20), p2000(), w), 1.0) << n;
@@ -333,14 +457,14 @@ TEST(DispatchPolicy, SplitOverheadScalesWithTheBatch)
 
 TEST(DispatchPolicy, PlaneTrafficIsAmortisedByFusedSteps)
 {
-    const Weights w = defaultWeights(Target::Device);
+    const Weights w = syntheticWeights(Target::Device);
     const Mix one = mix({BATCH / 2, BATCH / 2}, 1, 400), many = mix({BATCH / 2, BATCH / 2}, 64, 400);
     EXPECT_GT(predictedGain(probe(), one, p2000(), w), predictedGain(probe(), many, p2000(), w));
 }
 
 TEST(DispatchPolicy, SortIsPaidOverTheRemainingSteps)
 {
-    const Weights w = defaultWeights(Target::Host);
+    const Weights w = syntheticWeights(Target::Host);
     const double soon = predictedGain(probe(), mix({BATCH, 0}, 64, 2), host(), w);
     const double later = predictedGain(probe(), mix({BATCH, 0}, 64, 400), host(), w);
     EXPECT_LT(soon, later);
@@ -356,7 +480,7 @@ TEST(DispatchPolicy, MeasuredMixedGroupsReplaceTheIndependentLanesPrior)
     EXPECT_DOUBLE_EQ(warpShare(0.01, 0.0), 0.01);     // grouped: only its own warps
     EXPECT_DOUBLE_EQ(warpShare(0.01, 1.0), 1.0);      // every warp mixed
     EXPECT_DOUBLE_EQ(warpShare(0.0, 0.5), 0.0);       // a branch nobody takes costs nothing
-    const Weights w = defaultWeights(Target::Device);
+    const Weights w = syntheticWeights(Target::Device);
     Mix grouped = probeMix(1, Target::Device);
     grouped.mixed32 = 0.0;
     EXPECT_LT(predictedGain(probe(), grouped, p2000(), w),
@@ -411,7 +535,7 @@ TEST(DispatchPolicy, HostTimingKeepsEveryRepetition)
 
 TEST(DispatchPolicy, LaunchTermCrossesOverWithBatchSize)
 {
-    const Weights w = defaultWeights(Target::Device);
+    const Weights w = syntheticWeights(Target::Device);
     const CostVector c = probe();
     double previous = 0;
     for (std::int64_t n = 1 << 8; n <= (1 << 26); n <<= 3) {
@@ -425,12 +549,12 @@ TEST(DispatchPolicy, LaunchTermCrossesOverWithBatchSize)
 
 TEST(DispatchPolicy, GainIsOneForAnEmptyMix)
 {
-    EXPECT_EQ(predictedGain(costs({cheap(), heavy()}), mix({0, 0}), host(), defaultWeights(Target::Host)), 1.0);
+    EXPECT_EQ(predictedGain(costs({cheap(), heavy()}), mix({0, 0}), host(), syntheticWeights(Target::Host)), 1.0);
 }
 
 TEST(DispatchPolicy, RefusesWrongBranchCounts)
 {
-    const Weights w = defaultWeights(Target::Host);
+    const Weights w = syntheticWeights(Target::Host);
     EXPECT_THROW(predictedGain(costs({cheap()}), mix({N}), host(), w), std::invalid_argument);
     CostVector none;
     EXPECT_THROW(predictedGain(none, mix({N}), host(), w), std::invalid_argument);
@@ -465,7 +589,7 @@ TEST(DispatchPolicy, HysteresisSequence)
 TEST(DispatchPolicy, ResolveCarriesTheStateThroughTheBand)
 {
     // The same in-band mix gives either answer, whichever the state already holds.
-    const Weights w = defaultWeights(Target::Host);
+    const Weights w = syntheticWeights(Target::Host);
     Mix m;
     double g = 0;
     for (std::int64_t percent = 1; percent <= 100; ++percent) {
@@ -481,6 +605,32 @@ TEST(DispatchPolicy, ResolveCarriesTheStateThroughTheBand)
     EXPECT_EQ(resolve(probe(), m, host(), w, s), Policy::Segmented);
 }
 
+TEST(DispatchPolicy, AnUnpricedBranchMakesTheGroupUnpricedWhateverTheMix)
+{
+    // the probe pair splits for sure at this mix when it is priced (the look
+    // would enter the split form)
+    const Weights w   = syntheticWeights(Target::Host);
+    const Mix m       = probeMix(50, Target::Host);
+    CostVector priced = probe();
+    ASSERT_TRUE(eagle::policy::priced(priced));
+    ASSERT_GE(predictedGain(priced, m, host(), w), ENTER_GAIN);
+    HysteresisState state;
+    EXPECT_EQ(resolve(priced, m, host(), w, state), Policy::Segmented);
+    // the same counts with one branch stated unpriced: the group is not priced,
+    // and no mix or state moves it
+    CostVector unpriced         = priced;
+    unpriced.branch[1].unpriced = true;
+    EXPECT_FALSE(eagle::policy::priced(unpriced));
+    EXPECT_EQ(resolve(unpriced, m, host(), w, state), Policy::Unpriced);
+    state.current = Policy::Segmented;
+    EXPECT_EQ(
+        resolve(unpriced, mix({ 50, 50 }), host(), w, state), Policy::Unpriced);
+    // a branch past the group's count does not price the group
+    unpriced.branch[1].unpriced              = false;
+    unpriced.branch[unpriced.count].unpriced = true;
+    EXPECT_TRUE(eagle::policy::priced(unpriced));
+}
+
 TEST(DispatchPolicy, LooksComeEverySixteenSteps)
 {
     HysteresisState s;
@@ -490,6 +640,196 @@ TEST(DispatchPolicy, LooksComeEverySixteenSteps)
     EXPECT_FALSE(due(s, DECISION_EVERY - 1));
     EXPECT_TRUE(due(s, 1));
     EXPECT_TRUE(due(s, 3 * DECISION_EVERY));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// The rule against two measured tables of the split form on a host. Every cell
+// is one batch size, one heavy share and one weight of the heavy branch, run as
+// the forced switch and the forced split, interleaved, and the measured gain is
+// the switch's wall time over the split's. The cost vectors are what the
+// lowering states for those kernels today: counts only, no branch stated
+// vectorised (a host loop is priced scalar), because a stated per-branch
+// verdict put the model on the wrong side of the entry threshold on a second
+// machine.
+
+/** One cell of the Apple M4 Pro table: 48 cells, 9 interleaved rounds, median
+ * seconds per step of each arm, 16 steps a run, 14 cores. */
+struct GridCell {
+    std::int64_t n;
+    double heavyShare;
+    int weight; ///< index into gridKernel: 0 light, 1 a loop of 16 trips, 2 a
+                ///< loop of 160 trips
+    double switchSeconds;
+    double splitSeconds;
+};
+
+// Source: grid.md of the idle-Mac verdict grid of 2026-12-13 (columns n, heavy
+// share, weight, switch s/step, split s/step).
+const GridCell kAppleGrid[] = {
+    { 256, 0.03, 0, 6.615e-07, 7.456e-06 },
+    { 256, 0.25, 0, 6.667e-07, 7.417e-06 },
+    { 256, 0.5, 0, 6.771e-07, 7.471e-06 },
+    { 256, 0.75, 0, 6.589e-07, 7.466e-06 },
+    { 4096, 0.03, 0, 4.396e-06, 1.021e-04 },
+    { 4096, 0.25, 0, 4.450e-06, 1.034e-04 },
+    { 4096, 0.5, 0, 4.354e-06, 1.015e-04 },
+    { 4096, 0.75, 0, 4.336e-06, 1.044e-04 },
+    { 65536, 0.03, 0, 6.633e-05, 1.645e-03 },
+    { 65536, 0.25, 0, 6.430e-05, 1.635e-03 },
+    { 65536, 0.5, 0, 2.310e-05, 1.647e-03 },
+    { 65536, 0.75, 0, 6.600e-05, 1.671e-03 },
+    { 1048576, 0.03, 0, 1.664e-04, 2.585e-02 },
+    { 1048576, 0.25, 0, 1.704e-04, 2.554e-02 },
+    { 1048576, 0.5, 0, 1.697e-04, 2.566e-02 },
+    { 1048576, 0.75, 0, 1.673e-04, 2.573e-02 },
+    { 256, 0.03, 1, 1.846e-06, 9.617e-06 },
+    { 256, 0.25, 1, 8.185e-06, 1.606e-05 },
+    { 256, 0.5, 1, 1.569e-05, 2.336e-05 },
+    { 256, 0.75, 1, 2.288e-05, 3.083e-05 },
+    { 4096, 0.03, 1, 2.252e-05, 1.372e-04 },
+    { 4096, 0.25, 1, 3.697e-05, 1.734e-04 },
+    { 4096, 0.5, 1, 8.754e-05, 1.877e-04 },
+    { 4096, 0.75, 1, 1.045e-04, 2.572e-04 },
+    { 65536, 0.03, 1, 5.130e-05, 1.969e-03 },
+    { 65536, 0.25, 1, 2.310e-04, 2.142e-03 },
+    { 65536, 0.5, 1, 4.458e-04, 2.350e-03 },
+    { 65536, 0.75, 1, 6.332e-04, 2.512e-03 },
+    { 1048576, 0.03, 1, 6.463e-04, 3.067e-02 },
+    { 1048576, 0.25, 1, 3.360e-03, 3.299e-02 },
+    { 1048576, 0.5, 1, 6.537e-03, 3.618e-02 },
+    { 1048576, 0.75, 1, 9.580e-03, 3.943e-02 },
+    { 256, 0.03, 2, 1.649e-05, 2.433e-05 },
+    { 256, 0.25, 2, 1.255e-04, 1.341e-04 },
+    { 256, 0.5, 2, 2.510e-04, 2.593e-04 },
+    { 256, 0.75, 2, 3.765e-04, 3.850e-04 },
+    { 4096, 0.03, 2, 6.748e-05, 3.596e-04 },
+    { 4096, 0.25, 2, 3.282e-04, 7.116e-04 },
+    { 4096, 0.5, 2, 5.997e-04, 7.363e-04 },
+    { 4096, 0.75, 2, 9.086e-04, 1.008e-03 },
+    { 65536, 0.03, 2, 4.230e-04, 2.550e-03 },
+    { 65536, 0.25, 2, 3.212e-03, 5.367e-03 },
+    { 65536, 0.5, 2, 6.339e-03, 8.298e-03 },
+    { 65536, 0.75, 2, 9.456e-03, 1.132e-02 },
+    { 1048576, 0.03, 2, 6.252e-03, 3.622e-02 },
+    { 1048576, 0.25, 2, 4.979e-02, 8.031e-02 },
+    { 1048576, 0.5, 2, 9.961e-02, 1.296e-01 },
+    { 1048576, 0.75, 2, 1.494e-01, 1.797e-01 },
+};
+
+/** The two-branch kernel of the grid: a cheap branch and a heavy one of the
+ * given weight (0 light, 1 sixteen trips of sin, 2 a hundred and sixty). */
+CostVector gridKernel(int weight)
+{
+    BranchCost cheapBranch, heavyBranch;
+    cheapBranch.loads = 2;
+    if (weight == 0) {
+        heavyBranch.arith64 = 2;
+        heavyBranch.loads   = 2;
+        heavyBranch.chain64 = 2;
+    } else {
+        const double trips         = weight == 1 ? 16 : 160;
+        heavyBranch.arith32        = 2;
+        heavyBranch.arith64        = 2 * trips;
+        heavyBranch.special64      = trips;
+        heavyBranch.loads          = 3;
+        heavyBranch.chain32        = 2;
+        heavyBranch.chain64        = 2 * trips;
+        heavyBranch.chainSpecial64 = trips;
+    }
+    return costs({ cheapBranch, heavyBranch });
+}
+
+/** One cell of the x86 table: the kernel `grow` (three branches, the middle one
+ * sixteen trips of sin) of the adaptive dispatch tests, 40 steps, 4 cores,
+ * g++ 14.2 with AVX-512. Source: the Xeon W-2125 measurement of 2026-12-13, 9
+ * interleaved rounds, idle machine (switch time over split time, as the table
+ * states it). */
+struct X86Cell {
+    std::int64_t n;
+    double measuredGain;
+};
+const X86Cell kXeonCells[]
+    = { { 256, 0.965 }, { 4096, 0.954 }, { 65536, 0.904 }, { 1048576, 0.569 } };
+
+CostVector growKernel()
+{
+    BranchCost plain, loop, tripled;
+    plain.loads         = 3;
+    loop.arith64        = 32;
+    loop.special64      = 16;
+    loop.loads          = 3;
+    loop.chain64        = 32;
+    loop.chainSpecial64 = 16;
+    tripled.arith64     = 1;
+    tripled.loads       = 3;
+    tripled.chain64     = 1;
+    return costs({ plain, loop, tripled });
+}
+
+/** Predicted over measured gain, or its inverse when that is larger: how many
+ * times off the number is. */
+double factorOff(double predicted, double measured)
+{
+    return std::max(predicted / measured, measured / predicted);
+}
+
+// Why the numbers are far off on the Apple machine (the sides are right): the
+// split form re-gathers every plane it reads into the sorted order and scatters
+// back every plane it writes at each step, on one thread, and the row prices a
+// split step at a fixed 0.35 ns a sample; the grid shows about 25 ns a sample a
+// step. The row's memory rate is the Xeon's, a fourth of the Apple machine's.
+// Neither term is fitted here, so the bound below is the factor the tables
+// show, not an accuracy the model has.
+constexpr double kXeonFactor  = 2.0;
+constexpr double kAppleFactor = 60.0;
+
+TEST(DispatchPolicy,
+    TheRuleStaysFusedOnEveryCellOfTheAppleGridWhereTheSplitMeasuredSlower)
+{
+    const Weights w
+        = weightsOfRow(syntheticRow(Target::Host), Machine{ 14, 0 });
+    EXPECT_EQ(sizeof(kAppleGrid) / sizeof(kAppleGrid[0]), 48u);
+    for (const GridCell& cell : kAppleGrid) {
+        const std::int64_t heavy = static_cast<std::int64_t>(
+            std::llround(cell.heavyShare * static_cast<double>(cell.n)));
+        Mix m                  = mix({ cell.n - heavy, heavy }, 1);
+        m.remainingSteps       = 16;
+        const CostVector c     = gridKernel(cell.weight);
+        const double measured  = cell.switchSeconds / cell.splitSeconds;
+        const double predicted = predictedGain(c, m, host(), w);
+        const std::string at   = "n " + std::to_string(cell.n) + " share "
+            + std::to_string(cell.heavyShare) + " weight "
+            + std::to_string(cell.weight);
+        EXPECT_LT(measured, ENTER_GAIN) << at;
+        EXPECT_LT(predicted, ENTER_GAIN) << at;
+        EXPECT_EQ(resolve(c, m, host(), w, HysteresisState{ }), Policy::Switch)
+            << at;
+        EXPECT_LT(factorOff(predicted, measured), kAppleFactor)
+            << at << " predicted " << predicted << " measured " << measured;
+    }
+}
+
+TEST(DispatchPolicy,
+    TheRuleStaysFusedOnEveryCellOfTheXeonTableWhereTheSplitMeasuredSlower)
+{
+    const Weights w = syntheticWeights(Target::Host);
+    for (const X86Cell& cell : kXeonCells) {
+        // the classes of the test are drawn evenly over three: the counts of
+        // the 256 samples are 86, 83 and 87
+        const std::int64_t third = cell.n / 3;
+        Mix m                    = mix({ third, third, cell.n - 2 * third }, 1);
+        m.remainingSteps         = 40;
+        const CostVector c       = growKernel();
+        const double predicted   = predictedGain(c, m, host(), w);
+        const std::string at     = "n " + std::to_string(cell.n);
+        EXPECT_LT(cell.measuredGain, ENTER_GAIN) << at;
+        EXPECT_LT(predicted, ENTER_GAIN) << at;
+        EXPECT_EQ(resolve(c, m, host(), w, HysteresisState{ }), Policy::Switch)
+            << at;
+        EXPECT_LT(factorOff(predicted, cell.measuredGain), kXeonFactor)
+            << at << " predicted " << predicted << " measured "
+            << cell.measuredGain;
+    }
 }
 
 }  // namespace DispatchPolicyTest

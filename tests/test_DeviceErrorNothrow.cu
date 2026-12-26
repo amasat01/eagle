@@ -79,6 +79,17 @@ TEST(DeviceErrorNothrowTest, MacroNeverThrowsOnFailure)
         << "EAGLE_CHECK_ALWAYS must still throw on failure (unchanged semantics)";
 }
 
+// A refused CUDA call stays the runtime's last error of the thread until it is
+// read; a later check of cudaGetLastError after a good launch would report it.
+TEST(DeviceErrorNothrowTest, AThrownCheckLeavesNoLastError)
+{
+    static_cast<void>(cudaGetLastError());
+    EXPECT_THROW({ EAGLE_CHECK_ALWAYS(cudaStreamBeginCapture(
+                       cudaStreamLegacy, cudaStreamCaptureModeThreadLocal)); },
+        aether::Error);
+    EXPECT_EQ(cudaGetLastError(), cudaSuccess);
+}
+
 // ---------------------------------------------------------------------------
 // 2. Object-level: Event.
 // ---------------------------------------------------------------------------

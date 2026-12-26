@@ -9,15 +9,14 @@
 eagle
 =====
 
-**One loop, recorded once, replayed until every sample is done.** eagle
-runs a kernel over any number of samples — one or a million — without a
-launch per sample: write the step once, and eagle captures it into a
-single replayable launch, a CUDA graph on the GPU or an OpenMP + SIMD host
-loop on the CPU, picked automatically from the data you pass in. A PyTorch
-bridge lets that same kernel sit inside ``loss.backward()`` like any other
-layer. (The name stands for *Extensible Adaptive Graph Launch Engine*, if
-you're curious.) A header-only C++ core; a Python package over the same
-engine.
+**One loop, recorded once, replayed until every sample is done.** eagle runs a kernel over any number
+of samples without a launch per sample. You write the step once. On a GPU, eagle captures it into a
+CUDA graph and replays it. On the CPU, it runs the same step through OpenMP and SIMD. The core is
+header-only C++23, and a plain C door lets other languages use the same engine.
+
+If you use Python, you do not need this site for that: the Python interface is
+`hawk <https://amasat01.github.io/hawk/>`__, and its documentation holds the user guide, the tutorials
+and the how-to pages. This site is for people who write C++ against eagle.
 
 .. raw:: html
    :file: _static/ecosystem/ecosystem_cards_eagle.html
@@ -29,55 +28,8 @@ engine.
    :alt: Which tool has a documented way to do each block of work, on the CPU and the GPU
    :width: 100%
 
-Squares are filled where a tool's own documentation shows a designed way to do the work. How the tools compare on speed and
-fit is on the `family site <https://amasat01.github.io/where_raptor_fits.html>`__.
-
-Thirty seconds: ``eagle.simulate``
-----------------------------------
-
-Write one sample's step as a `hawk <https://amasat01.github.io/hawk/>`__
-kernel, hand it to :func:`eagle.simulate`, and it runs every sample until
-it is done — on the CPU or the GPU, no loop of your own:
-
-.. code-block:: python
-
-   @hawk.kernel
-   def oscillator(omega: Scalar, t_end: Param, dt: Param, terminated: Terminated,
-                  x: Mutable[Scalar], v: Mutable[Scalar], t: Mutable[Scalar]):
-       x0, v0 = x, v
-       x = x0 + dt * v0
-       v = v0 - dt * omega * omega * x0
-       t += dt
-       terminated = t >= t_end
-
-   result = eagle.simulate(oscillator, omega=omegas, t_end=1.0, dt=1e-3,
-                           x=x0, v=v0, t=t0, max_steps=10_000)
-
-Pass the kernel's own arguments as you would call it: an array gives each
-sample its own value, a plain number is shared by every sample.
-
-The full, runnable version is the :doc:`Python quickstart
-<content/userguide/quickstart_python>` — start there.
-
-Which call do I use?
----------------------
-
-.. list-table::
-   :header-rows: 0
-   :widths: 60 40
-
-   * - One kernel (or a step's worth), run until every sample finishes
-     - :func:`eagle.simulate`
-   * - A plan already paced by its own finish kernel, one call
-     - :func:`eagle.until_done`
-   * - Build a kernel into a plan that runs where its data lives
-     - :func:`eagle.deploy` / :mod:`eagle.plan`
-   * - Resolve a launchable by name, then call/stream/graph it
-     - :class:`eagle.KernelRegistry`
-
-This is ``eagle``'s own module docstring — the same four lines ``help(eagle)``
-or ``eagle.__dir__()`` leads with. The full reference, every other call
-eagle owns, is :doc:`content/api/api_python`.
+Squares are filled where a tool's own documentation shows a designed way to do the work. How the tools
+compare on speed and fit is on the `family site <https://amasat01.github.io/where_raptor_fits.html>`__.
 
 .. grid:: 1
    :gutter: 2
@@ -86,28 +38,23 @@ eagle owns, is :doc:`content/api/api_python`.
       :link: content/userguide/foundations
       :link-type: doc
 
-      eagle is a header-only C++23 library first: capture a CUDA graph,
-      dispatch dual-mode CPU/GPU work, and more, with no Python runtime at
-      all. :doc:`Foundations <content/userguide/foundations>` defines the
-      vocabulary (``Stream``, ``Graph``, ``Launcher``); the
+      eagle is a header-only C++23 library: capture a CUDA graph, dispatch the same work on the CPU
+      or the GPU, reduce, scan and compact, with no Python runtime at all.
+      :doc:`Concepts <content/concepts-and-reference/graphs-host-dispatch-threads>` explains the model
+      (``Stream``, ``Graph``, ``Launcher``, ``cpu::Host``, threads). The
       :doc:`C++ quickstart <content/userguide/quickstart>` and
-      :doc:`tutorials <content/userguide/tutorials>` build up from there —
-      record a launch once, assemble it into a CUDA graph, and replay it,
-      the same pattern ``eagle.simulate`` builds on in Python.
+      :doc:`tutorials <content/userguide/tutorials>` build up from there.
 
 Where eagle sits
------------------
+----------------
 
-eagle is the execution layer of the RAPTOR family — it launches what
-`aether <https://amasat01.github.io/aether/>`__ lays out in memory, and what
-`raptor <https://amasat01.github.io/raptor/>`__'s manifest schema describes:
+eagle is the run layer of the RAPTOR family. It builds on `aether <https://amasat01.github.io/aether/>`__,
+which lays out the arrays eagle launches over. Python users reach eagle through
+`hawk <https://amasat01.github.io/hawk/>`__: the backend libraries hawk loads carry eagle's C door.
 
 .. code-block:: text
 
-   aether (array layout)  --->  eagle (THIS: launch, graphs, host dispatch)  <---  raptor (manifest / interop contracts)
-                                          ^
-                                          |
-                                        hawk (kernel compiler, consumes eagle to run what it compiles)
+   aether (array layout)  --->  eagle (THIS: launch, graphs, host dispatch)  --- C door --->  backend libraries  --->  hawk (Python)
 
 .. grid:: 2
    :gutter: 2
@@ -116,34 +63,25 @@ eagle is the execution layer of the RAPTOR family — it launches what
       :link: content/userguide/installation
       :link-type: doc
 
-      C++ (header-only, CMake) and Python (``pip install "raptor-eagle[cuda12]"``, or ``[cuda13]``).
+      C++ (header-only, CMake).
 
-   .. grid-item-card:: :octicon:`rocket` Python quickstart
-      :link: content/userguide/quickstart_python
+   .. grid-item-card:: :octicon:`rocket` C++ quickstart
+      :link: content/userguide/quickstart
       :link-type: doc
 
-      ``eagle.simulate``, end to end, in under a minute. Start here.
+      Capture a launch and replay it, end to end. Start here.
 
    .. grid-item-card:: :octicon:`mortar-board` Tutorials
-      :link: content/userguide/tutorials_python
+      :link: content/userguide/tutorials
       :link-type: doc
 
-      Build up eagle's core patterns step by step: graphs, launch cadence,
-      compaction, multi-kernel steps, training through a kernel — in
-      Python, with a C++ track alongside.
-
-   .. grid-item-card:: :octicon:`workflow` Build a graph
-      :link: content/userguide/graph_forms
-      :link-type: doc
-
-      Write a step as a graph in code, in any of its forms: the how-to for
-      ``eagle.Graph.builder``.
+      Build up eagle's core patterns step by step in C++.
 
    .. grid-item-card:: :octicon:`code-square` API reference
-      :link: content/api/api_reference
+      :link: content/concepts-and-reference/cpp-api-reference
       :link-type: doc
 
-      Complete C++ (Doxygen/breathe) and Python (autosummary) API reference.
+      Every public C++ class and function.
 
 .. toctree::
    :maxdepth: 1
@@ -151,15 +89,14 @@ eagle is the execution layer of the RAPTOR family — it launches what
    :hidden:
 
    content/userguide/installation
-   content/userguide/quickstart_python
-   C++ quickstart <content/userguide/quickstart>
+   content/userguide/quickstart
 
 .. toctree::
    :maxdepth: 1
    :caption: Tutorials
    :hidden:
 
-   content/userguide/tutorials_python
+   content/userguide/tutorials
 
 .. toctree::
    :maxdepth: 1
@@ -174,6 +111,7 @@ eagle is the execution layer of the RAPTOR family — it launches what
    :hidden:
 
    content/userguide/concepts
+   content/concepts-and-reference/graphs-host-dispatch-threads
 
 .. toctree::
    :maxdepth: 1
@@ -187,9 +125,7 @@ eagle is the execution layer of the RAPTOR family — it launches what
    :caption: Reference
    :hidden:
 
-   content/api/api_reference
-   content/api/api_python
-   content/interop_contract
+   content/concepts-and-reference/cpp-api-reference
    content/userguide/build_options
    content/devguide/plugin_schema
    content/glossary
@@ -199,7 +135,7 @@ eagle is the execution layer of the RAPTOR family — it launches what
    :caption: Contributing
    :hidden:
 
-   content/contributing
+   content/contributing/contributing
 
 The RAPTOR family
 ------------------
@@ -211,13 +147,11 @@ The RAPTOR family
    * - Repository
      - Role
    * - `raptor <https://github.com/amasat01/raptor>`__
-     - The shared contracts: manifest schema, engine/launcher/provider
-       contracts, the interop certification matrix. No hard dependencies.
+     - The shared contracts, and the rules every repository of the family follows.
    * - `aether <https://github.com/amasat01/aether>`__
      - Zero-cost array layout and GPU memory management (SoA containers).
    * - **eagle** (this repository)
-     - GPU execution layer: kernel launch, graph capture, plugin registry,
-       host/device dual mode.
+     - Run layer: CUDA graph capture and replay, host dispatch with OpenMP and SIMD,
+       reductions and scans, a C door.
    * - `hawk <https://github.com/amasat01/hawk>`__
-     - Symbolic/numeric DSL and kernel compiler: hawk compiles kernels
-       eagle runs; neither imports the other.
+     - The Python front end. Its backend libraries carry eagle's C door.
