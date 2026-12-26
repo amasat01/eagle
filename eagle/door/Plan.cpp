@@ -828,6 +828,152 @@ static void refuse_partial_stages(const eg_unit_s& unit, std::int64_t n)
                    "sample, so the unit reads every sample: plan the whole range [0, " + std::to_string(n) + ")");
 }
 
+std::int64_t sample_scratch_bytes(const eg_unit_s& unit)
+{
+    std::int64_t per = 0;
+    for (const TeamPlaneFacts& t : unit.team_planes)
+        if (t.unit == EG_UNIT_SAMPLE)
+            per += t.size * scratch_dtype(t.dtype, unit.precision).bits / 8;
+    return per;
+}
+
+/** @brief @p v with its thousands grouped by commas. */
+static std::string grouped(std::int64_t v)
+{
+    std::string s = std::to_string(v);
+    for (int i = static_cast<int>(s.size()) - 3; i > (v < 0 ? 1 : 0); i -= 3)
+        s.insert(static_cast<std::size_t>(i), ",");
+    return s;
+}
+
+/** @brief Refuse a plan of @p unit over @p n samples whose scratch planes
+ * together (its team planes, the planes of its segmented members, its group
+ * scratch held in planes) need more bytes than the target has free, naming the
+ * largest; a system that reports no free memory is not checked. */
+static void refuse_unfit_scratch(
+    Context& ctx, const eg_unit_s& unit, std::int64_t n, bool device)
+{
+    std::vector<std::pair<std::string, std::int64_t>> planes; // name, bytes
+    const auto add = [&](const std::string& name, std::int64_t elems,
+                         std::int32_t dtype) {
+        std::int64_t bytes = 0;
+        if (__builtin_mul_overflow(elems,
+                static_cast<std::int64_t>(
+                    scratch_dtype(dtype, unit.precision).bits / 8),
+                &bytes))
+            refuse(EG_BAD_REQUEST,
+                "unit '" + unit.name + "': the scratch plane '" + name + "' of "
+                    + std::to_string(n) + " samples does not fit 64 bits");
+        planes.emplace_back(name, bytes);
+    };
+    const auto team_elements = [&](const eg_unit_s& u,
+                                   const TeamPlaneFacts& t) {
+        const std::int64_t count = t.unit == EG_UNIT_ONCE ? 1
+            : t.unit == EG_UNIT_KEY
+            ? key_count(u, u.keyed[static_cast<std::size_t>(t.keyed)], n)
+            : n;
+        const std::int64_t units = t.wide != EG_WIDE_WARP_TILED ? count
+            : device ? (count + 31) / 32 * 32
+                     : 1;
+        std::int64_t elems       = 0;
+        if (__builtin_mul_overflow(t.size, units, &elems))
+            refuse(EG_BAD_REQUEST,
+                "unit '" + u.name + "': the scratch plane '" + t.name + "' of "
+                    + std::to_string(n) + " samples does not fit 64 bits");
+        return std::max<std::int64_t>(1, elems);
+    };
+    std::vector<std::int64_t>
+        own; // the bytes of each team plane of the unit, for the stage clause
+    for (const TeamPlaneFacts& t : unit.team_planes) {
+        if (t.unit == EG_UNIT_TARGET) { // made when its target is bound
+            own.push_back(0);
+            continue;
+        }
+        add(t.name, team_elements(unit, t), t.dtype);
+        own.push_back(planes.back().second);
+    }
+    if (unit.seg.present) {
+        std::vector<const eg_unit_s*> members(
+            unit.seg.branches.begin(), unit.seg.branches.end());
+        members.push_back(
+            unit.seg.dynamic ? unit.seg.sweep : unit.seg.classify);
+        for (const eg_unit_s* m : members)
+            if (m != &unit)
+                for (const TeamPlaneFacts& t : m->team_planes)
+                    add(m->name + "." + t.name, team_elements(*m, t), t.dtype);
+    }
+    for (const GroupScratchFacts& sc : unit.group_record.scratch) {
+        if (sc.slot < 0 || !sc.in_plane(device))
+            continue;
+        std::int64_t cells = 0;
+        if (__builtin_mul_overflow(group_count(unit, n), sc.elements, &cells))
+            refuse(EG_BAD_REQUEST,
+                "unit '" + unit.name + "': the scratch plane '" + sc.name
+                    + "' of " + std::to_string(n)
+                    + " samples does not fit 64 bits");
+        add(sc.name, std::max<std::int64_t>(cells, 1), sc.dtype);
+    }
+    if (planes.empty())
+        return;
+    std::int64_t total  = 0;
+    std::size_t largest = 0;
+    for (std::size_t k = 0; k < planes.size(); ++k) {
+        if (__builtin_add_overflow(total, planes[k].second, &total))
+            refuse(EG_BAD_REQUEST,
+                "unit '" + unit.name + "': its scratch planes of "
+                    + std::to_string(n) + " samples do not fit 64 bits");
+        if (planes[k].second > planes[largest].second)
+            largest = k;
+    }
+    const std::int64_t free_bytes
+        = device ? device_free_bytes(ctx) : host_available_bytes();
+    if (free_bytes < 0 || total <= free_bytes)
+        return;
+    std::string list;
+    for (std::size_t k = 0; k < planes.size(); ++k)
+        list += (k ? ", " : "") + planes[k].first + " "
+            + grouped(planes[k].second);
+    std::string why = "unit '" + unit.name + "' needs " + grouped(total)
+        + " bytes of scratch planes (" + list + ") at " + grouped(n)
+        + " samples, but the " + (device ? "device" : "host") + " has "
+        + grouped(free_bytes) + " bytes free; the largest is '"
+        + planes[largest].first + "' with " + grouped(planes[largest].second);
+    std::string stage;
+    std::int64_t most = -1;
+    for (const StageFacts& st :
+        unit.stages) { // the team stage that needs most, where the unit has one
+        if (!st.team)
+            continue;
+        std::int64_t need = 0;
+        for (std::int32_t p : st.plane_of)
+            need += p >= 0 ? own[static_cast<std::size_t>(p)] : 0;
+        if (need > most)
+            most = need, stage = st.ref_name;
+    }
+    if (most >= 0)
+        why += "; stage '" + stage + "' alone needs " + grouped(most);
+    refuse(EG_BAD_REQUEST, why);
+}
+
+/** @brief Bind @p b, the binding of slot @p s, to its scratch
+ * plane among @p planes (made for @p u at plan creation), when @p s is a
+ * scratch slot of a unit without stages: a handle by the role rule (a scratch
+ * slot is a LOOKUP, never a mirror). */
+static void bind_scratch(const eg_plan_s& plan, eg_plan_s::Binding& b,
+    const SlotFacts& s, const std::vector<eg_plane_s*>& planes)
+{
+    if (s.scratch_plane < 0)
+        return;
+    const DLTensor& t
+        = planes[static_cast<std::size_t>(s.scratch_plane)]->tensor->dl_tensor;
+    b.handle.data       = static_cast<char*>(t.data) + t.byte_offset;
+    b.handle.samples    = team_handle_samples(s, t, plan.n_samples);
+    b.handle.stride     = 1;
+    b.handle.deviceType = abi_device(plan);
+    b.handle.deviceId   = 0;
+    b.bound             = true;
+}
+
 /** @brief eg_plan_new: a host or DEVICE plan of the unit over checked partitions. */
 void plan_new(Context& ctx, const eg_plan_desc* desc, eg_plan** out)
 {
@@ -891,8 +1037,10 @@ void plan_new(Context& ctx, const eg_plan_desc* desc, eg_plan** out)
                    "': load it with the group's units in deps to plan the group");
     if (d.unit->seg.present) {
         const SegFacts& g = d.unit->seg;
-        for (const eg_unit_s* m : g.branches)    // a branch's own scratch planes run on the device; the host runs the sweep's only
-            if (!device && !m->team_planes.empty())
+        for (const eg_unit_s* m :
+            g.branches) // a split branch's scratch planes run on the device;
+                        // the host runs the sweep's and a whole branch's own
+            if (!device && !m->team_planes.empty() && !m->stages.empty())
                 refuse(EG_NOT_WRITTEN, "unit '" + d.unit->name + "': the branch '" + m->name + "' of dispatch group '" + g.name + "' has scratch planes: scratch planes of a segmented member on the host are not written");
         if (!device && g.sweep != nullptr && !g.sweep->stages.empty() && g.sweep->stages[0].team)
             refuse(EG_NOT_WRITTEN, "unit '" + d.unit->name + "': the sweep unit '" + g.sweep->name + "' of dispatch group '" + g.name + "' is a team stage, which is not written on the host");
@@ -971,6 +1119,7 @@ void plan_new(Context& ctx, const eg_plan_desc* desc, eg_plan** out)
             plan->fault = make_plane(ctx, DLDataType{ kDLInt, 64, 1 }, { 2 }, device);
             bind_handle(*plan, d.unit->fault_slot, plan->fault->tensor->dl_tensor.data, 2);
         }
+        refuse_unfit_scratch(ctx, *d.unit, d.n_samples, device);
         for (const GroupScratchFacts& sc : d.unit->group_record.scratch) {    // a group's scratch this target holds in a plane: one slice per group of the launch (the entry sees no thread, so a slice per group is the most that can run at once), filled by the groups; an entry it holds in its own text leaves its slot empty
             if (sc.slot < 0) continue;
             if (!sc.in_plane(device)) {
@@ -1006,45 +1155,20 @@ void plan_new(Context& ctx, const eg_plan_desc* desc, eg_plan** out)
             }
             if (device) device_cell_work(*plan);
         }
-        std::vector<std::int64_t> sizes;    // the scratch the stages share: size elements per unit; a placed wide value is one unit on the host, whole warps of 32 on the device
-        for (const TeamPlaneFacts& t : d.unit->team_planes) {
-            const std::int64_t count = t.unit == EG_UNIT_ONCE ? 1 : t.unit == EG_UNIT_KEY ? key_count(*d.unit, d.unit->keyed[static_cast<std::size_t>(t.keyed)], d.n_samples) : d.n_samples;
-            const std::int64_t units = t.wide != EG_WIDE_WARP_TILED ? count : device ? (count + 31) / 32 * 32 : 1;
-            sizes.push_back(t.unit == EG_UNIT_TARGET ? 0 : std::max<std::int64_t>(1, t.size * units));    // a TARGET plane is made when its target is bound
+        for (const TeamPlaneFacts& t : d.unit->team_planes)
             if (device && t.fill_promised && t.wide == EG_WIDE_NONE && t.dtype == EG_DTYPE_REAL && d.unit->precision == EG_PRECISION_EMULATED && t.fill != 0)
                 refuse(EG_NOT_WRITTEN, "unit '" + d.unit->name + "': team plane '" + t.name + "' is refilled with a nonzero emulated value on the device, which is not written");
-        }
-        if (device && !sizes.empty()) {    // the planes together must fit the device (the old bind's refusal, naming the stage that needs most)
-            std::vector<std::int64_t> bytes;
-            std::int64_t total = 0;
-            for (std::size_t k = 0; k < sizes.size(); ++k) {
-                bytes.push_back(sizes[k] * scratch_dtype(d.unit->team_planes[k].dtype, d.unit->precision).bits / 8);
-                total += bytes.back();
-            }
-            const std::int64_t free_bytes = device_free_bytes(ctx);
-            if (total > free_bytes) {
-                const auto group = [](std::int64_t v) {
-                    std::string s = std::to_string(v);
-                    for (int i = static_cast<int>(s.size()) - 3; i > 0; i -= 3) s.insert(static_cast<std::size_t>(i), ",");
-                    return s;
-                };
-                std::string list, stage;
-                std::int64_t most = -1;
-                for (std::size_t k = 0; k < bytes.size(); ++k) list += (k ? ", " : "") + d.unit->team_planes[k].name + " " + group(bytes[k]);
-                for (const StageFacts& st : d.unit->stages) {
-                    if (!st.team) continue;
-                    std::int64_t need = 0;
-                    for (std::int32_t p : st.plane_of) need += p >= 0 ? bytes[static_cast<std::size_t>(p)] : 0;
-                    if (need > most) { most = need; stage = st.ref_name; }
-                }
-                refuse(EG_BAD_REQUEST, "unit '" + d.unit->name + "' needs " + group(total) + " bytes of team scratch (" + list + ") at " +
-                       group(d.n_samples) + " samples, but the device has " + group(free_bytes) + " bytes free; stage '" + stage +
-                       "' alone needs " + group(most));
-            }
-        }
         for (std::size_t k = 0; k < d.unit->team_planes.size(); ++k) {
             const TeamPlaneFacts& t = d.unit->team_planes[k];
             plan->team.push_back(t.unit == EG_UNIT_TARGET ? nullptr : make_team_plane(ctx, *d.unit, t, d.n_samples, device, 0));
+        }
+        for (std::size_t i = 0; i < d.unit->slots.size();
+            ++i) { // a unit without stages: its scratch slots take its planes
+            const SlotFacts& sl = d.unit->slots[i];
+            if (sl.scratch_plane < 0)
+                continue;
+            bind_scratch(*plan, plan->bindings[i], sl, plan->team);
+            plan->params[i] = &plan->bindings[i].handle;
         }
         for (const DispatchFacts& f : d.unit->dispatches) {    // an AUTO group's mix counters: eagle's, zeroed, unless the caller binds some
             if (f.strategy != EG_DISPATCH_AUTO) continue;
@@ -1071,8 +1195,12 @@ void plan_new(Context& ctx, const eg_plan_desc* desc, eg_plan** out)
             st.run_len.assign(static_cast<std::size_t>(g.k), 0);
             std::vector<const eg_unit_s*> members(g.branches.begin(), g.branches.end());
             members.push_back(g.dynamic ? g.sweep : g.classify);
-            for (const eg_unit_s* m : members) {    // a member that is a split unit: its scratch planes, made here (a placed wide value: one unit on the host, whole warps of 32 on the device)
+            for (const eg_unit_s* m :
+                members) { // a member's scratch planes, made here (a placed
+                           // wide value: one unit on the host, whole warps of
+                           // 32 on the device)
                 plan->segteam.emplace_back();
+                plan->segmade.emplace_back();
                 if (m == d.unit) continue;    // the planned unit's own scratch is plan->team
                 for (const TeamPlaneFacts& t : m->team_planes) {
                     const std::int64_t count = t.unit == EG_UNIT_ONCE ? 1 : d.n_samples;
@@ -1083,6 +1211,12 @@ void plan_new(Context& ctx, const eg_plan_desc* desc, eg_plan** out)
                     const DLDataType elem = scratch_dtype(t.dtype, d.unit->precision);
                     plan->segteam.back().push_back(make_plane(ctx, elem, shape, device));
                 }
+                plan->segmade.back().resize(
+                    m->slots.size()); // a member without stages: its scratch
+                                      // slots take its planes
+                for (std::size_t j = 0; j < m->slots.size(); ++j)
+                    bind_scratch(*plan, plan->segmade.back()[j], m->slots[j],
+                        plan->segteam.back());
             }
             if (g.dynamic && device) {    // the stale mask, the sweep's active map and its count live in device memory
                 plan->segdev.push_back(make_plane(ctx, DLDataType{ kDLBool, 8, 1 }, { std::max<std::int64_t>(d.n_samples, 1) }, true));
@@ -1267,6 +1401,11 @@ void clear(Context& ctx, eg_plan_s* plan, std::int32_t n_slots,
             refuse(EG_BAD_REQUEST, "unknown slot " + std::to_string(slot) + " (the unit has " + std::to_string(n_all) + ")");
         const SlotFacts& s = plan->unit->slots[slot];
         const std::string name = "slot " + std::to_string(slot) + " ('" + s.name + "')";
+        if (s.scratch_plane >= 0)
+            refuse(EG_BAD_REQUEST,
+                name
+                    + " is a per-sample scratch plane: eagle makes it, do not "
+                      "pass it");
         if (s.made) refuse(EG_BAD_REQUEST, name + " is a companion or compensation plane: eagle clears it with its target, do not pass it");
         if (s.role != EG_ROLE_MUTABLE && s.role != EG_ROLE_OUT && s.role != EG_ROLE_PLANE_OUT)
             refuse(EG_BAD_REQUEST, name + " is not an output plane");

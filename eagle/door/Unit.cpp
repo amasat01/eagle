@@ -491,9 +491,19 @@ void read_team_planes(const eg_unit_body& body, eg_unit_s& unit) {
         if (t.name == nullptr) refuse(EG_BAD_REQUEST, who + "has a team plane without a name");
         const std::string name = t.name;
         const std::string at = "unit '" + unit.name + "': team plane '" + name + "'";
-        if (t.dtype != EG_DTYPE_REAL && t.dtype != EG_DTYPE_INT32 && t.dtype != EG_DTYPE_EMULATED_PARTIAL && t.dtype != EG_DTYPE_UINT32 &&
-            t.dtype != EG_DTYPE_UINT64)
+        if (t.dtype != EG_DTYPE_REAL && t.dtype != EG_DTYPE_INT32
+            && t.dtype != EG_DTYPE_EMULATED_PARTIAL
+            && t.dtype != EG_DTYPE_UINT32 && t.dtype != EG_DTYPE_UINT64
+            && t.dtype != EG_DTYPE_BOOL && t.dtype != EG_DTYPE_INT64)
             refuse(EG_BAD_REQUEST, who + "team plane '" + name + "' has dtype " + std::to_string(t.dtype));
+        if (t.fill_promised != 0
+            && (t.dtype == EG_DTYPE_BOOL
+                || t.dtype == EG_DTYPE_INT64)) // a held value's plane: zeroed
+                                               // once, never refilled
+            refuse(EG_NOT_WRITTEN,
+                at
+                    + " is a BOOL or INT64 plane with a promised fill, which "
+                      "is not written");
         if (t.dtype == EG_DTYPE_UINT64 && unit.address_bytes != 8)    // a sample number is the unit's index width
             refuse(EG_BAD_REQUEST, who + "team plane '" + name + "': a UINT64 plane holds a sample number of a unit of 8-byte addresses, and this unit's "
                    "addresses are " + std::to_string(unit.address_bytes) + " bytes");
@@ -520,6 +530,68 @@ void read_team_planes(const eg_unit_body& body, eg_unit_s& unit) {
                    std::to_string(unit.keyed.size()));
         unit.team_planes.push_back({ t.dtype, t.unit, t.layout, t.wide, t.size, t.fill, t.fill_promised != 0, name, t.unit == EG_UNIT_KEY ? t.keyed : -1,
                                      t.unit == EG_UNIT_TARGET ? t.target_slot : -1 });
+    }
+}
+
+/** @brief A unit without stages: join each of its team planes to the one slot
+ * of its name, and mark that slot eagle's. Such a plane is the unit's own
+ * per-sample scratch, bound into its argument list at plan creation; only a
+ * split unit's stages take the planes of other units, refills, or one slice for
+ * more than one sample. */
+void join_whole_scratch(eg_unit_s& unit)
+{
+    const std::string who
+        = "meta that contradicts itself: unit '" + unit.name + "' ";
+    for (std::size_t k = 0; k < unit.team_planes.size(); ++k) {
+        const TeamPlaneFacts& t = unit.team_planes[k];
+        const std::string at    = "unit '" + unit.name
+            + "' has no stages and the team plane '" + t.name + "'";
+        if (t.unit != EG_UNIT_SAMPLE)
+            refuse(EG_BAD_REQUEST,
+                who + "has no stages and the team plane '" + t.name
+                    + "' of KEY, TARGET or ONCE units: a unit without stages "
+                      "holds one slice per sample");
+        if (t.fill_promised)
+            refuse(EG_BAD_REQUEST,
+                who + "has no stages and the team plane '" + t.name
+                    + "' promises a fill: only a split unit's stages refill");
+        if (t.wide != EG_WIDE_NONE)
+            refuse(EG_NOT_WRITTEN,
+                at + " is a placed wide value, which is not written");
+        std::int32_t joined = -1;
+        for (std::size_t j = 0; j < unit.slots.size(); ++j)
+            if (unit.slots[j].name == t.name) {
+                if (joined >= 0)
+                    refuse(EG_BAD_REQUEST,
+                        who + "has two slots named '" + t.name
+                            + "', the name of its team plane");
+                joined = static_cast<std::int32_t>(j);
+            }
+        if (joined < 0)
+            refuse(EG_BAD_REQUEST,
+                who + "has no stages and the team plane '" + t.name
+                    + "' joins no slot of that name");
+        SlotFacts& sl = unit.slots[static_cast<std::size_t>(joined)];
+        if (sl.role != EG_ROLE_LOOKUP || sl.dtype != t.dtype || sl.made
+            || sl.like != -1)
+            refuse(EG_BAD_REQUEST,
+                who + "slot '" + sl.name
+                    + "' joins its team plane and is not a LOOKUP slot of the "
+                      "plane's dtype that eagle "
+                      "makes nothing else for");
+        if (sl.rank > 0) { // a vector slot reads the plane's slice as its
+                           // components: the widths must agree
+            std::int64_t width = 1;
+            for (std::int64_t e : sl.shape)
+                width *= e;
+            if (width != t.size)
+                refuse(EG_BAD_REQUEST,
+                    who + "slot '" + sl.name + "' has " + std::to_string(width)
+                        + " components but the team plane it joins has size "
+                        + std::to_string(t.size));
+        }
+        sl.made          = true;
+        sl.scratch_plane = static_cast<std::int32_t>(k);
     }
 }
 
@@ -582,6 +654,9 @@ void read_body(const eg_unit_meta& m, eg_unit_s& unit) {
     read_made(body, unit);
     read_dispatch(body, unit);
     read_team_planes(body, unit);
+    if (unit.stages.empty())
+        join_whole_scratch(unit); // eagle's slots before the finish and derived
+                                  // records name slots
     read_finish(m, unit);
     read_fault(m, unit);
     if (m.launch == nullptr) return;
@@ -1353,8 +1428,6 @@ void read_unit(const eg_unit_meta& m, void* library, eg_unit_s& unit) {
         if (st.status_plane < 0 || st.status_plane >= static_cast<std::int32_t>(unit.team_planes.size()) || unit.team_planes[static_cast<std::size_t>(st.status_plane)].dtype != EG_DTYPE_INT32)
             refuse(EG_BAD_REQUEST, at + " and status_plane " + std::to_string(st.status_plane) + ", which is not an INT32 team plane");
     }
-    if (unit.stages.empty() && !unit.team_planes.empty())
-        refuse(EG_BAD_REQUEST, "meta that contradicts itself: unit '" + unit.name + "' has team planes and no stages");
     if (!unit.stages.empty() && !unit.cells.empty())
         refuse(EG_NOT_WRITTEN, "unit '" + unit.name + "': a split unit with cell rows of its own is not written");
     read_derived(m, unit);
@@ -2098,6 +2171,8 @@ const char* made_reason(const eg_unit_s& unit, std::int32_t slot)
     if (s.role == EG_ROLE_EXTENT)
         return "is the extent of a plane's runtime axis: eagle reads it from "
                "that plane, do not bind it";
+    if (s.scratch_plane >= 0)
+        return "is a per-sample scratch plane: eagle makes it, do not pass it";
     if (s.made)
         return "is a companion or compensation plane: eagle makes it, do not "
                "pass it";

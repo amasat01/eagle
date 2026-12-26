@@ -325,10 +325,15 @@ struct eg_unit_keyed {
 };
 
 /** A scratch plane eagle makes once per kernel and sample count (eg_bind) and
- *  every stage unit binds by name. */
+ *  every stage unit binds by name. A unit without stages holds it in its own
+ *  LOOKUP slot of that name and dtype (a slot of rank 1 or more has ``size`` components):
+ *  a SAMPLE plane with no fill and no wide layout, made with the plan, zeroed,
+ *  and bound into that slot by eagle; a caller's plane for the slot is refused
+ *  and ``eg_unit_made_slots`` lists it. */
 struct eg_unit_team_plane {
     uint32_t struct_size;
-    eg_wire_dtype dtype;      /**< REAL, INT32, EMULATED_PARTIAL, UINT32 or UINT64 (a unit of 8-byte addresses only): an unsigned plane holds sample numbers */
+    eg_wire_dtype dtype;      /**< REAL, INT32, EMULATED_PARTIAL, UINT32, UINT64 (a unit of 8-byte addresses only), BOOL or INT64 (one byte, eight bytes; no
+                                   promised fill): an unsigned plane holds sample numbers */
     eg_plane_unit unit;       /**< what a slice stands for */
     eg_plane_layout layout;   /**< the plane's own shape */
     eg_wide_layout wide;      /**< wide placement: the unit count and whether it is filled */
@@ -340,7 +345,7 @@ struct eg_unit_team_plane {
                                    the bytes of this record. */
     int64_t fill;             /**< value at the start of every run; read only when ``fill_promised`` is 1 and ``wide`` is NONE; on an unsigned
                                    plane -1 is all ones and any other value is one of the plane's width */
-    const char* name;         /**< joins the stage slot of that name; reasons (the scratch byte refusal) */
+    const char* name;         /**< joins the stage slot (a unit without stages: its own slot) of that name; reasons (the scratch byte refusal) */
     int32_t target_stage;     /**< unit TARGET: index in the kernel's stages of the unit whose body holds ``target_slot``; -1: this unit */
     int32_t fill_promised;    /**< 1: ``fill`` is promised at the start of every run; 0: no fill is promised and ``fill`` is not read */
 };

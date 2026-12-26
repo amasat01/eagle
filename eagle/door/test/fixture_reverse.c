@@ -8,12 +8,14 @@
  * one fact eg_runner_new checks.
  *
  * Table: 0 lin, 1-3 lin twins (W 1, 3, 16), 4 lin_vjp, 5 lina (lin reading an
- * active set), then the broken records.
+ * active set), then the broken records; 35-37 lins (lin through a per-sample
+ * scratch plane), its window-1 twin and its vjp.
  */
 #include "eagle/door/eg_door.h"
 #include "eagle/door/eg_unit_meta.h"
 #include "target_rows.h"
 
+#include <math.h>
 #include <stdint.h>
 
 #define EXPORT __attribute__((visibility("default")))
@@ -206,6 +208,96 @@ void lina_tape_host(void* const* params, int64_t base, int64_t count, int64_t n)
     }
 }
 
+/* The step through a per-sample scratch plane (library units 35-37): the slot
+ * "hd0" holds 64 reals a sample, made and bound by eagle; the step x <- a x + b
+ * is s[0] = a x, s[1] = b, x = s[0] + s[1] (the same bits as lin, contraction
+ * off). A slice whose handle does not hold 64 reals for each of the n samples
+ * gives NaN. */
+EXPORT void lins_host(
+    void* const* params, int64_t base, int64_t count, int64_t n);
+EXPORT void lins_tape_host(
+    void* const* params, int64_t base, int64_t count, int64_t n);
+EXPORT void lins_vjp_host(
+    void* const* params, int64_t base, int64_t count, int64_t n);
+static double* lins_slice(void* const* params, int slot, int64_t i, int64_t n)
+{
+    const struct handle* h = (const struct handle*)params[slot];
+    return h->samples == (uint64_t)(64 * n) ? (double*)h->data + 64 * i : NULL;
+}
+static double lins_next(double* s, double a, double x, double b)
+{
+    if (s == NULL)
+        return NAN;
+    s[0] = a * x;
+    s[1] = b;
+    return s[0] + s[1];
+}
+/* slots: x, t, terminated, finished_count, T, a, b, hd0 */
+void lins_host(void* const* params, int64_t base, int64_t count, int64_t n)
+{
+    double* x          = H(0, double);
+    double* t          = H(1, double);
+    uint8_t* done      = H(2, uint8_t);
+    uint32_t* finished = H(3, uint32_t);
+    const double* T    = H(4, double);
+    const double a = U(5, double), b = U(6, double);
+    for (int64_t i = base; i < base + count; ++i) {
+        if (done[i])
+            continue;
+        x[i] = lins_next(lins_slice(params, 7, i, n), a, x[i], b);
+        t[i] = t[i] + 1.0;
+        if (t[i] >= T[i]) {
+            done[i] = 1;
+            __atomic_fetch_add(finished, 1u, __ATOMIC_RELAXED);
+        }
+    }
+}
+/* slots: as the window-1 twin, then hd0 */
+void lins_tape_host(void* const* params, int64_t base, int64_t count, int64_t n)
+{
+    eg_test_index* steps      = H(0, eg_test_index);
+    double* x                 = H(1, double);
+    double* t                 = H(2, double);
+    const struct mirror* tape = (const struct mirror*)params[3];
+    const double* T           = H(4, double);
+    uint32_t* finished        = H(5, uint32_t);
+    uint8_t* done             = H(6, uint8_t);
+    const double a = U(7, double), b = U(8, double);
+    const int64_t on = U(9, eg_test_index);
+    for (int64_t i = base; i < base + count; ++i) {
+        if (done[i])
+            continue;
+        if (on != 0) {
+            tape->data[(uint64_t)0 * tape->comp_stride + (uint64_t)i] = t[i];
+            tape->data[(uint64_t)1 * tape->comp_stride + (uint64_t)i] = x[i];
+        }
+        x[i]     = lins_next(lins_slice(params, 10, i, n), a, x[i], b);
+        t[i]     = t[i] + 1.0;
+        steps[i] = steps[i] + 1;
+        if (t[i] >= T[i]) {
+            done[i] = 1;
+            __atomic_fetch_add(finished, 1u, __ATOMIC_RELAXED);
+        }
+    }
+}
+/* slots: as lin_vjp, then hd0: the adjoint of x is read through the slice */
+void lins_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n)
+{
+    lin_vjp_host(params, base, count, n);
+    double* gx        = H(2, double);
+    const double* gxn = H(4, double);
+    const double a    = U(7, double);
+    for (int64_t i = base; i < base + count; ++i) {
+        double* s = lins_slice(params, 9, i, n);
+        if (s == NULL) {
+            gx[i] = NAN;
+            continue;
+        }
+        s[0]  = a;
+        gx[i] = s[0] * gxn[i];
+    }
+}
+
 /* ---- the size block ---- */
 EXPORT extern const uint64_t eagle_layout_sizes[5];
 const uint64_t eagle_layout_sizes[5] = { 40, sizeof(struct handle), 32, 4, 3 * sizeof(int64_t) };
@@ -254,6 +346,36 @@ TWIN_SLOTS(tw1_slots, s_tape1);
 TWIN_SLOTS(tw3_slots, s_tape3);
 TWIN_SLOTS(tw16_slots, s_tape16);
 static const struct eg_unit_slot* const vjp_slots[] = { &s_ga, &s_gb, &s_gx, &s_gt, &s_gxn, &s_gtn, &s_xr, &s_a, &s_b };
+SLOT(s_hd0, EG_ROLE_LOOKUP, EG_DTYPE_REAL, "hd0");
+static const struct eg_unit_slot* const lins_slots[]
+    = { &s_x, &s_t, &s_done, &s_fin, &s_T, &s_a, &s_b, &s_hd0 };
+static const struct eg_unit_slot* const tw_lins_slots[] = { &s_steps, &s_x,
+    &s_t, &s_tape1, &s_T, &s_fin, &s_done, &s_a, &s_b, &s_on, &s_hd0 };
+static const struct eg_unit_slot* const vjp_s_slots[]
+    = { &s_ga, &s_gb, &s_gx, &s_gt, &s_gxn, &s_gtn, &s_xr, &s_a, &s_b, &s_hd0 };
+static const struct eg_unit_team_plane hd0_plane
+    = { .struct_size    = sizeof(struct eg_unit_team_plane),
+          .dtype        = EG_DTYPE_REAL,
+          .unit         = EG_UNIT_SAMPLE,
+          .layout       = EG_LAYOUT_FLAT,
+          .wide         = EG_WIDE_NONE,
+          .keyed        = -1,
+          .target_slot  = -1,
+          .size         = 64,
+          .name         = "hd0",
+          .target_stage = -1 };
+static const struct eg_unit_team_plane* const hd0_planes[] = { &hd0_plane };
+#define SCRATCH_BODY(var, slots_, n_)                                          \
+    static const struct eg_unit_body var                                       \
+        = { .struct_size     = sizeof(struct eg_unit_body),                    \
+              .access        = EG_ACCESS_SAMPLE_LOCAL,                         \
+              .n_slots       = n_,                                             \
+              .slots         = slots_,                                         \
+              .n_team_planes = 1,                                              \
+              .team_planes   = hd0_planes }
+SCRATCH_BODY(lins_body, lins_slots, 8);
+SCRATCH_BODY(tw_lins_body, tw_lins_slots, 11);
+SCRATCH_BODY(vjp_s_body, vjp_s_slots, 10);
 
 #define BODY(var, slots_, n_) \
     static const struct eg_unit_body var = { .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = n_, .slots = slots_ }
@@ -359,9 +481,24 @@ static const struct eg_unit_derived d_vjp_cc = { .struct_size = sizeof(struct eg
                                                  .n_taped = 0, .tape_rows = 0, .steps_slot = -1, .tape_on_slot = -1, .time0_slot = -1,
                                                  .fused_steps_slot = -1, .n_links = 10, .taped = NULL, .links = vjp_links_c };
 TWIN_DERIVED(d_twin_a, 5, 2, twin_links);
+TWIN_DERIVED(d_twin_s, 35, 2, twin_links);
 static const struct eg_unit_derived d_vjp_a = { .struct_size = sizeof(struct eg_unit_derived), .role = EG_DERIVED_STEP_VJP, .of_unit = 5, .tape_slot = -1,
                                                 .n_taped = 0, .tape_rows = 0, .steps_slot = -1, .tape_on_slot = -1, .time0_slot = -1,
                                                 .fused_steps_slot = -1, .n_links = 9, .taped = NULL, .links = vjp_links };
+static const struct eg_unit_derived d_vjp_s
+    = { .struct_size        = sizeof(struct eg_unit_derived),
+          .role             = EG_DERIVED_STEP_VJP,
+          .of_unit          = 35,
+          .tape_slot        = -1,
+          .n_taped          = 0,
+          .tape_rows        = 0,
+          .steps_slot       = -1,
+          .tape_on_slot     = -1,
+          .time0_slot       = -1,
+          .fused_steps_slot = -1,
+          .n_links          = 9,
+          .taped            = NULL,
+          .links            = vjp_links };
 VJP_DERIVED(d_vjp_missing, 8, vjp_links_missing);
 VJP_DERIVED(d_vjp_twice, 9, vjp_links_twice);
 VJP_DERIVED(d_vjp_reduced, 9, vjp_links_reduced);
@@ -454,6 +591,11 @@ UNIT(u_tw_c, "linc", 0xB1, "linc_tape_host", tw_linc_body, launch, &twin_finish,
 UNIT(u_vjp_c, "linc_vjp", 0xB2, "linc_vjp_host", vjp_c_body, launch, NULL, &d_vjp_cc);
 UNIT(u_tw_a, "lina", 0xB3, "lina_tape_host", tw_lina_body, launch_active_twin, &twin_finish, &d_twin_a);
 UNIT(u_vjp_a, "lina_vjp", 0xB4, "lin_vjp_host", vjp_body, launch, NULL, &d_vjp_a);
+UNIT(u_lins, "lins", 0xB5, "lins_host", lins_body, launch, &lin_finish, NULL);
+UNIT(u_tw_s, "lins", 0xB6, "lins_tape_host", tw_lins_body, launch, &twin_finish,
+    &d_twin_s);
+UNIT(u_vjp_s, "lins_vjp", 0xB7, "lins_vjp_host", vjp_s_body, launch, NULL,
+    &d_vjp_s);
 UNIT(u_vjp_unreduced, "lin_vjp", 0xF8, "lin_vjp_host", vjp_body, launch, NULL, &d_vjp_unreduced);
 UNIT(u_vjp_badform, "lin_vjp", 0xF9, "lin_vjp_host", vjp_body, launch, NULL, &d_vjp_badform);
 UNIT(u_newton_two_steps, "lin_newton", 0xFA, "lin_vjp_host", vjp_body, launch, NULL, &d_newton_two_steps);
@@ -471,11 +613,16 @@ UNIT(u_tw_none, "lin3_none", 0xAA, "lin_tape3_host", tw3_body, launch, &twin_fin
 UNIT(u_vjp_none, "lin3_none_vjp", 0xAB, "lin_vjp_host", vjp_body, launch, NULL, &d_vjp_26);
 UNIT(u_fused_vjp, "lin3_fused_vjp", 0xAC, "lin_vjp_host", vjp_body, launch, NULL, &d_fused_vjp);
 
-static const struct eg_unit_meta* const units[] = { &u_lin, &u_tw1, &u_tw3, &u_tw16, &u_vjp, &u_lina, &u_tw_of, &u_tw_rows,
-                                                    &u_tw_slot, &u_tw_time0, &u_vjp_missing, &u_vjp_twice, &u_vjp_reduced,
-                                                    &u_vjp_steps, &u_vjp_unreduced, &u_vjp_badform, &u_newton_two_steps,
-                                                    &u_lin3_in, &u_tw_in, &u_vjp_in, &u_lin3_out, &u_tw_out, &u_vjp_out, &u_lin3_res,
-                                                    &u_tw_res, &u_vjp_res, &u_lin3_none, &u_tw_none, &u_vjp_none, &u_fused_vjp, &u_linc, &u_tw_c, &u_vjp_c, &u_tw_a, &u_vjp_a };
-static const struct eg_library_meta library = { .struct_size = sizeof(struct eg_library_meta), .schema_major = EG_META_SCHEMA_MAJOR,
-                                                .n_units = 35, .units = units };
+static const struct eg_unit_meta* const units[] = { &u_lin, &u_tw1, &u_tw3,
+    &u_tw16, &u_vjp, &u_lina, &u_tw_of, &u_tw_rows, &u_tw_slot, &u_tw_time0,
+    &u_vjp_missing, &u_vjp_twice, &u_vjp_reduced, &u_vjp_steps,
+    &u_vjp_unreduced, &u_vjp_badform, &u_newton_two_steps, &u_lin3_in, &u_tw_in,
+    &u_vjp_in, &u_lin3_out, &u_tw_out, &u_vjp_out, &u_lin3_res, &u_tw_res,
+    &u_vjp_res, &u_lin3_none, &u_tw_none, &u_vjp_none, &u_fused_vjp, &u_linc,
+    &u_tw_c, &u_vjp_c, &u_tw_a, &u_vjp_a, &u_lins, &u_tw_s, &u_vjp_s };
+static const struct eg_library_meta library
+    = { .struct_size    = sizeof(struct eg_library_meta),
+          .schema_major = EG_META_SCHEMA_MAJOR,
+          .n_units      = 38,
+          .units        = units };
 const struct eg_library_meta* eg_unit_library_meta(void) { return &library; }

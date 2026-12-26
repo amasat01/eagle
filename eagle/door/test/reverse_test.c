@@ -503,6 +503,91 @@ static void auto_case(eg_ctx* ctx, const char* lib, const char* name, uint8_t by
 
 /* The caller frees its handles to the primal, the taping twin and the step vjp once the recorded runner holds them: the run and eg_reverse
  * (whose plans of the twin and the vjp the runner makes) give the closed-form values; a caller's own plan of the freed vjp is refused. */
+/* The step through a per-sample scratch plane: a recorded run and its reverse
+ * over a primal, a twin and a vjp that each hold the plane "hd0" in a slot
+ * eagle binds give lin's closed form; the plane's bytes count in the samples a
+ * pass takes. */
+static void lins_rows(eg_ctx* ctx, const char* lib)
+{
+    eg_unit* lins = load_byte(ctx, lib, "lins", 0xB5);
+    eg_unit* twin = load_byte(ctx, lib, "lins", 0xB6);
+    eg_unit* vjp  = load_byte(ctx, lib, "lins_vjp", 0xB7);
+    check(lins && twin && vjp,
+        "scratch: the primal, its window-1 twin and its vjp, each with a "
+        "per-sample scratch plane, load");
+    if (!(lins && twin && vjp))
+        return;
+    double want_x[LN], want_dx[LN], want_da = 0.0, want_db = 0.0;
+    for (int i = 0; i < LN; ++i) {
+        double da, db;
+        lin_closed(1.0 + i / 8.0, 1 + (i * 7) % LSTEPS, &want_x[i], &want_dx[i],
+            &da, &db);
+        want_da += da;
+        want_db += db;
+    }
+    const eg_derived_role roles[2] = { EG_DERIVED_TAPE, EG_DERIVED_STEP_VJP };
+    eg_unit* const units[2]        = { twin, vjp };
+    /* sixteen samples of the twin's and the vjp's planes (512 bytes each),
+     * checkpoints (10 windows of 25 bytes) and tape (16 bytes): a budget that
+     * leaves the planes out takes every sample in one pass */
+    const uint64_t budgets[2] = { 0u, 16u * (2u * 512u + 10u * 25u + 16u) };
+    char what[256];
+    for (int pass = 0; pass < 2; ++pass) {
+        eg_host_threads(ctx, 3);
+        eg_plan* plan = plan_of(ctx, lins, EG_STRUCTURE_HOST_TEAM, LN);
+        struct lin s;
+        eg_runner* r = NULL;
+        const struct eg_runner_desc d
+            = recorded(&plan, LSTEPS, 1, budgets[pass], roles, units);
+        struct eg_run_report rep;
+        memset(&rep, 0, sizeof(rep));
+        rep.struct_size = sizeof(rep);
+        const int ok    = plan && lin_bind(ctx, plan, &s)
+            && eg_runner_new(ctx, &d, &r) == EG_OK
+            && eg_run(ctx, r, &rep) == EG_OK;
+        int x_ok = ok && rep.finished == LN;
+        for (int i = 0; x_ok && i < LN; ++i)
+            x_ok = s.x[i] == want_x[i];
+        double seed[LN], gx[LN], gt[LN], ga = -1.0, gb = -1.0;
+        for (int i = 0; i < LN; ++i)
+            seed[i] = 1.0;
+        struct tensor ts, tgx, tgt, tga, tgb;
+        eg_plane* ps          = host_plane(ctx, &ts, LN, seed, kDLFloat, 64);
+        eg_plane* pgx         = host_plane(ctx, &tgx, LN, gx, kDLFloat, 64);
+        eg_plane* pgt         = host_plane(ctx, &tgt, LN, gt, kDLFloat, 64);
+        eg_plane* pga         = host_plane(ctx, &tga, 1, &ga, kDLFloat, 64);
+        eg_plane* pgb         = host_plane(ctx, &tgb, 1, &gb, kDLFloat, 64);
+        const int32_t sslot[] = { 0 }, gslot[] = { 0, 1, 5, 6 };
+        eg_plane* const sp[]         = { ps };
+        eg_plane* const gp[]         = { pgx, pgt, pga, pgb };
+        const struct eg_bind_desc sd = binds(1, sslot, sp, 0, NULL, NULL),
+                                  gd = binds(4, gslot, gp, 0, NULL, NULL);
+        const int rok = x_ok && eg_reverse(ctx, r, &sd, &gd) == EG_OK;
+        int g_ok      = rok && close_to(ga, want_da) && close_to(gb, want_db);
+        for (int i = 0; g_ok && i < LN; ++i)
+            g_ok = close_to(gx[i], want_dx[i]) && gt[i] == 0.0;
+        struct eg_runner_figures fg;
+        memset(&fg, 0, sizeof(fg));
+        fg.struct_size   = sizeof(fg);
+        const int passes = pass ? (LN + 15) / 16 : 1;
+        snprintf(what, sizeof(what),
+            "scratch%s: a recorded run through per-sample scratch planes ends "
+            "on the closed form, and eg_reverse "
+            "gives the closed-form gradients in %d pass(es) (%.17g, %.17g)",
+            pass ? ", a budget the planes count in" : "", passes, ga, gb);
+        check(g_ok && eg_runner_figures(ctx, r, &fg) == EG_OK
+                && fg.reverse_passes == passes,
+            what);
+        eg_plane_free(ctx, ps), eg_plane_free(ctx, pgx),
+            eg_plane_free(ctx, pgt), eg_plane_free(ctx, pga),
+            eg_plane_free(ctx, pgb);
+        eg_runner_free(ctx, r);
+        eg_plan_free(ctx, plan);
+        lin_free(ctx, &s);
+    }
+    eg_unit_free(ctx, lins), eg_unit_free(ctx, twin), eg_unit_free(ctx, vjp);
+}
+
 static void lin_freed_rows(eg_ctx* ctx, const char* lib) {
     eg_unit* lin = load_byte(ctx, lib, "lin", 0xE0);
     eg_unit* units[2] = { load_byte(ctx, lib, "lin", 0xE1), load_byte(ctx, lib, "lin_vjp", 0xE4) };
@@ -820,6 +905,7 @@ int main(int argc, char** argv) {
     if (argc == 2) {
         lin_rows(ctx, argv[1]);
         lin_freed_rows(ctx, argv[1]);
+        lins_rows(ctx, argv[1]);
         auto_rows(ctx, argv[1]);
     }
     else pair_rows(ctx, argc, argv);

@@ -115,7 +115,13 @@ inline std::vector<void*> params_of(const eg_plan_s& plan, std::size_t mi, const
         const std::int32_t s = g.join[mi][j];
         // the entry reads a by-value NSAMPLES slot and never writes it
         void* arg = const_cast<void*>(nsamples_param(plan, m.slots[j]));
-        if (s == SegFacts::kMap) arg = &plan.seg.map_h;
+        const eg_plan_s::Binding& made = &m == plan.unit
+            ? plan.bindings[j]
+            : plan.segmade[mi][j]; // a scratch slot: the member's own plane
+        if (s < 0 && m.slots[j].scratch_plane >= 0)
+            arg = const_cast<plugin::ScalarHandle*>(&made.handle);
+        else if (s == SegFacts::kMap)
+            arg = &plan.seg.map_h;
         else if (s == SegFacts::kCount) arg = &plan.seg.count_h;
         else if (s >= 0) {
             arg = plan.params[static_cast<std::size_t>(s)];

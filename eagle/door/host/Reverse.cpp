@@ -95,7 +95,20 @@ struct Grad {
 
 /** @brief How a vjp slot is bound in a launch. */
 struct VjpSlot {
-    enum Kind { UNIFORM, TAPED, ADJ_IN, ADJ_OUT, GRAD, READ, STEP, WSTATE, ZERO } kind = UNIFORM;   // WSTATE: a taped state at its window's start; ZERO: the window's entry flag
+    enum Kind {
+        UNIFORM,
+        TAPED,
+        ADJ_IN,
+        ADJ_OUT,
+        GRAD,
+        READ,
+        STEP,
+        WSTATE,
+        ZERO,
+        MADE
+    } kind = UNIFORM; // WSTATE: a taped state at its window's start; ZERO: the
+                      // window's entry flag; MADE: the unit's own scratch,
+                      // bound by its plan
     int index = -1;                 ///< TAPED / ADJ_*: taped; GRAD: grads; READ: reads; UNIFORM: primal slot
 };
 
@@ -524,7 +537,9 @@ void refine_setup(RunRecord& r, const eg_unit_s& pu, eg_unit_s* newton, eg_unit_
     }
     if (components > events::kMaxComponents) refuse(EG_NOT_WRITTEN, field(nn, "links") + ": more refined rows than " + std::to_string(events::kMaxComponents));
     for (std::size_t i = 0; i < newton->slots.size(); ++i)
-        if (f->nslots[i].kind == RSlot::NONE && newton->slots[i].role != EG_ROLE_NSAMPLES)
+        if (f->nslots[i].kind == RSlot::NONE
+            && newton->slots[i].role != EG_ROLE_NSAMPLES
+            && newton->slots[i].scratch_plane < 0)
             refuse(EG_BAD_REQUEST, field(nn, "links") + ": Newton slot " + std::to_string(i) + " ('" + newton->slots[i].name + "') has no link");
     // ---- the state guard vjp
     const DerivedFacts& gv = guard->derived;
@@ -570,7 +585,9 @@ void refine_setup(RunRecord& r, const eg_unit_s& pu, eg_unit_s* newton, eg_unit_
         }
     }
     for (std::size_t i = 0; i < guard->slots.size(); ++i)
-        if (f->gslots[i].kind == RSlot::NONE && guard->slots[i].role != EG_ROLE_NSAMPLES)
+        if (f->gslots[i].kind == RSlot::NONE
+            && guard->slots[i].role != EG_ROLE_NSAMPLES
+            && guard->slots[i].scratch_plane < 0)
             refuse(EG_BAD_REQUEST, field(gn, "links") + ": guard slot " + std::to_string(i) + " ('" + guard->slots[i].name + "') has no link");
     for (int j = 0; j < guards; ++j)
         if (f->seed[static_cast<std::size_t>(j)] < 0) refuse(EG_BAD_REQUEST, field(gn, "links") + ": event " + std::to_string(j) + " has no (GUARD, ADJOINT_IN) seed");
@@ -663,7 +680,9 @@ void refine_setup(RunRecord& r, const eg_unit_s& pu, eg_unit_s* newton, eg_unit_
     for (const RState& st : f->states)
         if (st.rbar < 0) refuse(EG_BAD_REQUEST, field(rn, "links") + ": primal state " + std::to_string(st.primal) + " has no (REFINED, ADJOINT_IN) link");
     for (std::size_t i = 0; i < rvjp->slots.size(); ++i)
-        if (f->vslots[i].kind == RSlot::NONE && rvjp->slots[i].role != EG_ROLE_NSAMPLES)
+        if (f->vslots[i].kind == RSlot::NONE
+            && rvjp->slots[i].role != EG_ROLE_NSAMPLES
+            && rvjp->slots[i].scratch_plane < 0)
             refuse(EG_BAD_REQUEST, field(rn, "links") + ": refine vjp slot " + std::to_string(i) + " ('" + rvjp->slots[i].name + "') has no link");
 }
 
@@ -827,6 +846,8 @@ void record_new(Context& ctx, eg_runner_s& runner, const eg_runner_desc& d)
         const int s = static_cast<int>(i);
         const std::int32_t role = twin->slots[i].role;
         if (s == t.tape_slot || s == t.steps_slot || s == t.tape_on_slot || s == t.fused_steps_slot || role == EG_ROLE_NSAMPLES) continue;
+        if (twin->slots[i].scratch_plane >= 0)
+            continue; // the twin's own scratch: its plan binds it
         if (s == t.time0_slot) {
             if (twin_of[i] == -1) refuse(EG_BAD_REQUEST, field(tn, "links") + ": time0_slot " + std::to_string(s) + " has no (TIME0, VALUE) link");
             continue;
@@ -856,6 +877,8 @@ void record_new(Context& ctx, eg_runner_s& runner, const eg_runner_desc& d)
         const int s = static_cast<int>(i);
         const std::int32_t role = twin->slots[i].role;
         if (s == t.tape_slot || s == t.tape_on_slot || s == t.fused_steps_slot || role == EG_ROLE_NSAMPLES || role == EG_ROLE_UNIFORM) continue;
+        if (twin->slots[i].scratch_plane >= 0)
+            continue;
         if (s == twin->active_map_slot || s == twin->active_count_slot) continue;
         if (twin->finish.present && s == twin->finish.counter_slot) continue;
         Carried c;
@@ -980,9 +1003,15 @@ void record_new(Context& ctx, eg_runner_s& runner, const eg_runner_desc& d)
         }
         }
     }
-    for (std::size_t i = 0; i < vjp->slots.size(); ++i)
+    for (std::size_t i = 0; i < vjp->slots.size(); ++i) {
+        if (vjp->slots[i].scratch_plane
+            >= 0) { // the vjp's own scratch: its plan binds it
+            out_slots[i] = { VjpSlot::MADE, -1 };
+            continue;
+        }
         if (linked[i] == 0 && vjp->slots[i].role != EG_ROLE_NSAMPLES)
             refuse(EG_BAD_REQUEST, field(vn, "links") + ": vjp slot " + std::to_string(i) + " ('" + vjp->slots[i].name + "') has no link");
+    }
     if (vjp->finish.present) refuse(EG_BAD_REQUEST, "unit '" + vjp->name + "': a step vjp has no finish");
     };
     link_vjp(vjp, r->vjp_slots, false);
@@ -1344,6 +1373,8 @@ void record_forward(Context& ctx, eg_runner_s& runner, eg_run_report* report)
         else if (s == r.twin_unit->active_count_slot)
             bind_raw(fwd, s, D != nullptr ? reinterpret_cast<void*>(runner.dev.cells + 3 * sizeof(unsigned)) : static_cast<void*>(&runner.act.count), 1);
         else if (r.twin_unit->slots[i].role == EG_ROLE_NSAMPLES || (r.twin_unit->finish.present && s == r.twin_unit->finish.counter_slot)) continue;
+        else if (r.twin_unit->slots[i].scratch_plane >= 0)
+            continue; // the twin's own scratch: its plan binds it
         else if (const Carried* made = made_plane(r, s)) bind_raw(fwd, s, made->src, static_cast<std::uint64_t>(n));
         else {
             int of = -1;
@@ -1640,22 +1671,25 @@ void refine_reverse(Context& ctx, eg_runner_s& runner, RunRecord& r,
 }
 
 
-/** @brief The host memory a pass may use by default: what the system reports available (Linux: free pages; macOS: free and
- *  inactive pages); a system with no such query refuses by name, the caller states ``memory_budget``. */
+} // namespace
+
+/** @brief The bytes the system reports available (Linux: free pages; macOS:
+ * free and inactive pages), or -1 where there is no such query or it fails. */
 std::int64_t host_available_bytes() {
 #if defined(__linux__)
     return static_cast<std::int64_t>(::sysconf(_SC_AVPHYS_PAGES) * ::sysconf(_SC_PAGE_SIZE));
 #elif defined(__APPLE__)
     vm_statistics64_data_t vm;
     mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
-    if (host_statistics64(mach_host_self(), HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&vm), &count) != KERN_SUCCESS)
-        refuse(EG_FAULT, "memory_budget 0: host_statistics64 failed; state memory_budget");
+    if (host_statistics64(mach_host_self(), HOST_VM_INFO64,
+            reinterpret_cast<host_info64_t>(&vm), &count)
+        != KERN_SUCCESS)
+        return -1;
     return static_cast<std::int64_t>(vm.free_count + vm.inactive_count) * ::sysconf(_SC_PAGE_SIZE);
 #else
-    refuse(EG_BAD_REQUEST, "memory_budget 0: this system has no available-memory query; state memory_budget");
+    return -1;
 #endif
 }
-}  // namespace
 
 double sample_sum(const double* x, std::int64_t count, int threads) { return pair_sum(x, count, threads).value(); }
 float sample_sum(const float* x, std::int64_t count, int threads) { return pair_sum(x, count, threads).value(); }
@@ -1753,15 +1787,33 @@ void reverse(Context& ctx, eg_runner_s* runner, const eg_bind_desc* seeds_in,
     for (const Carried& c : r.state) per += c.rows * static_cast<std::int64_t>(c.bytes);
     const std::int64_t windows = (runner->max_steps + W - 1) / W;
     per = windows * per + W * r.width * static_cast<std::int64_t>(r.scalar);
+    for (const eg_unit_s* u : { r.twin_unit, r.vjp_unit,
+             r.fvjp_unit }) // the scratch the pass's plans make per sample
+        if (u != nullptr)
+            per += sample_scratch_bytes(*u);
     std::int64_t budget = r.budget;
-    if (budget == 0) budget = D != nullptr ? device_free_bytes(*D) / 2 : host_available_bytes() / 2;
+    if (budget == 0
+        && D == nullptr) { // the host memory a pass may use by default: half of
+                           // what the system reports available
+        const std::int64_t available = host_available_bytes();
+        if (available < 0)
+            refuse(EG_BAD_REQUEST,
+                "memory_budget 0: this system has no available-memory query; "
+                "state memory_budget");
+        budget = available / 2;
+    }
+    if (budget == 0)
+        budget = device_free_bytes(*D) / 2;
     // A step graph may mix samples, so its reverse needs every sample's adjoint of a step at once: one chunk of all n samples, whatever the budget
     // (the window checkpoints, the n-wide chunk and, per step of a window, the graph's snapshots and planes are the memory it takes).
     const bool graphed = !runner->step_graphs.empty();
     const std::int64_t m = n > 0 ? (graphed ? n : diff::chunkSamples(budget, per, n, 1)) : 0;
     if (n > 0 && m == 0)
-        refuse(EG_BAD_REQUEST, "memory_budget " + std::to_string(budget) + ": one sample alone needs " + std::to_string(per) +
-               " bytes (its checkpoints and a " + std::to_string(W) + "-step tape)");
+        refuse(EG_BAD_REQUEST,
+            "memory_budget " + std::to_string(budget)
+                + ": one sample alone needs " + std::to_string(per)
+                + " bytes (its checkpoints, a " + std::to_string(W)
+                + "-step tape and the scratch planes of the twin and the vjp)");
     runner->reverse_passes = n > 0 ? static_cast<std::int32_t>((n + m - 1) / m) : 1;
     runner->reverse_not_bitwise = false;
     for (Carried& c : r.state) c.buf.resize(static_cast<std::size_t>(c.rows * m) * c.bytes, D);

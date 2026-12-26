@@ -234,6 +234,9 @@ struct SlotFacts {
     std::int32_t like = -1;                   ///< a plane sized like the bound plane of this LOOKUP slot (its ndim and extents), else -1
     bool optional_made = false;               ///< eagle makes the plane unless the caller binds one (the AUTO mix counters)
     std::int64_t min_elements = 0;            ///< a caller's plane of an optional_made slot holds at least this many elements
+    std::int32_t scratch_plane
+        = -1; ///< a unit without stages: the SAMPLE team plane this made slot
+              ///< is (eagle binds it at plan creation), else -1
 };
 
 /** @brief A written plane whose writes only accumulate: made zeroed when the runtime makes it, folded into when bound. */
@@ -485,6 +488,29 @@ inline std::int64_t elements(const DLTensor& t) {
     return n;
 }
 
+/** @brief The sample count a 32-byte handle of a team plane @p t states for
+ * slot @p s of the unit that reads it: every element for a LOOKUP or a zeroed
+ * PLANE_OUT, the trailing extent for a WIDE_IN or a kept PLANE_OUT, else the
+ * plan's @p n_samples. */
+inline std::uint64_t team_handle_samples(
+    const SlotFacts& s, const DLTensor& t, std::int64_t n_samples)
+{
+    if (s.role == EG_ROLE_LOOKUP || zeroed_out(s))
+        return static_cast<std::uint64_t>(elements(t));
+    if (s.role == EG_ROLE_WIDE_IN || kept_out(s))
+        return static_cast<std::uint64_t>(t.shape[t.ndim - 1]);
+    return static_cast<std::uint64_t>(n_samples);
+}
+
+/** @brief The bytes one sample takes in the SAMPLE team planes of @p unit (the
+ * per-sample scratch a plan of it makes). */
+std::int64_t sample_scratch_bytes(const eg_unit_s& unit);
+
+/** @brief The bytes the system reports available to this process (Linux: free
+ * pages; macOS: free and inactive pages), or -1 where there is no such query.
+ */
+std::int64_t host_available_bytes();
+
 /** @brief The 40-byte mirror of the team plane @p d (made by eagle for @p t) that a mirror slot reads: the plane's own pitches,
  *  plane-major (size, units) or unit-major (units, size). */
 inline plugin::GRefMirror team_mirror(const DLTensor& d, const TeamPlaneFacts& t, std::int32_t device_type) {
@@ -735,6 +761,11 @@ struct eg_plan_s {
     eg_plane_s* fault = nullptr;              ///< a checked unit: the two int64 cells (slot ordinal, index) of the generated checks, one reference
     std::vector<eg_plane_s*> work;            ///< DEVICE: the two reduction work buffers of each cell component, one reference each
     std::vector<std::vector<eg_plane_s*>> segteam;   ///< a SEGMENTED plan: the scratch planes of each member that is a split unit other than the planned unit (by member index)
+    std::vector<std::vector<Binding>>
+        segmade; ///< a SEGMENTED plan: per member other than the planned unit,
+                 ///< per its slot, the binding of a made scratch slot
+                 ///< (``SlotFacts::scratch_plane``) to that member's plane in
+                 ///< ``segteam``; unbound elsewhere
     std::vector<eg_plane_s*> segdev;          ///< a DEVICE SEGMENTED plan: the offsets and class planes eagle makes in device memory
     std::vector<eg_plane_s*> mix;             ///< the eagle-made mix counters of each AUTO group (``unit->dispatches`` order), one reference each
     mutable eagle::door::SegState seg;        ///< a SEGMENTED plan: its planes and sort

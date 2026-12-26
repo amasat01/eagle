@@ -12681,6 +12681,359 @@ static void check_segmented_one_mask(eg_ctx* ctx)
     eg_unit_free(ctx, k1), eg_unit_free(ctx, cls);
 }
 
+/* ---- per-sample scratch of a unit without stages ---- */
+
+/* k after @p steps steps of the scratch fixtures from k0: step j (from 1) is k
+ * <- 2 k + j, the count the sample's own slice keeps. */
+static double scratch_steps(double k, int steps)
+{
+    for (int j = 1; j <= steps; ++j)
+        k = 2.0 * k + (double)j;
+    return k;
+}
+
+/* A plan of "whs" over @p n samples (@p n_parts partitions from @p base, of @p
+ * count) with k bound; NULL: not made. */
+static eg_plan* whs_plan(eg_ctx* ctx, eg_unit* unit, eg_structure structure,
+    int64_t n, int64_t n_parts, const int64_t* base, const int64_t* count,
+    double* k, struct tensor* t)
+{
+    eg_plan* p   = NULL;
+    eg_plane* pk = NULL;
+    tensor_init(t, k, n, 64);
+    const int32_t slots[1] = { 0 };
+    struct eg_bind_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.n_planes    = 1;
+    d.plane_slots = slots;
+    d.planes      = &pk;
+    eg_status s   = plan(ctx, unit, structure, n, n_parts, base, count, &p);
+    if (s == EG_OK)
+        s = eg_plane_wrap(ctx, &t->managed, &pk);
+    if (s == EG_OK)
+        s = eg_bind(ctx, p, &d);
+    eg_plane_free(ctx, pk);
+    if (s != EG_OK)
+        eg_plan_free(ctx, p);
+    return s == EG_OK ? p : NULL;
+}
+
+/* A unit without stages holds a SAMPLE team plane in its slot of that name:
+ * eagle makes the plane with the plan, binds it into the entry's arguments,
+ * keeps each sample's slice between launches, and refuses a caller's plane for
+ * it. Every path that launches the plan reads the sample's own slice: a plain
+ * launch on either structure, a partial range, a host table and a runner. */
+static void check_whole_scratch(eg_ctx* ctx)
+{
+    enum { N = 37 };
+    eg_unit *whs = NULL, *whsr = NULL, *bad = NULL;
+    check(load(ctx, "whs", 0x3A, &whs) == EG_OK
+            && load(ctx, "whsr", 0x3B, &whsr) == EG_OK,
+        "eg_unit_load of a unit without stages whose SAMPLE team plane joins "
+        "its LOOKUP slot of that name");
+    check(load(ctx, "whonce", 0x3C, &bad) == EG_BAD_REQUEST && bad == NULL
+            && reason_has(ctx,
+                "has no stages and the team plane 'hd0' of KEY, TARGET or ONCE "
+                "units"),
+        "a unit without stages and a ONCE team plane is refused at load by "
+        "name");
+    check(load(ctx, "whfill", 0x3F, &bad) == EG_BAD_REQUEST && bad == NULL
+            && reason_has(
+                ctx, "has no stages and the team plane 'hd0' promises a fill"),
+        "a unit without stages and a team plane that promises a fill is "
+        "refused at load by name");
+    check(load(ctx, "whnone", 0x2C, &bad) == EG_BAD_REQUEST && bad == NULL
+            && reason_has(
+                ctx, "the team plane 'hd1' joins no slot of that name"),
+        "a unit without stages and a team plane no slot is named for is "
+        "refused at load by name");
+    if (whs == NULL || whsr == NULL)
+        return;
+    int32_t made[2] = { -1, -1 }, n_made = -1;
+    check(eg_unit_made_slots(ctx, whs, 2, made, &n_made) == EG_OK && n_made == 1
+            && made[0] == 1,
+        "eg_unit_made_slots of a unit without stages lists its scratch slot "
+        "(slot 1, 'hd0')");
+    static double k[N], want[N];
+    struct tensor t;
+    const eg_structure structures[2]
+        = { EG_STRUCTURE_HOST_SERIAL, EG_STRUCTURE_HOST_TEAM };
+    for (int si = 0; si < 2; ++si) {
+        for (int i = 0; i < N; ++i)
+            k[i] = 0.25 * i, want[i] = scratch_steps(0.25 * i, 2);
+        eg_plan* p
+            = whs_plan(ctx, whs, structures[si], N, 0, NULL, NULL, k, &t);
+        const int ok = p != NULL && eg_launch(ctx, p, NULL) == EG_OK
+            && eg_launch(ctx, p, NULL) == EG_OK
+            && memcmp(k, want, sizeof(k)) == 0;
+        check(ok,
+            si ? "two HOST_TEAM launches of a unit with per-sample scratch: "
+                 "each sample steps through its own slice, kept between "
+                 "launches"
+               : "two HOST_SERIAL launches of a unit with per-sample scratch: "
+                 "each sample steps through its own slice, kept between "
+                 "launches");
+        if (si == 1 && p != NULL) {
+            eg_plane* pk          = NULL;
+            const int32_t slot[1] = { 1 };
+            struct eg_bind_desc d;
+            memset(&d, 0, sizeof(d));
+            d.struct_size = sizeof(d);
+            d.n_planes    = 1;
+            d.plane_slots = slot;
+            d.planes      = &pk;
+            struct tensor tk;
+            tensor_init(&tk, want, N, 64);
+            check(eg_plane_wrap(ctx, &tk.managed, &pk) == EG_OK
+                    && eg_bind(ctx, p, &d) == EG_BAD_REQUEST
+                    && reason_has(ctx,
+                        "slot 1 ('hd0') is a per-sample scratch plane: eagle "
+                        "makes it, do not pass it"),
+                "a caller's plane for the scratch slot of a unit without "
+                "stages is refused by name");
+            eg_plane_free(ctx, pk);
+        }
+        eg_plan_free(ctx, p);
+    }
+    { /* a partial range: the samples of [10, 30) step through their slices, the
+         others are untouched */
+        const int64_t base[1] = { 10 }, count[1] = { 20 };
+        for (int i = 0; i < N; ++i)
+            k[i]    = 0.25 * i,
+            want[i] = i >= 10 && i < 30 ? scratch_steps(0.25 * i, 1) : 0.25 * i;
+        eg_plan* p = whs_plan(
+            ctx, whs, EG_STRUCTURE_HOST_TEAM, N, 1, base, count, k, &t);
+        check(p != NULL && eg_launch(ctx, p, NULL) == EG_OK
+                && memcmp(k, want, sizeof(k)) == 0,
+            "a plan over a partial range of a unit with per-sample scratch: "
+            "the range's samples step through their own slices");
+        eg_plan_free(ctx, p);
+    }
+    { /* a host table of three launches */
+        for (int i = 0; i < N; ++i)
+            k[i] = 0.25 * i, want[i] = scratch_steps(0.25 * i, 3);
+        eg_plan* p = whs_plan(
+            ctx, whs, EG_STRUCTURE_HOST_TEAM, N, 0, NULL, NULL, k, &t);
+        eg_plan* const three[3] = { p, p, p };
+        eg_graph* g             = NULL;
+        const eagle_host_table* table
+            = p != NULL ? table_of_launches(ctx, three, 3, &g) : NULL;
+        for (int i = 0; i < N; ++i)
+            k[i] = 0.25 * i; /* recording launched nothing; the table runs the
+                                three launches */
+        check(table != NULL
+                && eagle_host_table_run(table) == EAGLE_HOST_TABLE_OK
+                && memcmp(k, want, sizeof(k)) == 0,
+            "the host table of three launches of a unit with per-sample "
+            "scratch: each sample steps through its own slice");
+        eg_graph_free(ctx, g);
+        eg_plan_free(ctx, p);
+    }
+    { /* a runner: sample i finishes after 1 + i % 4 steps, counted in its slice
+       */
+        static double limit[N];
+        static unsigned char mask[N];
+        struct tensor tk, tl, tm;
+        for (int i = 0; i < N; ++i)
+            k[i] = 0.25 * i, limit[i] = 1.0 + i % 4, mask[i] = 0,
+            want[i] = scratch_steps(0.25 * i, 1 + i % 4);
+        eg_plan* p      = NULL;
+        eg_plane* pl[3] = { NULL, NULL, NULL };
+        tensor_init(&tk, k, N, 64), tensor_init(&tl, limit, N, 64),
+            mask_init(&tm, mask, N);
+        eg_status s
+            = plan(ctx, whsr, EG_STRUCTURE_HOST_TEAM, N, 0, NULL, NULL, &p);
+        if (s == EG_OK)
+            s = eg_plane_wrap(ctx, &tk.managed, &pl[0]);
+        if (s == EG_OK)
+            s = eg_plane_wrap(ctx, &tl.managed, &pl[1]);
+        if (s == EG_OK)
+            s = eg_plane_wrap(ctx, &tm.managed, &pl[2]);
+        const int32_t slots[3] = { 0, 1, 2 };
+        struct eg_bind_desc d;
+        memset(&d, 0, sizeof(d));
+        d.struct_size = sizeof(d);
+        d.n_planes    = 3;
+        d.plane_slots = slots;
+        d.planes      = pl;
+        if (s == EG_OK)
+            s = eg_bind(ctx, p, &d);
+        for (int i = 0; i < 3; ++i)
+            eg_plane_free(ctx, pl[i]);
+        eg_runner* r             = NULL;
+        struct eg_runner_desc rd = runner_desc(&p, 1, 100);
+        struct eg_run_report rep;
+        memset(&rep, 0, sizeof(rep));
+        rep.struct_size = sizeof(rep);
+        if (s == EG_OK)
+            s = eg_runner_new(ctx, &rd, &r);
+        if (s == EG_OK)
+            s = eg_run(ctx, r, &rep);
+        check(s == EG_OK && rep.finished == N && rep.launches == 4
+                && memcmp(k, want, sizeof(k)) == 0,
+            "a runner over a unit with per-sample scratch: each sample steps "
+            "through its own slice until it finishes (4 launches)");
+        eg_runner_free(ctx, r);
+        eg_plan_free(ctx, p);
+    }
+    { /* the fit check names the largest plane, on the host too */
+        eg_unit* big = NULL;
+        eg_plan* p   = NULL;
+        check(load(ctx, "whbig", 0x2D, &big) == EG_OK
+                && plan(ctx, big, EG_STRUCTURE_HOST_TEAM, (int64_t)1 << 20, 0,
+                       NULL, NULL, &p)
+                    == EG_BAD_REQUEST
+                && p == NULL
+                && reason_has(ctx,
+                    "unit 'whbig' needs 8,796,093,022,208 bytes of scratch "
+                    "planes (hd0 8,796,093,022,208) at 1,048,576 samples, but "
+                    "the host has")
+                && reason_has(ctx,
+                    "bytes free; the largest is 'hd0' with 8,796,093,022,208")
+                && !reason_has(ctx, "alone needs"),
+            "a plan whose scratch planes do not fit the host is refused at "
+            "plan creation, naming the largest plane and no stage");
+        eg_unit_free(ctx, big);
+    }
+    eg_unit_free(ctx, whs), eg_unit_free(ctx, whsr);
+}
+
+/* The bytes free a host fit refusal states ("... the host has <F> bytes free
+ * ..."), or -1. */
+static int64_t refused_free_bytes(eg_ctx* ctx)
+{
+    char why[1024];
+    size_t len = 0;
+    if (eg_error(ctx, why, sizeof(why), &len) != EG_OK)
+        return -1;
+    const char* at = strstr(why, "the host has ");
+    if (at == NULL)
+        return -1;
+    int64_t v = 0;
+    for (at += strlen("the host has ");
+        (*at >= '0' && *at <= '9') || *at == ','; ++at)
+        if (*at != ',')
+            v = v * 10 + (*at - '0');
+    return v;
+}
+
+/* Scratch planes of every dtype a held value has, and vector slots: a BOOL and
+ * an INT64 plane are made, zeroed and bound by their element size; a vector
+ * slot takes the plane whose slice has its components, and one of another width
+ * is refused; the fit sentence counts each plane in its own element bytes and
+ * sums the planes of a group's members, so members that fit alone are refused
+ * together. */
+static void check_typed_scratch(eg_ctx* ctx)
+{
+    enum { N = 37 };
+    static double k[N], want[N];
+    struct tensor t;
+    const char* const names[3] = { "whb", "whi", "whv" };
+    const uint8_t bytes[3]     = { 0x2E, 0x2F, 0x1A };
+    const char* const what[3]
+        = { "two launches of a unit with a BOOL scratch plane: each sample "
+            "counts its steps in its own slice's bytes",
+              "two launches of a unit with an INT64 scratch plane: each sample "
+              "counts its steps in its own slice",
+              "two launches of a unit whose scratch plane is joined to a "
+              "vector slot of its slice's components" };
+    for (int u = 0; u < 3; ++u) {
+        eg_unit* unit = NULL;
+        for (int i = 0; i < N; ++i)
+            k[i] = 0.25 * i, want[i] = scratch_steps(0.25 * i, 2);
+        eg_plan* p = load(ctx, names[u], bytes[u], &unit) == EG_OK
+            ? whs_plan(
+                  ctx, unit, EG_STRUCTURE_HOST_TEAM, N, 0, NULL, NULL, k, &t)
+            : NULL;
+        check(p != NULL && eg_launch(ctx, p, NULL) == EG_OK
+                && eg_launch(ctx, p, NULL) == EG_OK
+                && memcmp(k, want, sizeof(k)) == 0,
+            what[u]);
+        eg_plan_free(ctx, p);
+        eg_unit_free(ctx, unit);
+    }
+    eg_unit *bad = NULL, *big = NULL, *cls = NULL, *k1 = NULL, *head = NULL;
+    eg_plan* p = NULL;
+    check(load(ctx, "whvbad", 0x1B, &bad) == EG_BAD_REQUEST && bad == NULL
+            && reason_has(ctx,
+                "slot 'hd0' has 3 components but the team plane it joins has "
+                "size 2"),
+        "a vector slot whose components are not its scratch plane's slice is "
+        "refused at load by name");
+    check(load(ctx, "whbi", 0x1C, &big) == EG_OK
+            && plan(ctx, big, EG_STRUCTURE_HOST_TEAM, (int64_t)1 << 20, 0, NULL,
+                   NULL, &p)
+                == EG_BAD_REQUEST
+            && reason_has(ctx,
+                "needs 9,895,604,649,984 bytes of scratch planes (hb "
+                "1,099,511,627,776, hi 8,796,093,022,208) at 1,048,576 samples")
+            && reason_has(ctx, "the largest is 'hi' with 8,796,093,022,208"),
+        "the fit sentence counts a BOOL plane in bytes and an INT64 plane in "
+        "eight-byte elements");
+    eg_unit_free(ctx, big);
+    const int64_t free_bytes = load(ctx, "whbig", 0x2D, &big) == EG_OK
+            && plan(ctx, big, EG_STRUCTURE_HOST_TEAM, (int64_t)1 << 20, 0, NULL,
+                   NULL, &p)
+                == EG_BAD_REQUEST
+        ? refused_free_bytes(ctx)
+        : -1;
+    eg_unit_free(ctx, big);
+    /* each branch of "sgw" holds 16 bytes a sample: at 0.6 F / 16 samples
+     * either plane fits the host alone, the two do not */
+    const int64_t n  = free_bytes / 16 * 6 / 10;
+    eg_unit* deps[2] = { NULL, NULL };
+    const int loaded = load(ctx, "sg__cls", 0xE1, &cls) == EG_OK
+        && load(ctx, "sgw__k1", 0x2B, &k1) == EG_OK;
+    deps[0] = k1, deps[1] = cls;
+    check(free_bytes > 0 && loaded
+            && load_with(ctx, "sgw__k0", 0x2A, deps, 2, &head) == EG_OK
+            && plan(ctx, head, EG_STRUCTURE_HOST_TEAM, n, 0, NULL, NULL, &p)
+                == EG_BAD_REQUEST
+            && p == NULL && reason_has(ctx, "bytes of scratch planes (hd0 ")
+            && reason_has(ctx, ", sgw__k1.hd0 ")
+            && reason_has(ctx, "the largest is 'hd0' with ")
+            && reason_has(ctx, "bytes free"),
+        "the scratch planes of a SEGMENTED group's branches that each fit the "
+        "host alone are refused together, naming both and the largest");
+    eg_unit_free(ctx, head), eg_unit_free(ctx, k1), eg_unit_free(ctx, cls);
+}
+
+/* A whole branch of a SEGMENTED group on the host reads its own scratch plane:
+ * "sgw" runs as "sg" does, every branch's step taken from its slice at the
+ * sorted position. */
+static void check_segmented_whole_scratch(eg_ctx* ctx)
+{
+    eg_unit *cls = NULL, *k1 = NULL, *head = NULL, *sk1 = NULL, *sk0 = NULL;
+    check(load(ctx, "sg__cls", 0xE1, &cls) == EG_OK
+            && load(ctx, "sgw__k1", 0x2B, &k1) == EG_OK
+            && load(ctx, "sg__k1", 0xE3, &sk1) == EG_OK,
+        "eg_unit_load of the members of the groups 'sgw' and 'sg'");
+    eg_unit* deps[2]  = { k1, cls };
+    eg_unit* sdeps[2] = { sk1, cls };
+    check(load_with(ctx, "sgw__k0", 0x2A, deps, 2, &head) == EG_OK
+            && load_with(ctx, "sg__k0", 0xE2, sdeps, 2, &sk0) == EG_OK,
+        "eg_unit_load of a SEGMENTED group whose branches hold per-sample "
+        "scratch, and of the same group without");
+    static struct seg_set ref, run;
+    seg_inputs(&ref, 0), seg_inputs(&run, 0);
+    eg_runner *r = NULL, *rr = NULL;
+    struct eg_run_report rep, rrep;
+    const int ok = head != NULL && sk0 != NULL && seg_plan(ctx, sk0, &ref, 0)
+        && seg_plan(ctx, head, &run, 0)
+        && seg_run(ctx, &ref, 1000, &rr, &rrep) == EG_OK
+        && seg_run(ctx, &run, 1000, &r, &rep) == EG_OK;
+    check(ok && seg_finished(&run) == SGN && seg_same(&run, &ref, 0)
+            && rep.launches == rrep.launches,
+        "a host SEGMENTED group whose branches hold per-sample scratch: each "
+        "branch reads its own plane, as the group without scratch runs");
+    eg_runner_free(ctx, r), eg_runner_free(ctx, rr);
+    if (ok)
+        eg_plan_free(ctx, run.plan), eg_plan_free(ctx, ref.plan);
+    eg_unit_free(ctx, head), eg_unit_free(ctx, sk0), eg_unit_free(ctx, k1),
+        eg_unit_free(ctx, sk1), eg_unit_free(ctx, cls);
+}
+
 static void check_segmented_runner(eg_ctx* ctx) {
     eg_unit *cls = NULL, *k1 = NULL, *k0 = NULL, *fused = NULL;
     check(load(ctx, "sg__cls", 0xE1, &cls) == EG_OK && load(ctx, "sg__k1", 0xE3, &k1) == EG_OK && load(ctx, "sgf", 0xE4, &fused) == EG_OK,
@@ -14341,6 +14694,9 @@ int main(int argc, char** argv) {
     check_auto_unpriced(ctx);
     check_segmented_members(ctx);
     check_segmented_one_mask(ctx);
+    check_whole_scratch(ctx);
+    check_typed_scratch(ctx);
+    check_segmented_whole_scratch(ctx);
     check_team_stage_cell(ctx);
     check_segmented_runner(ctx);
     check_segmented_drift(ctx);

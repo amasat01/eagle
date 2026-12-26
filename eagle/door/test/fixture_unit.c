@@ -78,6 +78,7 @@
 #include "auto_costs.h"
 #include "target_rows.h"
 
+#include <math.h>
 #include <stdint.h>
 #include <time.h>
 
@@ -167,6 +168,18 @@ EG_FIXTURE_EXPORT void cellpos_host(void* const* params, int64_t base, int64_t c
 EG_FIXTURE_EXPORT void keyed_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void keyed__fold_acc_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void sg_cls_host(void* const* params, int64_t base, int64_t count, int64_t n);
+EG_FIXTURE_EXPORT void whb_host(
+    void* const* params, int64_t base, int64_t count, int64_t n);
+EG_FIXTURE_EXPORT void whi_host(
+    void* const* params, int64_t base, int64_t count, int64_t n);
+EG_FIXTURE_EXPORT void whs_host(
+    void* const* params, int64_t base, int64_t count, int64_t n);
+EG_FIXTURE_EXPORT void whsr_host(
+    void* const* params, int64_t base, int64_t count, int64_t n);
+EG_FIXTURE_EXPORT void sgw_k0_host(
+    void* const* params, int64_t base, int64_t count, int64_t n);
+EG_FIXTURE_EXPORT void sgw_k1_host(
+    void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void sg_k0_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void sg_k1_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void sgr_k0_host(void* const* params, int64_t base, int64_t count, int64_t n);
@@ -828,6 +841,124 @@ static void sg_branch(void* const* params, int j, int64_t base, int64_t count) {
 }
 
 void sg_k0_host(void* const* params, int64_t base, int64_t count, int64_t n) { (void)n; sg_branch(params, 0, base, count); }
+
+/* ---- units without stages that hold per-sample scratch: the plane "hd0", two
+ * reals a sample, made and bound by eagle ---- */
+/* Sample i's slice of the scratch plane at params[@p slot], or NULL when its
+ * handle does not hold two reals for each of @p n samples. */
+static double* scratch_slice(
+    void* const* params, int slot, int64_t i, int64_t n)
+{
+    const struct fixture_handle* h = (const struct fixture_handle*)params[slot];
+    return h->samples == (uint64_t)(2 * n) ? (double*)h->data + 2 * i : NULL;
+}
+
+/* One step through the slice: s[1] counts the steps sample i has taken, so a
+ * slice that is not the sample's own, or is not kept between launches, gives
+ * another value. k <- 2 k + steps; a bad handle gives NaN. */
+static void scratch_step(double* k, double* s)
+{
+    if (s == NULL) {
+        *k = NAN;
+        return;
+    }
+    s[1] += 1.0;
+    s[0] = 2.0 * *k;
+    *k   = s[0] + s[1];
+}
+
+/* "whs": slots k, hd0. */
+/* "whb": slots k, hb, a BOOL plane of three bytes a sample: byte 2 counts the
+ * sample's steps. "whi": slots k, hi, an INT64 plane of two a sample: element 1
+ * counts them. Both give scratch_step's k; a handle that does not hold the
+ * plane's elements gives NaN. */
+void whb_host(void* const* params, int64_t base, int64_t count, int64_t n)
+{
+    double* k = (double*)((const struct fixture_handle*)params[0])->data;
+    const struct fixture_handle* h = (const struct fixture_handle*)params[1];
+    for (int64_t i = base; i < base + count; ++i) {
+        if (h->samples != (uint64_t)(3 * n)) {
+            k[i] = NAN;
+            continue;
+        }
+        uint8_t* s = (uint8_t*)h->data + 3 * i;
+        s[2]       = (uint8_t)(s[2] + 1);
+        k[i]       = 2.0 * k[i] + (double)s[2];
+    }
+}
+void whi_host(void* const* params, int64_t base, int64_t count, int64_t n)
+{
+    double* k = (double*)((const struct fixture_handle*)params[0])->data;
+    const struct fixture_handle* h = (const struct fixture_handle*)params[1];
+    for (int64_t i = base; i < base + count; ++i) {
+        if (h->samples != (uint64_t)(2 * n)) {
+            k[i] = NAN;
+            continue;
+        }
+        int64_t* s = (int64_t*)h->data + 2 * i;
+        s[1] += 1;
+        k[i] = 2.0 * k[i] + (double)s[1];
+    }
+}
+
+void whs_host(void* const* params, int64_t base, int64_t count, int64_t n)
+{
+    double* k = (double*)((const struct fixture_handle*)params[0])->data;
+    for (int64_t i = base; i < base + count; ++i)
+        scratch_step(&k[i], scratch_slice(params, 1, i, n));
+}
+
+/* "whsr": slots k, limit, mask, finished, hd0; a sample finishes once it has
+ * taken limit steps. */
+void whsr_host(void* const* params, int64_t base, int64_t count, int64_t n)
+{
+    double* k = (double*)((const struct fixture_handle*)params[0])->data;
+    const double* limit
+        = (const double*)((const struct fixture_handle*)params[1])->data;
+    char* mask = (char*)((const struct fixture_handle*)params[2])->data;
+    eg_test_address* finished
+        = (eg_test_address*)((const struct fixture_handle*)params[3])->data;
+    for (int64_t i = base; i < base + count; ++i) {
+        if (mask[i])
+            continue;
+        double* s = scratch_slice(params, 4, i, n);
+        scratch_step(&k[i], s);
+        if (s == NULL || s[1] >= limit[i]) {
+            mask[i] = 1;
+            __atomic_fetch_add(finished, 1u, __ATOMIC_RELAXED);
+        }
+    }
+}
+
+/* "sgw": the static group "sg" (slots k, limit, mask, finished, sg_offsets,
+ * hd0) whose branches step through their own scratch slice at the sorted
+ * position, each by its class's step: the same k as "sg" when every slice is
+ * the branch's own. */
+static void sgw_branch(
+    void* const* params, int j, int64_t base, int64_t count, int64_t n)
+{
+    const int64_t* offsets
+        = (const int64_t*)((const struct fixture_handle*)params[4])->data;
+    for (int64_t t = base; t < base + count; ++t) {
+        const int64_t i = offsets[j] + t;
+        if (i >= offsets[j + 1])
+            break;
+        if (is_dead(params, i))
+            continue;
+        double* s = scratch_slice(params, 5, i, n);
+        if (s != NULL)
+            s[0] = j + 1.0;
+        seg_step(params, j, i, s != NULL ? s[0] : NAN);
+    }
+}
+void sgw_k0_host(void* const* params, int64_t base, int64_t count, int64_t n)
+{
+    sgw_branch(params, 0, base, count, n);
+}
+void sgw_k1_host(void* const* params, int64_t base, int64_t count, int64_t n)
+{
+    sgw_branch(params, 1, base, count, n);
+}
 void sg_k1_host(void* const* params, int64_t base, int64_t count, int64_t n) { (void)n; sg_branch(params, 1, base, count); }
 
 /* The branches of the two-mask groups, over the masks mask and skip: a sample set in skip is left alone. "sgr" leaves alone those set in mask too
@@ -1856,6 +1987,165 @@ SEG_UNIT(unit_sgx_k0, "sgx__k0", 0x3D, "sgm_k0_host", sgx_k0_body, launch,
 SEG_UNIT(unit_sgx_k1, "sgx__k1", 0x3E, "sgm_k1_host", sgx_k1_body, launch,
     &finish_at_two);
 
+/* Units without stages that hold the per-sample scratch plane "hd0" (two reals
+ * a sample) in their slot of that name: "whs" (k, hd0), "whsr" (k, limit, mask,
+ * finished, hd0, finishing), the group "sgw" (as "sg", its branches with hd0);
+ * then the planes such a unit may not hold: ONCE units ("whonce"), a promised
+ * fill ("whfill"), and a plane no slot is named for ("whnone"); "whbig" is
+ * "whs" with a slice of 2^20 reals, more than a host holds at 2^20 samples. */
+SLOT(slot_hd0, EG_ROLE_LOOKUP, "hd0");
+#define SCRATCH_PLANE(var, unit_, fill_promised_, fill_, name_)                \
+    static const struct eg_unit_team_plane var                                 \
+        = { .struct_size     = sizeof(struct eg_unit_team_plane),              \
+              .dtype         = EG_DTYPE_REAL,                                  \
+              .unit          = unit_,                                          \
+              .layout        = EG_LAYOUT_FLAT,                                 \
+              .wide          = EG_WIDE_NONE,                                   \
+              .keyed         = -1,                                             \
+              .target_slot   = -1,                                             \
+              .size          = 2,                                              \
+              .name          = name_,                                          \
+              .target_stage  = -1,                                             \
+              .fill_promised = fill_promised_,                                 \
+              .fill          = fill_ }
+SCRATCH_PLANE(plane_hd0, EG_UNIT_SAMPLE, 0, 0, "hd0");
+SCRATCH_PLANE(plane_hd0_once, EG_UNIT_ONCE, 0, 0, "hd0");
+SCRATCH_PLANE(plane_hd0_fill, EG_UNIT_SAMPLE, 1, 0, "hd0");
+SCRATCH_PLANE(plane_hd1, EG_UNIT_SAMPLE, 0, 0, "hd1");
+static const struct eg_unit_team_plane plane_hd0_big
+    = { .struct_size    = sizeof(struct eg_unit_team_plane),
+          .dtype        = EG_DTYPE_REAL,
+          .unit         = EG_UNIT_SAMPLE,
+          .layout       = EG_LAYOUT_FLAT,
+          .wide         = EG_WIDE_NONE,
+          .keyed        = -1,
+          .target_slot  = -1,
+          .size         = 1 << 20,
+          .name         = "hd0",
+          .target_stage = -1 }; /* "whbig": 8 MiB a sample */
+static const struct eg_unit_team_plane* const hd0_big_planes[]
+    = { &plane_hd0_big };
+static const struct eg_unit_team_plane* const hd0_planes[] = { &plane_hd0 };
+static const struct eg_unit_team_plane* const hd0_once_planes[]
+    = { &plane_hd0_once };
+static const struct eg_unit_team_plane* const hd0_fill_planes[]
+    = { &plane_hd0_fill };
+static const struct eg_unit_team_plane* const hd1_planes[] = { &plane_hd1 };
+static const struct eg_unit_slot* const whs_slots[] = { &slot_k, &slot_hd0 };
+static const struct eg_unit_slot* const whsr_slots[]
+    = { &slot_k, &slot_limit, &slot_mask, &slot_finished, &slot_hd0 };
+static const struct eg_unit_slot* const sgw_slots[] = { &slot_k, &slot_limit,
+    &slot_mask, &slot_finished, &slot_sg_offsets, &slot_hd0 };
+#define WHOLE_BODY(var, slots_, n_, planes_, dispatches_)                      \
+    static const struct eg_unit_body var                                       \
+        = { .struct_size     = sizeof(struct eg_unit_body),                    \
+              .access        = EG_ACCESS_SAMPLE_LOCAL,                         \
+              .n_slots       = n_,                                             \
+              .slots         = slots_,                                         \
+              .n_team_planes = 1,                                              \
+              .team_planes   = planes_,                                        \
+              .n_dispatches  = (dispatches_) == NULL ? 0 : 1,                  \
+              .dispatches    = dispatches_ }
+WHOLE_BODY(whs_body, whs_slots, 2, hd0_planes, NULL);
+WHOLE_BODY(whonce_body, whs_slots, 2, hd0_once_planes, NULL);
+WHOLE_BODY(whfill_body, whs_slots, 2, hd0_fill_planes, NULL);
+WHOLE_BODY(whnone_body, whs_slots, 2, hd1_planes, NULL);
+WHOLE_BODY(whsr_body, whsr_slots, 5, hd0_planes, NULL);
+WHOLE_BODY(whbig_body, whs_slots, 2, hd0_big_planes, NULL);
+SEG_REF(ref_sgw_k0, "sgw__k0", 0x2A);
+SEG_REF(ref_sgw_k1, "sgw__k1", 0x2B);
+static const struct eg_unit_ref* const sgw_branches[]
+    = { &ref_sgw_k0, &ref_sgw_k1 };
+DISPATCH(disp_sgw, EG_DISPATCH_SEGMENTED, -1, -1, 4, &ref_sg_cls, "sg",
+    sgw_branches, NULL);
+static const struct eg_unit_dispatch* const sgw_list[] = { &disp_sgw };
+WHOLE_BODY(sgw_body, sgw_slots, 6, hd0_planes, sgw_list);
+#define WHOLE_UNIT(var, name_, byte, symbol_, body_, finish_)                  \
+    static const struct eg_unit_meta var                                       \
+        = { .struct_size = sizeof(struct eg_unit_meta),                        \
+              .name      = name_,                                              \
+              .digest    = DIGEST(byte),                                       \
+              .pattern   = EG_PATTERN_PURE,                                    \
+              .precision = EG_PRECISION_FLOAT64,                               \
+              HOST_TARGET(.entry = symbol_),                                   \
+              .body   = &body_,                                                \
+              .launch = &launch,                                               \
+              .finish = finish_ }
+WHOLE_UNIT(unit_whs, "whs", 0x3A, "whs_host", whs_body, NULL);
+WHOLE_UNIT(unit_whsr, "whsr", 0x3B, "whsr_host", whsr_body, &finish1);
+WHOLE_UNIT(unit_whonce, "whonce", 0x3C, "whs_host", whonce_body, NULL);
+WHOLE_UNIT(unit_whfill, "whfill", 0x3F, "whs_host", whfill_body, NULL);
+WHOLE_UNIT(unit_whnone, "whnone", 0x2C, "whs_host", whnone_body, NULL);
+WHOLE_UNIT(unit_whbig, "whbig", 0x2D, "whs_host", whbig_body, NULL);
+/* "whb", "whi": a BOOL and an INT64 plane; "whv": the plane of "whs" in a
+ * vector slot of its two components, and "whvbad" in one of three; "whbi": a
+ * BOOL and an INT64 plane of 2^20 elements a sample, for the fit sentence. */
+#define TYPED_PLANE(var, dtype_, size_, name_)                                 \
+    static const struct eg_unit_team_plane var                                 \
+        = { .struct_size    = sizeof(struct eg_unit_team_plane),               \
+              .dtype        = dtype_,                                          \
+              .unit         = EG_UNIT_SAMPLE,                                  \
+              .layout       = EG_LAYOUT_FLAT,                                  \
+              .wide         = EG_WIDE_NONE,                                    \
+              .keyed        = -1,                                              \
+              .target_slot  = -1,                                              \
+              .size         = size_,                                           \
+              .name         = name_,                                           \
+              .target_stage = -1 }
+TYPED_PLANE(plane_hb, EG_DTYPE_BOOL, 3, "hb");
+TYPED_PLANE(plane_hi, EG_DTYPE_INT64, 2, "hi");
+TYPED_PLANE(plane_hb_big, EG_DTYPE_BOOL, 1 << 20, "hb");
+TYPED_PLANE(plane_hi_big, EG_DTYPE_INT64, 1 << 20, "hi");
+SLOT_OF(slot_hb, EG_ROLE_LOOKUP, EG_DTYPE_BOOL, "hb");
+SLOT_OF(slot_hi, EG_ROLE_LOOKUP, EG_DTYPE_INT64, "hi");
+static const int64_t two_shape[] = { 2 }, three_shape[] = { 3 };
+static const struct eg_unit_slot slot_hd0_vec2
+    = { .struct_size = sizeof(struct eg_unit_slot),
+          .role      = EG_ROLE_LOOKUP,
+          .dtype     = EG_DTYPE_REAL,
+          .rank      = 1,
+          .like_slot = -1,
+          .shape     = two_shape,
+          .name      = "hd0" };
+static const struct eg_unit_slot slot_hd0_vec3
+    = { .struct_size = sizeof(struct eg_unit_slot),
+          .role      = EG_ROLE_LOOKUP,
+          .dtype     = EG_DTYPE_REAL,
+          .rank      = 1,
+          .like_slot = -1,
+          .shape     = three_shape,
+          .name      = "hd0" };
+static const struct eg_unit_team_plane* const hb_planes[] = { &plane_hb };
+static const struct eg_unit_team_plane* const hi_planes[] = { &plane_hi };
+static const struct eg_unit_team_plane* const hbi_big_planes[]
+    = { &plane_hb_big, &plane_hi_big };
+static const struct eg_unit_slot* const whb_slots[] = { &slot_k, &slot_hb };
+static const struct eg_unit_slot* const whi_slots[] = { &slot_k, &slot_hi };
+static const struct eg_unit_slot* const whbi_slots[]
+    = { &slot_k, &slot_hb, &slot_hi };
+static const struct eg_unit_slot* const whv_slots[]
+    = { &slot_k, &slot_hd0_vec2 };
+static const struct eg_unit_slot* const whvbad_slots[]
+    = { &slot_k, &slot_hd0_vec3 };
+WHOLE_BODY(whb_body, whb_slots, 2, hb_planes, NULL);
+WHOLE_BODY(whi_body, whi_slots, 2, hi_planes, NULL);
+WHOLE_BODY(whv_body, whv_slots, 2, hd0_planes, NULL);
+WHOLE_BODY(whvbad_body, whvbad_slots, 2, hd0_planes, NULL);
+static const struct eg_unit_body whbi_body
+    = { .struct_size     = sizeof(struct eg_unit_body),
+          .access        = EG_ACCESS_SAMPLE_LOCAL,
+          .n_slots       = 3,
+          .slots         = whbi_slots,
+          .n_team_planes = 2,
+          .team_planes   = hbi_big_planes };
+WHOLE_UNIT(unit_whb, "whb", 0x2E, "whb_host", whb_body, NULL);
+WHOLE_UNIT(unit_whi, "whi", 0x2F, "whi_host", whi_body, NULL);
+WHOLE_UNIT(unit_whv, "whv", 0x1A, "whs_host", whv_body, NULL);
+WHOLE_UNIT(unit_whvbad, "whvbad", 0x1B, "whs_host", whvbad_body, NULL);
+WHOLE_UNIT(unit_whbi, "whbi", 0x1C, "whs_host", whbi_body, NULL);
+WHOLE_UNIT(unit_sgw_k0, "sgw__k0", 0x2A, "sgw_k0_host", sgw_body, &finish1);
+WHOLE_UNIT(unit_sgw_k1, "sgw__k1", 0x2B, "sgw_k1_host", sgw_body, &finish1);
+
 /* Members a SEGMENTED group cannot launch, each in a group of "sg" or "dgs" members where it alone is wrong: a branch that is a team
  * stage ("badbranch__k0"), a sweep whose team runs over a scatter's targets ("badgrid__sweep"), a split classify unit ("badsplit__cls")
  * and a classify unit with a thread box ("badbox__cls"). Each "..__k0" is the head that names its bad member. */
@@ -2658,14 +2948,16 @@ static const struct eg_unit_meta* const units[] = { &unit_axpb, &unit_wait,
     &unit_cellpos, &unit_keyedbad, &unit_cellsum, &unit_axpb_cards,
     &unit_axpb_badflag, &unit_axpb_launch_size, &unit_axpb_derived_reserved,
     &unit_axpb_stage_reserved, &unit_axpb_cuda_ignored, &unit_axpb_two_hosts,
-    &unit_axpb_address_bytes, &unit_axpb_address_width, &unit_axpb_address_16, &unit_cell_reserved,
-    &unit_vecs_nn_other, &unit_vecs_idx64,
+    &unit_axpb_address_bytes, &unit_axpb_address_width, &unit_axpb_address_16,
+    &unit_cell_reserved, &unit_vecs_nn_other, &unit_vecs_idx64,
     &unit_dispatch_reserved, &unit_realisation_count,
     &unit_steps_without_finish, &unit_targets_missing, &unit_cuda_only,
     &unit_cuda_only_width, &unit_axpb_host_folds, &unit_axpb_host_fact,
     &unit_axpb_host_size, &unit_sg_cls, &unit_sg_k0, &unit_sg_k1, &unit_sgf,
-    &unit_sgr_k0, &unit_sgr_k1, &unit_sgm_k0, &unit_sgm_k1, &unit_sgv_k0, &unit_sgv_k1,
-    &unit_sgx_k0, &unit_sgx_k1,
+    &unit_sgr_k0, &unit_sgr_k1, &unit_sgm_k0, &unit_sgm_k1, &unit_sgv_k0,
+    &unit_sgv_k1, &unit_whs, &unit_whsr, &unit_whonce, &unit_whfill,
+    &unit_whnone, &unit_whbig, &unit_whb, &unit_whi, &unit_whv, &unit_whvbad,
+    &unit_whbi, &unit_sgw_k0, &unit_sgw_k1, &unit_sgx_k0, &unit_sgx_k1,
     &unit_dg_k0, &unit_dg_k1, &unit_dg_sweep, &unit_dgf, &unit_dgs_k0,
     &unit_dgs_k1, &unit_dgs_sweep, &unit_badbranch_k0, &unit_badgrid_k0,
     &unit_badgrid_sweep, &unit_badsplit_k0, &unit_badsplit_cls, &unit_badbox_k0,
@@ -2676,15 +2968,16 @@ static const struct eg_unit_meta* const units[] = { &unit_axpb, &unit_wait,
     &unit_auto_nobr, &unit_auto_sweep, &unit_auto_nocost, &unit_auto_group,
     &unit_auto_steps, &unit_auto_k3, &unit_vecw, &unit_vecr, &unit_vecsplit,
     &unit_oncea, &unit_onceb, &unit_oncesplit, &unit_oncebad, &unit_onceflag,
-    &unit_keysb, &unit_keyssplit, &unit_keysbad, &unit_keysteam, &unit_winw, &unit_winr,
-    &unit_winsplit, &unit_winfill, &unit_win64, &unit_partw,
+    &unit_keysb, &unit_keyssplit, &unit_keysbad, &unit_keysteam, &unit_winw,
+    &unit_winr, &unit_winsplit, &unit_winfill, &unit_win64, &unit_partw,
     &unit_partr, &unit_bsplit, &unit_bsplit64, &unit_actrow, &unit_gathl,
     &unit_gathls, &unit_scat, &unit_scatp, &unit_scat_badshape,
-    &unit_scat_badrole, &unit_scat_badslot, &unit_scat_badindex, &unit_winners, &unit_count1_counter_other, &unit_count1_mask64, &unit_count1_limit64, &unit_ax_all,
-    &unit_ax_uniform, &unit_ax_badslot, &unit_ax_noaxis, &unit_ax_nolabels,
-    &unit_ax_noextents, &unit_ax_twice, &unit_grp_count, &unit_grp_axes,
-    &unit_grp_axes_rt, &unit_grp_key, &unit_grp_key_open, &unit_grp_unknown,
-    &unit_grp_count0, &unit_grp_no_axis, &unit_grp_axis_out,
+    &unit_scat_badrole, &unit_scat_badslot, &unit_scat_badindex, &unit_winners,
+    &unit_count1_counter_other, &unit_count1_mask64, &unit_count1_limit64,
+    &unit_ax_all, &unit_ax_uniform, &unit_ax_badslot, &unit_ax_noaxis,
+    &unit_ax_nolabels, &unit_ax_noextents, &unit_ax_twice, &unit_grp_count,
+    &unit_grp_axes, &unit_grp_axes_rt, &unit_grp_key, &unit_grp_key_open,
+    &unit_grp_unknown, &unit_grp_count0, &unit_grp_no_axis, &unit_grp_axis_out,
     &unit_grp_key_range, &unit_grp_key_uniform, &unit_grp_key_real,
     &unit_grp_bytes, &unit_grp_total, &unit_grp_larger, &unit_grp_phases0,
     &unit_grp_alien, &unit_grp_unbounded, &unit_grp_twice, &unit_grp_bad_dtype,
