@@ -4007,6 +4007,12 @@ static void child_buffer_rows(struct rig* r, const struct units* u) {
     const int32_t of[3] = { 0, 1, 0 };
     up(r);
     const int made = theirs && theirs_vjp && theirs2 && theirs3 && grad_again && reads_buffer;
+    eg_plane *over_read[3] = { pval, pcot, pq }, *over_written[3] = { pval, pcot, po };
+    const int recorded = made && eg_record_begin(ctx) == EG_OK && record_child(ctx, 0, graph2, 2, elsewhere, access, 0, 0, NULL, NULL, NULL) == EG_OK;
+    const int earlier = recorded && refused(record_child(ctx, 0, graph, 2, fwd, access, vjp, 3, over_read, of, role), EG_BAD_REQUEST, ctx, "child graph 'library' vjp_planes[2]: the buffer is a plane of another node of the recording") &&
+                        refused(record_child(ctx, 0, graph, 2, fwd, access, vjp, 3, over_written, of, role), EG_BAD_REQUEST, ctx, "child graph 'library' vjp_planes[2]: the buffer is a plane of another node of the recording");
+    const int closed = recorded && eg_record_abort(ctx) == EG_OK;
+    verdict(r, earlier && closed, "a reverse buffer of a child graph that is an array an earlier child graph reads, or one it writes: each refused BAD_REQUEST by name");
     const int open = made && eg_record_begin(ctx) == EG_OK && refused(record_child(ctx, 0, graph, 2, fwd, access, vjp, 3, shared, of, role), EG_BAD_REQUEST, ctx, "child graph 'library' vjp_planes[2]: the buffer is memory of vjp_planes[1]");
     verdict(r, open, "one array as two reverse buffers of a child graph: refused BAD_REQUEST by name");
     int ok = open && record_child(ctx, 0, graph, 2, fwd, access, vjp, 3, rev, of, role) == EG_OK;

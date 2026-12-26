@@ -196,9 +196,10 @@ static void one_member(eg_ctx* ctx) {
  * against plain-C oracles (bitwise); the refusals of the made planes' units. */
 static void made_planes(eg_ctx* ctx, const char* dev_lib) {
     static const double xv[12] = { 3.5, -1.25, 7.0, 0.5, -9.75, 2.0, 2.0, 11.5, 0.125, -0.5, 6.25, 4.0 };
-    eg_unit *cells = NULL, *keyed = NULL, *bad = NULL;
-    check(load(ctx, dev_lib, "dcells", 0xD2, &cells) == EG_OK && load(ctx, dev_lib, "dkeyed", 0xD3, &keyed) == EG_OK,
-          "eg_unit_load dcells and dkeyed (cells, a companion and its device fold function)");
+    eg_unit *cells = NULL, *keyed = NULL, *keyed64 = NULL, *bad = NULL;
+    check(load(ctx, dev_lib, "dcells", 0xD2, &cells) == EG_OK && load(ctx, dev_lib, "dkeyed", 0xD3, &keyed) == EG_OK &&
+              load(ctx, dev_lib, "dkeyed64", 0xD6, &keyed64) == EG_OK,
+          "eg_unit_load dcells, dkeyed and dkeyed64 (cells, a companion and its device fold function)");
     check(refused(load(ctx, dev_lib, "dkeyednf", 0xD4, &bad), EG_FAULT, ctx, "lacks the fold function 'absent__fold'"),
           "a device fold function the image lacks: FAULT naming it");
     eg_unit* host_fold = NULL;
@@ -206,7 +207,7 @@ static void made_planes(eg_ctx* ctx, const char* dev_lib) {
     eg_plan* p = NULL;
     check(refused(plan_n(ctx, host_fold, EG_STRUCTURE_DEVICE, 12, 0, NULL, NULL, &p), EG_NOT_WRITTEN, ctx, "no device fold function"),
           "DEVICE plan of a companion with no device fold function refused NOT_WRITTEN by name");
-    if (cells == NULL || keyed == NULL) return;
+    if (cells == NULL || keyed == NULL || keyed64 == NULL) return;
     double* dx = dev_doubles(xv, 12);
     struct tensor tx, tx10, tt, tm, ta;
     eg_plane* px = wrap(ctx, &tx, dx, 1, 12, 0, 1, 0);
@@ -250,23 +251,27 @@ static void made_planes(eg_ctx* ctx, const char* dev_lib) {
     double* da = dev_doubles(NULL, 3);
     eg_plane* pa = wrap(ctx, &ta, da, 1, 3, 0, 1, 0);
     cudaMemcpy(dx, xv, sizeof(xv), cudaMemcpyHostToDevice);
-    int match = pa != NULL;
-    {
+    static const char* const rows[2] = {
+        "dkeyed: the companion made zeroed at bind, folded into acc after each of two launches, bitwise == the plain-C oracle",
+        "dkeyed64: the same of a unit that states block 64: its launch and its fold both run in blocks of 64 threads" };
+    for (int row = 0; row < 2; ++row) {
         const int32_t slots[2] = { 0, 2 };
         eg_plane* planes[2] = { pa, px };
         double got[3] = { -1, -1, -1 };
         cudaMemset(da, 0, sizeof(got));
-        eg_status s = plan_n(ctx, keyed, EG_STRUCTURE_DEVICE, 12, 0, NULL, NULL, &p);
+        eg_status s = plan_n(ctx, row == 0 ? keyed : keyed64, EG_STRUCTURE_DEVICE, 12, 0, NULL, NULL, &p);
         if (s == EG_OK) s = bind_planes(ctx, p, 2, slots, planes);
         for (int launch = 0; launch < 2 && s == EG_OK; ++launch) s = eg_launch(ctx, p, NULL);
         if (s == EG_OK) s = eg_sync(ctx);
         if (s != EG_OK) reason_has(ctx, "(the companion launch was refused)");
         cudaMemcpy(got, da, sizeof(got), cudaMemcpyDeviceToHost);
-        match = s == EG_OK && memcmp(got, want, sizeof(got)) == 0;
+        const int match = pa != NULL && s == EG_OK && memcmp(got, want, sizeof(got)) == 0;
         if (!match) printf("      acc: %.17g %.17g %.17g, want %.17g %.17g %.17g\n", got[0], got[1], got[2], want[0], want[1], want[2]);
         if (p) eg_plan_free(ctx, p);
+        p = NULL;
+        check(match, rows[row]);
     }
-    check(match, "dkeyed: the companion made zeroed at bind, folded into acc after each of two launches, bitwise == the plain-C oracle");
+    eg_unit_free(ctx, keyed64);
     {   /* eg_clear on the device: acc and its companion restart in stream order; a launch after the clear == the first launch of a fresh plan */
         double first[3], got[3] = { -1, -1, -1 };
         for (int k = 0; k < 3; ++k) first[k] = xv[4 * k] + xv[4 * k + 1] + xv[4 * k + 2] + xv[4 * k + 3] + 2.0;
@@ -3059,28 +3064,37 @@ static void check_segmented_device(eg_ctx* ctx, const char* dev_lib) {
         eg_unit_free(ctx, dsw), eg_unit_free(ctx, dgf);
 }
 
-/* The static and dynamic groups again with int32 class slots (dsg32, ddg32): eagle makes the class plane at the stated width and reads it so,
- * so every row of segmented_group_rows holds as for the int64 groups. */
-static void check_segmented_int32_device(eg_ctx* ctx, const char* dev_lib) {
-    eg_unit *cls = NULL, *k1 = NULL, *k0 = NULL, *fused = NULL, *dk1 = NULL, *dsw = NULL, *dk0 = NULL, *dgf = NULL;
-    check(load(ctx, dev_lib, "dsg32__cls", 0xA1, &cls) == EG_OK && load(ctx, dev_lib, "dsg32__k1", 0xA3, &k1) == EG_OK &&
-              load(ctx, dev_lib, "dsgf", 0xF4, &fused) == EG_OK && load(ctx, dev_lib, "ddg32__k1", 0xA6, &dk1) == EG_OK &&
-              load(ctx, dev_lib, "ddg32__sweep", 0xA7, &dsw) == EG_OK && load(ctx, dev_lib, "ddgf", 0xF8, &dgf) == EG_OK,
-          "eg_unit_load of the device SEGMENTED groups with int32 class slots");
-    eg_unit* sdeps[2] = { k1, cls };
-    eg_unit* ddeps[2] = { dk1, dsw };
-    struct eg_unit_ref r0 = { .struct_size = sizeof(r0), .name = "dsg32__k0" }, r1 = { .struct_size = sizeof(r1), .name = "ddg32__k0" };
-    memset(r0.digest, 0xA2, EG_DIGEST_BYTES), memset(r1.digest, 0xA5, EG_DIGEST_BYTES);
-    struct eg_unit_load_desc d = { .struct_size = sizeof(d), .path = dev_lib, .unit = &r0, .deps = sdeps, .n_deps = 2 };
-    const eg_status a = eg_unit_load(ctx, &d, &k0);
-    d.unit = &r1, d.deps = ddeps;
-    check(a == EG_OK && eg_unit_load(ctx, &d, &dk0) == EG_OK, "eg_unit_load of both int32-class groups' first branch units");
-    if (k0 != NULL && dk0 != NULL && fused != NULL && dgf != NULL) {
-        segmented_group_rows(ctx, "static, int32 class", 0, k0, fused);
-        segmented_group_rows(ctx, "dynamic, int32 class", 1, dk0, dgf);
+/* The static and dynamic groups again as the units "dsg<twin>" and "ddg<twin>" (digest bytes @p digest + 1 ..), which differ from dsg and ddg in
+ * how they are built and not in what they compute, so every row of segmented_group_rows holds for them; @p how names the difference. */
+static void check_segmented_twin_device(eg_ctx* ctx, const char* dev_lib, const char* twin, int digest, const char* how) {
+    static const char* const members[6] = { "dsg%s__cls", "dsg%s__k0", "dsg%s__k1", "ddg%s__k0", "ddg%s__k1", "ddg%s__sweep" };
+    static const int bytes[6] = { 1, 2, 3, 5, 6, 7 };
+    enum { CLS, K0, K1, DK0, DK1, SWEEP };
+    char name[6][32], what[160];
+    eg_unit *u[6] = { NULL }, *fused = NULL, *dgf = NULL;
+    int ok = load(ctx, dev_lib, "dsgf", 0xF4, &fused) == EG_OK && load(ctx, dev_lib, "ddgf", 0xF8, &dgf) == EG_OK;
+    for (int m = 0; m < 6; ++m) {
+        snprintf(name[m], sizeof(name[m]), members[m], twin);
+        if (m != K0 && m != DK0) ok = ok && load(ctx, dev_lib, name[m], digest + bytes[m], &u[m]) == EG_OK;
     }
-    eg_unit_free(ctx, k0), eg_unit_free(ctx, k1), eg_unit_free(ctx, cls), eg_unit_free(ctx, fused), eg_unit_free(ctx, dk0), eg_unit_free(ctx, dk1),
-        eg_unit_free(ctx, dsw), eg_unit_free(ctx, dgf);
+    eg_unit* sdeps[2] = { u[K1], u[CLS] };
+    eg_unit* ddeps[2] = { u[DK1], u[SWEEP] };
+    struct eg_unit_ref r0 = { .struct_size = sizeof(r0), .name = name[K0] }, r1 = { .struct_size = sizeof(r1), .name = name[DK0] };
+    memset(r0.digest, digest + bytes[K0], EG_DIGEST_BYTES), memset(r1.digest, digest + bytes[DK0], EG_DIGEST_BYTES);
+    struct eg_unit_load_desc d = { .struct_size = sizeof(d), .path = dev_lib, .unit = &r0, .deps = sdeps, .n_deps = 2 };
+    ok = ok && eg_unit_load(ctx, &d, &u[K0]) == EG_OK;
+    d.unit = &r1, d.deps = ddeps;
+    ok = ok && eg_unit_load(ctx, &d, &u[DK0]) == EG_OK;
+    snprintf(what, sizeof(what), "eg_unit_load of the device SEGMENTED groups %s", how);
+    check(ok, what);
+    if (ok) {
+        snprintf(what, sizeof(what), "static, %s", how);
+        segmented_group_rows(ctx, what, 0, u[K0], fused);
+        snprintf(what, sizeof(what), "dynamic, %s", how);
+        segmented_group_rows(ctx, what, 1, u[DK0], dgf);
+    }
+    eg_unit_free(ctx, u[K0]), eg_unit_free(ctx, u[DK0]);    /* before the units they hold */
+    eg_unit_free(ctx, u[CLS]), eg_unit_free(ctx, u[K1]), eg_unit_free(ctx, u[DK1]), eg_unit_free(ctx, u[SWEEP]), eg_unit_free(ctx, fused), eg_unit_free(ctx, dgf);
 }
 
 /* ---- an AUTO group that names its segmented set, on the device ---- */
@@ -8207,7 +8221,8 @@ int main(int argc, char** argv) {
     while_control_device(ctx, dev_lib);
     report_device(ctx, dev_lib);
     check_segmented_device(ctx, dev_lib);
-    check_segmented_int32_device(ctx, dev_lib);
+    check_segmented_twin_device(ctx, dev_lib, "32", 0xA0, "with int32 class slots");
+    check_segmented_twin_device(ctx, dev_lib, "64", 0xB0, "stating block 64");
     alloc_under_capture_rows(ctx);
     check_auto_device(ctx, dev_lib);
     fast_entries(ctx, dev_lib);

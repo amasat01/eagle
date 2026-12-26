@@ -20,6 +20,7 @@
  *   dfill    a split unit whose ONCE team plane of doubles is filled 3.0 and overwritten by its once stage.
  *   dcells   MIN and MAX cells over rows of 4 samples (slots tot, mx, x).
  *   dkeyed   a keyed accumulate with a companion and its device fold function (slots acc, acc_c, x).
+ *   dkeyed64 dkeyed stating block 64, its kernel and its fold compiled for at most 64 threads per block.
  *   dkeyednf the same naming a fold function the image does not have (eg_unit_load: FAULT).
  *   dauto    an automatic unit with a persist entry; dautorange the same with a range entry; dautoactive the same under an active set.
  *   dosc     an automatic oscillator with a fused and a persistent entry; dosc2 the same stating a costly step (the shortest persistent chunk);
@@ -156,10 +157,12 @@ static const int64_t key_axis_extents[] = { -1 };
 static const struct eg_unit_plane_axes key_axes = { .struct_size = sizeof(struct eg_unit_plane_axes), .slot = 0, .n_axes = 1,
                                                     .labels = key_axis_labels, .extents = key_axis_extents };
 static const struct eg_unit_plane_axes* const key_axes_list[] = { &key_axes };
-static const struct eg_unit_launch launch_keyed = {
-    .struct_size = sizeof(struct eg_unit_launch), .n_sample_axes = 2, .active_map_slot = -1, .active_count_slot = -1,
-    .index_map_slot = -1, .index_count_slot = -1, .n_plane_axes = 1, .group = 1, .sample_labels = key_sample_labels,
-    .sample_extents = key_sample_extents, .plane_axes = key_axes_list };
+#define LAUNCH_KEYED(var, block_) static const struct eg_unit_launch var = {                                                \
+    .struct_size = sizeof(struct eg_unit_launch), .n_sample_axes = 2, .block = block_, .active_map_slot = -1, .active_count_slot = -1, \
+    .index_map_slot = -1, .index_count_slot = -1, .n_plane_axes = 1, .group = 1, .sample_labels = key_sample_labels,       \
+    .sample_extents = key_sample_extents, .plane_axes = key_axes_list }
+LAUNCH_KEYED(launch_keyed, 0);
+LAUNCH_KEYED(launch_keyed64, 64);
 #define MADE_UNIT_OF(var, name_, byte, targets_, body_, launch_)                                           \
     static const struct eg_unit_meta var = {                                                                \
         .struct_size = sizeof(struct eg_unit_meta), .name = name_, .digest = DIGEST(byte),                 \
@@ -201,6 +204,7 @@ IMAGE_UNIT_NO_PTX(unit_otherarch, "otherarch", 0xE3, "otherarch", EG_FACT_IMAGE_
 
 MADE_UNIT(unit_dcells, "dcells", 0xD2, "dcells", cells_body, launch_any);
 FOLD_UNIT(unit_dkeyed, "dkeyed", 0xD3, "dkeyed", keyed_ok_body, launch_keyed, "dkeyed__fold_acc");
+FOLD_UNIT(unit_dkeyed64, "dkeyed64", 0xD6, "dkeyed64", keyed_ok_body, launch_keyed64, "dkeyed64__fold_acc");
 FOLD_UNIT(unit_dkeyednf, "dkeyednf", 0xD4, "dkeyed", keyed_nofn_body, launch_keyed, "absent__fold");
 MADE_UNIT_OF(unit_dkeyedh, "dkeyedh", 0xD5,
     CUDA_AND_HOST_TARGETS((.entry = "dkeyed", .n_folds = 1, .folds = (const char* const[]){ NULL },
@@ -255,9 +259,11 @@ static const struct eg_unit_body count1_body = {
     .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 4, .slots = count1_slots };
 static const struct eg_unit_body count_active_body = {
     .struct_size = sizeof(struct eg_unit_body), .access = EG_ACCESS_SAMPLE_LOCAL, .n_slots = 6, .slots = count1_active_slots };
-static const struct eg_unit_launch launch_count_active = {
-    .struct_size = sizeof(struct eg_unit_launch), .active_map_slot = 4, .active_count_slot = 5, .index_map_slot = -1,
-    .index_count_slot = -1, .group = 1 };
+#define LAUNCH_COUNT_ACTIVE(var, block_) static const struct eg_unit_launch var = {                                         \
+    .struct_size = sizeof(struct eg_unit_launch), .block = block_, .active_map_slot = 4, .active_count_slot = 5,           \
+    .index_map_slot = -1, .index_count_slot = -1, .group = 1 }
+LAUNCH_COUNT_ACTIVE(launch_count_active, 0);
+LAUNCH_COUNT_ACTIVE(launch_count_active64, 64);
 static const struct eg_unit_finish finish_one = {
     .struct_size = sizeof(struct eg_unit_finish), .mask_slot = 2, .counter_slot = 3, .steps_slot = -1, .steps = 1,
     .step_ops = -1, .fp64_ops_ir = -1 };
@@ -428,6 +434,34 @@ SEG_UNIT(unit_dg_k0, "ddg__k0", 0xF5, "dgK0", dg_branch_body, launch_any, &finis
 SEG_UNIT(unit_dg_k1, "ddg__k1", 0xF6, "dgK1", dg_branch_body, launch_any, &finish_one);
 SEG_UNIT(unit_dg_sweep, "ddg__sweep", 0xF7, "dgSweep", dg_sweep_body, launch_count_active, &finish_one);
 COUNT_UNIT(unit_dgf, "ddgf", 0xF8, "dgf", count1_body, launch_any);
+
+/* dsg64 and ddg64: dsg and ddg stating block 64, every kernel compiled for at most 64 threads per block and idle in a block of another size. */
+SEG_REF(ref_sg64_cls, "dsg64__cls", 0xB1);
+SEG_REF(ref_sg64_k0, "dsg64__k0", 0xB2);
+SEG_REF(ref_sg64_k1, "dsg64__k1", 0xB3);
+SEG_REF(ref_dg64_k0, "ddg64__k0", 0xB5);
+SEG_REF(ref_dg64_k1, "ddg64__k1", 0xB6);
+SEG_REF(ref_dg64_sweep, "ddg64__sweep", 0xB7);
+static const struct eg_unit_ref* const sg64_branches[] = { &ref_sg64_k0, &ref_sg64_k1 };
+static const struct eg_unit_ref* const dg64_branches[] = { &ref_dg64_k0, &ref_dg64_k1 };
+DISPATCH(disp_sg64_cls, EG_DISPATCH_SEGMENTED, 1, -1, -1, NULL, "dsg64", NULL, NULL);
+DISPATCH(disp_sg64_branch, EG_DISPATCH_SEGMENTED, -1, -1, 4, &ref_sg64_cls, "dsg64", sg64_branches, NULL);
+DISPATCH(disp_dg64_branch, EG_DISPATCH_SEGMENTED, 5, 6, 4, NULL, "ddg64", dg64_branches, &ref_dg64_sweep);
+DISPATCH(disp_dg64_sweep, EG_DISPATCH_SWITCH, -1, -1, -1, NULL, "ddg64", NULL, NULL);
+static const struct eg_unit_dispatch* const sg64_cls_list[] = { &disp_sg64_cls };
+static const struct eg_unit_dispatch* const sg64_branch_list[] = { &disp_sg64_branch };
+static const struct eg_unit_dispatch* const dg64_branch_list[] = { &disp_dg64_branch };
+static const struct eg_unit_dispatch* const dg64_sweep_list[] = { &disp_dg64_sweep };
+SEG_BODY(sg64_cls_body, sg_cls_slots, 2, sg64_cls_list);
+SEG_BODY(sg64_branch_body, sg_k_slots, 5, sg64_branch_list);
+SEG_BODY(dg64_branch_body, dg_k_slots, 8, dg64_branch_list);
+SEG_BODY(dg64_sweep_body, dg_sweep_slots, 6, dg64_sweep_list);
+SEG_UNIT(unit_sg64_cls, "dsg64__cls", 0xB1, "sgCls64", sg64_cls_body, launch_64, NULL);
+SEG_UNIT(unit_sg64_k0, "dsg64__k0", 0xB2, "sgK0_64", sg64_branch_body, launch_64, &finish_one);
+SEG_UNIT(unit_sg64_k1, "dsg64__k1", 0xB3, "sgK1_64", sg64_branch_body, launch_64, &finish_one);
+SEG_UNIT(unit_dg64_k0, "ddg64__k0", 0xB5, "dgK0_64", dg64_branch_body, launch_64, &finish_one);
+SEG_UNIT(unit_dg64_k1, "ddg64__k1", 0xB6, "dgK1_64", dg64_branch_body, launch_64, &finish_one);
+SEG_UNIT(unit_dg64_sweep, "ddg64__sweep", 0xB7, "dgSweep64", dg64_sweep_body, launch_count_active64, &finish_one);
 
 /* dsg32 and ddg32: dsg and ddg with int32 class slots (the class plane eagle makes is then int32); the same branch kernels, the classes
  * written as int by sgCls32, dgK0_32 and dgK1_32. */
@@ -769,7 +803,7 @@ static const struct eg_unit_meta unit_dfill = {
 
 static const struct eg_unit_meta* const units[] = { &unit_dpall, &unit_dpallf, &unit_dpallb, &unit_dsetcells, &unit_dteam, &unit_dsum,
                                                     &unit_dtread, &unit_dts, &unit_donca, &unit_doncb, &unit_donce, &unit_dbadteamcell, &unit_dord, &unit_dsco, &unit_axpy, &unit_axpy64, &unit_axpyhosted, &unit_axpytwocuda, &unit_axpywide, &unit_axpywrongn, &unit_boxdev, &unit_banded, &unit_nofn,
-                                                    &unit_noimg, &unit_dcells, &unit_dkeyed, &unit_dkeyednf, &unit_dkeyedh, &unit_dsplit, &unit_fat129, &unit_ptx129, &unit_otherarch, &unit_dprefix, &unit_dprefixsum, &unit_dcount, &unit_dcount1, &unit_dcount1a, &unit_dauto, &unit_dautorange, &unit_dautoactive, &unit_dosc, &unit_dosc2, &unit_dosc32, &unit_doscwide, &unit_dosc8c32, &unit_dwinw32, &unit_dwinr32, &unit_dwinw64, &unit_dwinr64, &unit_dwin32, &unit_dwin64, &unit_dfillr, &unit_dfillw, &unit_dfill, &unit_sg32_cls, &unit_sg32_k0, &unit_sg32_k1, &unit_dg32_k0, &unit_dg32_k1, &unit_dg32_sweep, &unit_dlookup,
+                                                    &unit_noimg, &unit_dcells, &unit_dkeyed, &unit_dkeyed64, &unit_dkeyednf, &unit_dkeyedh, &unit_dsplit, &unit_fat129, &unit_ptx129, &unit_otherarch, &unit_dprefix, &unit_dprefixsum, &unit_dcount, &unit_dcount1, &unit_dcount1a, &unit_dauto, &unit_dautorange, &unit_dautoactive, &unit_dosc, &unit_dosc2, &unit_dosc32, &unit_doscwide, &unit_dosc8c32, &unit_dwinw32, &unit_dwinr32, &unit_dwinw64, &unit_dwinr64, &unit_dwin32, &unit_dwin64, &unit_dfillr, &unit_dfillw, &unit_dfill, &unit_sg64_cls, &unit_sg64_k0, &unit_sg64_k1, &unit_dg64_k0, &unit_dg64_k1, &unit_dg64_sweep, &unit_sg32_cls, &unit_sg32_k0, &unit_sg32_k1, &unit_dg32_k0, &unit_dg32_k1, &unit_dg32_sweep, &unit_dlookup,
                                                     &unit_sg_cls, &unit_sg_k0, &unit_sg_k1, &unit_sgf, &unit_dg_k0, &unit_dg_k1, &unit_dg_sweep, &unit_dgf,
                                                     &unit_sga_cls, &unit_sga_k0, &unit_sga_k1, &unit_sga_rare, &unit_sga_even, &unit_sga_scalar, &unit_sga_heavy, &unit_dscat, &unit_dscatp, &unit_dscat_badshape, &unit_dbrkat };
 

@@ -79,10 +79,7 @@ extern "C" __global__ void dprefixsum(ScalarHandle tot, ScalarHandle comp, Scala
     static_cast<double*>(comp.data)[i / 4] = 0.0;
 }
 
-// dkeyed: acc[i / 4] += x[i] and comp[i / 4] += 0.5 for the 4 samples of the key the sample leads; the fold:
-// acc += comp, comp = 0.125 over the target's slots.
-extern "C" __global__ void dkeyed(ScalarHandle acc, ScalarHandle comp, ScalarHandle x, long long base, long long count,
-                                  long long nSamples) {
+__device__ static void keyedBody(ScalarHandle acc, ScalarHandle comp, ScalarHandle x, long long base, long long count, long long nSamples) {
     const long long flat = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (flat >= count) return;
     const long long i = base + flat;
@@ -93,16 +90,41 @@ extern "C" __global__ void dkeyed(ScalarHandle acc, ScalarHandle comp, ScalarHan
         static_cast<double*>(comp.data)[i / 4] += 0.5;
     }
 }
-
-extern "C" __global__ void dkeyed__fold_acc(ScalarHandle acc, ScalarHandle comp, ScalarHandle x, long long base,
-                                            long long count, long long nSamples) {
+__device__ static void keyedFold(ScalarHandle acc, ScalarHandle comp, long long base, long long count) {
     const long long flat = static_cast<long long>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (flat >= count) return;
     const long long i = base + flat;
-    (void)x;
-    (void)nSamples;
     static_cast<double*>(acc.data)[i] += static_cast<double*>(comp.data)[i];
     static_cast<double*>(comp.data)[i] = 0.125;
+}
+
+// dkeyed: acc[i / 4] += x[i] and comp[i / 4] += 0.5 for the 4 samples of the key the sample leads; the fold:
+// acc += comp, comp = 0.125 over the target's slots.
+extern "C" __global__ void dkeyed(ScalarHandle acc, ScalarHandle comp, ScalarHandle x, long long base, long long count,
+                                  long long nSamples) {
+    keyedBody(acc, comp, x, base, count, nSamples);
+}
+
+extern "C" __global__ void dkeyed__fold_acc(ScalarHandle acc, ScalarHandle comp, ScalarHandle x, long long base,
+                                            long long count, long long nSamples) {
+    (void)x;
+    (void)nSamples;
+    keyedFold(acc, comp, base, count);
+}
+
+// The bounded twins (dkeyed64, sgCls64, sgK0_64, sgK1_64, dgK0_64, dgK1_64, dgSweep64): the same bodies compiled for at most 64 threads per block,
+// as a unit whose meta states block 64 is. A block of any other size does no work, so a launch that does not take the stated block is seen.
+#define BOUNDED extern "C" __global__ __launch_bounds__(64, 1) void
+#define STATED_BLOCK_ONLY if (blockDim.x != 64) return;
+BOUNDED dkeyed64(ScalarHandle acc, ScalarHandle comp, ScalarHandle x, long long base, long long count, long long nSamples) {
+    STATED_BLOCK_ONLY
+    keyedBody(acc, comp, x, base, count, nSamples);
+}
+BOUNDED dkeyed64__fold_acc(ScalarHandle acc, ScalarHandle comp, ScalarHandle x, long long base, long long count, long long nSamples) {
+    STATED_BLOCK_ONLY
+    (void)x;
+    (void)nSamples;
+    keyedFold(acc, comp, base, count);
 }
 
 // dcount: a finishing unit stepping k += 1 until k >= limit, then marking the sample and counting it; the first thread
@@ -458,14 +480,55 @@ extern "C" __global__ void dgK1_32(ScalarHandle k, ScalarHandle limit, ScalarHan
     dgBranch<int>(1, k, limit, mask, finished, offsets, cls, stale, pos, count);
 }
 
-extern "C" __global__ void dgSweep(ScalarHandle k, ScalarHandle limit, ScalarHandle mask, ScalarHandle finished, ScalarHandle map,
-                                   ScalarHandle live, long long base, long long count, long long nSamples) {
+__device__ static void dgSweepBody(ScalarHandle k, ScalarHandle limit, ScalarHandle mask, ScalarHandle finished, ScalarHandle map,
+                                   ScalarHandle live, long long base, long long count) {
     SEG_HEAD(base + flat)
-    (void)nSamples;
     if (i >= static_cast<long long>(static_cast<const unsigned*>(live.data)[0])) return;
     const long long s = static_cast<const int*>(map.data)[i];
     if (static_cast<char*>(mask.data)[s] != 0) return;
     segStep(k, limit, mask, finished, s, 0.125 * ((static_cast<const double*>(k.data)[s] >= 4.0 ? 1 : 0) + 1));
+}
+
+extern "C" __global__ void dgSweep(ScalarHandle k, ScalarHandle limit, ScalarHandle mask, ScalarHandle finished, ScalarHandle map,
+                                   ScalarHandle live, long long base, long long count, long long nSamples) {
+    (void)nSamples;
+    dgSweepBody(k, limit, mask, finished, map, live, base, count);
+}
+
+BOUNDED sgCls64(ScalarHandle limit, ScalarHandle cls, long long base, long long count, long long nSamples) {
+    STATED_BLOCK_ONLY
+    (void)nSamples;
+    sgClassify<long long>(limit, cls, base, count);
+}
+BOUNDED sgK0_64(ScalarHandle k, ScalarHandle limit, ScalarHandle mask, ScalarHandle finished, ScalarHandle offsets, long long base,
+                long long count, long long nSamples) {
+    STATED_BLOCK_ONLY
+    (void)base; (void)nSamples;
+    sgBranch(0, k, limit, mask, finished, offsets, count);
+}
+BOUNDED sgK1_64(ScalarHandle k, ScalarHandle limit, ScalarHandle mask, ScalarHandle finished, ScalarHandle offsets, long long base,
+                long long count, long long nSamples) {
+    STATED_BLOCK_ONLY
+    (void)base; (void)nSamples;
+    sgBranch(1, k, limit, mask, finished, offsets, count);
+}
+BOUNDED dgK0_64(ScalarHandle k, ScalarHandle limit, ScalarHandle mask, ScalarHandle finished, ScalarHandle offsets, ScalarHandle cls,
+                ScalarHandle stale, ScalarHandle pos, long long base, long long count, long long nSamples) {
+    STATED_BLOCK_ONLY
+    (void)base; (void)nSamples;
+    dgBranch<long long>(0, k, limit, mask, finished, offsets, cls, stale, pos, count);
+}
+BOUNDED dgK1_64(ScalarHandle k, ScalarHandle limit, ScalarHandle mask, ScalarHandle finished, ScalarHandle offsets, ScalarHandle cls,
+                ScalarHandle stale, ScalarHandle pos, long long base, long long count, long long nSamples) {
+    STATED_BLOCK_ONLY
+    (void)base; (void)nSamples;
+    dgBranch<long long>(1, k, limit, mask, finished, offsets, cls, stale, pos, count);
+}
+BOUNDED dgSweep64(ScalarHandle k, ScalarHandle limit, ScalarHandle mask, ScalarHandle finished, ScalarHandle map, ScalarHandle live,
+                  long long base, long long count, long long nSamples) {
+    STATED_BLOCK_ONLY
+    (void)nSamples;
+    dgSweepBody(k, limit, mask, finished, map, live, base, count);
 }
 
 extern "C" __global__ void dgf(ScalarHandle k, ScalarHandle limit, ScalarHandle mask, ScalarHandle finished, long long base,

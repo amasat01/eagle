@@ -57,7 +57,7 @@ void check(CUresult r, const std::string& what) {
 
 /** @brief Launch @p fn of unit @p u over @p p through eagle's device launcher, naming the unit in a failure of the driver launch
  *  (an out-of-memory one carries the kernel's local bytes per thread, the threads asked for and the device's free and total memory). */
-void run_kernel(const eg_unit_s& u, CUfunction fn, const std::vector<void*>& args, const exec::Partition& p, CUstream stream, unsigned block = 256) {
+void run_kernel(const eg_unit_s& u, CUfunction fn, const std::vector<void*>& args, const exec::Partition& p, CUstream stream, unsigned block) {
     try {
         exec::DeviceKernel::run(fn, args, p, stream, block);
     } catch (const Refusal&) {
@@ -188,6 +188,13 @@ unsigned resolved_block(const DeviceState& d, const eg_unit_s& u, std::int64_t n
 /** @brief The block of a launch of @p u over @p n samples: the meta's, else the one resolved for @p n. */
 unsigned launch_block(const DeviceState& d, const eg_unit_s& u, std::int64_t n) {
     return u.block > 0 ? static_cast<unsigned>(u.block) : resolved_block(d, u, n);
+}
+
+/** @brief Launch the fold function of companion @p c of @p u over the @p size elements of its target: the meta's block, which bounds the fold
+ *  function as it bounds the unit's, else 256. */
+void run_fold(const eg_unit_s& u, const CompanionFacts& c, const std::vector<void*>& args, std::int64_t size, CUstream stream) {
+    run_kernel(u, reinterpret_cast<CUfunction>(c.device_fold), args, exec::Partition{ 0, size, size }, stream,
+               u.block > 0 ? static_cast<unsigned>(u.block) : 256U);
 }
 
 /** @brief The threads of the block that serves one group of @p u: the group's size bound rounded up to whole warps, at most 256 and what
@@ -924,7 +931,7 @@ void launch_on(const eg_plan_s& plan, std::uint64_t stream, bool products = true
     }
     for (const CompanionFacts& c : u.companions) {
         const std::int64_t size = elements(plan.bindings[c.target].plane->tensor->dl_tensor);
-        run_kernel(u, reinterpret_cast<CUfunction>(c.device_fold), plan.params, exec::Partition{ 0, size, size }, s);
+        run_fold(u, c, plan.params, size, s);
     }
     if (nodes != nullptr) *nodes = capture_kernels(stream, parameter_kernels(plan));    // before the cell folds, whose nodes hold none of the plan's arguments
     std::int64_t lo = plan.n_samples, hi = 0;    // the span of the partitions, cut at an index set's live count: the rows a launch wrote lie in it
@@ -1153,8 +1160,7 @@ void launch_split(const eg_plan_s& plan) {
             const std::int64_t keys = key_count(u, u.keyed[static_cast<std::size_t>(st.keyed)], plan.n_samples);
             n32 = static_cast<std::uint32_t>(keys);
             n64 = static_cast<std::uint64_t>(keys);
-            if (keys > 0) run_kernel(su, fn, params, exec::Partition{ 0, keys, keys }, s,
-                                  su.block > 0 ? static_cast<unsigned>(su.block) : resolved_block(d, su, keys));
+            if (keys > 0) run_kernel(su, fn, params, exec::Partition{ 0, keys, keys }, s, launch_block(d, su, keys));
             continue;
         }
         if (st.team) {
@@ -1169,11 +1175,11 @@ void launch_split(const eg_plan_s& plan) {
             continue;
         }
         for (const exec::Partition& p : plan.parts)
-            run_kernel(su, fn, params, p, s, su.block > 0 ? static_cast<unsigned>(su.block) : resolved_block(d, su, p.count));
+            run_kernel(su, fn, params, p, s, launch_block(d, su, p.count));
         for (const StageFacts::Fold& f : st.folds) {    // the stage's companions folded into their targets, with the stage's own arguments
             const DLTensor& target = (f.source >= 0 ? plan.bindings[static_cast<std::size_t>(f.source)].plane : plan.team[static_cast<std::size_t>(f.plane)])->tensor->dl_tensor;
             const std::int64_t size = elements(target);
-            run_kernel(su, reinterpret_cast<CUfunction>(su.companions[f.companion].device_fold), params, exec::Partition{ 0, size, size }, s);
+            run_fold(su, su.companions[f.companion], params, size, s);
         }
         if (plan.n_samples == 0) continue;
         for (std::size_t c = 0; c < u.split_cells.size(); ++c) {    // this stage's cell rows folded into their cells before the next stage reads them
@@ -1211,17 +1217,19 @@ std::vector<std::int64_t> classes_read(Context& ctx, const eg_plan_s& plan) {
     return cls;
 }
 
-/** @brief Queue the classify unit of a static selector over every sample (the old runner launches it at block 256). */
+/** @brief Queue the classify unit of a static selector over every sample. */
 void classify_on_device(const eg_plan_s& plan) {
     const SegFacts& g = plan.unit->seg;
     const std::int64_t n = plan.n_samples;
     std::vector<seg::Owned> none;
     std::vector<void*> p = seg::params_of(plan, static_cast<std::size_t>(g.k), *g.classify, none);
-    run_kernel(*plan.unit, reinterpret_cast<CUfunction>(g.classify->function), p, exec::Partition{ 0, n, n }, reinterpret_cast<CUstream>(static_cast<std::uint64_t>(plan.ctx->dev.stream)), 256);
+    const DeviceState& d = plan.ctx->dev;
+    run_kernel(*g.classify, reinterpret_cast<CUfunction>(g.classify->function), p, exec::Partition{ 0, n, n }, reinterpret_cast<CUstream>(static_cast<std::uint64_t>(d.stream)),
+               launch_block(d, *g.classify, n));
 }
 
 /** @brief One launch of a SEGMENTED plan on the device (a dynamic selector adds the guarded run's stale compaction and the sweep): the classify unit, eagle's stable K-class sort of copies of the owned planes
- *  (``reorderClassesDevice``, as the old device runner's class sort), each branch over its run (the old runner's block choice), the written
+ *  (``reorderClassesDevice``, as the old device runner's class sort), each branch over its run, the written
  *  copies restored and copied back to the caller's planes. The classes and the run offsets are read back to the host (a stream sync). */
 void launch_segmented(const eg_plan_s& plan) {
     Context& ctx               = *plan.ctx;
@@ -1367,7 +1375,7 @@ void launch_segmented(const eg_plan_s& plan) {
         std::vector<plugin::ScalarHandle> handles;
         std::vector<plugin::GRefMirror> mirrors;
         if (!u.stages.empty()) p = stage_args(u, j, p, handles, mirrors);
-        run_kernel(u, reinterpret_cast<CUfunction>(u.function), p, exec::Partition{ 0, run, n }, cs, resolved_block(d, u, run));
+        run_kernel(u, reinterpret_cast<CUfunction>(u.function), p, exec::Partition{ 0, run, n }, cs, launch_block(d, u, run));
     }
     if (g.dynamic && mask != nullptr)    // a stale sample that finished in this step is not swept: stale and live, as the old runner's
         stale_live_step(stream, S.dev_bufs[kFixed + static_cast<std::size_t>(owned.size()) - 1], mask_copy, n);
@@ -1396,10 +1404,10 @@ void launch_segmented(const eg_plan_s& plan) {
                     check(cuLaunchKernel_(reinterpret_cast<CUfunction>(u.function), static_cast<unsigned>(blocks), 1, 1, static_cast<unsigned>(st.threads * st.warps), 1, 1, 0, cs, sp.data(), nullptr),
                           "unit '" + u.name + "': the sweep's team stage launch");
                 } else {
-                    run_kernel(u, reinterpret_cast<CUfunction>(u.function), sp, exec::Partition{ 0, static_cast<std::int64_t>(stale), n }, cs, resolved_block(d, u, stale));
+                    run_kernel(u, reinterpret_cast<CUfunction>(u.function), sp, exec::Partition{ 0, static_cast<std::int64_t>(stale), n }, cs, launch_block(d, u, stale));
                 }
             } else {
-                run_kernel(u, reinterpret_cast<CUfunction>(u.function), p, exec::Partition{ 0, static_cast<std::int64_t>(stale), n }, cs, resolved_block(d, u, stale));
+                run_kernel(u, reinterpret_cast<CUfunction>(u.function), p, exec::Partition{ 0, static_cast<std::int64_t>(stale), n }, cs, launch_block(d, u, stale));
             }
         }
     }
@@ -1573,10 +1581,10 @@ void device_launch_prefix(eg_plan_s& plan, std::int64_t count, std::int64_t of) 
     OnStream on(*plan.ctx);
     if (!u.stages.empty()) { launch_split(plan); return; }    // a split unit's launches, in order, over all its samples
     run_kernel(u, reinterpret_cast<CUfunction>(u.function), plan.params, exec::Partition{ 0, count, of },
-                            reinterpret_cast<CUstream>(static_cast<std::uint64_t>(d.stream)), u.block > 0 ? static_cast<unsigned>(u.block) : resolved_block(d, u, of));
+                            reinterpret_cast<CUstream>(static_cast<std::uint64_t>(d.stream)), launch_block(d, u, of));
     for (const CompanionFacts& c : u.companions) {    // a plan with a companion folds it into its target after the launch, as eg_launch does
         const std::int64_t size = elements(plan.bindings[c.target].plane->tensor->dl_tensor);
-        run_kernel(u, reinterpret_cast<CUfunction>(c.device_fold), plan.params, exec::Partition{ 0, size, size }, reinterpret_cast<CUstream>(static_cast<std::uint64_t>(d.stream)));
+        run_fold(u, c, plan.params, size, reinterpret_cast<CUstream>(static_cast<std::uint64_t>(d.stream)));
     }
 }
 
