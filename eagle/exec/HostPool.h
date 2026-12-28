@@ -4,10 +4,11 @@
 // `eagle::exec::detail::HostPool` -- the host threads eagle owns, and the process-wide
 // thread budget they follow.
 //
-// One pool per process. Its workers are plain `std::thread`s that spin for at most
-// `HOST_SPIN_US` after a launch, then sleep in `std::atomic::wait`: back-to-back
-// launches find them awake, and on a shared machine an idle worker gives its core
-// back instead of holding it for an OS time slice.
+// One pool per process. Its workers are detached POSIX threads, each with a
+// stack of `kHostWorkerStackBytes`; they spin for at most `HOST_SPIN_US` after
+// a launch, then sleep in `std::atomic::wait`: back-to-back launches find them
+// awake, and on a shared machine an idle worker gives its core back instead of
+// holding it for an OS time slice.
 //
 // On Linux each worker is pinned to the sibling set of one physical core (the caller's core is left alone),
 // so a team never doubles up on a core while another sits idle.
@@ -33,13 +34,16 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <deque>
 #include <fstream>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -49,12 +53,19 @@
 #if defined(__linux__)
 #include <sched.h>
 #endif
+#include <pthread.h>
 #if defined(__unix__) || defined(__APPLE__)
 #include <unistd.h>
 #endif
 
 namespace eagle {
 namespace exec {
+
+/** @brief The stack every pool worker is created with (bytes). A host body's
+ * stack arrays run on these threads, and a platform's default stack for a new
+ * thread can be far smaller (512 KiB on macOS). The size is reserved address
+ * space: only the pages a body touches cost memory. */
+inline constexpr std::size_t kHostWorkerStackBytes = std::size_t{ 8 } << 20;
 
 namespace detail {
 
@@ -264,8 +275,7 @@ public:
         team = std::min(team, MAX_TEAM);
         if (workers_ == 0) plan_pins();
         while (workers_ < team - 1) {
-            Slot& slot = slots_.emplace_back();
-            std::thread([this, &slot, k = workers_] { pin(k); work(k, slot); }).detach();
+            start_worker(slots_.emplace_back(), workers_);
             ++workers_;
         }
         job_ = &job;
@@ -316,6 +326,45 @@ private:
     static constexpr int MAX_TEAM = 1 << 14;
 
     explicit HostPool(long pid) : owner_(pid) {}
+
+    // Starts worker k on a detached thread with a stack of
+    // kHostWorkerStackBytes (`std::thread` cannot state one). A thread the
+    // system will not start is a std::system_error out of the launch.
+    void start_worker(Slot& slot, int k)
+    {
+        struct Start {
+            HostPool* pool;
+            Slot* slot;
+            int k;
+        };
+        auto start = std::make_unique<Start>(Start{ this, &slot, k });
+        pthread_attr_t attr;
+        int rc = pthread_attr_init(&attr);
+        if (rc == 0) {
+            rc = pthread_attr_setstacksize(&attr, kHostWorkerStackBytes);
+            if (rc == 0)
+                rc = pthread_attr_setdetachstate(
+                    &attr, PTHREAD_CREATE_DETACHED);
+            pthread_t thread;
+            if (rc == 0)
+                rc = pthread_create(
+                    &thread, &attr,
+                    [](void* arg) -> void* {
+                        // freed at once: work() never returns
+                        const Start s = *std::unique_ptr<Start>(
+                            static_cast<Start*>(arg));
+                        s.pool->pin(s.k);
+                        s.pool->work(s.k, *s.slot);
+                        return nullptr;
+                    },
+                    start.get());
+            pthread_attr_destroy(&attr);
+        }
+        if (rc != 0)
+            throw std::system_error(rc, std::generic_category(),
+                "eagle could not start a host worker thread");
+        start.release();
+    }
 
     // One worker per physical core: lane 0 is the caller's core (never re-pinned), worker k takes the
     // sibling set of the k-th other core, and workers past the cores keep the whole mask. Off Linux, or

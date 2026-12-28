@@ -31,6 +31,7 @@
 #endif
 
 #if defined(__unix__) || defined(__APPLE__)
+#include <pthread.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -518,7 +519,98 @@ void launchInside(void* const*, std::int64_t, std::int64_t, std::int64_t)
     runHostBranches(planes.branches(1));
     g_inner_runs.fetch_add(1);
 }
+
+std::mutex g_noted_mu;
+// A number each thread noted while running its lane.
+std::map<std::thread::id, std::size_t> g_noted;
+std::atomic<int> g_arrived{ 0 };
+
+// The stack size of the calling thread, as the system reports it.
+std::size_t ownStackBytes()
+{
+#if defined(__APPLE__)
+    return pthread_get_stacksize_np(pthread_self());
+#else
+    std::size_t bytes = 0;
+    pthread_attr_t attr;
+    if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+        pthread_attr_getstacksize(&attr, &bytes);
+        pthread_attr_destroy(&attr);
+    }
+    return bytes;
+#endif
+}
+
+// Notes @p value for this thread, then holds the lane until the whole team
+// arrived: a thread that holds its lane takes no other, so every thread of the
+// team runs exactly one lane.
+void noteAndAwaitTeam(const void* ctx, std::size_t value)
+{
+    {
+        std::lock_guard<std::mutex> lock(g_noted_mu);
+        g_noted[std::this_thread::get_id()] = value;
+    }
+    const int team = *static_cast<const int*>(ctx);
+    g_arrived.fetch_add(1);
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    while (g_arrived.load() < team && std::chrono::steady_clock::now() < end) {
+    }
+}
+
+void noteStack(const void* ctx, std::uint32_t)
+{
+    noteAndAwaitTeam(ctx, ownStackBytes());
+}
+
+// Writes a 1 MiB local array from its last byte to its first, so on a smaller
+// stack the first write past it lands on the guard page and the process takes a
+// signal.
+void touchMebibyte(const void* ctx, std::uint32_t)
+{
+    volatile unsigned char local[std::size_t{ 1 } << 20];
+    for (std::size_t i = sizeof local; i-- > 0;)
+        local[i] = static_cast<unsigned char>(i);
+    noteAndAwaitTeam(ctx, sizeof local);
+}
+
+// What each worker (not the caller) noted while running one lane of a job of @p
+// team lanes on a team of @p team.
+std::map<std::thread::id, std::size_t> perWorker(
+    void (*body)(const void*, std::uint32_t), int team)
+{
+    g_noted.clear();
+    g_arrived.store(0);
+    HostPool::Job job;
+    job.lanes = static_cast<std::uint32_t>(team);
+    job.run   = body;
+    job.ctx   = &team;
+    HostPool::instance().run(job, team);
+    auto noted = g_noted;
+    noted.erase(std::this_thread::get_id());
+    return noted;
+}
 }  // namespace
+
+TEST(HostPoolTest, EveryWorkerHasTheStatedStack)
+{
+    Deadline deadline(60);
+    constexpr int team = 8;
+    const auto stacks  = perWorker(&noteStack, team);
+    ASSERT_EQ(stacks.size(), static_cast<std::size_t>(team - 1));
+    for (const auto& [worker, bytes] : stacks)
+        EXPECT_GE(bytes, kHostWorkerStackBytes)
+            << "a worker's stack holds " << bytes << " bytes";
+}
+
+TEST(HostPoolTest, EveryWorkerRunsABodyWithAMebibyteLocalArray)
+{
+    Deadline deadline(60);
+    constexpr int team = 8;
+    const auto touched = perWorker(&touchMebibyte, team);
+    ASSERT_EQ(touched.size(), static_cast<std::size_t>(team - 1));
+    for (const auto& [worker, bytes] : touched)
+        EXPECT_EQ(bytes, std::size_t{ 1 } << 20);
+}
 
 TEST(HostPoolTest, ALaunchFromInsideALaneRunsInPlace)
 {
