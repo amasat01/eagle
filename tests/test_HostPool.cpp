@@ -10,18 +10,22 @@
 
 #include "eagle/exec/HostPool.h"
 #include "eagle/exec/HostSchedule.h"
+#include "eagle/exec/HostTeam.h"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -32,6 +36,7 @@
 
 #if defined(__unix__) || defined(__APPLE__)
 #include <pthread.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -610,6 +615,303 @@ TEST(HostPoolTest, EveryWorkerRunsABodyWithAMebibyteLocalArray)
     ASSERT_EQ(touched.size(), static_cast<std::size_t>(team - 1));
     for (const auto& [worker, bytes] : touched)
         EXPECT_EQ(bytes, std::size_t{ 1 } << 20);
+}
+
+namespace {
+std::mutex g_ran_mu;
+std::set<std::thread::id>
+    g_ran; // the threads that ran a tile of the last launch
+
+// One sample: `work` fma rounds from its own index, so every thread computes
+// the same bits.
+struct Spin {
+    double* out;
+    long work;
+};
+
+void spinTiles(
+    void* const* params, std::int64_t base, std::int64_t count, std::int64_t)
+{
+    const auto* s = static_cast<const Spin*>(params[0]);
+    for (std::int64_t i = base; i < base + count; ++i) {
+        double x = 0.001 * static_cast<double>(i);
+        for (long k = 0; k < s->work; ++k)
+            x = std::fma(x, 0.999999, 1e-7);
+        s->out[i] = x;
+    }
+    std::lock_guard<std::mutex> lock(g_ran_mu);
+    g_ran.insert(std::this_thread::get_id());
+}
+
+// Runs @p body on a new thread made with @p stack bytes of stack, and joins it.
+void onThreadOf(std::size_t stack, const std::function<void()>& body)
+{
+    pthread_attr_t attr;
+    ASSERT_EQ(pthread_attr_init(&attr), 0);
+    ASSERT_EQ(pthread_attr_setstacksize(&attr, stack), 0);
+    pthread_t thread;
+    const int made = pthread_create(
+        &thread, &attr,
+        [](void* arg) -> void* {
+            (*static_cast<const std::function<void()>*>(arg))();
+            return nullptr;
+        },
+        const_cast<std::function<void()>*>(&body));
+    pthread_attr_destroy(&attr);
+    ASSERT_EQ(made, 0);
+    pthread_join(thread, nullptr);
+}
+
+// One launch of every kind a caller can make, each as `serial` (one call) or a
+// team of `threads`.
+struct Path {
+    const char* name;
+    std::int64_t tiles;
+    int threads;
+    long work;
+    bool serial;
+};
+
+// Runs @p path from the calling thread; the threads that ran its tiles, and
+// whether its values equal one serial call.
+std::set<std::thread::id> runPath(const Path& path, bool& sameValues)
+{
+    const std::int64_t n = std::max<std::int64_t>(
+        1, path.tiles * static_cast<std::int64_t>(HostTeam::tile_size()) - 3);
+    std::vector<double> got(n, -1.0), want(n, -2.0);
+    Spin spin{ got.data(), path.work }, reference{ want.data(), path.work };
+    void* args[1]          = { &spin };
+    void* referenceArgs[1] = { &reference };
+    {
+        std::lock_guard<std::mutex> lock(g_ran_mu);
+        g_ran.clear();
+    }
+    if (path.serial)
+        HostTeam::run_serial(&spinTiles, args, Partition::whole(n));
+    else
+        HostTeam::run_team(&spinTiles, args, Partition::whole(n), path.threads);
+    std::set<std::thread::id> ran;
+    {
+        std::lock_guard<std::mutex> lock(g_ran_mu);
+        ran = g_ran;
+    }
+    spinTiles(referenceArgs, 0, n, n);
+    sameValues = got == want;
+    return ran;
+}
+
+const Path kPaths[] = {
+    { "one tile", 1, 4, 0, false },
+    { "a team of one", 64, 1, 0, false },
+    { "the cost probe and cheap work", 4, 4, 0, false },
+    { "the cost probe and the pool's drain", 64, 4, 4000, false },
+    { "a serial launch", 3, 1, 0, true },
+};
+} // namespace
+
+TEST(HostPoolTest, AThreadShortOfStackRunsNoTileItselfOnEveryPath)
+{
+    Deadline deadline(120);
+    onThreadOf(512 * 1024, [] {
+        EXPECT_LT(detail::stack_left(), kHostCallerStackBytes);
+        for (const Path& path : kPaths) {
+            bool same                           = false;
+            const std::set<std::thread::id> ran = runPath(path, same);
+            EXPECT_EQ(ran.count(std::this_thread::get_id()), 0u)
+                << path.name << ": the short caller ran a tile";
+            EXPECT_FALSE(ran.empty()) << path.name << ": no thread ran a tile";
+            EXPECT_TRUE(same)
+                << path.name << ": the values differ from one serial call";
+        }
+    });
+}
+
+TEST(HostPoolTest, TheMainThreadAndAFourMebibyteThreadStillRunTiles)
+{
+    Deadline deadline(60);
+    bool same = false;
+    const Path alone{ "a team of one", 64, 1, 0, false };
+    EXPECT_EQ(runPath(alone, same),
+        std::set<std::thread::id>{ std::this_thread::get_id() });
+    EXPECT_TRUE(same);
+    onThreadOf(4 << 20, [&] {
+        EXPECT_EQ(runPath(alone, same),
+            std::set<std::thread::id>{ std::this_thread::get_id() });
+        EXPECT_TRUE(same);
+    });
+}
+
+namespace {
+std::atomic<std::size_t> g_left_on_signal{ 1 };
+void noteStackLeft(int)
+{
+    g_left_on_signal.store(detail::stack_left());
+}
+} // namespace
+
+TEST(HostPoolTest, AFrameOutsideTheReportedStackCountsAsShort)
+{
+    EXPECT_GE(detail::stack_left(),
+        kHostCallerStackBytes); // the main thread; its bounds are now read
+    std::vector<char> alternate(1 << 16);
+    stack_t ss{ }, old{ };
+    ss.ss_sp   = alternate.data();
+    ss.ss_size = alternate.size();
+    ASSERT_EQ(sigaltstack(&ss, &old), 0);
+    struct sigaction on{ }, before{ };
+    on.sa_handler = &noteStackLeft;
+    on.sa_flags   = SA_ONSTACK;
+    ASSERT_EQ(sigaction(SIGUSR1, &on, &before), 0);
+    raise(SIGUSR1);
+    sigaction(SIGUSR1, &before, nullptr);
+    sigaltstack(&old, nullptr);
+    EXPECT_EQ(g_left_on_signal.load(), 0u)
+        << "a handler on an alternate signal stack is short";
+}
+
+TEST(HostPoolTest, TheGuardIsNotCountedAsStack)
+{
+#if defined(__linux__)
+    constexpr std::size_t stack = 1 << 20, guard = 256 << 10;
+    std::size_t left = 0;
+    pthread_attr_t attr;
+    ASSERT_EQ(pthread_attr_init(&attr), 0);
+    ASSERT_EQ(pthread_attr_setstacksize(&attr, stack), 0);
+    ASSERT_EQ(pthread_attr_setguardsize(&attr, guard), 0);
+    pthread_t thread;
+    ASSERT_EQ(pthread_create(
+                  &thread, &attr,
+                  [](void* arg) -> void* {
+                      *static_cast<std::size_t*>(arg) = detail::stack_left();
+                      return nullptr;
+                  },
+                  &left),
+        0);
+    pthread_attr_destroy(&attr);
+    pthread_join(thread, nullptr);
+    EXPECT_GT(left, 0u);
+    EXPECT_LE(left, stack - guard) << "the guard pages were counted as stack";
+#else
+    GTEST_SKIP() << "here the reported stack lies above its guard";
+#endif
+}
+
+namespace {
+// Starts sleeping threads until the system refuses one; true when it did
+// (within a bound).
+bool exhaustThreads()
+{
+#if defined(__linux__)
+    const rlimit none{ 0, 0 };
+    setrlimit(RLIMIT_NPROC,
+        &none); // counts threads here; ignored for a privileged user
+#endif
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, PTHREAD_STACK_MIN);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    bool refused = false;
+    for (int i = 0; i < 100000 && !refused; ++i) {
+        pthread_t thread;
+        refused = pthread_create(
+                      &thread, &attr,
+                      [](void*) -> void* {
+                          pause();
+                          return nullptr;
+                      },
+                      nullptr)
+            != 0;
+    }
+    pthread_attr_destroy(&attr);
+    return refused;
+}
+
+// Exit status of a forked child running @p body: 77 when the child could not
+// exhaust its threads, 5 when the body threw.
+int inChild(int (*body)())
+{
+    std::fflush(nullptr);
+    const pid_t pid = fork();
+    if (pid == 0) {
+        int code = 5;
+        try {
+            code = body();
+        } catch (...) {
+        }
+        std::_Exit(code);
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+}
+} // namespace
+
+TEST(HostPoolTest, AFailedThreadStartRunsWithTheWorkersMade)
+{
+    Deadline deadline(120);
+    const int status = inChild([] {
+        bool same = false;
+        runPath({ "two workers", 64, 3, 4000, false },
+            same); // the fresh pool starts two workers
+        if (!same)
+            return 1;
+        if (!exhaustThreads())
+            return 77;
+        const auto ran
+            = runPath({ "a team of eight", 64, 8, 4000, false }, same);
+        return same && ran.size() <= 3 ? 0 : 2;
+    });
+    if (status == 77)
+        GTEST_SKIP() << "the system did not refuse a thread";
+    EXPECT_EQ(status, 0) << "1: the first launch's values, 2: the launch after "
+                            "the refusal, 5: it threw";
+}
+
+TEST(HostPoolTest, AShortCallerWithNoWorkerGetsTheErrorByName)
+{
+    Deadline deadline(120);
+    const int status = inChild([] {
+        // the short thread is made before the threads run out, and launches
+        // after
+        static int code = 3;
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 512 * 1024);
+        static std::atomic<int> go{ 0 };
+        pthread_t shortThread;
+        if (pthread_create(
+                &shortThread, &attr,
+                [](void*) -> void* {
+                    while (go.load() == 0)
+                        std::this_thread::yield();
+                    try {
+                        bool same = false;
+                        runPath({ "one tile", 1, 4, 0, false }, same);
+                        code = 1;
+                    } catch (const std::runtime_error& e) {
+                        code = std::strstr(e.what(),
+                                   "bytes of stack left, under the 3145728 a "
+                                   "host body needs, and no host worker could "
+                                   "be started")
+                            ? 0
+                            : 2;
+                    }
+                    return nullptr;
+                },
+                nullptr)
+            != 0)
+            return 4;
+        pthread_attr_destroy(&attr);
+        if (!exhaustThreads())
+            return 77;
+        go.store(1);
+        pthread_join(shortThread, nullptr);
+        return code;
+    });
+    if (status == 77)
+        GTEST_SKIP() << "the system did not refuse a thread";
+    EXPECT_EQ(status, 0) << "1: it ran with no worker, 2: the error named "
+                            "something else, 5: it threw";
 }
 
 TEST(HostPoolTest, ALaunchFromInsideALaneRunsInPlace)

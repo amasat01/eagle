@@ -1246,12 +1246,12 @@ static const struct eg_unit_meta unit_axpb_stage_reserved = {
 static const struct eg_unit_meta unit_axpb_address_width = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_address_width", .digest = DIGEST(0xFF), .pattern = EG_PATTERN_PURE,
     .precision = EG_PRECISION_FLOAT64, .address_bytes = 2, .n_targets = 1,
-    .targets = (const struct eg_unit_target* const[]){ EG_TEST_TARGET(EG_TARGET_KEY_HOST, .entry = "axpb_host") },
+    .targets = (const struct eg_unit_target* const[]){ EG_TEST_HOST_RECORD(.entry = "axpb_host") },
     .body = &body, .launch = &launch };
 static const struct eg_unit_meta unit_axpb_address_16 = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_address_16", .digest = DIGEST(0xFF), .pattern = EG_PATTERN_PURE,
     .precision = EG_PRECISION_FLOAT64, .address_bytes = 16, .n_targets = 1,
-    .targets = (const struct eg_unit_target* const[]){ EG_TEST_TARGET(EG_TARGET_KEY_HOST, .entry = "axpb_host") },
+    .targets = (const struct eg_unit_target* const[]){ EG_TEST_HOST_RECORD(.entry = "axpb_host") },
     .body = &body, .launch = &launch };
 /* axpb with a "cuda" record no host door reads (a fact it does not know, in a record of the key's own shape), and the unit's own "host" record. */
 static const struct eg_unit_meta unit_axpb_cuda_ignored = {
@@ -1265,13 +1265,13 @@ static const struct eg_unit_meta unit_axpb_cuda_ignored = {
 static const struct eg_unit_meta unit_axpb_two_hosts = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_two_hosts", .digest = DIGEST(0xFA), .pattern = EG_PATTERN_PURE,
     .precision = EG_PRECISION_FLOAT64, .address_bytes = EG_TEST_ADDRESS_BYTES, .n_targets = 2,
-    .targets = (const struct eg_unit_target* const[]){ EG_TEST_TARGET(EG_TARGET_KEY_HOST, .entry = "axpb_host"),
-        EG_TEST_TARGET(EG_TARGET_KEY_HOST, .entry = "axpb_host") },
+    .targets = (const struct eg_unit_target* const[]){ EG_TEST_HOST_RECORD(.entry = "axpb_host"),
+        EG_TEST_HOST_RECORD(.entry = "axpb_host") },
     .body = &body, .launch = &launch };
 static const struct eg_unit_meta unit_axpb_address_bytes = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_address_bytes", .digest = DIGEST(0xFB), .pattern = EG_PATTERN_PURE,
     .precision = EG_PRECISION_FLOAT64, .address_bytes = 12 - EG_TEST_ADDRESS_BYTES, .n_targets = 1,
-    .targets = (const struct eg_unit_target* const[]){ EG_TEST_TARGET(EG_TARGET_KEY_HOST, .entry = "axpb_host") },
+    .targets = (const struct eg_unit_target* const[]){ EG_TEST_HOST_RECORD(.entry = "axpb_host") },
     .body = &body, .launch = &launch };
 /* axpb whose "host" record states a fold for a body of no companion, a fact the host runtime does not know, and a record of another size */
 static const struct eg_unit_meta unit_axpb_host_folds = {
@@ -1281,8 +1281,22 @@ static const struct eg_unit_meta unit_axpb_host_folds = {
 static const struct eg_unit_meta unit_axpb_host_fact = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_host_fact", .digest = DIGEST(0xFD), .pattern = EG_PATTERN_PURE,
     .precision = EG_PRECISION_FLOAT64,
-    HOST_TARGET(.entry = "axpb_host", .n_facts = 1,
+    EG_TEST_ONE_TARGET(EG_TARGET_KEY_HOST, .entry = "axpb_host", .n_facts = 1,
         .facts = (const struct eg_unit_fact* const[]){ EG_TEST_FACT(EG_FACT_TEXT, EG_FACT_COMPILER, .text = "cc") }),
+    .body = &body, .launch = &launch };
+/* axpb whose "host" record states another stack figure than this runtime's, states none, and states it as text */
+static const struct eg_unit_meta unit_axpb_stack_other = {
+    .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_stack_other", .digest = DIGEST(0x55), .pattern = EG_PATTERN_PURE,
+    .precision = EG_PRECISION_FLOAT64,
+    EG_TEST_ONE_TARGET(EG_TARGET_KEY_HOST, .entry = "axpb_host", HOST_STACK_FACTS(1048576)), .body = &body, .launch = &launch };
+static const struct eg_unit_meta unit_axpb_stack_none = {
+    .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_stack_none", .digest = DIGEST(0x57), .pattern = EG_PATTERN_PURE,
+    .precision = EG_PRECISION_FLOAT64, EG_TEST_ONE_TARGET(EG_TARGET_KEY_HOST, .entry = "axpb_host"), .body = &body, .launch = &launch };
+static const struct eg_unit_meta unit_axpb_stack_text = {
+    .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_stack_text", .digest = DIGEST(0x58), .pattern = EG_PATTERN_PURE,
+    .precision = EG_PRECISION_FLOAT64,
+    EG_TEST_ONE_TARGET(EG_TARGET_KEY_HOST, .entry = "axpb_host", .n_facts = 1,
+        .facts = (const struct eg_unit_fact* const[]){ EG_TEST_FACT(EG_FACT_TEXT, "host_stack_bytes", .text = "2097152") }),
     .body = &body, .launch = &launch };
 static const struct eg_unit_meta unit_axpb_host_size = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_host_size", .digest = DIGEST(0xFE), .pattern = EG_PATTERN_PURE,
@@ -2934,7 +2948,7 @@ static const struct eg_unit_meta unit_cuda_only = {
 static const struct eg_unit_meta unit_cuda_only_width = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "cuda_only_width", .digest = DIGEST(0x77), .pattern = EG_PATTERN_PURE,
     .precision = EG_PRECISION_FLOAT64, .address_bytes = 12 - EG_TEST_ADDRESS_BYTES, .n_targets = 1,
-    .targets = (const struct eg_unit_target* const[]){ EG_TEST_TARGET(EG_TARGET_KEY_HOST, .n_facts = 0) },
+    .targets = (const struct eg_unit_target* const[]){ EG_TEST_HOST_RECORD(.entry = NULL) },
     .body = &body, .launch = &launch };
 
 static const struct eg_unit_meta* const units[] = { &unit_axpb, &unit_wait,
@@ -2952,7 +2966,7 @@ static const struct eg_unit_meta* const units[] = { &unit_axpb, &unit_wait,
     &unit_cell_reserved, &unit_vecs_nn_other, &unit_vecs_idx64,
     &unit_dispatch_reserved, &unit_realisation_count,
     &unit_steps_without_finish, &unit_targets_missing, &unit_cuda_only,
-    &unit_cuda_only_width, &unit_axpb_host_folds, &unit_axpb_host_fact,
+    &unit_cuda_only_width, &unit_axpb_host_folds, &unit_axpb_host_fact, &unit_axpb_stack_other, &unit_axpb_stack_none, &unit_axpb_stack_text,
     &unit_axpb_host_size, &unit_sg_cls, &unit_sg_k0, &unit_sg_k1, &unit_sgf,
     &unit_sgr_k0, &unit_sgr_k1, &unit_sgm_k0, &unit_sgm_k1, &unit_sgv_k0,
     &unit_sgv_k1, &unit_whs, &unit_whsr, &unit_whonce, &unit_whfill,

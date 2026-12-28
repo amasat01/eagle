@@ -362,7 +362,7 @@ test: symbols confined $(FIXTURE) $(FIXTURE_BAD) $(FIXTURE_ALT) $(FIXTURE_OTHER_
 # run by reverse_test against ORACLE_reverse (the old path's states and gradients). The twin's and the vjp's size
 # blocks are renamed: the primal's is the library's.
 # Rows that restate a property of the runtime over the fixture library: one binary each, run by ``test``.
-ROW_TESTS := single_sample step_history default_events graph_param_update graph_nodiff member_enable handle_rows
+ROW_TESTS := single_sample step_history default_events graph_param_update graph_nodiff member_enable handle_rows host_stack
 ROW_BINS := $(ROW_TESTS:%=$(OUT)/%_test)
 $(ROW_BINS): $(OUT)/%_test: test/%_test.c test/row_util.h $(LIB)
 	$(CC) $(DEPFLAGS) $(CFLAGS_C) -o $@ $< -L$(OUT) -leagle_door -Wl,-rpath,$(OUT) -lm -pthread

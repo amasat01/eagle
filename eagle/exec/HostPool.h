@@ -41,9 +41,9 @@
 #include <fstream>
 #include <memory>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -66,6 +66,24 @@ namespace exec {
  * thread can be far smaller (512 KiB on macOS). The size is reserved address
  * space: only the pages a body touches cost memory. */
 inline constexpr std::size_t kHostWorkerStackBytes = std::size_t{ 8 } << 20;
+
+/** @brief The most bytes of stack arrays one host body may declare. A backend
+ * writes every host function within it and states it as the fact
+ * `host_stack_bytes` of each host target, which the runtime compares with this
+ * figure when it loads the unit. */
+inline constexpr std::size_t kHostStackBytes = std::size_t{ 2 } << 20;
+
+/** @brief The stack a host body uses beyond its arrays (bytes): its callees,
+ * libm and the runtime's own frames under it. */
+inline constexpr std::size_t kHostFrameAllowanceBytes = std::size_t{ 1 } << 20;
+
+/** @brief The stack a thread needs left to run a host body itself (bytes); a
+ * launch from a thread with less runs none of its lanes on that thread. */
+inline constexpr std::size_t kHostCallerStackBytes
+    = kHostStackBytes + kHostFrameAllowanceBytes;
+
+static_assert(kHostWorkerStackBytes >= kHostCallerStackBytes,
+    "a pool worker holds any host body it runs");
 
 namespace detail {
 
@@ -229,6 +247,48 @@ inline int host_max_threads() {
 
 namespace detail {
 
+/** @brief The bytes of stack left below the caller's frame on the calling
+ * thread, the guard excluded; 0 when the frame lies outside the bounds the
+ * system reports for the thread (a fibre, an alternate signal stack). The
+ * bounds are read once per thread. */
+inline std::size_t stack_left()
+{
+    struct Bounds {
+        std::uintptr_t low  = 0; // the lowest byte a frame may use
+        std::uintptr_t high = 0;
+    };
+    static thread_local const Bounds bounds = [] {
+        Bounds b;
+        const pthread_t self = pthread_self();
+#if defined(__APPLE__)
+        // The reported range lies above the guard: the first byte below it
+        // faults.
+        b.high
+            = reinterpret_cast<std::uintptr_t>(pthread_get_stackaddr_np(self));
+        b.low = b.high - pthread_get_stacksize_np(self);
+#elif defined(__linux__)
+        pthread_attr_t attr;
+        if (pthread_getattr_np(self, &attr) == 0) {
+            void* addr       = nullptr;
+            std::size_t size = 0, guard = 0;
+            if (pthread_attr_getstack(&attr, &addr, &size) == 0
+                && pthread_attr_getguardsize(&attr, &guard) == 0) {
+                // The reported size includes the guard at the low end.
+                b.low  = reinterpret_cast<std::uintptr_t>(addr) + guard;
+                b.high = reinterpret_cast<std::uintptr_t>(addr) + size;
+            }
+            pthread_attr_destroy(&attr);
+        }
+#else
+#error "eagle reads a thread's stack bounds on macOS and Linux only"
+#endif
+        return b;
+    }();
+    const auto frame
+        = reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0));
+    return frame > bounds.low && frame <= bounds.high ? frame - bounds.low : 0;
+}
+
 class HostPool {
 public:
     /** @brief A job: `lanes` lanes; lane `i` may start once `gate[i]` lanes are done
@@ -272,29 +332,42 @@ public:
             run_in_place(job);
             return;
         }
-        team = std::min(team, MAX_TEAM);
-        if (workers_ == 0) plan_pins();
-        while (workers_ < team - 1) {
-            start_worker(slots_.emplace_back(), workers_);
-            ++workers_;
-        }
-        job_ = &job;
-        next_.store(0, std::memory_order_relaxed);
-        done_.store(0, std::memory_order_relaxed);
-        left_.store(0, std::memory_order_relaxed);
-        const std::uint32_t gen = start_.load(std::memory_order_relaxed) + 1;
-        door_.store((std::uint64_t{ gen } << 32) | OPEN |
-                    (static_cast<std::uint64_t>(team - 1) << CAP_SHIFT), std::memory_order_release);
-        start_.store(gen, std::memory_order_seq_cst);
-        for (int k = 0; k < team - 1; ++k)   // only the team's sleepers wake; the others stay asleep
-            slots_[k].wake();
+        launch(job, std::min(team, MAX_TEAM) - 1, true);
+    }
 
-        drain(job);
-        await(done_, job.lanes);
-        const std::uint64_t closed = door_.fetch_and(~OPEN, std::memory_order_acq_rel);
-        await(left_, static_cast<std::uint32_t>(closed & JOINED_MASK));
-        job_ = nullptr;
-        busy_.store(false, std::memory_order_release);
+    /** @brief Run every lane of @p job on at most @p workers pool workers while
+     * the calling thread runs none and waits: the launch of a caller whose
+     * stack cannot hold a host body. A busy pool is waited for. Throws, naming
+     * @p stackLeft, when no worker can be started, and when the caller is a
+     * worker or inside a lane of its own launch (the pool it would hand over to
+     * is the one it is running). */
+    void hand_over(const Job& job, int workers, std::size_t stackLeft)
+    {
+        const auto refuse = [stackLeft](const char* why) {
+            throw std::runtime_error("this thread has "
+                + std::to_string(stackLeft) + " bytes of stack left, under the "
+                + std::to_string(kHostCallerStackBytes)
+                + " a host body needs, and " + why);
+        };
+        if (in_worker() || in_launch())
+            refuse("it is running a host launch already, so it cannot hand its "
+                   "lanes over");
+        for (bool idle = false;
+            !busy_.compare_exchange_weak(idle, true, std::memory_order_acquire);
+            idle = false)
+            std::this_thread::yield();
+        workers = static_cast<int>(
+            std::min<std::int64_t>({ workers, job.lanes, MAX_TEAM - 1 }));
+        if (launch(job, std::max(workers, 1), false) == 0)
+            refuse("no host worker could be started");
+    }
+
+    /** @brief True on the thread that holds the pool for its launch, also
+     * inside its own lanes. */
+    static bool& in_launch()
+    {
+        static thread_local bool flag = false;
+        return flag;
     }
 
     /** @brief How many times worker @p k woke from sleep (0 for a worker that does not exist). */
@@ -327,17 +400,60 @@ private:
 
     explicit HostPool(long pid) : owner_(pid) {}
 
+    // Runs @p job on up to @p helpers workers, and on the caller too when @p
+    // callerDrains; the caller holds busy_. Returns the helpers the launch had
+    // (fewer when a worker could not be started; none means the job did not run
+    // when the caller does not drain).
+    int launch(const Job& job, int helpers, bool callerDrains)
+    {
+        if (workers_ == 0)
+            plan_pins();
+        while (workers_ < helpers && start_worker(workers_))
+            ++workers_;
+        helpers = std::min(helpers, workers_);
+        if (helpers == 0 && !callerDrains) {
+            busy_.store(false, std::memory_order_release);
+            return 0;
+        }
+        in_launch() = true;
+        job_        = &job;
+        next_.store(0, std::memory_order_relaxed);
+        done_.store(0, std::memory_order_relaxed);
+        left_.store(0, std::memory_order_relaxed);
+        const std::uint32_t gen = start_.load(std::memory_order_relaxed) + 1;
+        door_.store((std::uint64_t{ gen } << 32) | OPEN
+                | (static_cast<std::uint64_t>(helpers) << CAP_SHIFT),
+            std::memory_order_release);
+        start_.store(gen, std::memory_order_seq_cst);
+        for (int k = 0; k < helpers;
+            ++k) // only the team's sleepers wake; the others stay asleep
+            slots_[k].wake();
+
+        if (callerDrains)
+            drain(job);
+        await(done_, job.lanes);
+        const std::uint64_t closed
+            = door_.fetch_and(~OPEN, std::memory_order_acq_rel);
+        await(left_, static_cast<std::uint32_t>(closed & JOINED_MASK));
+        job_        = nullptr;
+        in_launch() = false;
+        busy_.store(false, std::memory_order_release);
+        return helpers;
+    }
+
     // Starts worker k on a detached thread with a stack of
-    // kHostWorkerStackBytes (`std::thread` cannot state one). A thread the
-    // system will not start is a std::system_error out of the launch.
-    void start_worker(Slot& slot, int k)
+    // kHostWorkerStackBytes
+    // (`std::thread` cannot state one). False when the system will not start
+    // it: the launch goes on with the workers it has.
+    bool start_worker(int k)
     {
         struct Start {
             HostPool* pool;
             Slot* slot;
             int k;
         };
-        auto start = std::make_unique<Start>(Start{ this, &slot, k });
+        auto start
+            = std::make_unique<Start>(Start{ this, &slots_.emplace_back(), k });
         pthread_attr_t attr;
         int rc = pthread_attr_init(&attr);
         if (rc == 0) {
@@ -360,10 +476,12 @@ private:
                     start.get());
             pthread_attr_destroy(&attr);
         }
-        if (rc != 0)
-            throw std::system_error(rc, std::generic_category(),
-                "eagle could not start a host worker thread");
+        if (rc != 0) {
+            slots_.pop_back();
+            return false;
+        }
         start.release();
+        return true;
     }
 
     // One worker per physical core: lane 0 is the caller's core (never re-pinned), worker k takes the

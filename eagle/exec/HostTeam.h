@@ -108,8 +108,11 @@ struct HostTeam {
         return run_team(fn, args, part, host_max_threads(), bytesPerSample);
     }
 
-    /** @brief :func:`run` on at most @p threads threads of the process pool, whatever
-     *  the process-wide or thread-local setting (a caller that states its own count). */
+    /** @brief :func:`run` on at most @p threads threads of the process pool,
+     * whatever the process-wide or thread-local setting (a caller that states
+     * its own count). A calling thread with less than `kHostCallerStackBytes`
+     * of stack left runs no tile: it hands them all to the pool's workers and
+     * waits. */
     static std::size_t run_team(HostEntryV2 fn, void* const* args, const Partition& part,
                                 int threads, std::size_t bytesPerSample = 0) {
         if (fn == nullptr)
@@ -118,13 +121,21 @@ struct HostTeam {
         const std::int64_t tile =
             static_cast<std::int64_t>(tile_size(bytesPerSample));
         const std::int64_t ntiles = (part.count + tile - 1) / tile;
-        struct Tiles { HostEntryV2 fn; void* const* args; Partition part; std::int64_t tile, ntiles, first, grain; };
         Tiles tiles{ fn, args, part, tile, ntiles, 0, 1 };
-        const auto oneTile = [](const Tiles& s, std::int64_t t) {
-            const std::int64_t base = s.part.base + t * s.tile;
-            const std::int64_t count = (t + 1 == s.ntiles) ? (s.part.base + s.part.count - base) : s.tile;
-            s.fn(s.args, base, count, s.part.nSamples);
-        };
+        // A thread short of stack runs no tile: every tile goes to the workers,
+        // the caller waits.
+        if (const std::size_t left = detail::stack_left();
+            left < kHostCallerStackBytes) {
+            const int workers = std::max(threads, 1);
+            tiles.grain       = std::max<std::int64_t>(
+                1, ntiles / (4 * static_cast<std::int64_t>(workers)));
+            const detail::HostPool::Job job{ static_cast<std::uint32_t>(
+                                                 (ntiles + tiles.grain - 1)
+                                                 / tiles.grain),
+                nullptr, &runLane, &tiles };
+            detail::HostPool::instance().hand_over(job, workers, left);
+            return static_cast<std::size_t>(ntiles);
+        }
         // One tile or a one-thread team runs in place: no thread to wake (the wake-up is most of an N=1 launch).
         if (ntiles == 1 || threads <= 1) {
             for (std::int64_t t = 0; t < ntiles; ++t) oneTile(tiles, t);
@@ -160,18 +171,9 @@ struct HostTeam {
         tiles.first = done;
         tiles.grain = std::clamp<std::int64_t>(static_cast<std::int64_t>(HOST_LANE_US / perTile) + 1, 1,
                                                std::max<std::int64_t>(1, rest / (4 * static_cast<std::int64_t>(threads))));
-        const auto runLane = [](const void* ctx, std::uint32_t lane) {
-            const auto& s = *static_cast<const Tiles*>(ctx);
-            const std::int64_t from = s.first + lane * s.grain;
-            const std::int64_t to = std::min(s.ntiles, from + s.grain);
-            for (std::int64_t t = from; t < to; ++t) {
-                const std::int64_t base = s.part.base + t * s.tile;
-                const std::int64_t count = (t + 1 == s.ntiles) ? (s.part.base + s.part.count - base) : s.tile;
-                s.fn(s.args, base, count, s.part.nSamples);
-            }
-        };
         const std::int64_t lanes = (rest + tiles.grain - 1) / tiles.grain;
-        const detail::HostPool::Job job{ static_cast<std::uint32_t>(lanes), nullptr, runLane, &tiles };
+        const detail::HostPool::Job job{ static_cast<std::uint32_t>(lanes),
+            nullptr, &runLane, &tiles };
         detail::HostPool::instance().run(job, threads);
         return static_cast<std::size_t>(ntiles);
     }
@@ -185,15 +187,56 @@ struct HostTeam {
     /**
      * @brief Run @p fn SERIALLY over @p part — one call, one triple.
      *
-     * The correctness REFERENCE the band rows are judged against (the generator's
-     * eagle-free host runtime becomes exactly this), and the shape a
-     * legacy whole-view launch takes.
+     * The correctness REFERENCE the band rows are judged against (the
+     * generator's eagle-free host runtime becomes exactly this), and the shape
+     * a legacy whole-view launch takes. A calling thread with less than
+     * `kHostCallerStackBytes` of stack left makes the call on a pool worker and
+     * waits.
      */
     static void run_serial(HostEntryV2 fn, void* const* args, const Partition& part) {
         if (fn == nullptr)
             throw std::runtime_error("HostTeam::run_serial: null host entry");
         if (part.count <= 0) return;
+        // A thread short of stack makes its one call on a worker and waits.
+        if (const std::size_t left = detail::stack_left();
+            left < kHostCallerStackBytes) {
+            const Tiles whole{ fn, args, part, part.count, 1, 0, 1 };
+            detail::HostPool::instance().hand_over(
+                { 1, nullptr, &runLane, &whole }, 1, left);
+            return;
+        }
         fn(args, part.base, part.count, part.nSamples);
+    }
+
+private:
+    /// The tiles of one launch: lane `i` runs tiles `[first + i * grain, first
+    /// + (i + 1) * grain)`.
+    struct Tiles {
+        HostEntryV2 fn;
+        void* const* args;
+        Partition part;
+        std::int64_t tile, ntiles, first, grain;
+    };
+
+    /** @brief Run tile @p t of @p s, with its own triple. */
+    static void oneTile(const Tiles& s, std::int64_t t)
+    {
+        const std::int64_t base  = s.part.base + t * s.tile;
+        const std::int64_t count = (t + 1 == s.ntiles)
+            ? (s.part.base + s.part.count - base)
+            : s.tile;
+        s.fn(s.args, base, count, s.part.nSamples);
+    }
+
+    /** @brief Run the tiles of lane @p lane of the launch at @p ctx (a
+     * `Tiles`). */
+    static void runLane(const void* ctx, std::uint32_t lane)
+    {
+        const auto& s           = *static_cast<const Tiles*>(ctx);
+        const std::int64_t from = s.first + lane * s.grain;
+        const std::int64_t to   = std::min(s.ntiles, from + s.grain);
+        for (std::int64_t t = from; t < to; ++t)
+            oneTile(s, t);
     }
 };
 

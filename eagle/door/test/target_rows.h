@@ -54,11 +54,23 @@ typedef int32_t eg_test_index;
     .address_bytes = EG_TEST_ADDRESS_BYTES, .n_targets = 1, \
     .targets = (const struct eg_unit_target* const[]){ EG_TEST_TARGET(key_, __VA_ARGS__) }
 
-/** A unit with a "host" record (``HOST_TARGET(.entry = "f_host")``). */
-#define HOST_TARGET(...) EG_TEST_ONE_TARGET(EG_TARGET_KEY_HOST, __VA_ARGS__)
-
 #define EG_TEST_FACT(kind_, name_, ...) \
     (&(const struct eg_unit_fact){ .struct_size = sizeof(struct eg_unit_fact), .kind = kind_, .name = name_, __VA_ARGS__ })
+
+/** The stack arrays a backend built for this runtime writes its host functions within, as it states them. */
+#define EG_TEST_HOST_STACK_BYTES 2097152
+
+/** The facts of a host record: the stack its host functions were written for. */
+#define HOST_STACK_FACTS(bytes_) \
+    .n_facts = 1, .facts = (const struct eg_unit_fact* const[]){ EG_TEST_FACT(EG_FACT_NUMBER, "host_stack_bytes", .number = bytes_) }
+
+/** A "host" record, with its facts, and the members after it. */
+#define EG_TEST_HOST_RECORD(...) EG_TEST_TARGET(EG_TARGET_KEY_HOST, HOST_STACK_FACTS(EG_TEST_HOST_STACK_BYTES), __VA_ARGS__)
+
+/** A unit with a "host" record (``HOST_TARGET(.entry = "f_host")``). */
+#define HOST_TARGET(...) \
+    .address_bytes = EG_TEST_ADDRESS_BYTES, .n_targets = 1, \
+    .targets = (const struct eg_unit_target* const[]){ EG_TEST_HOST_RECORD(__VA_ARGS__) }
 
 /** The facts of a device image: its bytes' symbol, its size's symbol and its format, sorted by name. */
 #define IMAGE_FACTS(image_, size_, format_) \
@@ -74,7 +86,7 @@ typedef int32_t eg_test_index;
 #define CUDA_AND_HOST_TARGETS(cuda_, host_) \
     .address_bytes = EG_TEST_ADDRESS_BYTES, .n_targets = 2, \
     .targets = (const struct eg_unit_target* const[]){ EG_TEST_TARGET(EG_TARGET_KEY_CUDA, EG_TEST_UNPAREN cuda_), \
-        EG_TEST_TARGET(EG_TARGET_KEY_HOST, EG_TEST_UNPAREN host_) }
+        EG_TEST_HOST_RECORD(EG_TEST_UNPAREN host_) }
 
 /** A unit with a "host" record and a device image: the "cuda" record names the function and the image's facts. */
 #define HOST_AND_IMAGE_TARGETS(entry_, function_, image_, size_) \

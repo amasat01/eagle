@@ -7,6 +7,7 @@
 #include "eagle/door/Context.h"
 #include "eagle/door/device/Seam.h"
 #include "eagle/door/eg_unit_meta.h"
+#include "eagle/exec/HostPool.h"
 #include "plugin/gref_abi.h"
 
 #include <aether/emulated.h>
@@ -26,6 +27,7 @@
 #include <mutex>
 #include <numeric>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -1268,6 +1270,34 @@ struct FactRule {
 constexpr FactRule kDeviceFacts[] = { { EG_FACT_IMAGE, EG_FACT_TEXT }, { EG_FACT_IMAGE_SIZE, EG_FACT_TEXT },
     { EG_FACT_IMAGE_FORMAT, EG_FACT_NUMBER }, { EG_FACT_COMPILER, EG_FACT_TEXT }, { EG_FACT_FLAGS, EG_FACT_TEXT },
     { EG_FACT_PTX_ISA, EG_FACT_NUMBER }, { EG_FACT_PERSIST_FUNCTION, EG_FACT_TEXT }, { EG_FACT_RANGE_FUNCTION, EG_FACT_TEXT } };
+/** The one fact of the host key, stated by every host record: the most bytes of
+ * stack arrays any host function of the unit declares. The unit loads only when
+ * it equals the figure this runtime's threads are sized for. */
+constexpr const char* kHostStackFact = "host_stack_bytes";
+constexpr FactRule kHostFacts[]      = { { kHostStackFact, EG_FACT_NUMBER } };
+
+/** @brief Refuse a host record @p t that does not state the stack its host
+ * functions were written for, or states another figure than this runtime's
+ * threads are sized for: its bodies' arrays could outgrow the stack they run
+ * on. */
+void check_host_stack(const eg_unit_target& t, const std::string& at)
+{
+    const eg_unit_fact* f  = find_fact(t, kHostStackFact);
+    const std::string held = std::to_string(exec::kHostStackBytes);
+    if (f == nullptr)
+        refuse(EG_NOT_WRITTEN,
+            at + " states no '" + kHostStackFact
+                + "': it was built before this runtime's stack rule "
+                  "(its threads hold host bodies of "
+                + held
+                + " bytes of stack arrays); build it again with this runtime's "
+                  "backend");
+    if (f->number != static_cast<std::int64_t>(exec::kHostStackBytes))
+        refuse(EG_NOT_WRITTEN,
+            at + " was written for host bodies of " + std::to_string(f->number)
+                + " bytes of stack arrays; this runtime's threads hold " + held
+                + "; build it again with the matching backend");
+}
 
 /** @brief Refuse, naming it, a fact of record @p t that its key does not know, of the wrong kind or stated twice, and an
  *  image that is not whole (its size, its format and its function are all stated) or facts without an image. */
@@ -1279,9 +1309,11 @@ void check_facts(const eg_unit_target& t, bool device, const std::string& at) {
         const eg_unit_fact f = read_record(t.facts[i], at + " fact " + std::to_string(i));
         if (f.name == nullptr) refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + at + " fact " + std::to_string(i) + " has no name");
         const FactRule* rule = nullptr;
-        if (device)
-            for (const FactRule& r : kDeviceFacts)
-                if (std::strcmp(r.name, f.name) == 0) rule = &r;
+        for (const FactRule& r : device
+                ? std::span<const FactRule>(kDeviceFacts)
+                : std::span<const FactRule>(kHostFacts))
+            if (std::strcmp(r.name, f.name) == 0)
+                rule = &r;
         if (rule == nullptr) refuse(EG_NOT_WRITTEN, at + " states the fact '" + f.name + "', which this runtime does not know");
         if (f.kind != rule->kind || (f.kind == EG_FACT_TEXT && f.text == nullptr))
             refuse(EG_BAD_REQUEST, at + ": the fact '" + f.name + "' is of kind " + std::to_string(f.kind) + ", this runtime reads kind " +
@@ -1290,7 +1322,12 @@ void check_facts(const eg_unit_target& t, bool device, const std::string& at) {
             if (n == f.name) refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + at + " states the fact '" + f.name + "' twice");
         seen.push_back(f.name);
     }
-    if (!device || t.n_facts == 0) return;
+    if (!device) {
+        check_host_stack(t, at);
+        return;
+    }
+    if (t.n_facts == 0)
+        return;
     const auto number = [&](const char* name) { const eg_unit_fact* f = find_fact(t, name); return f != nullptr ? f->number : 0; };
     if (find_fact(t, EG_FACT_IMAGE) == nullptr)
         refuse(EG_BAD_REQUEST, "meta that contradicts itself: " + at + " states facts of a device image and no 'image'");
