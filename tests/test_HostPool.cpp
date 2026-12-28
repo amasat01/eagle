@@ -769,9 +769,29 @@ TEST(HostPoolTest, AFrameOutsideTheReportedStackCountsAsShort)
         << "a handler on an alternate signal stack is short";
 }
 
-TEST(HostPoolTest, TheGuardIsNotCountedAsStack)
+namespace {
+// Reads the stack left on the calling thread, then writes the lowest byte that
+// reading claims: a reading that counted the guard, or bounds that were not
+// this thread's, would put that byte past the stack and the process takes a
+// signal.
+void* writeLowestClaimedByte(void* arg)
 {
-#if defined(__linux__)
+    const std::size_t left = detail::stack_left();
+    auto* frame
+        = static_cast<volatile unsigned char*>(__builtin_frame_address(0));
+    if (left > 0)
+        frame[-static_cast<std::ptrdiff_t>(left)] = 1;
+    *static_cast<std::size_t*>(arg) = left;
+    return nullptr;
+}
+} // namespace
+
+TEST(HostPoolTest, TheStackLeftIsMemoryTheThreadCanWrite)
+{
+    // The system may give a thread a larger stack than asked (glibc reuses a
+    // cached stack up to four times the size), so the reading is bounded below
+    // by the request and checked above by writing the memory it claims, never
+    // by the request.
     constexpr std::size_t stack = 1 << 20, guard = 256 << 10;
     std::size_t left = 0;
     pthread_attr_t attr;
@@ -779,21 +799,12 @@ TEST(HostPoolTest, TheGuardIsNotCountedAsStack)
     ASSERT_EQ(pthread_attr_setstacksize(&attr, stack), 0);
     ASSERT_EQ(pthread_attr_setguardsize(&attr, guard), 0);
     pthread_t thread;
-    ASSERT_EQ(pthread_create(
-                  &thread, &attr,
-                  [](void* arg) -> void* {
-                      *static_cast<std::size_t*>(arg) = detail::stack_left();
-                      return nullptr;
-                  },
-                  &left),
-        0);
+    ASSERT_EQ(
+        pthread_create(&thread, &attr, &writeLowestClaimedByte, &left), 0);
     pthread_attr_destroy(&attr);
     pthread_join(thread, nullptr);
-    EXPECT_GT(left, 0u);
-    EXPECT_LE(left, stack - guard) << "the guard pages were counted as stack";
-#else
-    GTEST_SKIP() << "here the reported stack lies above its guard";
-#endif
+    EXPECT_GE(left, stack - 2 * guard - (64 << 10))
+        << "the reading is short of the stack the thread was made with";
 }
 
 namespace {
