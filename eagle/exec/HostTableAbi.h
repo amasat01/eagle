@@ -19,9 +19,9 @@ extern "C" {
 #define EAGLE_HOST_TABLE_BAD_RANGE                                             \
     4 /* run_range: not whole granules, or outside the samples */
 #define EAGLE_HOST_TABLE_SHORT_STACK                                           \
-    5 /* the calling thread's stack cannot hold a host body and its share      \
-         cannot go to eagle's workers (inside a parallel region, or no worker  \
-         could start); nothing ran */
+    5 /* the calling thread's stack cannot hold a host body and no eagle       \
+         worker could take its run (none could start, or the call is inside a  \
+         host launch); nothing ran */
 
 /* A table pointer is never NULL: the entries below do not check it. */
 typedef struct eagle_host_table {
@@ -32,9 +32,11 @@ typedef struct eagle_host_table {
 } eagle_host_table;
 
 /* 0 on success, else an EAGLE_HOST_TABLE_* code. Runs the whole graph once on
- * the calling thread: one thread calls it. A calling thread with under 3 MiB of
- * stack left runs no host body itself: outside a parallel region its run goes
- * to eagle's workers and it waits; inside one it gets
+ * the calling thread: one thread calls it. Every thread of a team that calls it
+ * makes a whole run of its own over the same arrays at once, a data race the
+ * table does not detect. A calling thread with under 3 MiB of stack left runs
+ * no host body itself: its run goes to eagle's workers and it waits, inside a
+ * parallel region too; when no worker can take it the call returns
  * EAGLE_HOST_TABLE_SHORT_STACK and nothing runs. */
 static inline int eagle_host_table_run(const eagle_host_table* table) { return table->run(table); }
 
@@ -75,9 +77,8 @@ static inline const char* eagle_host_table_message(int status)
           "run a sample range; use eagle_host_table_run"
         : status == EAGLE_HOST_TABLE_SHORT_STACK
         ? "eagle host table: the calling thread has under the 3 MiB of stack a "
-          "host body needs, and inside a parallel region (or with no worker "
-          "started) its share cannot go to eagle's workers; give the region's "
-          "threads a larger stack (OMP_STACKSIZE)"
+          "host body needs and no eagle worker could take its run; call it "
+          "from a thread with a larger stack"
         : status == EAGLE_HOST_TABLE_BAD_RANGE
         ? "eagle host table: the range is not whole granules, or lies outside "
           "the "

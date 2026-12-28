@@ -392,6 +392,13 @@ public:
         return flag;
     }
 
+    /** @brief Whether every worker slot has its worker (read while no launch
+     * runs): a slot without one would take the wake-ups meant for the next. */
+    bool slots_match_workers() const
+    {
+        return slots_.size() == static_cast<std::size_t>(workers_);
+    }
+
     /** @brief How many short callers sleep waiting for the pool to be free. */
     int sleeping_takers() const
     {

@@ -14,7 +14,14 @@
 
 #include "eagle/exec/HostTableAbi.h"
 
+#include <limits.h>
 #include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #define N 65536
 
@@ -107,6 +114,73 @@ static void* call_table(void* arg)
     return NULL;
 }
 
+static atomic_int go_on;
+
+static void* call_table_when_told(void* arg)
+{
+    while (!atomic_load(&go_on))
+        sched_yield();
+    return call_table(arg);
+}
+
+static void* sleep_forever(void* arg)
+{
+    (void)arg;
+    for (;;)
+        pause();
+    return NULL;
+}
+
+/* Starts sleeping threads until the system refuses one: 1 when it did (within a
+ * bound). */
+static int exhaust_threads(void)
+{
+#if defined(__linux__)
+    const struct rlimit none = { 0, 0 };
+    setrlimit(RLIMIT_NPROC,
+        &none); /* counts threads here; ignored for a privileged user */
+#endif
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, PTHREAD_STACK_MIN);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    int refused = 0;
+    for (int i = 0; i < 100000 && !refused; ++i) {
+        pthread_t thread;
+        refused = pthread_create(&thread, &attr, sleep_forever, NULL) != 0;
+    }
+    pthread_attr_destroy(&attr);
+    return refused;
+}
+
+/* In a forked child, whose pool has no worker yet: a thread of 512 KiB made
+ * before the threads run out runs @p table after, when no worker can start. The
+ * child's exit: 0 for EAGLE_HOST_TABLE_SHORT_STACK, 77 when the system refused
+ * no thread, else 1. */
+static int short_caller_with_no_worker(const eagle_host_table* table)
+{
+    fflush(NULL);
+    const pid_t pid = fork();
+    if (pid == 0) {
+        struct table_call c = { table, 0, -1 };
+        pthread_attr_t attr;
+        pthread_t thread;
+        if (pthread_attr_init(&attr) != 0
+            || pthread_attr_setstacksize(&attr, 512 * 1024) != 0
+            || pthread_create(&thread, &attr, call_table_when_told, &c) != 0)
+            _exit(1);
+        pthread_attr_destroy(&attr);
+        if (!exhaust_threads())
+            _exit(77);
+        atomic_store(&go_on, 1);
+        pthread_join(thread, NULL);
+        _exit(c.status == EAGLE_HOST_TABLE_SHORT_STACK ? 0 : 1);
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+}
+
 /* The host table of one HOST_TEAM launch of axpb_frame (y = 2x + 1), run whole
  * and over a range from a thread of 512 KiB: its body's 1 MiB array does not
  * fit there, so that thread runs none of it, and the values are the main
@@ -166,6 +240,15 @@ static void check_tables(eg_ctx* ctx, const char* path)
                 && memcmp(y_main, y_short, sizeof(y_main)) == 0,
             what);
     }
+    const int child
+        = ok ? short_caller_with_no_worker((const eagle_host_table*)table) : 1;
+    if (child == 77)
+        printf("SKIP  a short caller's table run with no worker to take it: "
+               "the system refused no thread\n");
+    else
+        row_check(child == 0,
+            "a table run from a thread of 512 KiB when no worker can start "
+            "returns EAGLE_HOST_TABLE_SHORT_STACK");
     eg_graph_free(ctx, g);
     eg_plan_free(ctx, p);
     eg_plane_free(ctx, x);

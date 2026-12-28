@@ -25,6 +25,11 @@
  * overlapping view of it shares, or nodes that count different samples make
  * the table return EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL and run nothing;
  * `eagle_host_table_run` still runs it.
+ * A calling thread with under 3 MiB of stack left (a host body may hold 2 MiB
+ * of local arrays) runs no host body of either entry itself: the run goes to
+ * eagle's host workers and the thread waits, inside a parallel region too;
+ * when no worker can take it the entry returns EAGLE_HOST_TABLE_SHORT_STACK
+ * and nothing runs.
  * The struct grew: `run` is still its first member, so an older caller is
  * unaffected, but a caller built against this header may call `run_range` and
  * `range_granule` only on a table made by an eagle that has them.

@@ -53,6 +53,9 @@ using namespace eagle::exec::detail;
 
 namespace {
 
+// Runs @p body on a new thread made with @p stack bytes of stack, and joins it.
+void onThreadOf(std::size_t stack, const std::function<void()>& body);
+
 // Ends the process when a row outlives its deadline: a hang is a failure, never a stall.
 class Deadline {
 public:
@@ -205,21 +208,26 @@ TEST(HostPoolTest, ATeamOfOneGivesThePoolBitsOfAFloatingPointBlockSum)
 
 TEST(HostPoolTest, TheFloorKeepsLightStagesInPlace)
 {
-    Deadline deadline(60);
-    Threads threads(4);
-    Fork light(9, 1, 0), heavy(9, 1, 20000), wide(1, 10000, 2000);
-    HostStage lightStage(light.branches(1), true), heavyStage(heavy.branches(1), true),
-              wideStage(wide.branches(1), false);
-    for (HostStage* s : { &lightStage, &heavyStage, &wideStage }) {
-        EXPECT_EQ(s->lanes(), 1);   // launch 1 runs in place
-        s->run();
-        s->run();
-        s->run();
-    }
-    EXPECT_EQ(lightStage.lanes(), 1);
-    EXPECT_GT(heavyStage.lanes(), 1);
-    EXPECT_GT(wideStage.lanes(), 1);   // a compute-heavy node is cut by its cost, not by bytes alone
-    EXPECT_LE(heavyStage.lanes(), 4);
+    // the caller runs stages in place here: on a thread of a stated stack
+    onThreadOf(8 << 20, [&] {
+        Deadline deadline(60);
+        Threads threads(4);
+        Fork light(9, 1, 0), heavy(9, 1, 20000), wide(1, 10000, 2000);
+        HostStage lightStage(light.branches(1), true),
+            heavyStage(heavy.branches(1), true),
+            wideStage(wide.branches(1), false);
+        for (HostStage* s : { &lightStage, &heavyStage, &wideStage }) {
+            EXPECT_EQ(s->lanes(), 1); // launch 1 runs in place
+            s->run();
+            s->run();
+            s->run();
+        }
+        EXPECT_EQ(lightStage.lanes(), 1);
+        EXPECT_GT(heavyStage.lanes(), 1);
+        EXPECT_GT(wideStage.lanes(),
+            1); // a compute-heavy node is cut by its cost, not by bytes alone
+        EXPECT_LE(heavyStage.lanes(), 4);
+    });
 }
 
 namespace {
@@ -260,28 +268,37 @@ std::size_t threadsOfLaunch(HostStage& stage)
 
 TEST(HostPoolTest, AHeavyStageIsSharedFromItsFirstLaunch)
 {
-    Deadline deadline(60);
-    Threads threads(4);
-    void* spin = &spin;
-    for (const bool tasks : { false, true }) {
-        HostStage stage = noteStage(tasks, true, spin);
-        EXPECT_GT(threadsOfLaunch(stage), 1u) << "tasks=" << tasks << " launch 1";
-        EXPECT_GT(threadsOfLaunch(stage), 1u) << "tasks=" << tasks << " launch 2";
-        EXPECT_GT(stage.lanes(), 1) << "tasks=" << tasks;
-    }
+    // the caller runs stages in place here: on a thread of a stated stack
+    onThreadOf(8 << 20, [&] {
+        Deadline deadline(60);
+        Threads threads(4);
+        void* spin = &spin;
+        for (const bool tasks : { false, true }) {
+            HostStage stage = noteStage(tasks, true, spin);
+            EXPECT_GT(threadsOfLaunch(stage), 1u)
+                << "tasks=" << tasks << " launch 1";
+            EXPECT_GT(threadsOfLaunch(stage), 1u)
+                << "tasks=" << tasks << " launch 2";
+            EXPECT_GT(stage.lanes(), 1) << "tasks=" << tasks;
+        }
+    });
 }
 
 TEST(HostPoolTest, ACheapStageNeverLeavesTheCaller)
 {
-    Deadline deadline(60);
-    Threads threads(4);
-    void* spin = nullptr;
-    for (const bool tasks : { false, true }) {
-        HostStage stage = noteStage(tasks, false, spin);
-        for (int launch = 1; launch <= 4; ++launch)
-            EXPECT_EQ(threadsOfLaunch(stage), 1u) << "tasks=" << tasks << " launch " << launch;
-        EXPECT_EQ(stage.lanes(), 1);
-    }
+    // the caller runs stages in place here: on a thread of a stated stack
+    onThreadOf(8 << 20, [&] {
+        Deadline deadline(60);
+        Threads threads(4);
+        void* spin = nullptr;
+        for (const bool tasks : { false, true }) {
+            HostStage stage = noteStage(tasks, false, spin);
+            for (int launch = 1; launch <= 4; ++launch)
+                EXPECT_EQ(threadsOfLaunch(stage), 1u)
+                    << "tasks=" << tasks << " launch " << launch;
+            EXPECT_EQ(stage.lanes(), 1);
+        }
+    });
 }
 
 namespace {
@@ -303,18 +320,25 @@ void noteRange(void* const* params, std::int64_t base, std::int64_t count, std::
 
 TEST(HostPoolTest, AHeavyNodeIsCutIntoTilesNotPackets)
 {
-    Deadline deadline(60);
-    Threads threads(4);
-    const std::int64_t n = 1 << 14;
-    std::vector<double> out(n);
-    HostStage stage({ HostBranch{ { &noteRange, { out.data() }, { Partition::whole(n) } } } }, false);
-    stage.run();   // launch 1: in place, cold
-    stage.run();   // launch 2: in place, measured
-    ASSERT_GT(stage.lanes(), 1);
-    g_smallest_call.store(n);
-    stage.run();
-    // sized for a lane per packet, the tiles would be one packet (8 samples) each
-    EXPECT_GE(g_smallest_call.load(), std::min<std::int64_t>(256, n / physical_cores()));
+    // the caller runs stages in place here: on a thread of a stated stack
+    onThreadOf(8 << 20, [&] {
+        Deadline deadline(60);
+        Threads threads(4);
+        const std::int64_t n = 1 << 14;
+        std::vector<double> out(n);
+        HostStage stage({ HostBranch{ { &noteRange, { out.data() },
+                            { Partition::whole(n) } } } },
+            false);
+        stage.run(); // launch 1: in place, cold
+        stage.run(); // launch 2: in place, measured
+        ASSERT_GT(stage.lanes(), 1);
+        g_smallest_call.store(n);
+        stage.run();
+        // sized for a lane per packet, the tiles would be one packet (8
+        // samples) each
+        EXPECT_GE(g_smallest_call.load(),
+            std::min<std::int64_t>(256, n / physical_cores()));
+    });
 }
 
 namespace {
@@ -350,13 +374,21 @@ void worthAWake(void* const*, std::int64_t, std::int64_t, std::int64_t)
 
 TEST(HostPoolTest, AStageWorthAWakeTakesItsWholeBudget)
 {
-    Deadline deadline(60);
-    Threads threads(4);
-    std::vector<HostBranch> branches;
-    for (int k = 0; k < 9; ++k) branches.push_back(HostBranch{ { &worthAWake, {}, { Partition::whole(1) } } });
-    HostStage stage(std::move(branches), true);
-    for (int launch = 0; launch < 3; ++launch) stage.run();
-    EXPECT_EQ(stage.lanes(), host_max_threads());   // 120 us is past 2 * HOST_FLOOR_US: not the 3 that us / floor gives
+    // the caller runs stages in place here: on a thread of a stated stack
+    onThreadOf(8 << 20, [&] {
+        Deadline deadline(60);
+        Threads threads(4);
+        std::vector<HostBranch> branches;
+        for (int k = 0; k < 9; ++k)
+            branches.push_back(
+                HostBranch{ { &worthAWake, { }, { Partition::whole(1) } } });
+        HostStage stage(std::move(branches), true);
+        for (int launch = 0; launch < 3; ++launch)
+            stage.run();
+        EXPECT_EQ(stage.lanes(),
+            host_max_threads()); // 120 us is past 2 * HOST_FLOOR_US: not the 3
+                                 // that us / floor gives
+    });
 }
 
 namespace {
@@ -611,11 +643,14 @@ TEST(HostPoolTest, EveryWorkerHasTheStatedStack)
 TEST(HostPoolTest, EveryWorkerRunsABodyWithAMebibyteLocalArray)
 {
     Deadline deadline(60);
-    constexpr int team = 8;
-    const auto touched = perWorker(&touchMebibyte, team);
-    ASSERT_EQ(touched.size(), static_cast<std::size_t>(team - 1));
-    for (const auto& [worker, bytes] : touched)
-        EXPECT_EQ(bytes, std::size_t{ 1 } << 20);
+    onThreadOf(8 << 20,
+        [] { // the caller runs a lane too: on a thread of a stated stack
+            constexpr int team = 8;
+            const auto touched = perWorker(&touchMebibyte, team);
+            ASSERT_EQ(touched.size(), static_cast<std::size_t>(team - 1));
+            for (const auto& [worker, bytes] : touched)
+                EXPECT_EQ(bytes, std::size_t{ 1 } << 20);
+        });
 }
 
 namespace {
@@ -727,19 +762,19 @@ TEST(HostPoolTest, AThreadShortOfStackRunsNoTileItselfOnEveryPath)
     });
 }
 
-TEST(HostPoolTest, TheMainThreadAndAFourMebibyteThreadStillRunTiles)
+TEST(HostPoolTest, AThreadOfFourOrEightMebibytesStillRunsTiles)
 {
     Deadline deadline(60);
-    bool same = false;
     const Path alone{ "a team of one", 64, 1, 0, false };
-    EXPECT_EQ(runPath(alone, same),
-        std::set<std::thread::id>{ std::this_thread::get_id() });
-    EXPECT_TRUE(same);
-    onThreadOf(4 << 20, [&] {
-        EXPECT_EQ(runPath(alone, same),
-            std::set<std::thread::id>{ std::this_thread::get_id() });
-        EXPECT_TRUE(same);
-    });
+    for (const std::size_t stack :
+        { std::size_t{ 4 } << 20, std::size_t{ 8 } << 20 })
+        onThreadOf(stack, [&] {
+            bool same = false;
+            EXPECT_EQ(runPath(alone, same),
+                std::set<std::thread::id>{ std::this_thread::get_id() })
+                << "a thread of " << stack << " bytes handed its tiles over";
+            EXPECT_TRUE(same);
+        });
 }
 
 namespace {
@@ -752,22 +787,24 @@ void noteStackLeft(int)
 
 TEST(HostPoolTest, AFrameOutsideTheReportedStackCountsAsShort)
 {
-    EXPECT_GE(detail::stack_left(),
-        kHostCallerStackBytes); // the main thread; its bounds are now read
-    std::vector<char> alternate(1 << 16);
-    stack_t ss{ }, old{ };
-    ss.ss_sp   = alternate.data();
-    ss.ss_size = alternate.size();
-    ASSERT_EQ(sigaltstack(&ss, &old), 0);
-    struct sigaction on{ }, before{ };
-    on.sa_handler = &noteStackLeft;
-    on.sa_flags   = SA_ONSTACK;
-    ASSERT_EQ(sigaction(SIGUSR1, &on, &before), 0);
-    raise(SIGUSR1);
-    sigaction(SIGUSR1, &before, nullptr);
-    sigaltstack(&old, nullptr);
-    EXPECT_EQ(g_left_on_signal.load(), 0u)
-        << "a handler on an alternate signal stack is short";
+    onThreadOf(8 << 20, [] {
+        EXPECT_GE(detail::stack_left(),
+            kHostCallerStackBytes); // this thread; its bounds are now read
+        std::vector<char> alternate(1 << 16);
+        stack_t ss{ }, old{ };
+        ss.ss_sp   = alternate.data();
+        ss.ss_size = alternate.size();
+        ASSERT_EQ(sigaltstack(&ss, &old), 0);
+        struct sigaction on{ }, before{ };
+        on.sa_handler = &noteStackLeft;
+        on.sa_flags   = SA_ONSTACK;
+        ASSERT_EQ(sigaction(SIGUSR1, &on, &before), 0);
+        raise(SIGUSR1);
+        sigaction(SIGUSR1, &before, nullptr);
+        sigaltstack(&old, nullptr);
+        EXPECT_EQ(g_left_on_signal.load(), 0u)
+            << "a handler on an alternate signal stack is short";
+    });
 }
 
 namespace {
@@ -931,9 +968,16 @@ TEST(HostPoolTest, AShortCallerWaitingForABusyPoolSleepsUntilItIsFree)
             HostTeam::run_serial(&spinTiles, args, Partition::whole(64));
         });
     });
-    while (pool.sleeping_takers() == 0)
-        std::this_thread::yield(); // the short caller sleeps; it does not spin
-    EXPECT_EQ(pool.sleeping_takers(), 1);
+    // The short caller spins the pool's own bound, then sleeps: a million
+    // yields of this thread are far past that bound, so one that still spins
+    // fails here.
+    constexpr long kYields = 1000000;
+    long yields            = 0;
+    for (; pool.sleeping_takers() == 0 && yields < kYields; ++yields)
+        std::this_thread::yield();
+    EXPECT_EQ(pool.sleeping_takers(), 1)
+        << "the short caller did not sleep within " << kYields
+        << " yields: it spins";
     EXPECT_EQ(got[1], -1.0) << "the short caller ran while the pool was busy";
     g_free_the_pool.store(true);
     holder.join();
@@ -950,7 +994,8 @@ TEST(HostPoolTest, AFailedAllocationInALaunchLeavesThePoolUsable)
     EXPECT_EQ(
         WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status), 0)
         << "2: a later launch did not get its team, 3: no launch failed, 4: a "
-           "short caller's hand-over failed";
+           "short caller's hand-over failed, 5: a failed launch left a slot "
+           "without its worker";
 }
 
 namespace {
