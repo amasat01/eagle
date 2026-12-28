@@ -1315,7 +1315,7 @@ void check_figure_symbol(
         + "' is not a data object of 8 bytes";
 #if defined(__linux__)
     Dl_info info;
-    const ElfW(Sym)* entry = nullptr;
+    ElfW(Sym)* entry = nullptr;
     if (::dladdr1(
             address, &info, reinterpret_cast<void**>(&entry), RTLD_DL_SYMENT)
             == 0
