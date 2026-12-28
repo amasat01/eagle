@@ -18,6 +18,10 @@ extern "C" {
          count different samples; use run */
 #define EAGLE_HOST_TABLE_BAD_RANGE                                             \
     4 /* run_range: not whole granules, or outside the samples */
+#define EAGLE_HOST_TABLE_SHORT_STACK                                           \
+    5 /* the calling thread's stack cannot hold a host body and its share      \
+         cannot go to eagle's workers (inside a parallel region, or no worker  \
+         could start); nothing ran */
 
 /* A table pointer is never NULL: the entries below do not check it. */
 typedef struct eagle_host_table {
@@ -27,17 +31,22 @@ typedef struct eagle_host_table {
     long long (*range_granule)(const struct eagle_host_table*);
 } eagle_host_table;
 
-/* 0 on success, else an EAGLE_HOST_TABLE_* code. Runs the whole graph once on the calling thread: one thread calls it. */
+/* 0 on success, else an EAGLE_HOST_TABLE_* code. Runs the whole graph once on
+ * the calling thread: one thread calls it. A calling thread with under 3 MiB of
+ * stack left runs no host body itself: outside a parallel region its run goes
+ * to eagle's workers and it waits; inside one it gets
+ * EAGLE_HOST_TABLE_SHORT_STACK and nothing runs. */
 static inline int eagle_host_table_run(const eagle_host_table* table) { return table->run(table); }
 
 /* 0 on success, else an EAGLE_HOST_TABLE_* code. Runs every node of every stage
- * on the CALLING thread over the samples [base, base + count) only, with no
- * OpenMP construct: several threads may call it at once on disjoint ranges.
- * `base` must be a multiple of the range granule and the range must end on a
- * granule boundary or at the last sample, else EAGLE_HOST_TABLE_BAD_RANGE and
- * nothing runs. A table with a node that reads or writes rows of other
- * samples, or whose nodes count different samples, refuses with
- * EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL and nothing runs. */
+ * on the CALLING thread (on one of eagle's workers, while it waits, when the
+ * thread has under 3 MiB of stack left) over the samples [base, base + count)
+ * only, with no OpenMP construct: several threads may call it at once on
+ * disjoint ranges. `base` must be a multiple of the range granule and the range
+ * must end on a granule boundary or at the last sample, else
+ * EAGLE_HOST_TABLE_BAD_RANGE and nothing runs. A table with a node that reads
+ * or writes rows of other samples, or whose nodes count different samples,
+ * refuses with EAGLE_HOST_TABLE_NOT_SAMPLE_LOCAL and nothing runs. */
 static inline int eagle_host_table_run_range(
     const eagle_host_table* table, long long base, long long count)
 {
@@ -64,6 +73,11 @@ static inline const char* eagle_host_table_message(int status)
         ? "eagle host table: a node of the table reads or writes rows of other "
           "samples, or its nodes count different samples, so the table cannot "
           "run a sample range; use eagle_host_table_run"
+        : status == EAGLE_HOST_TABLE_SHORT_STACK
+        ? "eagle host table: the calling thread has under the 3 MiB of stack a "
+          "host body needs, and inside a parallel region (or with no worker "
+          "started) its share cannot go to eagle's workers; give the region's "
+          "threads a larger stack (OMP_STACKSIZE)"
         : status == EAGLE_HOST_TABLE_BAD_RANGE
         ? "eagle host table: the range is not whole granules, or lies outside "
           "the "

@@ -10,6 +10,7 @@
 
 #include "eagle/exec/HostPool.h"
 #include "eagle/exec/HostSchedule.h"
+#include "eagle/exec/HostTable.h"
 #include "eagle/exec/HostTeam.h"
 
 #include <algorithm>
@@ -805,6 +806,151 @@ TEST(HostPoolTest, TheStackLeftIsMemoryTheThreadCanWrite)
     pthread_join(thread, nullptr);
     EXPECT_GE(left, stack - 2 * guard - (64 << 10))
         << "the reading is short of the stack the thread was made with";
+}
+
+namespace {
+// The schedule and table runs of one branch of one node: `spinTiles` over @p n
+// samples into @p spin.
+std::vector<HostBranch> spinBranches(Spin& spin, std::int64_t n)
+{
+    return { HostBranch{
+        HostBranchNode{ &spinTiles, { &spin }, { Partition::whole(n) } } } };
+}
+
+// Runs @p run, which writes through spinTiles into @p got, and says whether a
+// thread other than the caller ran it with the values of one serial call.
+void expectHandedOver(const char* what, const std::function<void()>& run,
+    const std::vector<double>& got, long work)
+{
+    {
+        std::lock_guard<std::mutex> lock(g_ran_mu);
+        g_ran.clear();
+    }
+    run();
+    std::set<std::thread::id> ran;
+    {
+        std::lock_guard<std::mutex> lock(g_ran_mu);
+        ran = g_ran;
+    }
+    std::vector<double> want(got.size());
+    Spin reference{ want.data(), work };
+    void* args[1] = { &reference };
+    spinTiles(args, 0, static_cast<std::int64_t>(want.size()), 0);
+    EXPECT_EQ(ran.count(std::this_thread::get_id()), 0u)
+        << what << ": the short caller ran a body";
+    EXPECT_FALSE(ran.empty()) << what << ": no thread ran a body";
+    EXPECT_EQ(got, want) << what << ": the values differ from one serial call";
+}
+} // namespace
+
+TEST(HostPoolTest, AShortCallerHandsEveryScheduleAndTableRunToTheWorkers)
+{
+    Deadline deadline(120);
+    onThreadOf(512 * 1024, [] {
+        const std::int64_t n
+            = 40 * static_cast<std::int64_t>(HostTeam::tile_size());
+        std::vector<double> got(n);
+        Spin spin{ got.data(), 200 };
+        const std::vector<HostBranch> branches = spinBranches(spin, n);
+        expectHandedOver(
+            "runHostBranches", [&] { runHostBranches(branches); }, got,
+            spin.work);
+        expectHandedOver(
+            "runHostStage", [&] { runHostStage(branches); }, got, spin.work);
+        HostStage stage(branches, false);
+        for (int launch = 0; launch < 3; ++launch) // cold, measured, then sized
+            expectHandedOver(
+                "a HostStage launch", [&] { stage.run(); }, got, spin.work);
+        expectHandedOver(
+            "a table run outside a region",
+            [&] { runHostStageShared(branches); }, got, spin.work);
+        expectHandedOver(
+            "a table range", [&] { runHostStageRange(branches, 0, n); }, got,
+            spin.work);
+    });
+}
+
+#ifdef _OPENMP
+TEST(HostPoolTest, InsideARegionAShortCallerOfATableIsRefusedByName)
+{
+    Deadline deadline(60);
+    onThreadOf(512 * 1024, [] {
+        std::vector<double> got(64, -1.0);
+        Spin spin{ got.data(), 0 };
+        const std::vector<HostBranch> branches = spinBranches(spin, 64);
+        std::string refusal;
+        {
+            std::lock_guard<std::mutex> lock(g_ran_mu);
+            g_ran.clear();
+        }
+#pragma omp parallel num_threads(1)
+        {
+            try {
+                runHostStageShared(branches);
+            } catch (const HostStackShort& e) {
+                refusal = e.what();
+            }
+        }
+        EXPECT_NE(refusal.find("bytes of stack left, under the 3145728 a host "
+                               "body needs, and it is inside a "
+                               "parallel region"),
+            std::string::npos)
+            << refusal;
+        EXPECT_NE(refusal.find("OMP_STACKSIZE"), std::string::npos) << refusal;
+        EXPECT_TRUE(g_ran.empty()) << "a refused table run ran a body";
+    });
+}
+#endif
+
+namespace {
+std::atomic<bool> g_free_the_pool{ false };
+std::atomic<int> g_holding{ 0 };
+void holdThePool(const void*, std::uint32_t)
+{
+    g_holding.fetch_add(1);
+    while (!g_free_the_pool.load())
+        std::this_thread::yield();
+}
+} // namespace
+
+TEST(HostPoolTest, AShortCallerWaitingForABusyPoolSleepsUntilItIsFree)
+{
+    Deadline deadline(60);
+    HostPool& pool = HostPool::instance();
+    g_free_the_pool.store(false);
+    g_holding.store(0);
+    const HostPool::Job hold{ 2, nullptr, &holdThePool, nullptr };
+    std::thread holder([&] { pool.run(hold, 2); });
+    while (g_holding.load() == 0)
+        std::this_thread::yield(); // the pool is busy with the holder's launch
+    std::vector<double> got(64, -1.0);
+    std::thread waiter([&] {
+        onThreadOf(512 * 1024, [&] {
+            Spin spin{ got.data(), 0 };
+            void* args[1] = { &spin };
+            HostTeam::run_serial(&spinTiles, args, Partition::whole(64));
+        });
+    });
+    while (pool.sleeping_takers() == 0)
+        std::this_thread::yield(); // the short caller sleeps; it does not spin
+    EXPECT_EQ(pool.sleeping_takers(), 1);
+    EXPECT_EQ(got[1], -1.0) << "the short caller ran while the pool was busy";
+    g_free_the_pool.store(true);
+    holder.join();
+    waiter.join();
+    EXPECT_EQ(pool.sleeping_takers(), 0);
+    EXPECT_NE(got[1], -1.0)
+        << "the short caller's launch did not run once the pool was free";
+}
+
+TEST(HostPoolTest, AFailedAllocationInALaunchLeavesThePoolUsable)
+{
+    const int status = std::system(
+        (std::string("\"") + HOST_POOL_ALLOC_PROBE + "\"").c_str());
+    EXPECT_EQ(
+        WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status), 0)
+        << "2: a later launch did not get its team, 3: no launch failed, 4: a "
+           "short caller's hand-over failed";
 }
 
 namespace {

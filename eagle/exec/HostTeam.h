@@ -124,8 +124,7 @@ struct HostTeam {
         Tiles tiles{ fn, args, part, tile, ntiles, 0, 1 };
         // A thread short of stack runs no tile: every tile goes to the workers,
         // the caller waits.
-        if (const std::size_t left = detail::stack_left();
-            left < kHostCallerStackBytes) {
+        if (const auto left = detail::stack_short()) {
             const int workers = std::max(threads, 1);
             tiles.grain       = std::max<std::int64_t>(
                 1, ntiles / (4 * static_cast<std::int64_t>(workers)));
@@ -133,7 +132,7 @@ struct HostTeam {
                                                  (ntiles + tiles.grain - 1)
                                                  / tiles.grain),
                 nullptr, &runLane, &tiles };
-            detail::HostPool::instance().hand_over(job, workers, left);
+            detail::HostPool::instance().hand_over(job, workers, *left);
             return static_cast<std::size_t>(ntiles);
         }
         // One tile or a one-thread team runs in place: no thread to wake (the wake-up is most of an N=1 launch).
@@ -198,11 +197,10 @@ struct HostTeam {
             throw std::runtime_error("HostTeam::run_serial: null host entry");
         if (part.count <= 0) return;
         // A thread short of stack makes its one call on a worker and waits.
-        if (const std::size_t left = detail::stack_left();
-            left < kHostCallerStackBytes) {
+        if (const auto left = detail::stack_short()) {
             const Tiles whole{ fn, args, part, part.count, 1, 0, 1 };
             detail::HostPool::instance().hand_over(
-                { 1, nullptr, &runLane, &whole }, 1, left);
+                { 1, nullptr, &runLane, &whole }, 1, *left);
             return;
         }
         fn(args, part.base, part.count, part.nSamples);

@@ -40,6 +40,7 @@
 #include <deque>
 #include <fstream>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -81,6 +82,13 @@ inline constexpr std::size_t kHostFrameAllowanceBytes = std::size_t{ 1 } << 20;
  * launch from a thread with less runs none of its lanes on that thread. */
 inline constexpr std::size_t kHostCallerStackBytes
     = kHostStackBytes + kHostFrameAllowanceBytes;
+
+/** @brief A launch from a thread whose stack cannot hold a host body that
+ * cannot hand its bodies to the pool's workers: no worker could be started, it
+ * is a launch nested in another, or the thread is inside a parallel region. */
+struct HostStackShort : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
 
 static_assert(kHostWorkerStackBytes >= kHostCallerStackBytes,
     "a pool worker holds any host body it runs");
@@ -270,11 +278,11 @@ inline std::size_t stack_left()
         pthread_attr_t attr;
         if (pthread_getattr_np(self, &attr) == 0) {
             void* addr       = nullptr;
-            std::size_t size = 0, guard = 0;
-            if (pthread_attr_getstack(&attr, &addr, &size) == 0
-                && pthread_attr_getguardsize(&attr, &guard) == 0) {
-                // The reported size includes the guard at the low end.
-                b.low  = reinterpret_cast<std::uintptr_t>(addr) + guard;
+            std::size_t size = 0;
+            if (pthread_attr_getstack(&attr, &addr, &size) == 0) {
+                // glibc reports the stack above its guard (the guard is not in
+                // the size), and a stack the caller gave has no guard.
+                b.low  = reinterpret_cast<std::uintptr_t>(addr);
                 b.high = reinterpret_cast<std::uintptr_t>(addr) + size;
             }
             pthread_attr_destroy(&attr);
@@ -287,6 +295,26 @@ inline std::size_t stack_left()
     const auto frame
         = reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0));
     return frame > bounds.low && frame <= bounds.high ? frame - bounds.low : 0;
+}
+
+/** @brief The one check a launch of host bodies makes before its own thread
+ * runs one: the stack left on the calling thread when it is under
+ * kHostCallerStackBytes, else nothing (the thread may run host bodies). */
+inline std::optional<std::size_t> stack_short()
+{
+    const std::size_t left = stack_left();
+    if (left < kHostCallerStackBytes)
+        return left;
+    return std::nullopt;
+}
+
+/** @brief Why a thread with @p stackLeft bytes left runs no host body. */
+inline std::string stack_short_words(std::size_t stackLeft, const char* why)
+{
+    return "this thread has " + std::to_string(stackLeft)
+        + " bytes of stack left, under the "
+        + std::to_string(kHostCallerStackBytes) + " a host body needs, and "
+        + why;
 }
 
 class HostPool {
@@ -344,18 +372,12 @@ public:
     void hand_over(const Job& job, int workers, std::size_t stackLeft)
     {
         const auto refuse = [stackLeft](const char* why) {
-            throw std::runtime_error("this thread has "
-                + std::to_string(stackLeft) + " bytes of stack left, under the "
-                + std::to_string(kHostCallerStackBytes)
-                + " a host body needs, and " + why);
+            throw HostStackShort(stack_short_words(stackLeft, why));
         };
         if (in_worker() || in_launch())
             refuse("it is running a host launch already, so it cannot hand its "
                    "lanes over");
-        for (bool idle = false;
-            !busy_.compare_exchange_weak(idle, true, std::memory_order_acquire);
-            idle = false)
-            std::this_thread::yield();
+        take_waiting();
         workers = static_cast<int>(
             std::min<std::int64_t>({ workers, job.lanes, MAX_TEAM - 1 }));
         if (launch(job, std::max(workers, 1), false) == 0)
@@ -368,6 +390,12 @@ public:
     {
         static thread_local bool flag = false;
         return flag;
+    }
+
+    /** @brief How many short callers sleep waiting for the pool to be free. */
+    int sleeping_takers() const
+    {
+        return sleeping_takers_.load(std::memory_order_seq_cst);
     }
 
     /** @brief How many times worker @p k woke from sleep (0 for a worker that does not exist). */
@@ -406,15 +434,23 @@ private:
     // when the caller does not drain).
     int launch(const Job& job, int helpers, bool callerDrains)
     {
+        // Every exit frees the pool, a failed allocation included. A lane does
+        // not throw, so no exit leaves a published job running.
+        struct Release {
+            HostPool& pool;
+            ~Release()
+            {
+                in_launch() = false;
+                pool.release();
+            }
+        } const release{ *this };
         if (workers_ == 0)
             plan_pins();
         while (workers_ < helpers && start_worker(workers_))
             ++workers_;
         helpers = std::min(helpers, workers_);
-        if (helpers == 0 && !callerDrains) {
-            busy_.store(false, std::memory_order_release);
+        if (helpers == 0 && !callerDrains)
             return 0;
-        }
         in_launch() = true;
         job_        = &job;
         next_.store(0, std::memory_order_relaxed);
@@ -435,10 +471,38 @@ private:
         const std::uint64_t closed
             = door_.fetch_and(~OPEN, std::memory_order_acq_rel);
         await(left_, static_cast<std::uint32_t>(closed & JOINED_MASK));
-        job_        = nullptr;
-        in_launch() = false;
-        busy_.store(false, std::memory_order_release);
+        job_ = nullptr;
         return helpers;
+    }
+
+    // Frees the pool and wakes the short callers asleep waiting for it.
+    void release()
+    {
+        busy_.store(false, std::memory_order_seq_cst);
+        if (sleeping_takers_.load(std::memory_order_seq_cst) > 0)
+            busy_.notify_all();
+    }
+
+    // Takes the pool for a short caller: spins HOST_SPIN_US like a worker, then
+    // sleeps until a launch frees it.
+    void take_waiting()
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        const auto spin
+            = std::chrono::duration<double, std::micro>(HOST_SPIN_US);
+        for (unsigned k = 1;; ++k) {
+            bool idle = false;
+            if (busy_.compare_exchange_weak(
+                    idle, true, std::memory_order_acquire))
+                return;
+            detail::cpu_relax();
+            if ((k & 63) == 0 && std::chrono::steady_clock::now() - t0 > spin) {
+                sleeping_takers_.fetch_add(1, std::memory_order_seq_cst);
+                if (busy_.load(std::memory_order_seq_cst))
+                    busy_.wait(true, std::memory_order_acquire);
+                sleeping_takers_.fetch_sub(1, std::memory_order_seq_cst);
+            }
+        }
     }
 
     // Starts worker k on a detached thread with a stack of
@@ -452,8 +516,10 @@ private:
             Slot* slot;
             int k;
         };
-        auto start
-            = std::make_unique<Start>(Start{ this, &slots_.emplace_back(), k });
+        // allocated before the slot, so a failed allocation leaves no slot
+        // without a worker
+        auto start  = std::make_unique<Start>(Start{ this, nullptr, k });
+        start->slot = &slots_.emplace_back();
         pthread_attr_t attr;
         int rc = pthread_attr_init(&attr);
         if (rc == 0) {
@@ -598,6 +664,7 @@ private:
     std::atomic<std::uint64_t> door_{ 0 };  // gen << 32 | OPEN | cap << 15 | joined
     std::atomic<std::uint32_t> start_{ 0 }, next_{ 0 }, done_{ 0 }, left_{ 0 };
     std::atomic<int> sync_sleepers_{ 0 };
+    std::atomic<int> sleeping_takers_{ 0 };
 };
 
 }  // namespace detail

@@ -936,6 +936,8 @@ struct GraphTable {
             try {
                 exec::runHostStageRange(b->stage, base, count);
                 status = EAGLE_HOST_TABLE_OK;
+            } catch (const exec::HostStackShort&) {
+                status = EAGLE_HOST_TABLE_SHORT_STACK;
             } catch (...) {
                 status = EAGLE_HOST_TABLE_FAILED;
             }
@@ -954,6 +956,8 @@ struct GraphTable {
             try {
                 exec::runHostStageShared(b->stage);
                 status = EAGLE_HOST_TABLE_OK;
+            } catch (const exec::HostStackShort&) {
+                status = EAGLE_HOST_TABLE_SHORT_STACK;
             } catch (...) {
                 status = EAGLE_HOST_TABLE_FAILED;
             }

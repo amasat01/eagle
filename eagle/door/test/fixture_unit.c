@@ -114,6 +114,7 @@ struct fixture_mirror {
 };
 
 EG_FIXTURE_EXPORT void axpb_host(void* const* params, int64_t base, int64_t count, int64_t n);
+EG_FIXTURE_EXPORT void axpb_frame_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void wait_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void tick_host(void* const* params, int64_t base, int64_t count, int64_t n);
 EG_FIXTURE_EXPORT void scat_host(void* const* params, int64_t base, int64_t count, int64_t n);
@@ -212,6 +213,14 @@ void axpb_host(void* const* params, int64_t base, int64_t count, int64_t n) {
     const double b = *(const double*)params[3];
     (void)n;
     for (int64_t i = base; i < base + count; ++i) y[i] = a * x[i] + AXPB_B_FACTOR * b;
+}
+
+/* axpb with a 1 MiB local array written end to end before it runs: on a thread whose stack cannot hold it the
+ * process takes a signal at the first write past the stack. */
+void axpb_frame_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+    volatile unsigned char frame[(size_t)1 << 20];
+    for (size_t i = sizeof frame; i-- > 0;) frame[i] = (unsigned char)i;
+    axpb_host(params, base, count, n);
 }
 
 /* The entries of the group units: the call's range is a range of groups, and lane l of group g gets 1000 * g + the number of lanes of
@@ -1284,6 +1293,10 @@ static const struct eg_unit_meta unit_axpb_host_fact = {
     EG_TEST_ONE_TARGET(EG_TARGET_KEY_HOST, .entry = "axpb_host", .n_facts = 1,
         .facts = (const struct eg_unit_fact* const[]){ EG_TEST_FACT(EG_FACT_TEXT, EG_FACT_COMPILER, .text = "cc") }),
     .body = &body, .launch = &launch };
+/* axpb whose host body holds a 1 MiB local array */
+static const struct eg_unit_meta unit_axpb_frame = {
+    .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_frame", .digest = DIGEST(0x59), .pattern = EG_PATTERN_PURE,
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "axpb_frame_host"), .body = &body, .launch = &launch };
 /* axpb whose "host" record states another stack figure than this runtime's, states none, and states it as text */
 static const struct eg_unit_meta unit_axpb_stack_other = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_stack_other", .digest = DIGEST(0x55), .pattern = EG_PATTERN_PURE,
@@ -2966,7 +2979,7 @@ static const struct eg_unit_meta* const units[] = { &unit_axpb, &unit_wait,
     &unit_cell_reserved, &unit_vecs_nn_other, &unit_vecs_idx64,
     &unit_dispatch_reserved, &unit_realisation_count,
     &unit_steps_without_finish, &unit_targets_missing, &unit_cuda_only,
-    &unit_cuda_only_width, &unit_axpb_host_folds, &unit_axpb_host_fact, &unit_axpb_stack_other, &unit_axpb_stack_none, &unit_axpb_stack_text,
+    &unit_cuda_only_width, &unit_axpb_host_folds, &unit_axpb_host_fact, &unit_axpb_frame, &unit_axpb_stack_other, &unit_axpb_stack_none, &unit_axpb_stack_text,
     &unit_axpb_host_size, &unit_sg_cls, &unit_sg_k0, &unit_sg_k1, &unit_sgf,
     &unit_sgr_k0, &unit_sgr_k1, &unit_sgm_k0, &unit_sgm_k1, &unit_sgv_k0,
     &unit_sgv_k1, &unit_whs, &unit_whsr, &unit_whonce, &unit_whfill,

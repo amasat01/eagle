@@ -12,6 +12,8 @@
  */
 #include "row_util.h"
 
+#include "eagle/exec/HostTableAbi.h"
+
 #include <pthread.h>
 
 #define N 65536
@@ -91,6 +93,86 @@ static eg_status run_on_thread(struct launch* l, size_t stack)
     return l->status;
 }
 
+struct table_call {
+    const eagle_host_table* table;
+    int range; /* run_range over the whole run, else run */
+    int status;
+};
+
+static void* call_table(void* arg)
+{
+    struct table_call* c = arg;
+    c->status            = c->range ? eagle_host_table_run_range(c->table, 0, N)
+                                    : eagle_host_table_run(c->table);
+    return NULL;
+}
+
+/* The host table of one HOST_TEAM launch of axpb_frame (y = 2x + 1), run whole
+ * and over a range from a thread of 512 KiB: its body's 1 MiB array does not
+ * fit there, so that thread runs none of it, and the values are the main
+ * thread's. */
+static void check_tables(eg_ctx* ctx, const char* path)
+{
+    eg_unit* unit = row_unit(ctx, path, "axpb_frame", 0x59);
+    for (int32_t i = 0; i < N; ++i)
+        y_main[i] = -1.0;
+    struct launch on_main
+        = { ctx, unit, EG_STRUCTURE_HOST_TEAM, y_main, EG_BAD_REQUEST };
+    if (unit != NULL)
+        run_axpb(&on_main);
+    row_check(unit != NULL && on_main.status == EG_OK && y_main[1] == 1.5,
+        "a host body with a 1 MiB local array runs from the main thread");
+    struct row_tensor ty, tx;
+    eg_plane* y         = row_plane(ctx, &ty, y_short, N, kDLFloat, 64);
+    eg_plane* x         = row_plane(ctx, &tx, xa, N, kDLFloat, 64);
+    eg_plane* planes[2] = { y, x };
+    eg_plan* p = unit && y && x ? row_plan(ctx, unit, EG_STRUCTURE_HOST_TEAM, N)
+                                : NULL;
+    const int32_t plane_slots[2] = { 0, 1 }, uniform_slots[2] = { 2, 3 };
+    const eg_value_kind kinds[2] = { EG_VALUE_REAL, EG_VALUE_REAL };
+    const eg_value values[2]     = { { .r = 2.0 }, { .r = 1.0 } };
+    struct eg_bind_desc d;
+    memset(&d, 0, sizeof(d));
+    d.struct_size = sizeof(d);
+    d.n_planes = 2, d.plane_slots = plane_slots, d.planes = planes;
+    d.n_uniforms = 2, d.uniform_slots = uniform_slots, d.uniform_kinds = kinds,
+    d.uniform_values  = values;
+    eg_graph* g       = NULL;
+    const void* table = NULL;
+    const int ok      = p && eg_bind(ctx, p, &d) == EG_OK
+        && eg_record_begin(ctx) == EG_OK && eg_launch(ctx, p, NULL) == EG_OK
+        && eg_record_end(ctx, NULL, &g) == EG_OK
+        && eg_graph_host_table(ctx, g, &table) == EG_OK && table != NULL;
+    const char* names[2] = { "run", "run_range" };
+    for (int range = 0; range < 2; ++range) {
+        for (int32_t i = 0; i < N; ++i)
+            y_short[i] = -2.0;
+        struct table_call c = { (const eagle_host_table*)table, range, -1 };
+        pthread_attr_t attr;
+        pthread_t thread;
+        if (pthread_attr_init(&attr) != 0)
+            break;
+        const int made = ok && pthread_attr_setstacksize(&attr, 512 * 1024) == 0
+            && pthread_create(&thread, &attr, call_table, &c) == 0;
+        pthread_attr_destroy(&attr);
+        if (made)
+            pthread_join(thread, NULL);
+        char what[200];
+        snprintf(what, sizeof(what),
+            "the host table's %s from a thread of 512 KiB runs a body of a 1 "
+            "MiB array and gives the main thread's values",
+            names[range]);
+        row_check(made && c.status == EAGLE_HOST_TABLE_OK
+                && memcmp(y_main, y_short, sizeof(y_main)) == 0,
+            what);
+    }
+    eg_graph_free(ctx, g);
+    eg_plan_free(ctx, p);
+    eg_plane_free(ctx, x);
+    eg_plane_free(ctx, y);
+    eg_unit_free(ctx, unit);
+}
+
 int main(int argc, char** argv)
 {
     if (argc != 2) {
@@ -152,6 +234,7 @@ int main(int argc, char** argv)
             what);
     }
     eg_unit_free(ctx, axpb);
+    check_tables(ctx, argv[1]);
     eg_ctx_free(ctx);
     printf("host_stack_test: %d failed\n", row_failures);
     return row_failures != 0;

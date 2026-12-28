@@ -164,6 +164,12 @@ inline HostPlan lowerTiles(const std::vector<HostBranch>& branches, std::int64_t
 
 inline void runPlan(const HostPlan& plan, std::int64_t team) {
     const HostPool::Job job = plan.job();
+    if (const auto left = stack_short()) { // the caller runs no lane: they all
+                                           // go to the workers
+        HostPool::instance().hand_over(
+            job, static_cast<int>(std::max<std::int64_t>(team, 1)), *left);
+        return;
+    }
     team = std::min<std::int64_t>(team, plan.width);
     if (team <= 1) HostPool::run_in_place(job);
     else HostPool::instance().run(job, static_cast<int>(team));
@@ -224,6 +230,16 @@ public:
     }
 
     void run() {
+        if (const auto left = detail::stack_short()) { // a short caller runs no
+                                                       // lane, timed or not
+            const detail::HostPlan whole = items_ > 1
+                ? detail::HostPlan{ }
+                : detail::lowerBranches(branches_);
+            const detail::HostPlan& plan = items_ > 1 ? plan_ : whole;
+            detail::HostPool::instance().hand_over(
+                plan.job(), std::max(1, host_max_threads()), *left);
+            return;
+        }
         int state = state_.load(std::memory_order_acquire);
         if (state == READY) {
             if (cap_ <= 1) { runInPlace(); return; }    // one lane: the team setting cannot matter

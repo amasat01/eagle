@@ -531,6 +531,17 @@ target_compile_definitions(host_noomp_probe PRIVATE $<TARGET_PROPERTY:aether::ae
 add_dependencies(eagle_tests host_noomp_probe)
 target_compile_definitions(eagle_tests PRIVATE HOST_NOOMP_PROBE="$<TARGET_FILE:host_noomp_probe>")
 
+# host_pool_alloc_probe fails one allocation inside a pool launch: it replaces the global operator new, so it is a
+# program of its own that a row of test_HostPool.cpp runs as a child process.
+add_executable(host_pool_alloc_probe ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/host_pool_alloc_probe.cpp)
+target_include_directories(host_pool_alloc_probe PRIVATE ../)
+target_compile_features(host_pool_alloc_probe PRIVATE cxx_std_23)
+target_compile_options(host_pool_alloc_probe PRIVATE -Wall -Wextra -Wpedantic -include raptor_facts.h)
+target_include_directories(host_pool_alloc_probe SYSTEM PRIVATE $<TARGET_PROPERTY:aether::aether,INTERFACE_INCLUDE_DIRECTORIES>)
+target_compile_definitions(host_pool_alloc_probe PRIVATE $<TARGET_PROPERTY:aether::aether,INTERFACE_COMPILE_DEFINITIONS>)
+add_dependencies(eagle_tests host_pool_alloc_probe)
+target_compile_definitions(eagle_tests PRIVATE HOST_POOL_ALLOC_PROBE="$<TARGET_FILE:host_pool_alloc_probe>")
+
 # ---------------------------------------------------------------------------
 # A CPU-plugin fixture: a hand-written host plugin `.so` (ABI-only, no eagle /
 # CUDA) that test_HostPlugin.cpp dlopen's. Built only in CPP mode (the
