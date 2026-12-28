@@ -113,92 +113,96 @@ struct fixture_mirror {
     int32_t device_type, device_id;
 };
 
-EG_FIXTURE_EXPORT void axpb_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void axpb_frame_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void wait_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void tick_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void scat_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void scatp_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void winners_host(void* const* params, int64_t base, int64_t count, int64_t n);
+EG_FIXTURE_EXPORT void axpb_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void axpb_rows_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void axpb_huge_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void axpb_kind_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void axpb_narrow_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void axpb_bare_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void wait_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void tick_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void scat_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void scatp_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void winners_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
 EG_FIXTURE_EXPORT int64_t fixture_acc_samples;
 int64_t fixture_acc_samples;
-EG_FIXTURE_EXPORT void spans_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void mix2_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void widesum_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void prefixsum_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void vecw_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void vecr_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void oncea_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void onceb_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void keysb_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void winw_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void winr_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void actrow_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void count1_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void count1_other_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void count3_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void count1a_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void count3a_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void countA_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void countAa_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void count1i_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void count1ia_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void samples_host(void* const* params, int64_t base, int64_t count, int64_t n);
+EG_FIXTURE_EXPORT void spans_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void mix2_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void widesum_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void prefixsum_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void vecw_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void vecr_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void oncea_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void onceb_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void keysb_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void winw_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void winr_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void actrow_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void count1_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void count1_other_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void count3_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void count1a_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void count3a_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void countA_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void countAa_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void count1i_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void count1ia_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void samples_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
 EG_FIXTURE_EXPORT void unif_host(
-    void* const* params, int64_t base, int64_t count, int64_t n);
+    void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
 EG_FIXTURE_EXPORT void unif32_host(
-    void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void prefix_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void samples64_host(void* const* params, int64_t base, int64_t count, int64_t n);
+    void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void prefix_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void samples64_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
 EG_FIXTURE_EXPORT void samples_stray_host(
-    void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void vecs_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void count1g_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void grp_count_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void grp_cols_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void grp_rows_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void grp_planed_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void grp_work_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void grp_key_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void widemul_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void gath_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void boxed_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void shr_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void cells_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void cellpos_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void keyed_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void keyed__fold_acc_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void sg_cls_host(void* const* params, int64_t base, int64_t count, int64_t n);
+    void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void vecs_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void count1g_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void grp_count_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void grp_cols_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void grp_rows_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void grp_planed_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void grp_work_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void grp_key_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void widemul_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void gath_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void boxed_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void shr_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void cells_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void cellpos_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void keyed_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void keyed__fold_acc_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void sg_cls_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
 EG_FIXTURE_EXPORT void whb_host(
-    void* const* params, int64_t base, int64_t count, int64_t n);
+    void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
 EG_FIXTURE_EXPORT void whi_host(
-    void* const* params, int64_t base, int64_t count, int64_t n);
+    void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
 EG_FIXTURE_EXPORT void whs_host(
-    void* const* params, int64_t base, int64_t count, int64_t n);
+    void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
 EG_FIXTURE_EXPORT void whsr_host(
-    void* const* params, int64_t base, int64_t count, int64_t n);
+    void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
 EG_FIXTURE_EXPORT void sgw_k0_host(
-    void* const* params, int64_t base, int64_t count, int64_t n);
+    void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
 EG_FIXTURE_EXPORT void sgw_k1_host(
-    void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void sg_k0_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void sg_k1_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void sgr_k0_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void sgr_k1_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void sgm_k0_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void sgm_k1_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void sgv_k0_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void sgv_k1_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void sgf_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void dg_k0_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void dg_k1_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void dg_sweep_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void dgs_sweep_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void dgf_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void sga_cls_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void sga_k0_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void sga_k1_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EG_FIXTURE_EXPORT void sga_host(void* const* params, int64_t base, int64_t count, int64_t n);
+    void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void sg_k0_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void sg_k1_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void sgr_k0_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void sgr_k1_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void sgm_k0_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void sgm_k1_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void sgv_k0_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void sgv_k1_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void sgf_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void dg_k0_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void dg_k1_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void dg_sweep_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void dgs_sweep_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void dgf_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void sga_cls_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void sga_k0_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void sga_k1_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_FIXTURE_EXPORT void sga_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
 EG_FIXTURE_EXPORT const struct eg_library_meta* eg_unit_library_meta(void);
 
 /* Lanes of a partial last group a count1g launch was handed (the entry skips them). */
@@ -206,7 +210,9 @@ EG_FIXTURE_EXPORT int64_t fixture_past_n;
 EG_FIXTURE_EXPORT int64_t fixture_box_threads;
 int64_t fixture_past_n;
 
-void axpb_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(axpb_host, 0)
+void axpb_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     double* y = (double*)((const struct fixture_handle*)params[0])->data;
     const double* x = (const double*)((const struct fixture_handle*)params[1])->data;
     const double a = *(const double*)params[2];
@@ -215,12 +221,49 @@ void axpb_host(void* const* params, int64_t base, int64_t count, int64_t n) {
     for (int64_t i = base; i < base + count; ++i) y[i] = a * x[i] + AXPB_B_FACTOR * b;
 }
 
-/* axpb with a 1 MiB local array written end to end before it runs: on a thread whose stack cannot hold it the
- * process takes a signal at the first write past the stack. */
-void axpb_frame_host(void* const* params, int64_t base, int64_t count, int64_t n) {
-    volatile unsigned char frame[(size_t)1 << 20];
-    for (size_t i = sizeof frame; i-- > 0;) frame[i] = (unsigned char)i;
-    axpb_host(params, base, count, n);
+/* The scratch of axpb_rows: 1 MiB, every byte written from the last to the first before the tile's values go through its
+ * first row, so a body handed less (or no scratch) takes a signal or writes wrong values. */
+#define AXPB_ROWS_BYTES ((uint64_t)1 << 20)
+EG_TEST_HOST_SCRATCH_EXPORT(axpb_rows_host, AXPB_ROWS_BYTES)
+void axpb_rows_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    volatile unsigned char* bytes = (volatile unsigned char*)scratch;
+    for (size_t i = AXPB_ROWS_BYTES; i-- > 0;) bytes[i] = (unsigned char)i;
+    double* row = (double*)scratch;
+    double* y = (double*)((const struct fixture_handle*)params[0])->data;
+    const double* x = (const double*)((const struct fixture_handle*)params[1])->data;
+    const double a = *(const double*)params[2];
+    const double b = *(const double*)params[3];
+    (void)n;
+    for (int64_t at = base; at < base + count;) {    /* in rows of at most a scratch's worth of doubles */
+        const int64_t len = base + count - at < (int64_t)(AXPB_ROWS_BYTES / sizeof(double)) ? base + count - at : (int64_t)(AXPB_ROWS_BYTES / sizeof(double));
+        for (int64_t i = 0; i < len; ++i) row[i] = a * x[at + i] + AXPB_B_FACTOR * b;
+        for (int64_t i = 0; i < len; ++i) y[at + i] = row[i];
+        at += len;
+    }
+}
+
+/* The scratch of axpb_huge: more than any address space maps, so the system refuses every reservation of it. */
+#define AXPB_HUGE_BYTES ((uint64_t)1 << 62)
+EG_TEST_HOST_SCRATCH_EXPORT(axpb_huge_host, AXPB_HUGE_BYTES)
+void axpb_huge_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    axpb_host(params, base, count, n, scratch);
+}
+
+/* axpb from a library whose scratch figure for it is code, and one whose figure is 4 bytes. */
+EG_FIXTURE_EXPORT void axpb_kind_host_scratch_bytes(void);
+void axpb_kind_host_scratch_bytes(void) {}
+void axpb_kind_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    axpb_host(params, base, count, n, scratch);
+}
+EG_FIXTURE_EXPORT const uint32_t axpb_narrow_host_scratch_bytes;
+const uint32_t axpb_narrow_host_scratch_bytes = 0;
+void axpb_narrow_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    axpb_host(params, base, count, n, scratch);
+}
+
+/* axpb from a library that exports no scratch figure for it. */
+void axpb_bare_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    axpb_host(params, base, count, n, scratch);
 }
 
 /* The entries of the group units: the call's range is a range of groups, and lane l of group g gets 1000 * g + the number of lanes of
@@ -228,7 +271,9 @@ void axpb_frame_host(void* const* params, int64_t base, int64_t count, int64_t n
 static double* grp_out(void* const* params) { return (double*)((const struct fixture_handle*)params[2])->data; }
 
 /* Groups of 8 consecutive lanes; the last may be partial. */
-void grp_count_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(grp_count_host, 0)
+void grp_count_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     double* y = grp_out(params);
     for (int64_t g = base; g < base + count; ++g) {
         const int64_t first = g * 8, size = n - first < 8 ? n - first : 8;
@@ -237,7 +282,9 @@ void grp_count_host(void* const* params, int64_t base, int64_t count, int64_t n)
 }
 
 /* One group per row of a grid of 4 columns: the lanes along the trailing axis, which are consecutive. */
-void grp_cols_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(grp_cols_host, 0)
+void grp_cols_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     double* y = grp_out(params);
     (void)n;
     for (int64_t g = base; g < base + count; ++g)
@@ -245,7 +292,9 @@ void grp_cols_host(void* const* params, int64_t base, int64_t count, int64_t n) 
 }
 
 /* One group per column of a grid of 4 columns: the lanes along the leading axis, 4 apart. */
-void grp_rows_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(grp_rows_host, 0)
+void grp_rows_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     double* y = grp_out(params);
     const int64_t rows = n / 4;
     for (int64_t g = base; g < base + count; ++g)
@@ -255,7 +304,9 @@ void grp_rows_host(void* const* params, int64_t base, int64_t count, int64_t n) 
 /* Groups of 8 consecutive lanes whose scratch is the plane eagle makes (the LOOKUP slot 4): group g keeps its lanes' values at 8 * g on. Each lane
  * stores 100 * g + its rank there, and then reads it back into y with 0.001 times the plane's length added, so a test sees the slice of every
  * group and the length the plane was made with. */
-void grp_planed_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(grp_planed_host, 0)
+void grp_planed_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     double* y = grp_out(params);
     const struct fixture_handle* plane = (const struct fixture_handle*)params[4];
     double* scr = (double*)plane->data;
@@ -269,7 +320,9 @@ void grp_planed_host(void* const* params, int64_t base, int64_t count, int64_t n
 /* Groups of 8 consecutive lanes with a scratch plane (the LOOKUP slot 4) and the work array of a reduce (the LOOKUP slot 5), both made by the
  * runtime: each lane stores 100 * g + its rank in the first and 1000 * g + 2 * its rank in the second, and reads both back into y with 0.001
  * times the work plane's length added. */
-void grp_work_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(grp_work_host, 0)
+void grp_work_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     double* y = grp_out(params);
     const struct fixture_handle* plane = (const struct fixture_handle*)params[4];
     const struct fixture_handle* work = (const struct fixture_handle*)params[5];
@@ -288,7 +341,9 @@ void grp_work_host(void* const* params, int64_t base, int64_t count, int64_t n) 
 /* One group per key: the lanes of key g are order[starts[g]] up to order[starts[g + 1]] (the LOOKUP slots 4 and 5 eagle makes), in sample order. Lane r
  * of the run gets 1000 * (the fold of x over the run's lanes up to and including it, f = 3 * f + x) + the sum of x over the whole run, so a test
  * reads from the plane both a group-wide result and the sample order inside a key. */
-void grp_key_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(grp_key_host, 0)
+void grp_key_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     double* y = grp_out(params);
     const double* x = (const double*)((const struct fixture_handle*)params[0])->data;
     const int32_t* order = (const int32_t*)((const struct fixture_handle*)params[4])->data;
@@ -313,7 +368,9 @@ static double* mirror_at(const struct fixture_mirror* m, int64_t j, int64_t i) {
     return m->data + j * (int64_t)m->comp_stride + i * (int64_t)m->sample_stride;
 }
 
-void vecw_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(vecw_host, 0)
+void vecw_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     const struct fixture_mirror* cross = (const struct fixture_mirror*)params[0];
     const double* x = (const double*)((const struct fixture_handle*)params[1])->data;
     (void)n;
@@ -321,7 +378,9 @@ void vecw_host(void* const* params, int64_t base, int64_t count, int64_t n) {
         for (int64_t j = 0; j < VEC_WIDTH; ++j) *mirror_at(cross, j, i) = (double)(j + 1) * x[i] + (double)j;
 }
 
-void vecr_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(vecr_host, 0)
+void vecr_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     double* y = (double*)((const struct fixture_handle*)params[0])->data;
     const struct fixture_mirror* cross = (const struct fixture_mirror*)params[1];
     (void)n;
@@ -333,21 +392,27 @@ void vecr_host(void* const* params, int64_t base, int64_t count, int64_t n) {
 }
 
 /* "oncesplit": stage "oncea" doubles x into y per sample; stage "onceb" runs once and stores the sample count plus 100 into t[0]. */
-void oncea_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(oncea_host, 0)
+void oncea_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     double* y = (double*)((const struct fixture_handle*)params[0])->data;
     const double* x = (const double*)((const struct fixture_handle*)params[1])->data;
     (void)n;
     for (int64_t i = base; i < base + count; ++i) y[i] = 2.0 * x[i];
 }
 
-void onceb_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(onceb_host, 0)
+void onceb_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     double* t = (double*)((const struct fixture_handle*)params[0])->data;
     (void)base, (void)count;
     t[0] = (double)n + 100.0;
 }
 
 /* "keyssplit": stage "keysb" ranges over the 4 keys and stores 10 * key + the key count into t[key]. */
-void keysb_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(keysb_host, 0)
+void keysb_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     double* t = (double*)((const struct fixture_handle*)params[0])->data;
     for (int64_t k = base; k < base + count; ++k) t[k] = 10.0 * (double)k + (double)n;
 }
@@ -363,7 +428,9 @@ typedef uint32_t win_word;
 #endif
 
 /* The team stage: one serial call over every sample; a key outside [0, WIN_KEYS) scatters nothing. */
-void winw_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(winw_host, 0)
+void winw_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     const double* x = (const double*)((const struct fixture_handle*)params[0])->data;
     win_word* win = (win_word*)((const struct fixture_handle*)params[1])->data;
     (void)n;
@@ -373,7 +440,9 @@ void winw_host(void* const* params, int64_t base, int64_t count, int64_t n) {
     }
 }
 
-void winr_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(winr_host, 0)
+void winr_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     double* y = (double*)((const struct fixture_handle*)params[0])->data;
     const win_word* win = (const win_word*)((const struct fixture_handle*)params[1])->data;
     (void)n;
@@ -384,7 +453,9 @@ void winr_host(void* const* params, int64_t base, int64_t count, int64_t n) {
 }
 
 /* "actrow": adds 1 to w[map[t]] for each position t it is given (an active set, no finish). */
-void actrow_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(actrow_host, 0)
+void actrow_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     double* w = (double*)((const struct fixture_handle*)params[0])->data;
     const int32_t* map = (const int32_t*)((const struct fixture_handle*)params[1])->data;
     (void)n;
@@ -394,7 +465,9 @@ void actrow_host(void* const* params, int64_t base, int64_t count, int64_t n) {
 /* "wait": raises the entered flag y[1], then spins until the caller raises the
  * release flag y[0] (or ten seconds pass). The two flags are the handshake with
  * another thread, so each is read and written atomically. */
-void wait_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(wait_host, 0)
+void wait_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     double* y  = (double*)((const struct fixture_handle*)params[0])->data;
     double one = 1.0;
     struct timespec t0, t;
@@ -430,10 +503,13 @@ static void scat_claim(int64_t* cell, int64_t slot, int64_t index) {
         ((double*)acc->data)[k] += ((const double*)val->data)[i] * ((const double*)tbl->data)[j];                               \
     }
 
-void scat_host(void* const* params, int64_t base, int64_t count, int64_t n) { SCAT_BODY(1) }
+EG_TEST_HOST_SCRATCH_EXPORT(scat_host, 0)
+void scat_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) { (void)scratch; SCAT_BODY(1) }
 
 /* The winner pass of a minimum in sample order: an unsigned minimum of sample numbers, exact in any arrival order. */
-void winners_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(winners_host, 0)
+void winners_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     const struct fixture_handle *val = params[0], *key = params[1], *best = params[2], *win = params[3], *tag = params[4];
     (void)n;
     for (int64_t i = base; i < base + count; ++i) {
@@ -446,12 +522,16 @@ void winners_host(void* const* params, int64_t base, int64_t count, int64_t n) {
         }
     }
 }
-void scatp_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(scatp_host, 0)
+void scatp_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     fixture_acc_samples = (int64_t)((const struct fixture_handle*)params[3])->samples;    /* what an unchecked unit sees as its accumulate target's length */
     SCAT_BODY(0)
 }
 
-void tick_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(tick_host, 0)
+void tick_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)base;
     (void)count;
     (void)n;
@@ -473,7 +553,9 @@ __attribute__((destructor)) static void fixture_unload(void) {
 int64_t fixture_spans[64];
 int64_t fixture_span_n;
 
-void spans_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(spans_host, 0)
+void spans_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)params;
     (void)n;
     fixture_spans[2 * fixture_span_n] = base;
@@ -506,18 +588,24 @@ static void count_steps(void* const* params, int64_t base, int64_t count, int st
     count_steps_w(params, base, count, steps, map, 1, (int)sizeof(eg_test_address));
 }
 
-void count1_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(count1_host, 0)
+void count1_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)n;
     count_steps(params, base, count, 1, NULL);
 }
 
 /* count1 whose finished counter is of the other address width's type (count1_counter_other). */
-void count1_other_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(count1_other_host, 0)
+void count1_other_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)n;
     count_steps_w(params, base, count, 1, NULL, 1, EG_TEST_ADDRESS_BYTES == 8 ? 4 : 8);
 }
 
-void mix2_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(mix2_host, 0)
+void mix2_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     const double* limit = (const double*)((const struct fixture_handle*)params[1])->data;
     const char* mask = (const char*)((const struct fixture_handle*)params[2])->data;
     uint32_t* mix_a = (uint32_t*)((const struct fixture_handle*)params[4])->data;
@@ -531,46 +619,62 @@ void mix2_host(void* const* params, int64_t base, int64_t count, int64_t n) {
     count_steps(params, base, count, 1, NULL);
 }
 
-void count3_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(count3_host, 0)
+void count3_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)n;
     count_steps(params, base, count, 3, NULL);
 }
 
-void count1a_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(count1a_host, 0)
+void count1a_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)n;
     count_steps(params, base, count, 1, (const int32_t*)((const struct fixture_handle*)params[4])->data);
 }
 
-void count3a_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(count3a_host, 0)
+void count3a_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)n;
     count_steps(params, base, count, 3, (const int32_t*)((const struct fixture_handle*)params[4])->data);
 }
 
-void countA_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(countA_host, 0)
+void countA_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)n;
     count_steps(params, base, count, (int)*(const eg_test_index*)((const struct fixture_handle*)params[4])->data, NULL);
 }
 
-void countAa_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(countAa_host, 0)
+void countAa_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)n;
     count_steps(params, base, count, (int)*(const eg_test_index*)((const struct fixture_handle*)params[4])->data,
                 (const int32_t*)((const struct fixture_handle*)params[5])->data);
 }
 
 /* The int32-mask variants of count1 and count1a. */
-void count1i_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(count1i_host, 0)
+void count1i_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)n;
     count_steps_w(params, base, count, 1, NULL, 4, (int)sizeof(eg_test_address));
 }
 
-void count1ia_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(count1ia_host, 0)
+void count1ia_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)n;
     count_steps_w(params, base, count, 1, (const int32_t*)((const struct fixture_handle*)params[4])->data, 4, (int)sizeof(eg_test_address));
 }
 
 /* An active set over groups of 5 lanes: thread t serves lane map[t / 5] * 5 + t % 5; a lane past n is skipped. */
 enum { GROUP = 5 };
-void count1g_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(count1g_host, 0)
+void count1g_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     double* k = (double*)((const struct fixture_handle*)params[0])->data;
     const double* limit = (const double*)((const struct fixture_handle*)params[1])->data;
     char* mask = (char*)((const struct fixture_handle*)params[2])->data;
@@ -591,7 +695,9 @@ void count1g_host(void* const* params, int64_t base, int64_t count, int64_t n) {
     }
 }
 
-void widesum_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(widesum_host, 0)
+void widesum_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     double* y = (double*)((const struct fixture_handle*)params[0])->data;
     const struct fixture_handle* theta = (const struct fixture_handle*)params[1];
     (void)n;
@@ -606,7 +712,9 @@ void widesum_host(void* const* params, int64_t base, int64_t count, int64_t n) {
 }
 
 /* Wide planes of 3 rows: wo[r][i] = 2 * wi[r][i] + r; y[i] records both handles' extents. */
-void widemul_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(widemul_host, 0)
+void widemul_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     const struct fixture_handle* wo = (const struct fixture_handle*)params[0];
     const struct fixture_handle* wi = (const struct fixture_handle*)params[1];
     double* y = (double*)((const struct fixture_handle*)params[2])->data;
@@ -619,7 +727,9 @@ void widemul_host(void* const* params, int64_t base, int64_t count, int64_t n) {
 }
 
 /* A gathered 2x2 matrix of m columns: y[i] = M00 + 10 M01 + 100 M10 + 1000 M11 at column i % m. */
-void gath_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(gath_host, 0)
+void gath_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     double* y = (double*)((const struct fixture_handle*)params[0])->data;
     const struct fixture_mirror* m = (const struct fixture_mirror*)params[1];
     (void)n;
@@ -633,7 +743,9 @@ void gath_host(void* const* params, int64_t base, int64_t count, int64_t n) {
 
 /* A thread box (4 lanes 3 apart): thread th serves lanes (th / 3) * 12 + th % 3 + 3 j, j < 4, below n: y = 2x + 1. */
 int64_t fixture_box_threads;
-void boxed_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(boxed_host, 0)
+void boxed_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     double* y = (double*)((const struct fixture_handle*)params[0])->data;
     const double* x = (const double*)((const struct fixture_handle*)params[1])->data;
     __atomic_fetch_add(&fixture_box_threads, count, __ATOMIC_RELAXED);
@@ -645,7 +757,9 @@ void boxed_host(void* const* params, int64_t base, int64_t count, int64_t n) {
 }
 
 /* A shared parameter plane read flat: y = x * A[0] + A[3]. */
-void shr_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(shr_host, 0)
+void shr_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     double* y = (double*)((const struct fixture_handle*)params[0])->data;
     const double* x = (const double*)((const struct fixture_handle*)params[1])->data;
     const double* a = (const double*)((const struct fixture_handle*)params[2])->data;
@@ -655,7 +769,9 @@ void shr_host(void* const* params, int64_t base, int64_t count, int64_t n) {
 
 /* Index sets: thread t serves sample map[t] (samples) or sample t (prefix): y[sample] = 2 * x[sample] + 1. */
 /* thread t serves sample t: tot[t / 4] sums the samples of its row that ran; params tot, tot_c, x, count */
-void prefixsum_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(prefixsum_host, 0)
+void prefixsum_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     double* tot = (double*)((const struct fixture_handle*)params[0])->data;
     double* comp = (double*)((const struct fixture_handle*)params[1])->data;
     const double* x = (const double*)((const struct fixture_handle*)params[2])->data;
@@ -667,7 +783,9 @@ void prefixsum_host(void* const* params, int64_t base, int64_t count, int64_t n)
 }
 
 /* rows of 4 samples: tot[r] = min of x, mx[r] = max of x; params tot, mx, x */
-void cells_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(cells_host, 0)
+void cells_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     double* tot = (double*)((const struct fixture_handle*)params[0])->data;
     double* mx = (double*)((const struct fixture_handle*)params[1])->data;
     const double* x = (const double*)((const struct fixture_handle*)params[2])->data;
@@ -682,7 +800,9 @@ void cells_host(void* const* params, int64_t base, int64_t count, int64_t n) {
 
 /* rows of 4 samples of a minimum with its position: lo[r] and at[r] hold the smallest non-NaN x of the row, lo_comp[r] and at_comp[r] the sample
  * that has it (the first of equals; n when every x of the row is NaN); params lo, at, x, lo_comp, at_comp */
-void cellpos_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(cellpos_host, 0)
+void cellpos_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     double* lo = (double*)((const struct fixture_handle*)params[0])->data;
     double* at = (double*)((const struct fixture_handle*)params[1])->data;
     const double* x = (const double*)((const struct fixture_handle*)params[2])->data;
@@ -700,7 +820,9 @@ void cellpos_host(void* const* params, int64_t base, int64_t count, int64_t n) {
 }
 
 /* acc[i / 4] += x[i], acc_c[i / 4] += 0.5; the fold: acc += acc_c, acc_c = 0.125 over the target's slots; params acc, acc_c, x */
-void keyed_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(keyed_host, 0)
+void keyed_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     double* acc = (double*)((const struct fixture_handle*)params[0])->data;
     double* comp = (double*)((const struct fixture_handle*)params[1])->data;
     const double* x = (const double*)((const struct fixture_handle*)params[2])->data;
@@ -708,14 +830,18 @@ void keyed_host(void* const* params, int64_t base, int64_t count, int64_t n) {
     for (int64_t i = base; i < base + count; ++i) acc[i / 4] += x[i], comp[i / 4] += 0.5;
 }
 
-void keyed__fold_acc_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(keyed__fold_acc_host, 0)
+void keyed__fold_acc_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     double* acc = (double*)((const struct fixture_handle*)params[0])->data;
     double* comp = (double*)((const struct fixture_handle*)params[1])->data;
     (void)n;
     for (int64_t i = base; i < base + count; ++i) acc[i] += comp[i], comp[i] = 0.125;
 }
 
-void samples_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(samples_host, 0)
+void samples_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     double* y = (double*)((const struct fixture_handle*)params[0])->data;
     const double* x = (const double*)((const struct fixture_handle*)params[1])->data;
     const int32_t* map = (const int32_t*)((const struct fixture_handle*)params[2])->data;
@@ -737,9 +863,11 @@ void samples_host(void* const* params, int64_t base, int64_t count, int64_t n) {
 
 /* samples whose check names a slot the unit does not have (it has 5): a sample
  * outside the plane claims slot 7. */
+EG_TEST_HOST_SCRATCH_EXPORT(samples_stray_host, 0)
 void samples_stray_host(
-    void* const* params, int64_t base, int64_t count, int64_t n)
+    void* const* params, int64_t base, int64_t count, int64_t n, void* scratch)
 {
+    (void)scratch;
     const int32_t* map
         = (const int32_t*)((const struct fixture_handle*)params[2])->data;
     const int64_t samples
@@ -756,7 +884,9 @@ void samples_stray_host(
  * thread t writes out[t] = 2 * map[t] + 1. The map is read as a number, never
  * as a place in a plane, so no read of it can leave a plane (the unit is
  * checked all the same, as every index set's is). */
-void samples64_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(samples64_host, 0)
+void samples64_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     double* out = (double*)((const struct fixture_handle*)params[0])->data;
     const int64_t* map = (const int64_t*)((const struct fixture_handle*)params[1])->data;
     (void)n;
@@ -766,8 +896,10 @@ void samples64_host(void* const* params, int64_t base, int64_t count, int64_t n)
 /* The uniforms a unit holds, as the wire bytes the door stored for them, one
  * 64-bit cell each in the LOOKUP plane (slot 0): params out, i32, u32, i64, r,
  * b (a float64 unit), and out, r (the float32 unit). */
-void unif_host(void* const* params, int64_t base, int64_t count, int64_t n)
+EG_TEST_HOST_SCRATCH_EXPORT(unif_host, 0)
+void unif_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch)
 {
+    (void)scratch;
     uint64_t* out = (uint64_t*)((const struct fixture_handle*)params[0])->data;
     (void)base, (void)count, (void)n;
     out[0] = *(const uint32_t*)params[1];
@@ -777,14 +909,18 @@ void unif_host(void* const* params, int64_t base, int64_t count, int64_t n)
     out[4] = *(const uint8_t*)params[5];
 }
 
-void unif32_host(void* const* params, int64_t base, int64_t count, int64_t n)
+EG_TEST_HOST_SCRATCH_EXPORT(unif32_host, 0)
+void unif32_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch)
 {
+    (void)scratch;
     uint64_t* out = (uint64_t*)((const struct fixture_handle*)params[0])->data;
     (void)base, (void)count, (void)n;
     out[0] = *(const uint32_t*)params[1];
 }
 
-void prefix_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(prefix_host, 0)
+void prefix_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     double* y = (double*)((const struct fixture_handle*)params[0])->data;
     const double* x = (const double*)((const struct fixture_handle*)params[1])->data;
     (void)n;
@@ -792,7 +928,9 @@ void prefix_host(void* const* params, int64_t base, int64_t count, int64_t n) {
 }
 
 /* v[c] += w[c]*s + table[idx % tlen] (c < 3); o = v0 + v1 + v2 + (mm0 + mm1 + mm2 + mm3) + n. */
-void vecs_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(vecs_host, 0)
+void vecs_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     const struct fixture_mirror* v = (const struct fixture_mirror*)params[0];
     const struct fixture_mirror* w = (const struct fixture_mirror*)params[1];
     const struct fixture_mirror* mm = (const struct fixture_mirror*)params[2];
@@ -833,7 +971,9 @@ static int is_dead(void* const* params, int64_t i) { return ((const char*)((cons
 
 static double sg_step_of(const double* limit, int64_t i) { return limit[i] >= 6.0 ? 2.0 : 1.0; }
 
-void sg_cls_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(sg_cls_host, 0)
+void sg_cls_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     const double* limit = (const double*)((const struct fixture_handle*)params[0])->data;
     eg_test_index* cls = (eg_test_index*)((const struct fixture_handle*)params[1])->data;
     (void)n;
@@ -849,7 +989,8 @@ static void sg_branch(void* const* params, int j, int64_t base, int64_t count) {
     }
 }
 
-void sg_k0_host(void* const* params, int64_t base, int64_t count, int64_t n) { (void)n; sg_branch(params, 0, base, count); }
+EG_TEST_HOST_SCRATCH_EXPORT(sg_k0_host, 0)
+void sg_k0_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) { (void)scratch; (void)n; sg_branch(params, 0, base, count); }
 
 /* ---- units without stages that hold per-sample scratch: the plane "hd0", two
  * reals a sample, made and bound by eagle ---- */
@@ -881,8 +1022,10 @@ static void scratch_step(double* k, double* s)
  * sample's steps. "whi": slots k, hi, an INT64 plane of two a sample: element 1
  * counts them. Both give scratch_step's k; a handle that does not hold the
  * plane's elements gives NaN. */
-void whb_host(void* const* params, int64_t base, int64_t count, int64_t n)
+EG_TEST_HOST_SCRATCH_EXPORT(whb_host, 0)
+void whb_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch)
 {
+    (void)scratch;
     double* k = (double*)((const struct fixture_handle*)params[0])->data;
     const struct fixture_handle* h = (const struct fixture_handle*)params[1];
     for (int64_t i = base; i < base + count; ++i) {
@@ -895,8 +1038,10 @@ void whb_host(void* const* params, int64_t base, int64_t count, int64_t n)
         k[i]       = 2.0 * k[i] + (double)s[2];
     }
 }
-void whi_host(void* const* params, int64_t base, int64_t count, int64_t n)
+EG_TEST_HOST_SCRATCH_EXPORT(whi_host, 0)
+void whi_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch)
 {
+    (void)scratch;
     double* k = (double*)((const struct fixture_handle*)params[0])->data;
     const struct fixture_handle* h = (const struct fixture_handle*)params[1];
     for (int64_t i = base; i < base + count; ++i) {
@@ -910,8 +1055,10 @@ void whi_host(void* const* params, int64_t base, int64_t count, int64_t n)
     }
 }
 
-void whs_host(void* const* params, int64_t base, int64_t count, int64_t n)
+EG_TEST_HOST_SCRATCH_EXPORT(whs_host, 0)
+void whs_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch)
 {
+    (void)scratch;
     double* k = (double*)((const struct fixture_handle*)params[0])->data;
     for (int64_t i = base; i < base + count; ++i)
         scratch_step(&k[i], scratch_slice(params, 1, i, n));
@@ -919,8 +1066,10 @@ void whs_host(void* const* params, int64_t base, int64_t count, int64_t n)
 
 /* "whsr": slots k, limit, mask, finished, hd0; a sample finishes once it has
  * taken limit steps. */
-void whsr_host(void* const* params, int64_t base, int64_t count, int64_t n)
+EG_TEST_HOST_SCRATCH_EXPORT(whsr_host, 0)
+void whsr_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch)
 {
+    (void)scratch;
     double* k = (double*)((const struct fixture_handle*)params[0])->data;
     const double* limit
         = (const double*)((const struct fixture_handle*)params[1])->data;
@@ -960,15 +1109,20 @@ static void sgw_branch(
         seg_step(params, j, i, s != NULL ? s[0] : NAN);
     }
 }
-void sgw_k0_host(void* const* params, int64_t base, int64_t count, int64_t n)
+EG_TEST_HOST_SCRATCH_EXPORT(sgw_k0_host, 0)
+void sgw_k0_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch)
 {
+    (void)scratch;
     sgw_branch(params, 0, base, count, n);
 }
-void sgw_k1_host(void* const* params, int64_t base, int64_t count, int64_t n)
+EG_TEST_HOST_SCRATCH_EXPORT(sgw_k1_host, 0)
+void sgw_k1_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch)
 {
+    (void)scratch;
     sgw_branch(params, 1, base, count, n);
 }
-void sg_k1_host(void* const* params, int64_t base, int64_t count, int64_t n) { (void)n; sg_branch(params, 1, base, count); }
+EG_TEST_HOST_SCRATCH_EXPORT(sg_k1_host, 0)
+void sg_k1_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) { (void)scratch; (void)n; sg_branch(params, 1, base, count); }
 
 /* The branches of the two-mask groups, over the masks mask and skip: a sample set in skip is left alone. "sgr" leaves alone those set in mask too
  * and marks neither; "sgm" does the same and sets skip of the samples that reach their limit; "sgv" reads mask as a value, a half step more. */
@@ -990,14 +1144,22 @@ static void two_mask_branch(void* const* params, int j, int64_t base, int64_t co
     }
 }
 
-void sgr_k0_host(void* const* params, int64_t base, int64_t count, int64_t n) { (void)n; two_mask_branch(params, 0, base, count, MASKS_READ); }
-void sgr_k1_host(void* const* params, int64_t base, int64_t count, int64_t n) { (void)n; two_mask_branch(params, 1, base, count, MASKS_READ); }
-void sgm_k0_host(void* const* params, int64_t base, int64_t count, int64_t n) { (void)n; two_mask_branch(params, 0, base, count, SKIP_MARKED); }
-void sgm_k1_host(void* const* params, int64_t base, int64_t count, int64_t n) { (void)n; two_mask_branch(params, 1, base, count, SKIP_MARKED); }
-void sgv_k0_host(void* const* params, int64_t base, int64_t count, int64_t n) { (void)n; two_mask_branch(params, 0, base, count, MASK_A_VALUE); }
-void sgv_k1_host(void* const* params, int64_t base, int64_t count, int64_t n) { (void)n; two_mask_branch(params, 1, base, count, MASK_A_VALUE); }
+EG_TEST_HOST_SCRATCH_EXPORT(sgr_k0_host, 0)
+void sgr_k0_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) { (void)scratch; (void)n; two_mask_branch(params, 0, base, count, MASKS_READ); }
+EG_TEST_HOST_SCRATCH_EXPORT(sgr_k1_host, 0)
+void sgr_k1_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) { (void)scratch; (void)n; two_mask_branch(params, 1, base, count, MASKS_READ); }
+EG_TEST_HOST_SCRATCH_EXPORT(sgm_k0_host, 0)
+void sgm_k0_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) { (void)scratch; (void)n; two_mask_branch(params, 0, base, count, SKIP_MARKED); }
+EG_TEST_HOST_SCRATCH_EXPORT(sgm_k1_host, 0)
+void sgm_k1_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) { (void)scratch; (void)n; two_mask_branch(params, 1, base, count, SKIP_MARKED); }
+EG_TEST_HOST_SCRATCH_EXPORT(sgv_k0_host, 0)
+void sgv_k0_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) { (void)scratch; (void)n; two_mask_branch(params, 0, base, count, MASK_A_VALUE); }
+EG_TEST_HOST_SCRATCH_EXPORT(sgv_k1_host, 0)
+void sgv_k1_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) { (void)scratch; (void)n; two_mask_branch(params, 1, base, count, MASK_A_VALUE); }
 
-void sgf_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(sgf_host, 0)
+void sgf_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     const double* limit = (const double*)((const struct fixture_handle*)params[1])->data;
     (void)n;
     for (int64_t i = base; i < base + count; ++i)
@@ -1011,7 +1173,8 @@ static void sga_step(void* const* params, int64_t i, double step, double path) {
     seg_step(params, 0, i, step);
 }
 
-void sga_cls_host(void* const* params, int64_t base, int64_t count, int64_t n) { sg_cls_host(params, base, count, n); }
+EG_TEST_HOST_SCRATCH_EXPORT(sga_cls_host, 0)
+void sga_cls_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) { (void)scratch; sg_cls_host(params, base, count, n, scratch); }
 
 static void sga_branch(void* const* params, int j, int64_t base, int64_t count) {
     const int64_t* offsets = (const int64_t*)((const struct fixture_handle*)params[4])->data;
@@ -1022,10 +1185,14 @@ static void sga_branch(void* const* params, int j, int64_t base, int64_t count) 
     }
 }
 
-void sga_k0_host(void* const* params, int64_t base, int64_t count, int64_t n) { (void)n; sga_branch(params, 0, base, count); }
-void sga_k1_host(void* const* params, int64_t base, int64_t count, int64_t n) { (void)n; sga_branch(params, 1, base, count); }
+EG_TEST_HOST_SCRATCH_EXPORT(sga_k0_host, 0)
+void sga_k0_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) { (void)scratch; (void)n; sga_branch(params, 0, base, count); }
+EG_TEST_HOST_SCRATCH_EXPORT(sga_k1_host, 0)
+void sga_k1_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) { (void)scratch; (void)n; sga_branch(params, 1, base, count); }
 
-void sga_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(sga_host, 0)
+void sga_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     const double* limit = (const double*)((const struct fixture_handle*)params[1])->data;
     uint32_t* mix = (uint32_t*)((const struct fixture_handle*)params[4])->data;
     (void)n;
@@ -1057,11 +1224,15 @@ static void dg_branch(void* const* params, int j, int64_t base, int64_t count) {
     }
 }
 
-void dg_k0_host(void* const* params, int64_t base, int64_t count, int64_t n) { (void)n; dg_branch(params, 0, base, count); }
-void dg_k1_host(void* const* params, int64_t base, int64_t count, int64_t n) { (void)n; dg_branch(params, 1, base, count); }
+EG_TEST_HOST_SCRATCH_EXPORT(dg_k0_host, 0)
+void dg_k0_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) { (void)scratch; (void)n; dg_branch(params, 0, base, count); }
+EG_TEST_HOST_SCRATCH_EXPORT(dg_k1_host, 0)
+void dg_k1_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) { (void)scratch; (void)n; dg_branch(params, 1, base, count); }
 
 /* the sweep: slots k, limit, mask, finished, active map (4), active count (5); it steps each stale slot by its class */
-void dg_sweep_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(dg_sweep_host, 0)
+void dg_sweep_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     const double* k = (const double*)((const struct fixture_handle*)params[0])->data;
     const int32_t* map = (const int32_t*)((const struct fixture_handle*)params[4])->data;
     const int64_t live = ((const uint32_t*)((const struct fixture_handle*)params[5])->data)[0];
@@ -1074,7 +1245,9 @@ void dg_sweep_host(void* const* params, int64_t base, int64_t count, int64_t n) 
 }
 
 /* dgs: the group "dg" whose sweep keeps each sample's step in a scratch plane the library makes (slot 6, "scr"); its branches are dg's. */
-void dgs_sweep_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(dgs_sweep_host, 0)
+void dgs_sweep_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     const double* k = (const double*)((const struct fixture_handle*)params[0])->data;
     const int32_t* map = (const int32_t*)((const struct fixture_handle*)params[4])->data;
     const int64_t live = ((const uint32_t*)((const struct fixture_handle*)params[5])->data)[0];
@@ -1088,7 +1261,9 @@ void dgs_sweep_host(void* const* params, int64_t base, int64_t count, int64_t n)
     }
 }
 
-void dgf_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(dgf_host, 0)
+void dgf_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     const double* k = (const double*)((const struct fixture_handle*)params[0])->data;
     (void)n;
     for (int64_t i = base; i < base + count; ++i)
@@ -1293,24 +1468,47 @@ static const struct eg_unit_meta unit_axpb_host_fact = {
     EG_TEST_ONE_TARGET(EG_TARGET_KEY_HOST, .entry = "axpb_host", .n_facts = 1,
         .facts = (const struct eg_unit_fact* const[]){ EG_TEST_FACT(EG_FACT_TEXT, EG_FACT_COMPILER, .text = "cc") }),
     .body = &body, .launch = &launch };
-/* axpb whose host body holds a 1 MiB local array */
-static const struct eg_unit_meta unit_axpb_frame = {
-    .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_frame", .digest = DIGEST(0x59), .pattern = EG_PATTERN_PURE,
-    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "axpb_frame_host"), .body = &body, .launch = &launch };
-/* axpb whose "host" record states another stack figure than this runtime's, states none, and states it as text */
-static const struct eg_unit_meta unit_axpb_stack_other = {
-    .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_stack_other", .digest = DIGEST(0x55), .pattern = EG_PATTERN_PURE,
+/* axpb whose host body keeps its values in 1 MiB of scratch, and one whose scratch reservation the system refuses */
+static const struct eg_unit_meta unit_axpb_rows = {
+    .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_rows", .digest = DIGEST(0x59), .pattern = EG_PATTERN_PURE,
     .precision = EG_PRECISION_FLOAT64,
-    EG_TEST_ONE_TARGET(EG_TARGET_KEY_HOST, .entry = "axpb_host", HOST_STACK_FACTS(1048576)), .body = &body, .launch = &launch };
-static const struct eg_unit_meta unit_axpb_stack_none = {
-    .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_stack_none", .digest = DIGEST(0x57), .pattern = EG_PATTERN_PURE,
+    EG_TEST_ONE_TARGET(EG_TARGET_KEY_HOST, .entry = "axpb_rows_host", HOST_SCRATCH_FACTS(AXPB_ROWS_BYTES)), .body = &body, .launch = &launch };
+static const struct eg_unit_meta unit_axpb_huge = {
+    .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_huge", .digest = DIGEST(0x5A), .pattern = EG_PATTERN_PURE,
+    .precision = EG_PRECISION_FLOAT64,
+    EG_TEST_ONE_TARGET(EG_TARGET_KEY_HOST, .entry = "axpb_huge_host", HOST_SCRATCH_FACTS(AXPB_HUGE_BYTES)), .body = &body, .launch = &launch };
+/* axpb whose "host" record states another scratch figure than its library exports, states none, states it as text, states
+ * a negative figure, and names an entry its library exports no figure for */
+static const struct eg_unit_meta unit_axpb_scratch_other = {
+    .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_scratch_other", .digest = DIGEST(0x55), .pattern = EG_PATTERN_PURE,
+    .precision = EG_PRECISION_FLOAT64,
+    EG_TEST_ONE_TARGET(EG_TARGET_KEY_HOST, .entry = "axpb_rows_host", HOST_SCRATCH_FACTS(4096)), .body = &body, .launch = &launch };
+static const struct eg_unit_meta unit_axpb_scratch_none = {
+    .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_scratch_none", .digest = DIGEST(0x57), .pattern = EG_PATTERN_PURE,
     .precision = EG_PRECISION_FLOAT64, EG_TEST_ONE_TARGET(EG_TARGET_KEY_HOST, .entry = "axpb_host"), .body = &body, .launch = &launch };
-static const struct eg_unit_meta unit_axpb_stack_text = {
-    .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_stack_text", .digest = DIGEST(0x58), .pattern = EG_PATTERN_PURE,
+static const struct eg_unit_meta unit_axpb_scratch_text = {
+    .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_scratch_text", .digest = DIGEST(0x58), .pattern = EG_PATTERN_PURE,
     .precision = EG_PRECISION_FLOAT64,
     EG_TEST_ONE_TARGET(EG_TARGET_KEY_HOST, .entry = "axpb_host", .n_facts = 1,
-        .facts = (const struct eg_unit_fact* const[]){ EG_TEST_FACT(EG_FACT_TEXT, "host_stack_bytes", .text = "2097152") }),
+        .facts = (const struct eg_unit_fact* const[]){ EG_TEST_FACT(EG_FACT_TEXT, "host_scratch_bytes", .text = "0") }),
     .body = &body, .launch = &launch };
+static const struct eg_unit_meta unit_axpb_scratch_negative = {
+    .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_scratch_negative", .digest = DIGEST(0x5B), .pattern = EG_PATTERN_PURE,
+    .precision = EG_PRECISION_FLOAT64,
+    EG_TEST_ONE_TARGET(EG_TARGET_KEY_HOST, .entry = "axpb_host", HOST_SCRATCH_FACTS(-1)), .body = &body, .launch = &launch };
+static const struct eg_unit_meta unit_axpb_scratch_code = {
+    .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_scratch_code", .digest = DIGEST(0x5D), .pattern = EG_PATTERN_PURE,
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "axpb_kind_host"), .body = &body, .launch = &launch };
+static const struct eg_unit_meta unit_axpb_scratch_narrow = {
+    .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_scratch_narrow", .digest = DIGEST(0x5E), .pattern = EG_PATTERN_PURE,
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "axpb_narrow_host"), .body = &body, .launch = &launch };
+/* a "host" record that names no entry and states scratch */
+static const struct eg_unit_meta unit_axpb_scratch_entryless = {
+    .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_scratch_entryless", .digest = DIGEST(0x5F), .pattern = EG_PATTERN_PURE,
+    .precision = EG_PRECISION_FLOAT64, EG_TEST_ONE_TARGET(EG_TARGET_KEY_HOST, HOST_SCRATCH_FACTS(8)), .body = &body, .launch = &launch };
+static const struct eg_unit_meta unit_axpb_scratch_unexported = {
+    .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_scratch_unexported", .digest = DIGEST(0x5C), .pattern = EG_PATTERN_PURE,
+    .precision = EG_PRECISION_FLOAT64, HOST_TARGET(.entry = "axpb_bare_host"), .body = &body, .launch = &launch };
 static const struct eg_unit_meta unit_axpb_host_size = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_host_size", .digest = DIGEST(0xFE), .pattern = EG_PATTERN_PURE,
     .precision = EG_PRECISION_FLOAT64, .address_bytes = EG_TEST_ADDRESS_BYTES, .n_targets = 1,
@@ -2979,7 +3177,7 @@ static const struct eg_unit_meta* const units[] = { &unit_axpb, &unit_wait,
     &unit_cell_reserved, &unit_vecs_nn_other, &unit_vecs_idx64,
     &unit_dispatch_reserved, &unit_realisation_count,
     &unit_steps_without_finish, &unit_targets_missing, &unit_cuda_only,
-    &unit_cuda_only_width, &unit_axpb_host_folds, &unit_axpb_host_fact, &unit_axpb_frame, &unit_axpb_stack_other, &unit_axpb_stack_none, &unit_axpb_stack_text,
+    &unit_cuda_only_width, &unit_axpb_host_folds, &unit_axpb_host_fact, &unit_axpb_rows, &unit_axpb_huge, &unit_axpb_scratch_other, &unit_axpb_scratch_none, &unit_axpb_scratch_text, &unit_axpb_scratch_negative, &unit_axpb_scratch_unexported, &unit_axpb_scratch_code, &unit_axpb_scratch_narrow, &unit_axpb_scratch_entryless,
     &unit_axpb_host_size, &unit_sg_cls, &unit_sg_k0, &unit_sg_k1, &unit_sgf,
     &unit_sgr_k0, &unit_sgr_k1, &unit_sgm_k0, &unit_sgm_k1, &unit_sgv_k0,
     &unit_sgv_k1, &unit_whs, &unit_whsr, &unit_whonce, &unit_whfill,

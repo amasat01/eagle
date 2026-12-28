@@ -31,7 +31,8 @@ namespace {
 // One node: out[i] = in[i] * 2 + 1 over [base, base+count), serial.
 struct Planes { const double* in; double* out; };
 
-void step(void* const* params, std::int64_t base, std::int64_t count, std::int64_t)
+void step(void* const* params, std::int64_t base, std::int64_t count,
+    std::int64_t, void*)
 {
     const auto* p = static_cast<const Planes*>(params[0]);
     for (std::int64_t i = base; i < base + count; ++i) p->out[i] = p->in[i] * 2.0 + 1.0;
@@ -39,7 +40,7 @@ void step(void* const* params, std::int64_t base, std::int64_t count, std::int64
 
 std::atomic<int> g_deepest_level{ 0 };
 
-void noteLevel(void* const*, std::int64_t, std::int64_t, std::int64_t)
+void noteLevel(void* const*, std::int64_t, std::int64_t, std::int64_t, void*)
 {
 #ifdef _OPENMP
     int seen = omp_get_level(), prev = g_deepest_level.load();
@@ -92,7 +93,8 @@ TEST(HostScheduleTest, BranchesEqualASerialRunBitwise)
     Fork serial(6, n), tasked(6, n);
     for (const HostBranch& branch : serial.branches(depth, n))
         for (const HostBranchNode& node : branch)
-            HostTeam::run_serial(node.entry, node.params.data(), node.parts[0]);
+            HostTeam::run_serial(node.entry, node.params.data(), node.parts[0],
+                node.scratchBytes);
     runHostBranches(tasked.branches(depth, n));
     for (std::size_t k = 0; k < 6; ++k)
         EXPECT_EQ(serial.a[k], tasked.a[k]);
@@ -121,7 +123,8 @@ TEST(HostScheduleTest, NoNestedRegionIsOpened)
 #endif
     {
         runHostBranches(branches);
-        HostTeam::run(&noteLevel, static_cast<void* const*>(nullptr), Partition::whole(8));
+        HostTeam::run(&noteLevel, static_cast<void* const*>(nullptr),
+            Partition::whole(8), 0, 0);
     }
     EXPECT_LE(g_deepest_level.load(), 1);
 }

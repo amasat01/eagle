@@ -60,8 +60,8 @@ struct Planes {
     double* out;
 };
 
-void step(
-    void* const* params, std::int64_t base, std::int64_t count, std::int64_t)
+void step(void* const* params, std::int64_t base, std::int64_t count,
+    std::int64_t, void*)
 {
     const auto* p = static_cast<const Planes*>(params[0]);
     for (std::int64_t i = base; i < base + count; ++i)

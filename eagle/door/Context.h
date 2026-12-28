@@ -14,6 +14,7 @@
 #include "eagle/door/Refusal.h"
 #include "eagle/door/eg_door.h"
 #include "eagle/door/eg_unit_meta.h"
+#include "eagle/exec/HostScratch.h"
 #include "eagle/exec/Partition.h"
 #include "eagle/policy/Dispatch.h"
 #include "plugin/dlpack.h"
@@ -284,7 +285,8 @@ inline const eg_unit_fact* find_fact(const eg_unit_target& t, const char* name)
 /** @brief A compensation companion eagle makes beside the target the caller binds, and the fold it runs after each launch. */
 struct CompanionFacts {
     std::int32_t slot = -1, target = -1;
-    eagle::exec::HostEntryV2 fold = nullptr;  ///< the host fold entry, nullptr: the unit's library has none
+    eagle::exec::HostBody fold = nullptr; ///< the host fold entry, nullptr: the
+                                          ///< unit's library has none
     std::string device_fold_name;             ///< the fold function's name in the device image, empty: none
     std::uint64_t device_fold = 0;            ///< that function (a CUfunction) once the image is loaded, 0: none
 };
@@ -550,7 +552,10 @@ struct eg_unit_s {
     eg_unit_s* owed_next
         = nullptr; ///< while the unit waits in ``eagle::door::Owed`` for its
                    ///< library to be closed
-    eagle::exec::HostEntryV2 host_entry = nullptr;
+    eagle::exec::HostBody host_entry = nullptr;
+    std::size_t host_scratch_bytes
+        = 0; ///< the scratch one host thread holds for its host functions (its
+             ///< host record's fact)
     std::string name;
     std::string path;                         ///< the library file the unit was loaded from, named by a refusal of its device image
     std::int32_t precision = 0;
@@ -1345,7 +1350,12 @@ eg_status call(eg_ctx* head, F&& body, bool in_child = false,
     if (hold.reentered()) {
         status = EG_BAD_REQUEST;
         if (ctx->in_host_node != nullptr)
-            ctx->set_reason(("this context is busy inside the callback of host node '" + *ctx->in_host_node + "': a host node's callback must not call the door on its context").c_str());
+            ctx->set_reason(
+                ("this context is busy inside the callback of host node '"
+                    + *ctx->in_host_node
+                    + "': a host node's callback must not launch on its own "
+                      "context")
+                    .c_str());
         else
             ctx->set_reason("this context is already inside a call on this thread");
     } else if (!in_child && forked(*ctx)) {

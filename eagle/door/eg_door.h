@@ -2260,10 +2260,10 @@ eg_status eg_graph_node_enable(eg_ctx* ctx, eg_graph* graph, int32_t node, int32
  * thread: one thread calls it, and a caller with a team of threads gives each
  * its own sample range through ``eagle_host_table_run_range``; every thread of
  * a team that calls ``eagle_host_table_run`` makes a whole run of its own over
- * the same arrays at once, a data race the table does not detect). A thread
- * with under 3 MiB of stack left runs no host body of either entry itself: the
- * run goes to eagle's host workers and the thread waits; when no worker can
- * take it the entry returns EAGLE_HOST_TABLE_SHORT_STACK and nothing runs. The table holds the graph's
+ * the same arrays at once, a data race the table does not detect). Every
+ * thread that runs host bodies of either entry holds the scratch they need;
+ * when one cannot reserve it the entry returns EAGLE_HOST_TABLE_NO_SCRATCH and
+ * nothing runs. The table holds the graph's
  * launches in recording order, one barrier after each, over the tiles of their
  * plans. Only a graph of launches of HOST_TEAM plans of plain units (no stages,
  * segments, groups, class dispatch, cells, checks or live count) has one: any

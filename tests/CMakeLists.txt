@@ -199,6 +199,12 @@ list(REMOVE_DUPLICATES TEST_FILES)
 set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/test_HostPool.cpp
   PROPERTIES COMPILE_DEFINITIONS "EAGLE_CPU_ONLY=1")
 
+# The host scratch: CUDA-free, the test_HostSchedule.cpp recipe.
+list(APPEND TEST_FILES ${CMAKE_CURRENT_SOURCE_DIR}/test_HostScratch.cpp)
+list(REMOVE_DUPLICATES TEST_FILES)
+set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/test_HostScratch.cpp
+  PROPERTIES COMPILE_DEFINITIONS "EAGLE_CPU_ONLY=1")
+
 # The splitting rule is plain arithmetic: compiled by CXX in BOTH build modes,
 # the test_HostSchedule.cpp recipe.
 list(APPEND TEST_FILES ${CMAKE_CURRENT_SOURCE_DIR}/test_DispatchPolicy.cpp)
@@ -539,6 +545,10 @@ target_compile_features(host_pool_alloc_probe PRIVATE cxx_std_23)
 target_compile_options(host_pool_alloc_probe PRIVATE -Wall -Wextra -Wpedantic -include raptor_facts.h)
 target_include_directories(host_pool_alloc_probe SYSTEM PRIVATE $<TARGET_PROPERTY:aether::aether,INTERFACE_INCLUDE_DIRECTORIES>)
 target_compile_definitions(host_pool_alloc_probe PRIVATE $<TARGET_PROPERTY:aether::aether,INTERFACE_COMPILE_DEFINITIONS>)
+# Its region rows need the OpenMP runtime: without it they answer 77 and the row skips.
+if(OpenMP_CXX_FOUND)
+  target_link_libraries(host_pool_alloc_probe PRIVATE OpenMP::OpenMP_CXX)
+endif()
 add_dependencies(eagle_tests host_pool_alloc_probe)
 target_compile_definitions(eagle_tests PRIVATE HOST_POOL_ALLOC_PROBE="$<TARGET_FILE:host_pool_alloc_probe>")
 

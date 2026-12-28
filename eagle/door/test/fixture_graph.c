@@ -73,60 +73,64 @@ struct mirror {
 #define V(i, c, s) (((const struct mirror*)params[i])->data[(c) * ((const struct mirror*)params[i])->comp_stride + (s)])
 #define WIDTH 3
 
-EXPORT void scale_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EXPORT void scale_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EXPORT void square_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EXPORT void square_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EXPORT void mul2_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EXPORT void mul2_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EXPORT void uscale_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EXPORT void uscale_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EXPORT void fan_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EXPORT void fan_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EXPORT void norm2_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EXPORT void norm2_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EXPORT void tick_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EXPORT void cscale_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EXPORT void cscale_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EXPORT void iscale_host(void* const* params, int64_t base, int64_t count, int64_t n);
+EXPORT void scale_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EXPORT void scale_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EXPORT void square_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EXPORT void square_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EXPORT void mul2_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EXPORT void mul2_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EXPORT void uscale_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EXPORT void uscale_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EXPORT void fan_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EXPORT void fan_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EXPORT void norm2_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EXPORT void norm2_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EXPORT void tick_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EXPORT void cscale_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EXPORT void cscale_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EXPORT void iscale_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
 EXPORT void sset_host(
-    void* const* params, int64_t base, int64_t count, int64_t n);
+    void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
 EXPORT void sset_vjp_host(
-    void* const* params, int64_t base, int64_t count, int64_t n);
+    void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
 EXPORT void sset_plain_vjp_host(
-    void* const* params, int64_t base, int64_t count, int64_t n);
-EXPORT void mscale_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EXPORT void mscale_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EXPORT void mscale_open_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EXPORT void kset_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EXPORT void kset_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EXPORT void retire_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EXPORT void ksw_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EXPORT void ksb_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EXPORT void iscale_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EXPORT void scale_vjp_comp_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EXPORT void scale_vjp_comp_fold_host(void* const* params, int64_t base, int64_t count, int64_t n);
+    void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EXPORT void mscale_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EXPORT void mscale_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EXPORT void mscale_open_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EXPORT void kset_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EXPORT void kset_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EXPORT void retire_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EXPORT void ksw_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EXPORT void ksb_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EXPORT void iscale_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EXPORT void scale_vjp_comp_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EXPORT void scale_vjp_comp_fold_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
 EXPORT void kadd_host(
-    void* const* params, int64_t base, int64_t count, int64_t n);
+    void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
 EXPORT void kadd_fold_host(
-    void* const* params, int64_t base, int64_t count, int64_t n);
+    void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
 EXPORT void kadd_vjp_host(
-    void* const* params, int64_t base, int64_t count, int64_t n);
+    void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
 EXPORT void kadd_plain_host(
-    void* const* params, int64_t base, int64_t count, int64_t n);
+    void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
 EXPORT void kadd_two_host(
-    void* const* params, int64_t base, int64_t count, int64_t n);
+    void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
 EXPORT void kadd_two_vjp_host(
-    void* const* params, int64_t base, int64_t count, int64_t n);
+    void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
 EXPORT const struct eg_library_meta* eg_unit_library_meta(void);
 
 /* slots: x, w, y */
-void scale_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(scale_host, 0)
+void scale_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)n;
     for (int64_t i = base; i < base + count; ++i) H(2)[i] = H(1)[0] * H(0)[i];
 }
 /* slots: x, w, bar_y, bar_x, bar_w (zeroed PLANE_OUT: the running Kahan sum), bar_w_c (its companion: the running compensation). One call sums its samples in order. */
-void scale_vjp_comp_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(scale_vjp_comp_host, 0)
+void scale_vjp_comp_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)n;
     double sum = H(4)[0], c = H(5)[0];
     for (int64_t i = base; i < base + count; ++i) {
@@ -139,14 +143,18 @@ void scale_vjp_comp_host(void* const* params, int64_t base, int64_t count, int64
     H(5)[0] = c;
 }
 /* the fold after the launch: the sum minus its compensation, over the elements of the target */
-void scale_vjp_comp_fold_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(scale_vjp_comp_fold_host, 0)
+void scale_vjp_comp_fold_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)n;
     for (int64_t i = base; i < base + count; ++i) H(4)[i] -= H(5)[i];
 }
 /* slots: x, key (int32), acc (the running sum per key), acc_c (its companion:
  * the running compensation). One call sums its samples in order. */
-void kadd_host(void* const* params, int64_t base, int64_t count, int64_t n)
+EG_TEST_HOST_SCRATCH_EXPORT(kadd_host, 0)
+void kadd_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch)
 {
+    (void)scratch;
     (void)n;
     for (int64_t i = base; i < base + count; ++i) {
         const int32_t k
@@ -158,8 +166,10 @@ void kadd_host(void* const* params, int64_t base, int64_t count, int64_t n)
 }
 /* the fold after the launch: the sum minus its compensation, which restarts at
  * zero */
-void kadd_fold_host(void* const* params, int64_t base, int64_t count, int64_t n)
+EG_TEST_HOST_SCRATCH_EXPORT(kadd_fold_host, 0)
+void kadd_fold_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch)
 {
+    (void)scratch;
     (void)n;
     for (int64_t i = base; i < base + count; ++i) {
         H(2)[i] -= H(3)[i];
@@ -167,8 +177,10 @@ void kadd_fold_host(void* const* params, int64_t base, int64_t count, int64_t n)
     }
 }
 /* slots: key (int32), bar_acc, bar_x */
-void kadd_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n)
+EG_TEST_HOST_SCRATCH_EXPORT(kadd_vjp_host, 0)
+void kadd_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch)
 {
+    (void)scratch;
     (void)n;
     for (int64_t i = base; i < base + count; ++i)
         H(2)
@@ -178,16 +190,20 @@ void kadd_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n)
 #define KEY(i, at)                                                             \
     (((const int32_t*)((const struct handle*)params[i])->data)[at])
 /* slots: x, key (int32), acc. One call adds its samples in order. */
+EG_TEST_HOST_SCRATCH_EXPORT(kadd_plain_host, 0)
 void kadd_plain_host(
-    void* const* params, int64_t base, int64_t count, int64_t n)
+    void* const* params, int64_t base, int64_t count, int64_t n, void* scratch)
 {
+    (void)scratch;
     (void)n;
     for (int64_t i = base; i < base + count; ++i)
         H(2)[KEY(1, i)] += H(0)[i];
 }
 /* slots: x, key (int32), acc, acc2 */
-void kadd_two_host(void* const* params, int64_t base, int64_t count, int64_t n)
+EG_TEST_HOST_SCRATCH_EXPORT(kadd_two_host, 0)
+void kadd_two_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch)
 {
+    (void)scratch;
     (void)n;
     for (int64_t i = base; i < base + count; ++i) {
         H(2)[KEY(1, i)] += H(0)[i];
@@ -195,43 +211,57 @@ void kadd_two_host(void* const* params, int64_t base, int64_t count, int64_t n)
     }
 }
 /* slots: key (int32), bar_acc, bar_acc2, bar_x */
+EG_TEST_HOST_SCRATCH_EXPORT(kadd_two_vjp_host, 0)
 void kadd_two_vjp_host(
-    void* const* params, int64_t base, int64_t count, int64_t n)
+    void* const* params, int64_t base, int64_t count, int64_t n, void* scratch)
 {
+    (void)scratch;
     (void)n;
     for (int64_t i = base; i < base + count; ++i)
         H(3)[i] = H(1)[KEY(0, i)] + 2.0 * H(2)[KEY(0, i)];
 }
 /* slots: x, c (uint32 cell), y */
-void cscale_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(cscale_host, 0)
+void cscale_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)n;
     for (int64_t i = base; i < base + count; ++i) H(2)[i] = (double)(*(const uint32_t*)((const struct handle*)params[1])->data + 1u) * H(0)[i];
 }
 /* slots: c (uint32 cell), bar_y, bar_x */
-void cscale_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(cscale_vjp_host, 0)
+void cscale_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)n;
     for (int64_t i = base; i < base + count; ++i) H(2)[i] = (double)(*(const uint32_t*)((const struct handle*)params[0])->data + 1u) * H(1)[i];
 }
 /* slots: x, n (int32), y */
-void iscale_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(iscale_host, 0)
+void iscale_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)n;
     for (int64_t i = base; i < base + count; ++i) H(2)[i] = (double)((const int32_t*)((const struct handle*)params[1])->data)[i] * H(0)[i];
 }
 /* slots: n (int32), bar_y, bar_x */
-void iscale_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(iscale_vjp_host, 0)
+void iscale_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)n;
     for (int64_t i = base; i < base + count; ++i) H(2)[i] = (double)((const int32_t*)((const struct handle*)params[0])->data)[i] * H(1)[i];
 }
 #define I32(i) ((int32_t*)((const struct handle*)params[i])->data)
 #define MASK(i) ((uint8_t*)((const struct handle*)params[i])->data)
 /* slots: x, t, y */
-void mscale_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(mscale_host, 0)
+void mscale_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)n;
     for (int64_t i = base; i < base + count; ++i)
         if (!MASK(1)[i]) H(2)[i] = 2.0 * H(0)[i];
 }
 /* slots: t, bar_y, bar_x, kept */
-void mscale_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(mscale_vjp_host, 0)
+void mscale_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)n;
     for (int64_t i = base; i < base + count; ++i) {
         H(2)[i] = MASK(0)[i] ? 0.0 : 2.0 * H(1)[i];
@@ -239,7 +269,9 @@ void mscale_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n
     }
 }
 /* slots: t, bar_y, bar_x */
-void mscale_open_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(mscale_open_vjp_host, 0)
+void mscale_open_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)n;
     for (int64_t i = base; i < base + count; ++i) H(2)[i] = MASK(0)[i] ? 0.0 : 2.0 * H(1)[i];
 }
@@ -258,8 +290,10 @@ static void claim(void* cells, int64_t slot, int64_t index)
 /* slots: x, y, map, count, fault; the entry maps the positions of the set to
  * samples itself, and a sample outside the plane it names skips and is claimed in
  * the fault cell */
-void sset_host(void* const* params, int64_t base, int64_t count, int64_t n)
+EG_TEST_HOST_SCRATCH_EXPORT(sset_host, 0)
+void sset_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch)
 {
+    (void)scratch;
     (void)n;
     for (int64_t t = base; t < base + count; ++t) {
         const int64_t i = I32(2)[t];
@@ -271,8 +305,10 @@ void sset_host(void* const* params, int64_t base, int64_t count, int64_t n)
     }
 }
 /* slots: bar_y, bar_x, kept, map, count, fault */
-void sset_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n)
+EG_TEST_HOST_SCRATCH_EXPORT(sset_vjp_host, 0)
+void sset_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch)
 {
+    (void)scratch;
     (void)n;
     for (int64_t t = base; t < base + count; ++t) {
         const int64_t i = I32(3)[t];
@@ -285,9 +321,11 @@ void sset_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n)
     }
 }
 /* slots: bar_y, bar_x, kept */
+EG_TEST_HOST_SCRATCH_EXPORT(sset_plain_vjp_host, 0)
 void sset_plain_vjp_host(
-    void* const* params, int64_t base, int64_t count, int64_t n)
+    void* const* params, int64_t base, int64_t count, int64_t n, void* scratch)
 {
+    (void)scratch;
     (void)n;
     for (int64_t i = base; i < base + count; ++i) {
         H(1)[i] = 2.0 * H(0)[i];
@@ -295,13 +333,17 @@ void sset_plain_vjp_host(
     }
 }
 /* slots: x, key, y */
-void kset_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(kset_host, 0)
+void kset_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)n;
     for (int64_t i = base; i < base + count; ++i)
         if (I32(1)[i] >= 0) H(2)[I32(1)[i]] = 2.0 * H(0)[i];
 }
 /* slots: key, bar_y, bar_x, kept */
-void kset_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(kset_vjp_host, 0)
+void kset_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)n;
     for (int64_t i = base; i < base + count; ++i) {
         const int32_t k = I32(0)[i];
@@ -310,7 +352,9 @@ void kset_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n) 
     }
 }
 /* slots: left, t, finished */
-void retire_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(retire_host, 0)
+void retire_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)n;
     eg_test_address* finished = (eg_test_address*)((const struct handle*)params[2])->data;
     for (int64_t i = base; i < base + count; ++i)
@@ -321,7 +365,9 @@ void retire_host(void* const* params, int64_t base, int64_t count, int64_t n) {
 }
 static int same_bits(double a, double b) { return memcmp(&a, &b, sizeof(a)) == 0; }
 /* stage ksw, slots: key, x, y (as kset left it), win; win holds the lowest sample that claimed the element, unsigned, all ones before */
-void ksw_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(ksw_host, 0)
+void ksw_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)n;
     for (int64_t i = base; i < base + count; ++i) {
         const int32_t k = I32(0)[i];
@@ -329,7 +375,9 @@ void ksw_host(void* const* params, int64_t base, int64_t count, int64_t n) {
     }
 }
 /* stage ksb, slots: key, win, bar_y, bar_x, kept */
-void ksb_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(ksb_host, 0)
+void ksb_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)n;
     for (int64_t i = base; i < base + count; ++i) {
         const int32_t k = I32(0)[i];
@@ -338,7 +386,9 @@ void ksb_host(void* const* params, int64_t base, int64_t count, int64_t n) {
     }
 }
 /* slots: x, w, bar_y, bar_x, bar_w */
-void scale_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(scale_vjp_host, 0)
+void scale_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)n;
     for (int64_t i = base; i < base + count; ++i) {
         H(3)[i] = H(1)[0] * H(2)[i];
@@ -346,22 +396,30 @@ void scale_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n)
     }
 }
 /* slots: a, o */
-void square_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(square_host, 0)
+void square_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)n;
     for (int64_t i = base; i < base + count; ++i) H(1)[i] = H(0)[i] * H(0)[i];
 }
 /* slots: a, bar_o, bar_a */
-void square_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(square_vjp_host, 0)
+void square_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)n;
     for (int64_t i = base; i < base + count; ++i) H(2)[i] = 2.0 * H(0)[i] * H(1)[i];
 }
 /* slots: a, b, o */
-void mul2_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(mul2_host, 0)
+void mul2_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)n;
     for (int64_t i = base; i < base + count; ++i) H(2)[i] = H(0)[i] * H(1)[i];
 }
 /* slots: a, b, bar_o, bar_a, bar_b */
-void mul2_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(mul2_vjp_host, 0)
+void mul2_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)n;
     for (int64_t i = base; i < base + count; ++i) {
         H(3)[i] = H(1)[i] * H(2)[i];
@@ -369,12 +427,16 @@ void mul2_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n) 
     }
 }
 /* slots: x, k (uniform), y */
-void uscale_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(uscale_host, 0)
+void uscale_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)n;
     for (int64_t i = base; i < base + count; ++i) H(2)[i] = *(const double*)params[1] * H(0)[i];
 }
 /* slots: x, k (uniform), bar_y, bar_x, bar_k */
-void uscale_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(uscale_vjp_host, 0)
+void uscale_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)n;
     for (int64_t i = base; i < base + count; ++i) {
         H(3)[i] = *(const double*)params[1] * H(2)[i];
@@ -383,13 +445,17 @@ void uscale_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n
 }
 
 /* slots: x, v */
-void fan_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(fan_host, 0)
+void fan_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)n;
     for (int64_t i = base; i < base + count; ++i)
         for (int c = 0; c < WIDTH; ++c) V(1, c, i) = (c + 1) * H(0)[i];
 }
 /* slots: bar_v, bar_x */
-void fan_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(fan_vjp_host, 0)
+void fan_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)n;
     for (int64_t i = base; i < base + count; ++i) {
         double g = 0.0;
@@ -398,7 +464,9 @@ void fan_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n) {
     }
 }
 /* slots: v, o */
-void norm2_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(norm2_host, 0)
+void norm2_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)n;
     for (int64_t i = base; i < base + count; ++i) {
         double t = 0.0;
@@ -407,14 +475,18 @@ void norm2_host(void* const* params, int64_t base, int64_t count, int64_t n) {
     }
 }
 /* slots: v, bar_o, bar_v */
-void norm2_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(norm2_vjp_host, 0)
+void norm2_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)n;
     for (int64_t i = base; i < base + count; ++i)
         for (int c = 0; c < WIDTH; ++c) V(2, c, i) = 2.0 * V(0, c, i) * H(1)[i];
 }
 
 /* slots: c (int32) */
-void tick_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(tick_host, 0)
+void tick_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)n;
     int32_t* c = (int32_t*)((const struct handle*)params[0])->data;
     for (int64_t i = base; i < base + count; ++i) c[i] -= 1;

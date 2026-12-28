@@ -61,22 +61,36 @@ inline Schedule resolve(std::int64_t n, std::int64_t branches, std::int64_t thre
     return tasks ? Schedule::BranchTasks : Schedule::WorkShare;
 }
 
-/** @brief One host node of a branch: the entry, its packed args and the
- *  partitions it covers. */
+/** @brief One host node of a branch: the entry, its packed args, the
+ *  partitions it covers and the scratch one thread needs for it (its unit's
+ *  `host_scratch_bytes`). */
 struct HostBranchNode {
-    HostEntryV2 entry = nullptr;
+    HostBody entry = nullptr;
     std::vector<void*> params;
     std::vector<Partition> parts;
+    std::size_t scratchBytes = 0;
 };
 
 using HostBranch = std::vector<HostBranchNode>;
 
 namespace detail {
-inline void runBranch(const HostBranch& branch) {
+/** @brief The scratch a thread needs to run any node of @p branches. */
+inline std::size_t scratchOf(const std::vector<HostBranch>& branches)
+{
+    std::size_t bytes = 0;
+    for (const HostBranch& branch : branches)
+        for (const HostBranchNode& node : branch)
+            bytes = std::max(bytes, node.scratchBytes);
+    return bytes;
+}
+
+inline void runBranch(const HostBranch& branch, void* scratch)
+{
     for (const HostBranchNode& node : branch)
         for (const Partition& part : node.parts)
             if (part.count > 0)
-                node.entry(node.params.data(), part.base, part.count, part.nSamples);
+                node.entry(node.params.data(), part.base, part.count,
+                    part.nSamples, scratch);
 }
 
 inline void checkEntries(const std::vector<HostBranch>& branches, const char* who) {
@@ -99,13 +113,20 @@ inline std::int64_t tileFor(std::int64_t count, std::int64_t lanes) {
     return std::max<std::int64_t>(1, std::min(l2, (share + LANE_PACKET - 1) / LANE_PACKET * LANE_PACKET));
 }
 
-/** @brief A stage lowered to pool lanes: lane `i` is `calls[start[i], start[i+1])`,
- *  run in order on one thread; `gate[i]` is the first lane of its phase. */
+/** @brief A stage lowered to pool lanes: lane `i` is `calls[start[i],
+ * start[i+1])`, run in order on one thread; `gate[i]` is the first lane of its
+ * phase; every lane runs with `scratchBytes` of its thread's scratch (the
+ * widest node's). */
 struct HostPlan {
-    struct Call { HostEntryV2 entry; void* const* params; std::int64_t base, count, nSamples; };
+    struct Call {
+        HostBody entry;
+        void* const* params;
+        std::int64_t base, count, nSamples;
+    };
     std::vector<Call> calls;
     std::vector<std::uint32_t> start{ 0 }, gate;
     std::uint32_t phase = 0, width = 0;   // first lane of the open phase; the widest phase
+    std::size_t scratchBytes = 0;
 
     std::uint32_t lanes() const { return static_cast<std::uint32_t>(start.size() - 1); }
     void endLane() {
@@ -114,13 +135,17 @@ struct HostPlan {
         width = std::max(width, lanes() - phase);
     }
     void endPhase() { phase = lanes(); }
-    HostPool::Job job() const { return { lanes(), gate.data(), &runLane, this }; }
+    HostPool::Job job() const
+    {
+        return { lanes(), gate.data(), &runLane, this, scratchBytes };
+    }
 
-    static void runLane(const void* ctx, std::uint32_t lane) {
+    static void runLane(const void* ctx, std::uint32_t lane, void* scratch)
+    {
         const auto& plan = *static_cast<const HostPlan*>(ctx);
         for (std::uint32_t c = plan.start[lane]; c < plan.start[lane + 1]; ++c) {
             const Call& k = plan.calls[c];
-            k.entry(k.params, k.base, k.count, k.nSamples);
+            k.entry(k.params, k.base, k.count, k.nSamples, scratch);
         }
     }
 };
@@ -128,6 +153,7 @@ struct HostPlan {
 /** @brief `branch_tasks`: one phase, one lane per branch, its nodes in order. */
 inline HostPlan lowerBranches(const std::vector<HostBranch>& branches) {
     HostPlan plan;
+    plan.scratchBytes = scratchOf(branches);
     for (const HostBranch& branch : branches) {
         for (const HostBranchNode& node : branch)
             for (const Partition& p : node.parts)
@@ -142,6 +168,7 @@ inline HostPlan lowerBranches(const std::vector<HostBranch>& branches) {
  *  @p lanes threads (`tileFor`), one tile per lane. */
 inline HostPlan lowerTiles(const std::vector<HostBranch>& branches, std::int64_t lanes) {
     HostPlan plan;
+    plan.scratchBytes = scratchOf(branches);
     std::size_t depth = 0;
     for (const HostBranch& branch : branches) depth = std::max(depth, branch.size());
     for (std::size_t j = 0; j < depth; ++j) {
@@ -164,12 +191,6 @@ inline HostPlan lowerTiles(const std::vector<HostBranch>& branches, std::int64_t
 
 inline void runPlan(const HostPlan& plan, std::int64_t team) {
     const HostPool::Job job = plan.job();
-    if (const auto left = stack_short()) { // the caller runs no lane: they all
-                                           // go to the workers
-        HostPool::instance().hand_over(
-            job, static_cast<int>(std::max<std::int64_t>(team, 1)), *left);
-        return;
-    }
     team = std::min<std::int64_t>(team, plan.width);
     if (team <= 1) HostPool::run_in_place(job);
     else HostPool::instance().run(job, static_cast<int>(team));
@@ -230,16 +251,6 @@ public:
     }
 
     void run() {
-        if (const auto left = detail::stack_short()) { // a short caller runs no
-                                                       // lane, timed or not
-            const detail::HostPlan whole = items_ > 1
-                ? detail::HostPlan{ }
-                : detail::lowerBranches(branches_);
-            const detail::HostPlan& plan = items_ > 1 ? plan_ : whole;
-            detail::HostPool::instance().hand_over(
-                plan.job(), std::max(1, host_max_threads()), *left);
-            return;
-        }
         int state = state_.load(std::memory_order_acquire);
         if (state == READY) {
             if (cap_ <= 1) { runInPlace(); return; }    // one lane: the team setting cannot matter
@@ -270,14 +281,17 @@ private:
     enum : int { UNMEASURED, WARMED, MEASURING, READY };
 
     void runInPlace() const {
-        for (const HostBranch& branch : branches_) detail::runBranch(branch);
+        const HostScratchDepth scratch(detail::scratchOf(branches_));
+        for (const HostBranch& branch : branches_)
+            detail::runBranch(branch, scratch.base());
     }
 
     /// The plan's lanes from @p from on, as a job of their own: gates rebased to its first lane.
     struct Tail { const detail::HostPlan* plan; std::uint32_t from; };
-    static void runTail(const void* ctx, std::uint32_t lane) {
+    static void runTail(const void* ctx, std::uint32_t lane, void* scratch)
+    {
         const auto& tail = *static_cast<const Tail*>(ctx);
-        detail::HostPlan::runLane(tail.plan, tail.from + lane);
+        detail::HostPlan::runLane(tail.plan, tail.from + lane, scratch);
     }
 
     /// Run the plan lane by lane in place; once 2 * HOST_FLOOR_US is spent, the lanes left go to the team.
@@ -288,7 +302,10 @@ private:
         auto spent = [&] { return std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - t0).count(); };
         const std::uint32_t lanes = plan_.lanes();
         for (std::uint32_t lane = 0; lane < lanes; ++lane) {
-            detail::HostPlan::runLane(&plan_, lane);
+            { // closed before the team's launch reopens this thread's depth
+                const HostScratchDepth scratch(plan_.scratchBytes);
+                detail::HostPlan::runLane(&plan_, lane, scratch.base());
+            }
             if (spent() < 2 * HOST_FLOOR_US) continue;
             if (lane + 1 < lanes) runRest(lane + 1);
             return true;
@@ -300,7 +317,9 @@ private:
         const Tail tail{ &plan_, from };
         std::vector<std::uint32_t> gate(plan_.lanes() - from);
         for (std::size_t i = 0; i < gate.size(); ++i) gate[i] = plan_.gate[from + i] > from ? plan_.gate[from + i] - from : 0;
-        const detail::HostPool::Job job{ static_cast<std::uint32_t>(gate.size()), gate.data(), &runTail, &tail };
+        const detail::HostPool::Job job{ static_cast<std::uint32_t>(
+                                             gate.size()),
+            gate.data(), &runTail, &tail, plan_.scratchBytes };
         const int team = static_cast<int>(std::min<std::int64_t>(items_, host_max_threads()));
         if (team > 1) detail::HostPool::instance().run(job, team);
         else detail::HostPool::run_in_place(job);

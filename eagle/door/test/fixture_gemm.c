@@ -33,8 +33,10 @@ struct fixture_handle {
 };
 
 EG_FIXTURE_EXPORT const struct eg_library_meta* eg_unit_library_meta(void);
-EG_FIXTURE_EXPORT void noop_host(void* const* params, int64_t base, int64_t count, int64_t n);
-void noop_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(noop_host, 0)
+EG_FIXTURE_EXPORT void noop_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+void noop_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     (void)params, (void)base, (void)count, (void)n;
 }
 
@@ -75,8 +77,10 @@ REFERENCE(float, reference_f32)
 #endif
 
 #define ENTRY(tag, reference, slack)                                                                           \
-    EG_FIXTURE_EXPORT void tag##_host(void* const* params, int64_t base, int64_t count, int64_t n);            \
-    void tag##_host(void* const* params, int64_t base, int64_t count, int64_t n) {                             \
+    EG_TEST_HOST_SCRATCH_EXPORT(tag##_host, 0)                                                                \
+    EG_FIXTURE_EXPORT void tag##_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);            \
+    void tag##_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {                             \
+        (void)scratch;                                                                                                        \
         (void)count;                                                                                           \
         if (base == 0) reference(&gemm_##tag, params, n, slack);                                               \
     }

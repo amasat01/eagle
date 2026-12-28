@@ -7,7 +7,7 @@
 #include "eagle/door/Context.h"
 #include "eagle/door/device/Seam.h"
 #include "eagle/door/eg_unit_meta.h"
-#include "eagle/exec/HostPool.h"
+#include "eagle/exec/HostScratch.h"
 #include "plugin/gref_abi.h"
 
 #include <aether/emulated.h>
@@ -18,6 +18,12 @@
 #include <cstring>
 #include <dlfcn.h>
 #include <fcntl.h>
+#if defined(__APPLE__)
+#include <mach-o/loader.h>
+#elif defined(__linux__)
+#include <elf.h>
+#include <link.h>
+#endif
 #include <limits>
 #include <memory>
 #include <sys/stat.h>
@@ -1270,33 +1276,127 @@ struct FactRule {
 constexpr FactRule kDeviceFacts[] = { { EG_FACT_IMAGE, EG_FACT_TEXT }, { EG_FACT_IMAGE_SIZE, EG_FACT_TEXT },
     { EG_FACT_IMAGE_FORMAT, EG_FACT_NUMBER }, { EG_FACT_COMPILER, EG_FACT_TEXT }, { EG_FACT_FLAGS, EG_FACT_TEXT },
     { EG_FACT_PTX_ISA, EG_FACT_NUMBER }, { EG_FACT_PERSIST_FUNCTION, EG_FACT_TEXT }, { EG_FACT_RANGE_FUNCTION, EG_FACT_TEXT } };
-/** The one fact of the host key, stated by every host record: the most bytes of
- * stack arrays any host function of the unit declares. The unit loads only when
- * it equals the figure this runtime's threads are sized for. */
-constexpr const char* kHostStackFact = "host_stack_bytes";
-constexpr FactRule kHostFacts[]      = { { kHostStackFact, EG_FACT_NUMBER } };
+/** The one fact of the host key, stated by every host record: the bytes of
+ * scratch one host thread holds for the unit's host functions. */
+constexpr FactRule kHostFacts[]
+    = { { exec::kHostScratchFact, EG_FACT_NUMBER } };
 
-/** @brief Refuse a host record @p t that does not state the stack its host
- * functions were written for, or states another figure than this runtime's
- * threads are sized for: its bodies' arrays could outgrow the stack they run
- * on. */
-void check_host_stack(const eg_unit_target& t, const std::string& at)
+/** @brief Refuse a host record @p t that does not state the scratch its host
+ * functions take, or states a negative figure: its functions were built for
+ * another entry form, or the figure means nothing. */
+void check_host_scratch(const eg_unit_target& t, const std::string& at)
 {
-    const eg_unit_fact* f  = find_fact(t, kHostStackFact);
-    const std::string held = std::to_string(exec::kHostStackBytes);
+    const eg_unit_fact* f = find_fact(t, exec::kHostScratchFact);
     if (f == nullptr)
         refuse(EG_NOT_WRITTEN,
-            at + " states no '" + kHostStackFact
-                + "': it was built before this runtime's stack rule "
-                  "(its threads hold host bodies of "
-                + held
-                + " bytes of stack arrays); build it again with this runtime's "
-                  "backend");
-    if (f->number != static_cast<std::int64_t>(exec::kHostStackBytes))
-        refuse(EG_NOT_WRITTEN,
-            at + " was written for host bodies of " + std::to_string(f->number)
-                + " bytes of stack arrays; this runtime's threads hold " + held
-                + "; build it again with the matching backend");
+            at + " states no '" + exec::kHostScratchFact
+                + "': it was built before this runtime's host scratch (its "
+                  "host "
+                  "functions take no scratch argument); build it again with "
+                  "this "
+                  "runtime's backend");
+    if (f->number < 0)
+        refuse(EG_BAD_REQUEST,
+            "meta that contradicts itself: " + at + " states '"
+                + exec::kHostScratchFact + "' " + std::to_string(f->number)
+                + ", which is not a count of bytes");
+}
+
+/** @brief Refuse, naming @p symbol, an exported figure at @p address that is
+ * not 8 bytes of data in its library. ELF states each symbol's kind and size,
+ * so both are checked. Mach-O states neither: there the symbol must lie in a
+ * section that holds no instructions and has 8 bytes from it, which bounds
+ * the read to that section; an object of fewer bytes followed by other data in
+ * the same section cannot be told apart. */
+void check_figure_symbol(
+    const void* address, const std::string& symbol, const std::string& at)
+{
+    const std::string refused = at + ": the library's '" + symbol
+        + "' is not a data object of 8 bytes";
+#if defined(__linux__)
+    Dl_info info;
+    const ElfW(Sym)* entry = nullptr;
+    if (::dladdr1(
+            address, &info, reinterpret_cast<void**>(&entry), RTLD_DL_SYMENT)
+            == 0
+        || entry == nullptr)
+        refuse(EG_BAD_REQUEST,
+            refused + " (the system names no symbol there); build it again");
+    if (ELF64_ST_TYPE(entry->st_info) != STT_OBJECT)
+        refuse(EG_BAD_REQUEST,
+            refused + " (it is not a data object); build it again");
+    if (entry->st_size != sizeof(std::uint64_t))
+        refuse(EG_BAD_REQUEST,
+            refused + " (it is " + std::to_string(entry->st_size)
+                + " bytes); build it again");
+#elif defined(__APPLE__)
+    Dl_info info;
+    if (::dladdr(address, &info) == 0 || info.dli_fbase == nullptr)
+        refuse(EG_BAD_REQUEST,
+            refused + " (the system names no image there); build it again");
+    const auto* header    = static_cast<const mach_header_64*>(info.dli_fbase);
+    const auto at_address = reinterpret_cast<std::uintptr_t>(address);
+    std::uintptr_t slide  = 0;
+    const auto commands   = [&](auto&& visit) {
+        const auto* command = reinterpret_cast<const load_command*>(header + 1);
+        for (std::uint32_t c = 0; c < header->ncmds; ++c) {
+            if (command->cmd == LC_SEGMENT_64)
+                visit(*reinterpret_cast<const segment_command_64*>(command));
+            command = reinterpret_cast<const load_command*>(
+                reinterpret_cast<const char*>(command) + command->cmdsize);
+        }
+    };
+    commands([&](const segment_command_64& segment) {
+        if (std::strcmp(segment.segname, SEG_TEXT) == 0)
+            slide = reinterpret_cast<std::uintptr_t>(header) - segment.vmaddr;
+    });
+    bool data = false;
+    commands([&](const segment_command_64& segment) {
+        const auto* sections
+            = reinterpret_cast<const section_64*>(&segment + 1);
+        for (std::uint32_t k = 0; k < segment.nsects; ++k) {
+            const std::uintptr_t first = sections[k].addr + slide,
+                                 end   = first + sections[k].size;
+            if (at_address >= first && at_address < end)
+                data = at_address + sizeof(std::uint64_t) <= end
+                    && (sections[k].flags
+                           & (S_ATTR_PURE_INSTRUCTIONS
+                               | S_ATTR_SOME_INSTRUCTIONS))
+                        == 0;
+        }
+    });
+    if (!data)
+        refuse(EG_BAD_REQUEST,
+            refused
+                + " (it lies in code, or ends its section early); build it "
+                  "again");
+#else
+#error "eagle reads a library's exported figures on Linux and macOS only"
+#endif
+}
+
+/** @brief The scratch figure the library exports beside the host entry @p
+ * entry (`<entry>_scratch_bytes`), compared with the record's fact @p stated:
+ * the library's functions were compiled for its own figure. */
+std::size_t library_scratch(void* library, const char* entry,
+    std::int64_t stated, const std::string& at)
+{
+    const std::string symbol = std::string(entry) + "_scratch_bytes";
+    const void* address      = ::dlsym(library, symbol.c_str());
+    if (address == nullptr)
+        refuse(EG_BAD_REQUEST,
+            at + ": the library exports no '" + symbol
+                + "', the scratch its host functions were compiled for; build "
+                  "it again");
+    check_figure_symbol(address, symbol, at);
+    const std::uint64_t compiled = *static_cast<const std::uint64_t*>(address);
+    if (compiled != static_cast<std::uint64_t>(stated))
+        refuse(EG_BAD_REQUEST,
+            at + ": the library's host functions were compiled for "
+                + std::to_string(compiled)
+                + " bytes of scratch per thread and its meta states "
+                + std::to_string(stated) + "; build it again");
+    return static_cast<std::size_t>(compiled);
 }
 
 /** @brief Refuse, naming it, a fact of record @p t that its key does not know, of the wrong kind or stated twice, and an
@@ -1323,7 +1423,7 @@ void check_facts(const eg_unit_target& t, bool device, const std::string& at) {
         seen.push_back(f.name);
     }
     if (!device) {
-        check_host_stack(t, at);
+        check_host_scratch(t, at);
         return;
     }
     if (t.n_facts == 0)
@@ -1383,12 +1483,24 @@ void read_box(const eg_unit_target& t, bool device, eg_unit_s& unit) {
 void read_target(const eg_unit_target& t, bool device, bool device_only, void* library,
                  std::vector<bool>& named_fold, eg_unit_s& unit) {
     const std::string at = "unit '" + unit.name + "' target '" + t.key + "'";
+    if (!device && t.entry == nullptr
+        && find_fact(t, exec::kHostScratchFact)->number != 0)
+        refuse(EG_BAD_REQUEST,
+            "meta that contradicts itself: " + at
+                + " names no host entry and states '" + exec::kHostScratchFact
+                + "' "
+                + std::to_string(find_fact(t, exec::kHostScratchFact)->number)
+                + ": no library figure to compare it with");
     if (!device && t.entry != nullptr) {
         void* sym = ::dlsym(library, t.entry);
         if (sym == nullptr && !device_only)
             refuse(EG_FAULT, "unit '" + unit.name + "': the library lacks its host entry '" + t.entry + "'");
-        unit.host_entry = reinterpret_cast<exec::HostEntryV2>(sym);
-        if (sym != nullptr) check_size_block(library, unit.name, unit.address_bytes);
+        unit.host_entry = reinterpret_cast<exec::HostBody>(sym);
+        if (sym != nullptr) {
+            check_size_block(library, unit.name, unit.address_bytes);
+            unit.host_scratch_bytes = library_scratch(library, t.entry,
+                find_fact(t, exec::kHostScratchFact)->number, at);
+        }
     }
     read_box(t, device, unit);
     if (t.steps_reverse != nullptr && !unit.finish.present)
@@ -1409,7 +1521,7 @@ void read_target(const eg_unit_target& t, bool device, bool device_only, void* l
         void* sym = ::dlsym(library, t.folds[i]);
         if (sym == nullptr && !device_only)
             refuse(EG_FAULT, "unit '" + unit.name + "': the library lacks the fold entry '" + t.folds[i] + "'");
-        c.fold = reinterpret_cast<exec::HostEntryV2>(sym);
+        c.fold = reinterpret_cast<exec::HostBody>(sym);
     }
 }
 

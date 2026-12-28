@@ -78,7 +78,8 @@ private:
 // One node: out[i] = f(in[i]) with `work` fma rounds per sample over [base, base+count).
 struct Planes { const double* in; double* out; long work; };
 
-void node(void* const* params, std::int64_t base, std::int64_t count, std::int64_t)
+void node(void* const* params, std::int64_t base, std::int64_t count,
+    std::int64_t, void*)
 {
     const auto* p = static_cast<const Planes*>(params[0]);
     for (std::int64_t i = base; i < base + count; ++i) {
@@ -125,7 +126,9 @@ struct Fork {
     void runSerial(int depth) const
     {
         for (const HostBranch& br : branches(depth))
-            for (const HostBranchNode& nd : br) HostTeam::run_serial(nd.entry, nd.params.data(), nd.parts[0]);
+            for (const HostBranchNode& nd : br)
+                HostTeam::run_serial(
+                    nd.entry, nd.params.data(), nd.parts[0], nd.scratchBytes);
     }
 };
 
@@ -235,7 +238,8 @@ std::mutex g_threads_mu;
 std::set<std::thread::id> g_threads;
 
 // Notes the calling thread, then spins for `params[0]` microseconds (none when it is null).
-void noteThread(void* const* params, std::int64_t, std::int64_t, std::int64_t)
+void noteThread(
+    void* const* params, std::int64_t, std::int64_t, std::int64_t, void*)
 {
     {
         std::lock_guard<std::mutex> lock(g_threads_mu);
@@ -305,7 +309,8 @@ namespace {
 std::atomic<std::int64_t> g_smallest_call{ 0 };
 
 // A heavy node that notes the smallest range it was handed.
-void noteRange(void* const* params, std::int64_t base, std::int64_t count, std::int64_t)
+void noteRange(void* const* params, std::int64_t base, std::int64_t count,
+    std::int64_t, void*)
 {
     auto* out = static_cast<double*>(params[0]);
     for (std::int64_t i = base; i < base + count; ++i) {
@@ -345,7 +350,7 @@ namespace {
 std::atomic<int> g_calls{ 0 };
 
 // Its first call (the cold one) takes 200 us; later calls return at once.
-void slowFirst(void* const*, std::int64_t, std::int64_t, std::int64_t)
+void slowFirst(void* const*, std::int64_t, std::int64_t, std::int64_t, void*)
 {
     if (g_calls.fetch_add(1) == 0) std::this_thread::sleep_for(std::chrono::microseconds(200));
 }
@@ -365,7 +370,7 @@ TEST(HostPoolTest, ASlowFirstCallDoesNotSetTheTeam)
 
 namespace {
 // A steady entry: nine of them make a ~120 us stage.
-void worthAWake(void* const*, std::int64_t, std::int64_t, std::int64_t)
+void worthAWake(void* const*, std::int64_t, std::int64_t, std::int64_t, void*)
 {
     const auto end = std::chrono::steady_clock::now() + std::chrono::microseconds(13);
     while (std::chrono::steady_clock::now() < end) {}
@@ -406,7 +411,7 @@ std::atomic<int> g_started{ 0 };
 
 // Notes this thread's affinity, and holds the lane until every lane of the job has started (or a second passes),
 // so each lane runs on a thread of its own.
-void noteMask(const void* ctx, std::uint32_t)
+void noteMask(const void* ctx, std::uint32_t, void*)
 {
     Mask mask;
     readMask(mask);
@@ -549,7 +554,7 @@ std::atomic<int> g_inner_runs{ 0 };
 
 // A lane that launches a whole stage itself: from a worker and from the launching thread. A launch
 // from inside a lane runs in place, so planes per thread keep the lanes race-free.
-void launchInside(void* const*, std::int64_t, std::int64_t, std::int64_t)
+void launchInside(void* const*, std::int64_t, std::int64_t, std::int64_t, void*)
 {
     thread_local Fork planes(1, 64, 0);
     HostStage inner(planes.branches(1), true);
@@ -562,22 +567,6 @@ std::mutex g_noted_mu;
 // A number each thread noted while running its lane.
 std::map<std::thread::id, std::size_t> g_noted;
 std::atomic<int> g_arrived{ 0 };
-
-// The stack size of the calling thread, as the system reports it.
-std::size_t ownStackBytes()
-{
-#if defined(__APPLE__)
-    return pthread_get_stacksize_np(pthread_self());
-#else
-    std::size_t bytes = 0;
-    pthread_attr_t attr;
-    if (pthread_getattr_np(pthread_self(), &attr) == 0) {
-        pthread_attr_getstacksize(&attr, &bytes);
-        pthread_attr_destroy(&attr);
-    }
-    return bytes;
-#endif
-}
 
 // Notes @p value for this thread, then holds the lane until the whole team
 // arrived: a thread that holds its lane takes no other, so every thread of the
@@ -595,80 +584,105 @@ void noteAndAwaitTeam(const void* ctx, std::size_t value)
     }
 }
 
-void noteStack(const void* ctx, std::uint32_t)
+constexpr std::size_t kMebibyte = std::size_t{ 1 } << 20;
+
+// Writes a mebibyte of its scratch from the last byte to the first, so a
+// thread handed less takes a signal at the first byte past its buffer, and
+// notes where the scratch is.
+void touchScratch(const void* ctx, std::uint32_t, void* scratch)
 {
-    noteAndAwaitTeam(ctx, ownStackBytes());
+    auto* bytes = static_cast<volatile unsigned char*>(scratch);
+    for (std::size_t i = kMebibyte; i-- > 0;)
+        bytes[i] = static_cast<unsigned char>(i);
+    noteAndAwaitTeam(ctx, reinterpret_cast<std::uintptr_t>(scratch));
 }
 
-// Writes a 1 MiB local array from its last byte to its first, so on a smaller
-// stack the first write past it lands on the guard page and the process takes a
-// signal.
-void touchMebibyte(const void* ctx, std::uint32_t)
-{
-    volatile unsigned char local[std::size_t{ 1 } << 20];
-    for (std::size_t i = sizeof local; i-- > 0;)
-        local[i] = static_cast<unsigned char>(i);
-    noteAndAwaitTeam(ctx, sizeof local);
-}
-
-// What each worker (not the caller) noted while running one lane of a job of @p
-// team lanes on a team of @p team.
-std::map<std::thread::id, std::size_t> perWorker(
-    void (*body)(const void*, std::uint32_t), int team)
+// What each thread noted while running one lane of a job of @p team lanes
+// and @p scratchBytes of scratch on a team of @p team.
+std::map<std::thread::id, std::size_t> perThread(
+    void (*body)(const void*, std::uint32_t, void*), int team,
+    std::size_t scratchBytes)
 {
     g_noted.clear();
     g_arrived.store(0);
     HostPool::Job job;
-    job.lanes = static_cast<std::uint32_t>(team);
-    job.run   = body;
-    job.ctx   = &team;
+    job.lanes         = static_cast<std::uint32_t>(team);
+    job.run           = body;
+    job.ctx           = &team;
+    job.scratch_bytes = scratchBytes;
     HostPool::instance().run(job, team);
-    auto noted = g_noted;
-    noted.erase(std::this_thread::get_id());
-    return noted;
+    return g_noted;
+}
+
+// True when the scratch every thread noted lies in a buffer of its own.
+bool ownBuffers(
+    const std::map<std::thread::id, std::size_t>& bases, std::size_t bytes)
+{
+    for (auto a = bases.begin(); a != bases.end(); ++a)
+        for (auto b = std::next(a); b != bases.end(); ++b)
+            if (a->second < b->second + bytes && b->second < a->second + bytes)
+                return false;
+    return true;
 }
 }  // namespace
 
-TEST(HostPoolTest, EveryWorkerHasTheStatedStack)
+TEST(HostPoolTest, EveryThreadOfATeamHoldsAMebibyteOfItsOwnScratch)
 {
     Deadline deadline(60);
     constexpr int team = 8;
-    const auto stacks  = perWorker(&noteStack, team);
-    ASSERT_EQ(stacks.size(), static_cast<std::size_t>(team - 1));
-    for (const auto& [worker, bytes] : stacks)
-        EXPECT_GE(bytes, kHostWorkerStackBytes)
-            << "a worker's stack holds " << bytes << " bytes";
+    const auto bases   = perThread(&touchScratch, team, kMebibyte);
+    ASSERT_EQ(bases.size(), static_cast<std::size_t>(team))
+        << "the lanes did not run on the whole team";
+    EXPECT_TRUE(ownBuffers(bases, kMebibyte)) << "two threads share scratch";
+    for (int k = 0; k < team - 1; ++k)
+        EXPECT_GE(HostPool::instance().scratch_bytes(k), kMebibyte)
+            << "worker " << k;
 }
 
-TEST(HostPoolTest, EveryWorkerRunsABodyWithAMebibyteLocalArray)
+namespace {
+void noteWithoutScratch(const void* ctx, std::uint32_t, void*)
+{
+    noteAndAwaitTeam(ctx, 0);
+}
+} // namespace
+
+TEST(HostPoolTest, ASpinningWorkerThatJoinsAWiderJobHoldsItsBytes)
 {
     Deadline deadline(60);
-    onThreadOf(8 << 20,
-        [] { // the caller runs a lane too: on a thread of a stated stack
-            constexpr int team = 8;
-            const auto touched = perWorker(&touchMebibyte, team);
-            ASSERT_EQ(touched.size(), static_cast<std::size_t>(team - 1));
-            for (const auto& [worker, bytes] : touched)
-                EXPECT_EQ(bytes, std::size_t{ 1 } << 20);
-        });
+    constexpr int team = 8;
+    for (int round = 0; round < 20; ++round) {
+        // back to back: the workers of the first job still spin when the
+        // second, whose lanes write 1 MiB of scratch each, opens
+        ASSERT_EQ(perThread(&noteWithoutScratch, team, 0).size(),
+            static_cast<std::size_t>(team));
+        const auto bases
+            = perThread(&touchScratch, team, kMebibyte * (round + 1));
+        ASSERT_EQ(bases.size(), static_cast<std::size_t>(team));
+        EXPECT_TRUE(ownBuffers(bases, kMebibyte));
+    }
 }
 
 namespace {
 std::mutex g_ran_mu;
 std::set<std::thread::id>
     g_ran; // the threads that ran a tile of the last launch
+std::map<std::thread::id, std::set<std::uintptr_t>>
+    g_scratch_of; // the scratch each thread's tiles were handed
 
 // One sample: `work` fma rounds from its own index, so every thread computes
-// the same bits.
+// the same bits; a tile writes the whole `scratch` bytes of its scratch first.
 struct Spin {
     double* out;
     long work;
+    std::size_t scratch = 0;
 };
 
-void spinTiles(
-    void* const* params, std::int64_t base, std::int64_t count, std::int64_t)
+void spinTiles(void* const* params, std::int64_t base, std::int64_t count,
+    std::int64_t, void* scratch)
 {
     const auto* s = static_cast<const Spin*>(params[0]);
+    if (s->scratch > 0)
+        std::memset(scratch, 0xA5, s->scratch);
     for (std::int64_t i = base; i < base + count; ++i) {
         double x = 0.001 * static_cast<double>(i);
         for (long k = 0; k < s->work; ++k)
@@ -677,6 +691,8 @@ void spinTiles(
     }
     std::lock_guard<std::mutex> lock(g_ran_mu);
     g_ran.insert(std::this_thread::get_id());
+    g_scratch_of[std::this_thread::get_id()].insert(
+        reinterpret_cast<std::uintptr_t>(scratch));
 }
 
 // Runs @p body on a new thread made with @p stack bytes of stack, and joins it.
@@ -708,32 +724,38 @@ struct Path {
     bool serial;
 };
 
-// Runs @p path from the calling thread; the threads that ran its tiles, and
-// whether its values equal one serial call.
-std::set<std::thread::id> runPath(const Path& path, bool& sameValues)
+// Runs @p path from the calling thread with tiles that write @p scratchBytes of
+// their scratch; the scratch each thread's tiles got, and whether the values
+// equal one serial call.
+std::map<std::thread::id, std::set<std::uintptr_t>> runPath(
+    const Path& path, std::size_t scratchBytes, bool& sameValues)
 {
     const std::int64_t n = std::max<std::int64_t>(
         1, path.tiles * static_cast<std::int64_t>(HostTeam::tile_size()) - 3);
     std::vector<double> got(n, -1.0), want(n, -2.0);
-    Spin spin{ got.data(), path.work }, reference{ want.data(), path.work };
+    Spin spin{ got.data(), path.work, scratchBytes },
+        reference{ want.data(), path.work };
     void* args[1]          = { &spin };
     void* referenceArgs[1] = { &reference };
     {
         std::lock_guard<std::mutex> lock(g_ran_mu);
         g_ran.clear();
+        g_scratch_of.clear();
     }
     if (path.serial)
-        HostTeam::run_serial(&spinTiles, args, Partition::whole(n));
+        HostTeam::run_serial(
+            &spinTiles, args, Partition::whole(n), scratchBytes);
     else
-        HostTeam::run_team(&spinTiles, args, Partition::whole(n), path.threads);
-    std::set<std::thread::id> ran;
+        HostTeam::run_team(&spinTiles, args, Partition::whole(n), path.threads,
+            0, scratchBytes);
+    std::map<std::thread::id, std::set<std::uintptr_t>> scratchOf;
     {
         std::lock_guard<std::mutex> lock(g_ran_mu);
-        ran = g_ran;
+        scratchOf = g_scratch_of;
     }
-    spinTiles(referenceArgs, 0, n, n);
+    spinTiles(referenceArgs, 0, n, n, nullptr);
     sameValues = got == want;
-    return ran;
+    return scratchOf;
 }
 
 const Path kPaths[] = {
@@ -745,257 +767,140 @@ const Path kPaths[] = {
 };
 } // namespace
 
-TEST(HostPoolTest, AThreadShortOfStackRunsNoTileItselfOnEveryPath)
+TEST(HostPoolTest,
+    FromAThreadOfTheSmallestStackEveryPathHandsEachTileItsThreadsScratch)
 {
     Deadline deadline(120);
     onThreadOf(512 * 1024, [] {
-        EXPECT_LT(detail::stack_left(), kHostCallerStackBytes);
         for (const Path& path : kPaths) {
-            bool same                           = false;
-            const std::set<std::thread::id> ran = runPath(path, same);
-            EXPECT_EQ(ran.count(std::this_thread::get_id()), 0u)
-                << path.name << ": the short caller ran a tile";
-            EXPECT_FALSE(ran.empty()) << path.name << ": no thread ran a tile";
+            bool same            = false;
+            const auto scratchOf = runPath(path, kMebibyte, same);
+            ASSERT_FALSE(scratchOf.empty())
+                << path.name << ": no thread ran a tile";
+            EXPECT_EQ(scratchOf.count(std::this_thread::get_id()), 1u)
+                << path.name << ": the caller ran no tile itself";
+            std::map<std::thread::id, std::size_t> bases;
+            for (const auto& [thread, pointers] : scratchOf) {
+                EXPECT_EQ(pointers.size(), 1u)
+                    << path.name << ": a thread's tiles got two buffers";
+                bases[thread] = *pointers.begin();
+            }
+            EXPECT_TRUE(ownBuffers(bases, kMebibyte))
+                << path.name << ": two threads share scratch";
             EXPECT_TRUE(same)
                 << path.name << ": the values differ from one serial call";
         }
     });
 }
 
-TEST(HostPoolTest, AThreadOfFourOrEightMebibytesStillRunsTiles)
+namespace {
+std::atomic<int> g_outer_lost{ 0 }, g_outer_tiles{ 0 };
+
+// True when the page holding @p at is mapped: msync answers ENOMEM for an
+// address no mapping covers, without touching it.
+bool isMapped(const void* at)
+{
+    const auto page = static_cast<std::uintptr_t>(::sysconf(_SC_PAGESIZE));
+    auto* start     = reinterpret_cast<void*>(
+        reinterpret_cast<std::uintptr_t>(at) / page * page);
+    return ::msync(start, static_cast<std::size_t>(page), MS_ASYNC) == 0;
+}
+
+// The inner unit: its tiles write a whole mebibyte of scratch.
+void widerTiles(
+    void* const*, std::int64_t, std::int64_t, std::int64_t, void* scratch)
+{
+    std::memset(scratch, 0x5A, kMebibyte);
+}
+
+// The outer unit: a tile writes its 4 KiB of scratch, launches the wider
+// unit from inside its lane, then finds its own scratch where it was and as it
+// left it.
+void outerTiles(
+    void* const*, std::int64_t base, std::int64_t, std::int64_t, void* scratch)
+{
+    auto* rows = static_cast<unsigned char*>(scratch);
+    std::memset(rows, static_cast<int>(base & 0x7F), 4096);
+    HostTeam::run_team(
+        &widerTiles, nullptr, Partition::whole(8), 4, 0, kMebibyte);
+    bool kept = isMapped(rows);
+    for (std::size_t i = 0; kept && i < 4096; ++i)
+        kept = rows[i] == static_cast<unsigned char>(base & 0x7F);
+    if (!kept)
+        g_outer_lost.fetch_add(1);
+    g_outer_tiles.fetch_add(1);
+}
+} // namespace
+
+TEST(HostPoolTest, AWiderLaunchFromInsideABodyLeavesTheOuterScratchMappedAndIntact)
 {
     Deadline deadline(60);
-    const Path alone{ "a team of one", 64, 1, 0, false };
-    for (const std::size_t stack :
-        { std::size_t{ 4 } << 20, std::size_t{ 8 } << 20 })
-        onThreadOf(stack, [&] {
-            bool same = false;
-            EXPECT_EQ(runPath(alone, same),
-                std::set<std::thread::id>{ std::this_thread::get_id() })
-                << "a thread of " << stack << " bytes handed its tiles over";
-            EXPECT_TRUE(same);
-        });
+    g_outer_lost.store(0);
+    g_outer_tiles.store(0);
+    const std::int64_t n
+        = 64 * static_cast<std::int64_t>(HostTeam::tile_size());
+    HostTeam::run_team(&outerTiles, nullptr, Partition::whole(n), 4, 0, 4096);
+    EXPECT_EQ(g_outer_tiles.load(), 64);
+    EXPECT_EQ(g_outer_lost.load(), 0) << "an inner wider launch remapped or "
+                                         "overwrote an open launch's scratch";
 }
 
-namespace {
-std::atomic<std::size_t> g_left_on_signal{ 1 };
-void noteStackLeft(int)
+#ifdef _OPENMP
+TEST(HostPoolTest,
+    InsideARegionATableWhoseReservationIsRefusedOnEveryThreadRunsNothing)
 {
-    g_left_on_signal.store(detail::stack_left());
-}
-} // namespace
-
-TEST(HostPoolTest, AFrameOutsideTheReportedStackCountsAsShort)
-{
-    onThreadOf(8 << 20, [] {
-        EXPECT_GE(detail::stack_left(),
-            kHostCallerStackBytes); // this thread; its bounds are now read
-        std::vector<char> alternate(1 << 16);
-        stack_t ss{ }, old{ };
-        ss.ss_sp   = alternate.data();
-        ss.ss_size = alternate.size();
-        ASSERT_EQ(sigaltstack(&ss, &old), 0);
-        struct sigaction on{ }, before{ };
-        on.sa_handler = &noteStackLeft;
-        on.sa_flags   = SA_ONSTACK;
-        ASSERT_EQ(sigaction(SIGUSR1, &on, &before), 0);
-        raise(SIGUSR1);
-        sigaction(SIGUSR1, &before, nullptr);
-        sigaltstack(&old, nullptr);
-        EXPECT_EQ(g_left_on_signal.load(), 0u)
-            << "a handler on an alternate signal stack is short";
-    });
-}
-
-namespace {
-// Reads the stack left on the calling thread, then writes the lowest byte that
-// reading claims: a reading that counted the guard, or bounds that were not
-// this thread's, would put that byte past the stack and the process takes a
-// signal.
-void* writeLowestClaimedByte(void* arg)
-{
-    const std::size_t left = detail::stack_left();
-    auto* frame
-        = static_cast<volatile unsigned char*>(__builtin_frame_address(0));
-    if (left > 0)
-        frame[-static_cast<std::ptrdiff_t>(left)] = 1;
-    *static_cast<std::size_t*>(arg) = left;
-    return nullptr;
-}
-} // namespace
-
-TEST(HostPoolTest, TheStackLeftIsMemoryTheThreadCanWrite)
-{
-    // The system may give a thread a larger stack than asked (glibc reuses a
-    // cached stack up to four times the size), so the reading is bounded below
-    // by the request and checked above by writing the memory it claims, never
-    // by the request.
-    constexpr std::size_t stack = 1 << 20, guard = 256 << 10;
-    std::size_t left = 0;
-    pthread_attr_t attr;
-    ASSERT_EQ(pthread_attr_init(&attr), 0);
-    ASSERT_EQ(pthread_attr_setstacksize(&attr, stack), 0);
-    ASSERT_EQ(pthread_attr_setguardsize(&attr, guard), 0);
-    pthread_t thread;
-    ASSERT_EQ(
-        pthread_create(&thread, &attr, &writeLowestClaimedByte, &left), 0);
-    pthread_attr_destroy(&attr);
-    pthread_join(thread, nullptr);
-    EXPECT_GE(left, stack - 2 * guard - (64 << 10))
-        << "the reading is short of the stack the thread was made with";
-}
-
-namespace {
-// The schedule and table runs of one branch of one node: `spinTiles` over @p n
-// samples into @p spin.
-std::vector<HostBranch> spinBranches(Spin& spin, std::int64_t n)
-{
-    return { HostBranch{
-        HostBranchNode{ &spinTiles, { &spin }, { Partition::whole(n) } } } };
-}
-
-// Runs @p run, which writes through spinTiles into @p got, and says whether a
-// thread other than the caller ran it with the values of one serial call.
-void expectHandedOver(const char* what, const std::function<void()>& run,
-    const std::vector<double>& got, long work)
-{
+    Deadline deadline(60);
+    std::vector<double> got(64, -1.0);
+    Spin spin{ got.data(), 0 };
+    const std::vector<HostBranch> branches{ HostBranch{
+        HostBranchNode{ &spinTiles, { &spin }, { Partition::whole(64) },
+            std::size_t{ 1 } << 62 } } };
     {
         std::lock_guard<std::mutex> lock(g_ran_mu);
         g_ran.clear();
     }
-    run();
-    std::set<std::thread::id> ran;
+    std::atomic<int> refused{ 0 }, threads{ 0 };
+#pragma omp parallel num_threads(4)
     {
-        std::lock_guard<std::mutex> lock(g_ran_mu);
-        ran = g_ran;
+        threads.fetch_add(1);
+        try {
+            runHostStageShared(branches);
+        } catch (const HostScratchShort&) {
+            refused.fetch_add(1);
+        }
     }
-    std::vector<double> want(got.size());
-    Spin reference{ want.data(), work };
-    void* args[1] = { &reference };
-    spinTiles(args, 0, static_cast<std::int64_t>(want.size()), 0);
-    EXPECT_EQ(ran.count(std::this_thread::get_id()), 0u)
-        << what << ": the short caller ran a body";
-    EXPECT_FALSE(ran.empty()) << what << ": no thread ran a body";
-    EXPECT_EQ(got, want) << what << ": the values differ from one serial call";
-}
-} // namespace
-
-TEST(HostPoolTest, AShortCallerHandsEveryScheduleAndTableRunToTheWorkers)
-{
-    Deadline deadline(120);
-    onThreadOf(512 * 1024, [] {
-        const std::int64_t n
-            = 40 * static_cast<std::int64_t>(HostTeam::tile_size());
-        std::vector<double> got(n);
-        Spin spin{ got.data(), 200 };
-        const std::vector<HostBranch> branches = spinBranches(spin, n);
-        expectHandedOver(
-            "runHostBranches", [&] { runHostBranches(branches); }, got,
-            spin.work);
-        expectHandedOver(
-            "runHostStage", [&] { runHostStage(branches); }, got, spin.work);
-        HostStage stage(branches, false);
-        for (int launch = 0; launch < 3; ++launch) // cold, measured, then sized
-            expectHandedOver(
-                "a HostStage launch", [&] { stage.run(); }, got, spin.work);
-        expectHandedOver(
-            "a table run outside a region",
-            [&] { runHostStageShared(branches); }, got, spin.work);
-        expectHandedOver(
-            "a table range", [&] { runHostStageRange(branches, 0, n); }, got,
-            spin.work);
-    });
-}
-
-#ifdef _OPENMP
-TEST(HostPoolTest, InsideARegionAShortCallerOfATableIsRefusedByName)
-{
-    Deadline deadline(60);
-    onThreadOf(512 * 1024, [] {
-        std::vector<double> got(64, -1.0);
-        Spin spin{ got.data(), 0 };
-        const std::vector<HostBranch> branches = spinBranches(spin, 64);
-        std::string refusal;
-        {
-            std::lock_guard<std::mutex> lock(g_ran_mu);
-            g_ran.clear();
-        }
-#pragma omp parallel num_threads(1)
-        {
-            try {
-                runHostStageShared(branches);
-            } catch (const HostStackShort& e) {
-                refusal = e.what();
-            }
-        }
-        EXPECT_NE(refusal.find("bytes of stack left, under the 3145728 a host "
-                               "body needs, and it is inside a "
-                               "parallel region"),
-            std::string::npos)
-            << refusal;
-        EXPECT_NE(refusal.find("OMP_STACKSIZE"), std::string::npos) << refusal;
-        EXPECT_TRUE(g_ran.empty()) << "a refused table run ran a body";
-    });
+    EXPECT_EQ(refused.load(), threads.load())
+        << "a thread of the region ran on";
+    EXPECT_TRUE(g_ran.empty())
+        << "a table run whose scratch could not be reserved ran a body";
 }
 #endif
 
-namespace {
-std::atomic<bool> g_free_the_pool{ false };
-std::atomic<int> g_holding{ 0 };
-void holdThePool(const void*, std::uint32_t)
+TEST(HostPoolTest,
+    InsideARegionOneThreadsRefusedReservationStopsEveryThreadAndTheNextRunRunsOnAll)
 {
-    g_holding.fetch_add(1);
-    while (!g_free_the_pool.load())
-        std::this_thread::yield();
-}
-} // namespace
-
-TEST(HostPoolTest, AShortCallerWaitingForABusyPoolSleepsUntilItIsFree)
-{
-    Deadline deadline(60);
-    HostPool& pool = HostPool::instance();
-    g_free_the_pool.store(false);
-    g_holding.store(0);
-    const HostPool::Job hold{ 2, nullptr, &holdThePool, nullptr };
-    std::thread holder([&] { pool.run(hold, 2); });
-    while (g_holding.load() == 0)
-        std::this_thread::yield(); // the pool is busy with the holder's launch
-    std::vector<double> got(64, -1.0);
-    std::thread waiter([&] {
-        onThreadOf(512 * 1024, [&] {
-            Spin spin{ got.data(), 0 };
-            void* args[1] = { &spin };
-            HostTeam::run_serial(&spinTiles, args, Partition::whole(64));
-        });
-    });
-    // The short caller spins the pool's own bound, then sleeps: a million
-    // yields of this thread are far past that bound, so one that still spins
-    // fails here.
-    constexpr long kYields = 1000000;
-    long yields            = 0;
-    for (; pool.sleeping_takers() == 0 && yields < kYields; ++yields)
-        std::this_thread::yield();
-    EXPECT_EQ(pool.sleeping_takers(), 1)
-        << "the short caller did not sleep within " << kYields
-        << " yields: it spins";
-    EXPECT_EQ(got[1], -1.0) << "the short caller ran while the pool was busy";
-    g_free_the_pool.store(true);
-    holder.join();
-    waiter.join();
-    EXPECT_EQ(pool.sleeping_takers(), 0);
-    EXPECT_NE(got[1], -1.0)
-        << "the short caller's launch did not run once the pool was free";
+    const int status = std::system(
+        (std::string("\"") + HOST_POOL_ALLOC_PROBE + "\" region").c_str());
+    const int code
+        = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+    if (code == 77)
+        GTEST_SKIP() << "the probe was built without OpenMP";
+    EXPECT_EQ(code, 0) << "7: a thread ran on or a body ran after one thread's "
+                          "refused mapping, 8: the next run did not "
+                          "run on every thread of the region";
 }
 
-TEST(HostPoolTest, AFailedAllocationInALaunchLeavesThePoolUsable)
+TEST(
+    HostPoolTest, AFailedAllocationOrScratchMappingInALaunchLeavesThePoolUsable)
 {
     const int status = std::system(
         (std::string("\"") + HOST_POOL_ALLOC_PROBE + "\"").c_str());
     EXPECT_EQ(
         WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status), 0)
-        << "2: a later launch did not get its team, 3: no launch failed, 4: a "
-           "short caller's hand-over failed, 5: a failed launch left a slot "
-           "without its worker";
+        << "2: a later launch did not get its team, 3: no launch failed, 5: a "
+           "failed launch left a slot without its worker, 6: a slot that could "
+           "not map its scratch did not end the team, or the job did not "
+           "complete";
 }
 
 namespace {
@@ -1053,67 +958,20 @@ TEST(HostPoolTest, AFailedThreadStartRunsWithTheWorkersMade)
     Deadline deadline(120);
     const int status = inChild([] {
         bool same = false;
-        runPath({ "two workers", 64, 3, 4000, false },
+        runPath({ "two workers", 64, 3, 4000, false }, 0,
             same); // the fresh pool starts two workers
         if (!same)
             return 1;
         if (!exhaustThreads())
             return 77;
         const auto ran
-            = runPath({ "a team of eight", 64, 8, 4000, false }, same);
+            = runPath({ "a team of eight", 64, 8, 4000, false }, 0, same);
         return same && ran.size() <= 3 ? 0 : 2;
     });
     if (status == 77)
         GTEST_SKIP() << "the system did not refuse a thread";
     EXPECT_EQ(status, 0) << "1: the first launch's values, 2: the launch after "
                             "the refusal, 5: it threw";
-}
-
-TEST(HostPoolTest, AShortCallerWithNoWorkerGetsTheErrorByName)
-{
-    Deadline deadline(120);
-    const int status = inChild([] {
-        // the short thread is made before the threads run out, and launches
-        // after
-        static int code = 3;
-        pthread_attr_t attr;
-        pthread_attr_init(&attr);
-        pthread_attr_setstacksize(&attr, 512 * 1024);
-        static std::atomic<int> go{ 0 };
-        pthread_t shortThread;
-        if (pthread_create(
-                &shortThread, &attr,
-                [](void*) -> void* {
-                    while (go.load() == 0)
-                        std::this_thread::yield();
-                    try {
-                        bool same = false;
-                        runPath({ "one tile", 1, 4, 0, false }, same);
-                        code = 1;
-                    } catch (const std::runtime_error& e) {
-                        code = std::strstr(e.what(),
-                                   "bytes of stack left, under the 3145728 a "
-                                   "host body needs, and no host worker could "
-                                   "be started")
-                            ? 0
-                            : 2;
-                    }
-                    return nullptr;
-                },
-                nullptr)
-            != 0)
-            return 4;
-        pthread_attr_destroy(&attr);
-        if (!exhaustThreads())
-            return 77;
-        go.store(1);
-        pthread_join(shortThread, nullptr);
-        return code;
-    });
-    if (status == 77)
-        GTEST_SKIP() << "the system did not refuse a thread";
-    EXPECT_EQ(status, 0) << "1: it ran with no worker, 2: the error named "
-                            "something else, 5: it threw";
 }
 
 TEST(HostPoolTest, ALaunchFromInsideALaneRunsInPlace)

@@ -45,7 +45,8 @@ using namespace eagle::exec;
 
 struct Planes { const double* in; double* out; };
 
-void step(void* const* params, std::int64_t base, std::int64_t count, std::int64_t)
+void step(void* const* params, std::int64_t base, std::int64_t count,
+    std::int64_t, void*)
 {
     const auto* p = static_cast<const Planes*>(params[0]);
     for (std::int64_t i = base; i < base + count; ++i) p->out[i] = p->in[i] * 2.0 + 1.0;
@@ -89,7 +90,8 @@ TEST(ConcurrencyHost, DistinctBranchRunnersEqualTheSerialRunBitwise)
         got.emplace_back(4, n, t);
         for (const eagle::exec::HostBranch& branch : want.back().branches(depth, n))
             for (const eagle::exec::HostBranchNode& node : branch)
-                eagle::exec::HostTeam::run_serial(node.entry, node.params.data(), node.parts[0]);
+                eagle::exec::HostTeam::run_serial(node.entry,
+                    node.params.data(), node.parts[0], node.scratchBytes);
     }
     inThreads([&](int t) {
         for (int rep = 0; rep < 3; ++rep) {

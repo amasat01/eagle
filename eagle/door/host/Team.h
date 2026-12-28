@@ -37,9 +37,10 @@ inline std::size_t group_bytes(const eg_unit_s& unit) {
 inline void run_prefix(const eg_plan_s& plan, int threads, std::int64_t end, std::int64_t base = 0) {
     const exec::Partition part{ base, end - base, plan.n_samples };
     if (plan.structure == EG_STRUCTURE_HOST_SERIAL)
-        exec::HostTeam::run_serial(plan.unit->host_entry, plan.params.data(), part);
+        host_serial(
+            *plan.unit, plan.unit->host_entry, plan.params.data(), part);
     else
-        exec::HostTeam::run_team(plan.unit->host_entry, plan.params.data(), part, threads);
+        host_team(*plan.unit, plan.params.data(), part, threads);
     const auto rows = rows_written(plan, base, end);
     fold_plan(plan, threads, rows.first, rows.second);
 }
@@ -128,7 +129,8 @@ inline std::uint64_t run_split(const eg_plan_s& plan, int threads) {
         }
         if (st.space == EG_STAGE_RUN) {    // a run-wide value: one call, after the folds of the stages before it, whatever the sample count (a call
                                            // of count 0 is not made, so the one call is stated as a range of one)
-            exec::HostTeam::run_serial(st.unit->host_entry, params.data(), exec::Partition{ 0, 1, plan.n_samples });
+            host_serial(*st.unit, st.unit->host_entry, params.data(),
+                exec::Partition{ 0, 1, plan.n_samples });
             ++tiles;
             continue;
         }
@@ -137,7 +139,8 @@ inline std::uint64_t run_split(const eg_plan_s& plan, int threads) {
             n32 = static_cast<std::uint32_t>(keys);
             n64 = static_cast<std::uint64_t>(keys);
             if (keys > 0) {
-                exec::HostTeam::run_serial(st.unit->host_entry, params.data(), exec::Partition{ 0, keys, keys });
+                host_serial(*st.unit, st.unit->host_entry, params.data(),
+                    exec::Partition{ 0, keys, keys });
                 ++tiles;
             }
             continue;
@@ -145,23 +148,25 @@ inline std::uint64_t run_split(const eg_plan_s& plan, int threads) {
         if (st.team) {
             const std::int64_t blocks = team_blocks(plan, st);
             if (blocks > 0) {
-                exec::HostTeam::run_serial(st.unit->host_entry, params.data(), exec::Partition{ 0, blocks, plan.n_samples });
+                host_serial(*st.unit, st.unit->host_entry, params.data(),
+                    exec::Partition{ 0, blocks, plan.n_samples });
                 ++tiles;
             }
             continue;
         }
         for (const exec::Partition& part : plan.parts) {
             if (plan.structure == EG_STRUCTURE_HOST_SERIAL) {
-                exec::HostTeam::run_serial(st.unit->host_entry, params.data(), part);
+                host_serial(*st.unit, st.unit->host_entry, params.data(), part);
                 tiles += part.count > 0 ? 1 : 0;
             } else {
-                tiles += exec::HostTeam::run_team(st.unit->host_entry, params.data(), part, threads);
+                tiles += host_team(*st.unit, params.data(), part, threads);
             }
         }
         for (const StageFacts::Fold& f : st.folds) {    // the stage's companions folded into their targets, with the stage's own arguments
             const DLTensor& target = (f.source >= 0 ? plan.bindings[static_cast<std::size_t>(f.source)].plane : plan.team[static_cast<std::size_t>(f.plane)])->tensor->dl_tensor;
             const std::int64_t size = elements(target);
-            exec::HostTeam::run_serial(st.unit->companions[f.companion].fold, params.data(), exec::Partition{ 0, size, size });
+            host_serial(*st.unit, st.unit->companions[f.companion].fold,
+                params.data(), exec::Partition{ 0, size, size });
         }
         if (plan.n_samples == 0) continue;
         for (std::size_t c = 0; c < plan.unit->split_cells.size(); ++c) {    // this stage's cell rows folded into their cells before the next stage reads them
@@ -223,11 +228,12 @@ inline std::uint64_t run_plan(const eg_plan_s& plan, int threads) {
     }
     for (const exec::Partition& part : plan.parts) {
         if (plan.structure == EG_STRUCTURE_HOST_SERIAL) {
-            exec::HostTeam::run_serial(plan.unit->host_entry, plan.params.data(), part);
+            host_serial(
+                *plan.unit, plan.unit->host_entry, plan.params.data(), part);
             tiles += part.count > 0 ? 1 : 0;
         } else {
-            tiles += exec::HostTeam::run_team(plan.unit->host_entry, plan.params.data(), part, threads,
-                                              plan.unit->group_record.present ? group_bytes(*plan.unit) : 0);
+            tiles += host_team(*plan.unit, plan.params.data(), part, threads,
+                plan.unit->group_record.present ? group_bytes(*plan.unit) : 0);
         }
     }
     std::int64_t lo = plan.n_samples, hi = 0;    // the span of the partitions: the rows a launch wrote lie in it

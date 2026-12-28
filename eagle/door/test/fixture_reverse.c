@@ -36,16 +36,18 @@ struct mirror {
 #define H(i, type) ((type*)((const struct handle*)params[i])->data)
 #define U(i, type) (*(const type*)params[i])
 
-EXPORT void lin_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EXPORT void lin3_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EXPORT void lin_tape1_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EXPORT void lin_tape3_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EXPORT void lin_tape16_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EXPORT void lin_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n);
+EXPORT void lin_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EXPORT void lin3_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EXPORT void lin_tape1_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EXPORT void lin_tape3_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EXPORT void lin_tape16_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EXPORT void lin_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
 EXPORT const struct eg_library_meta* eg_unit_library_meta(void);
 
 /* slots: x, t, terminated, finished_count, T, a, b */
-void lin_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(lin_host, 0)
+void lin_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     double* x = H(0, double);
     double* t = H(1, double);
     uint8_t* done = H(2, uint8_t);
@@ -65,12 +67,15 @@ void lin_host(void* const* params, int64_t base, int64_t count, int64_t n) {
 }
 
 /* The primal of the K = 3 units: three steps of lin a launch. */
-void lin3_host(void* const* params, int64_t base, int64_t count, int64_t n) {
-    for (int step = 0; step < 3; ++step) lin_host(params, base, count, n);
+EG_TEST_HOST_SCRATCH_EXPORT(lin3_host, 0)
+void lin3_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
+    for (int step = 0; step < 3; ++step) lin_host(params, base, count, n, scratch);
 }
 
 /* slots: applied_steps, x, t, tape (window * 2 rows: t, x), T, finished_count, terminated, a, b, tape_on */
-static void lin_tape(void* const* params, int64_t base, int64_t count, int64_t window) {
+static void lin_tape(void* const* params, int64_t base, int64_t count, int64_t window, void* scratch) {
+    (void)scratch;
     eg_test_index* steps = H(0, eg_test_index);
     double* x = H(1, double);
     double* t = H(2, double);
@@ -96,12 +101,17 @@ static void lin_tape(void* const* params, int64_t base, int64_t count, int64_t w
         }
     }
 }
-void lin_tape1_host(void* const* params, int64_t base, int64_t count, int64_t n) { (void)n; lin_tape(params, base, count, 1); }
-void lin_tape3_host(void* const* params, int64_t base, int64_t count, int64_t n) { (void)n; lin_tape(params, base, count, 3); }
-void lin_tape16_host(void* const* params, int64_t base, int64_t count, int64_t n) { (void)n; lin_tape(params, base, count, 16); }
+EG_TEST_HOST_SCRATCH_EXPORT(lin_tape1_host, 0)
+void lin_tape1_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) { (void)scratch; (void)n; lin_tape(params, base, count, 1, scratch); }
+EG_TEST_HOST_SCRATCH_EXPORT(lin_tape3_host, 0)
+void lin_tape3_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) { (void)scratch; (void)n; lin_tape(params, base, count, 3, scratch); }
+EG_TEST_HOST_SCRATCH_EXPORT(lin_tape16_host, 0)
+void lin_tape16_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) { (void)scratch; (void)n; lin_tape(params, base, count, 16, scratch); }
 
 /* slots: bar_a, bar_b, bar_x, bar_t, bar_x_next, bar_t_next, x (taped), a, b */
-void lin_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(lin_vjp_host, 0)
+void lin_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     double* ga = H(0, double);
     double* gb = H(1, double);
     double* gx = H(2, double);
@@ -120,11 +130,13 @@ void lin_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n) {
 }
 
 /* The step with a per-sample read plane c (library units 30-32): x <- a x + b + c. slots: x, t, terminated, finished_count, T, a, b, c */
-EXPORT void linc_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EXPORT void linc_tape_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EXPORT void linc_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n);
-EXPORT void lina_tape_host(void* const* params, int64_t base, int64_t count, int64_t n);
-void linc_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EXPORT void linc_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EXPORT void linc_tape_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EXPORT void linc_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EXPORT void lina_tape_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_TEST_HOST_SCRATCH_EXPORT(linc_host, 0)
+void linc_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     double* x = H(0, double);
     double* t = H(1, double);
     uint8_t* done = H(2, uint8_t);
@@ -144,7 +156,9 @@ void linc_host(void* const* params, int64_t base, int64_t count, int64_t n) {
     }
 }
 /* slots: applied_steps, x, t, tape (2 rows), T, finished_count, terminated, a, b, tape_on, c */
-void linc_tape_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(linc_tape_host, 0)
+void linc_tape_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     eg_test_index* steps = H(0, eg_test_index);
     double* x = H(1, double);
     double* t = H(2, double);
@@ -172,14 +186,18 @@ void linc_tape_host(void* const* params, int64_t base, int64_t count, int64_t n)
     }
 }
 /* slots: bar_a, bar_b, bar_x, bar_t, bar_x_next, bar_t_next, x (taped), a, b, bar_c */
-void linc_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n) {
-    lin_vjp_host(params, base, count, n);
+EG_TEST_HOST_SCRATCH_EXPORT(linc_vjp_host, 0)
+void linc_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
+    lin_vjp_host(params, base, count, n, scratch);
     double* gc = H(9, double);
     const double* gxn = H(4, double);
     for (int64_t i = base; i < base + count; ++i) gc[i] = gxn[i];
 }
 /* The taping twin of lina (library unit 33): lin_tape1 over the live samples of the active map. slots: as the twin, then active_map, active_count */
-void lina_tape_host(void* const* params, int64_t base, int64_t count, int64_t n) {
+EG_TEST_HOST_SCRATCH_EXPORT(lina_tape_host, 0)
+void lina_tape_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    (void)scratch;
     const int32_t* map = H(10, int32_t);
     eg_test_index* steps = H(0, eg_test_index);
     double* x = H(1, double);
@@ -214,11 +232,11 @@ void lina_tape_host(void* const* params, int64_t base, int64_t count, int64_t n)
  * off). A slice whose handle does not hold 64 reals for each of the n samples
  * gives NaN. */
 EXPORT void lins_host(
-    void* const* params, int64_t base, int64_t count, int64_t n);
+    void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
 EXPORT void lins_tape_host(
-    void* const* params, int64_t base, int64_t count, int64_t n);
+    void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
 EXPORT void lins_vjp_host(
-    void* const* params, int64_t base, int64_t count, int64_t n);
+    void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
 static double* lins_slice(void* const* params, int slot, int64_t i, int64_t n)
 {
     const struct handle* h = (const struct handle*)params[slot];
@@ -233,8 +251,10 @@ static double lins_next(double* s, double a, double x, double b)
     return s[0] + s[1];
 }
 /* slots: x, t, terminated, finished_count, T, a, b, hd0 */
-void lins_host(void* const* params, int64_t base, int64_t count, int64_t n)
+EG_TEST_HOST_SCRATCH_EXPORT(lins_host, 0)
+void lins_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch)
 {
+    (void)scratch;
     double* x          = H(0, double);
     double* t          = H(1, double);
     uint8_t* done      = H(2, uint8_t);
@@ -253,8 +273,10 @@ void lins_host(void* const* params, int64_t base, int64_t count, int64_t n)
     }
 }
 /* slots: as the window-1 twin, then hd0 */
-void lins_tape_host(void* const* params, int64_t base, int64_t count, int64_t n)
+EG_TEST_HOST_SCRATCH_EXPORT(lins_tape_host, 0)
+void lins_tape_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch)
 {
+    (void)scratch;
     eg_test_index* steps      = H(0, eg_test_index);
     double* x                 = H(1, double);
     double* t                 = H(2, double);
@@ -281,9 +303,11 @@ void lins_tape_host(void* const* params, int64_t base, int64_t count, int64_t n)
     }
 }
 /* slots: as lin_vjp, then hd0: the adjoint of x is read through the slice */
-void lins_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n)
+EG_TEST_HOST_SCRATCH_EXPORT(lins_vjp_host, 0)
+void lins_vjp_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch)
 {
-    lin_vjp_host(params, base, count, n);
+    (void)scratch;
+    lin_vjp_host(params, base, count, n, scratch);
     double* gx        = H(2, double);
     const double* gxn = H(4, double);
     const double a    = U(7, double);

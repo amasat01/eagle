@@ -32,7 +32,8 @@ constexpr int MIN_THREADS = 4;
 
 struct Planes { const double* in; double* out; };
 
-void step(void* const* params, std::int64_t base, std::int64_t count, std::int64_t)
+void step(void* const* params, std::int64_t base, std::int64_t count,
+    std::int64_t, void*)
 {
     const auto* p = static_cast<const Planes*>(params[0]);
     for (std::int64_t i = base; i < base + count; ++i) p->out[i] = p->in[i] * 2.0 + 1.0;
@@ -71,7 +72,9 @@ TEST(HostScheduleWall, BranchTasksIsFasterThanWorkShareInItsRegime)
     }
     const auto workShare = [&] {
         for (const HostBranch& branch : branches)
-            for (const HostBranchNode& node : branch) HostTeam::run(node.entry, node.params.data(), node.parts[0]);
+            for (const HostBranchNode& node : branch)
+                HostTeam::run(node.entry, node.params.data(), node.parts[0], 0,
+                    node.scratchBytes);
     };
     runHostBranches(branches);
     workShare();  // warm both arms

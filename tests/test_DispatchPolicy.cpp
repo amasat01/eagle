@@ -514,7 +514,8 @@ TEST(DispatchPolicy, HostClassSortGroupsTheLiveSamplesByClass)
 }
 
 namespace {
-void countSamples(void* const* params, std::int64_t base, std::int64_t count, std::int64_t)
+void countSamples(void* const* params, std::int64_t base, std::int64_t count,
+    std::int64_t, void*)
 {
     auto* hits = static_cast<std::int64_t*>(params[0]);
     for (std::int64_t i = base; i < base + count; ++i) hits[i] += 1;
@@ -525,8 +526,8 @@ TEST(DispatchPolicy, HostTimingKeepsEveryRepetition)
 {
     std::vector<std::int64_t> hits(1000, 0);
     void* params[] = { hits.data() };
-    const std::vector<double> seconds =
-        eagle::exec::timeHostLaunch(&countSamples, params, eagle::exec::Partition::whole(1000), 5);
+    const std::vector<double> seconds = eagle::exec::timeHostLaunch(
+        &countSamples, params, eagle::exec::Partition::whole(1000), 0, 5);
     ASSERT_EQ(seconds.size(), 5u);
     for (double t : seconds) EXPECT_GE(t, 0.0);
     for (std::int64_t h : hits) EXPECT_EQ(h, 5);

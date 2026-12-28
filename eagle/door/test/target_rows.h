@@ -57,15 +57,16 @@ typedef int32_t eg_test_index;
 #define EG_TEST_FACT(kind_, name_, ...) \
     (&(const struct eg_unit_fact){ .struct_size = sizeof(struct eg_unit_fact), .kind = kind_, .name = name_, __VA_ARGS__ })
 
-/** The stack arrays a backend built for this runtime writes its host functions within, as it states them. */
-#define EG_TEST_HOST_STACK_BYTES 2097152
+/** The facts of a host record: the scratch one host thread holds for its host functions. */
+#define HOST_SCRATCH_FACTS(bytes_) \
+    .n_facts = 1, .facts = (const struct eg_unit_fact* const[]){ EG_TEST_FACT(EG_FACT_NUMBER, "host_scratch_bytes", .number = bytes_) }
 
-/** The facts of a host record: the stack its host functions were written for. */
-#define HOST_STACK_FACTS(bytes_) \
-    .n_facts = 1, .facts = (const struct eg_unit_fact* const[]){ EG_TEST_FACT(EG_FACT_NUMBER, "host_stack_bytes", .number = bytes_) }
+/** The figure a host library exports beside its host entry `entry_`: the scratch its host functions were compiled for. */
+#define EG_TEST_HOST_SCRATCH_EXPORT(entry_, bytes_) \
+    __attribute__((visibility("default"))) const uint64_t entry_##_scratch_bytes = bytes_;
 
-/** A "host" record, with its facts, and the members after it. */
-#define EG_TEST_HOST_RECORD(...) EG_TEST_TARGET(EG_TARGET_KEY_HOST, HOST_STACK_FACTS(EG_TEST_HOST_STACK_BYTES), __VA_ARGS__)
+/** A "host" record whose functions take no scratch, and the members after it. */
+#define EG_TEST_HOST_RECORD(...) EG_TEST_TARGET(EG_TARGET_KEY_HOST, HOST_SCRATCH_FACTS(0), __VA_ARGS__)
 
 /** A unit with a "host" record (``HOST_TARGET(.entry = "f_host")``). */
 #define HOST_TARGET(...) \

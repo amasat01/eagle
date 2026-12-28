@@ -134,6 +134,20 @@ void compact_samples(const std::uint8_t* mask, bool drop, std::int32_t* kept, st
  *  the launch ran: with no row written it takes the op's identity (0, +inf, -inf, true), never what it held. */
 void fold_plan(const eg_plan_s& plan, int threads, std::int64_t first_row, std::int64_t end_row);
 
+/** @brief One serial call of @p fn, a host function of @p unit, over @p part
+ * with the scratch the unit states. A thread that cannot reserve it fails the
+ * launch by name (EG_FAULT) before the call. */
+void host_serial(const eg_unit_s& unit, eagle::exec::HostBody fn,
+    void* const* args, const eagle::exec::Partition& part);
+
+/** @brief The host entry of @p unit over @p part as a team of at most @p
+ * threads threads (``exec::HostTeam::run_team``), with the scratch the unit
+ * states; returns the tiles run. A thread that cannot reserve it fails the
+ * launch by name (EG_FAULT) before any tile. */
+std::size_t host_team(const eg_unit_s& unit, void* const* args,
+    const eagle::exec::Partition& part, int threads,
+    std::size_t bytesPerSample = 0);
+
 /** @brief Whether the memory of @p a and @p b overlaps. */
 bool overlaps(const DLTensor& a, const DLTensor& b);
 

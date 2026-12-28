@@ -9,6 +9,7 @@
 #include "eagle/door/Context.h"
 #include "eagle/door/eg_unit_meta.h"
 #include "eagle/door/host/Graph.h"
+#include "eagle/door/host/Ops.h"
 #include "eagle/exec/HostTeam.h"
 
 #include <algorithm>
@@ -171,10 +172,10 @@ inline std::uint64_t run_unit(const eg_plan_s& plan, std::size_t mi, const eg_un
     }
     void** args = m.stages.empty() ? params.data() : stage_params.data();
     if (plan.structure == EG_STRUCTURE_HOST_SERIAL) {
-        exec::HostTeam::run_serial(m.host_entry, args, part);
+        host_serial(m, m.host_entry, args, part);
         return 1;
     }
-    return exec::HostTeam::run_team(m.host_entry, args, part, threads);
+    return host_team(m, args, part, threads);
 }
 
 }  // namespace seg

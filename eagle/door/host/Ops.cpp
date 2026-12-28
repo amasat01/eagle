@@ -372,10 +372,47 @@ void write_identity(const ReduceOp& r) {
 
 }  // namespace
 
+namespace {
+
+/** @brief The words of a launch of @p unit whose scratch a thread could not
+ * reserve. */
+[[noreturn]] void refuse_scratch(const eg_unit_s& unit)
+{
+    refuse(EG_FAULT,
+        "host scratch: " + unit.name + " needs "
+            + std::to_string(unit.host_scratch_bytes)
+            + " bytes for each host thread and this thread could not reserve "
+              "them");
+}
+
+} // namespace
+
+void host_serial(const eg_unit_s& unit, exec::HostBody fn, void* const* args,
+    const exec::Partition& part)
+{
+    try {
+        exec::HostTeam::run_serial(fn, args, part, unit.host_scratch_bytes);
+    } catch (const exec::HostScratchShort&) {
+        refuse_scratch(unit);
+    }
+}
+
+std::size_t host_team(const eg_unit_s& unit, void* const* args,
+    const exec::Partition& part, int threads, std::size_t bytesPerSample)
+{
+    try {
+        return exec::HostTeam::run_team(unit.host_entry, args, part, threads,
+            bytesPerSample, unit.host_scratch_bytes);
+    } catch (const exec::HostScratchShort&) {
+        refuse_scratch(unit);
+    }
+}
+
 void fold_plan(const eg_plan_s& plan, int threads, std::int64_t first_row, std::int64_t end_row) {
     for (const CompanionFacts& c : plan.unit->companions) {
         const std::int64_t size = elements(plan.bindings[c.target].plane->tensor->dl_tensor);
-        exec::HostTeam::run_serial(c.fold, plan.params.data(), exec::Partition{ 0, size, size });
+        host_serial(*plan.unit, c.fold, plan.params.data(),
+            exec::Partition{ 0, size, size });
     }
     for (std::size_t i = 0; i < plan.unit->cells.size(); ++i) {
         const CellFacts& c = plan.unit->cells[i];
