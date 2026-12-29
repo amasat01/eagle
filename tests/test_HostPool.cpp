@@ -653,9 +653,11 @@ TEST(HostPoolTest, EveryWorkerRunsOnAStackOfEightMebibytes)
     const auto stacks  = perThread(&noteStack, team, 0);
     ASSERT_EQ(stacks.size(), static_cast<std::size_t>(team))
         << "the lanes did not run on the whole team";
-    for (const auto& [thread, bytes] : stacks)
-        if (thread != std::this_thread::get_id())
+    for (const auto& [thread, bytes] : stacks) {
+        if (thread != std::this_thread::get_id()) {
             EXPECT_GE(bytes, kHostWorkerStackBytes) << "a worker's stack";
+        }
+    }
 }
 
 namespace {
