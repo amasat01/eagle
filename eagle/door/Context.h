@@ -553,6 +553,8 @@ struct eg_unit_s {
         = nullptr; ///< while the unit waits in ``eagle::door::Owed`` for its
                    ///< library to be closed
     eagle::exec::HostBody host_entry = nullptr;
+    std::size_t host_frame_bytes = 0; ///< the largest stack frame of its host
+                                      ///< functions (its host record's fact)
     std::size_t host_scratch_bytes
         = 0; ///< the scratch one host thread holds for its host functions (its
              ///< host record's fact)

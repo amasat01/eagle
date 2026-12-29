@@ -8,7 +8,11 @@
  * runs from a thread of 512 KiB of stack under both host structures, and from
  * the host table of its graph, with the main thread's values; and a unit whose
  * scratch reservation the system refuses fails each launch by name, and each
- * table run with EAGLE_HOST_TABLE_NO_SCRATCH, before any body runs.
+ * table run with EAGLE_HOST_TABLE_NO_SCRATCH, before any body runs. A host
+ * record that states no frame, a negative one or one past a host worker's
+ * stack is refused at load; a unit stating a frame of 256 KiB is refused by
+ * name, running no body, when launched from a thread of 128 KiB, and runs from
+ * a thread of 8 MiB.
  *
  * Usage: host_scratch_test <fixture_unit library>
  */
@@ -16,6 +20,7 @@
 
 #include "eagle/exec/HostTableAbi.h"
 
+#include <dlfcn.h>
 #include <pthread.h>
 
 #define N 65536
@@ -49,6 +54,7 @@ struct launch {
     eg_structure structure;
     double* y;
     eg_status status;
+    char reason[512]; /* the refusal's words, read on the launching thread */
 };
 
 /* Plan, bind and launch axpb over x into the launch's y with a = 2 and b = 1.
@@ -73,21 +79,25 @@ static void* run_axpb(void* arg)
     l->status        = p ? eg_bind(l->ctx, p, &d) : EG_BAD_REQUEST;
     if (l->status == EG_OK)
         l->status = eg_launch(l->ctx, p, NULL);
+    size_t len = 0;
+    if (l->status != EG_OK
+        && eg_error(l->ctx, l->reason, sizeof(l->reason), &len) != EG_OK)
+        l->reason[0] = '\0';
     eg_plan_free(l->ctx, p);
     eg_plane_free(l->ctx, x);
     eg_plane_free(l->ctx, y);
     return NULL;
 }
 
-/* Runs @p body(@p arg) on a new thread of 512 KiB of stack and joins it: 0 when
- * the thread could not be made. */
-static int on_small_thread(void* (*body)(void*), void* arg)
+/* Runs @p body(@p arg) on a new thread of @p stack bytes of stack and joins
+ * it: 0 when the thread could not be made. */
+static int on_thread(void* (*body)(void*), void* arg, size_t stack)
 {
     pthread_attr_t attr;
     pthread_t thread;
     if (pthread_attr_init(&attr) != 0)
         return 0;
-    const int made = pthread_attr_setstacksize(&attr, 512 * 1024) == 0
+    const int made = pthread_attr_setstacksize(&attr, stack) == 0
         && pthread_create(&thread, &attr, body, arg) == 0;
     pthread_attr_destroy(&attr);
     if (made)
@@ -143,7 +153,7 @@ static void check_table(eg_ctx* ctx, const char* path, const char* name,
         for (int32_t i = 0; i < N; ++i)
             y_short[i] = -2.0;
         struct table_call c = { (const eagle_host_table*)table, range, -1 };
-        const int made      = ok && on_small_thread(call_table, &c);
+        const int made      = ok && on_thread(call_table, &c, 512 * 1024);
         int same            = 1;
         for (int32_t i = 0; i < N && same; ++i)
             same = want != NULL ? y_short[i] == want[i] : y_short[i] == -2.0;
@@ -247,10 +257,16 @@ int main(int argc, char** argv)
     for (int k = 0; k < 2; ++k) {
         for (int32_t i = 0; i < N; ++i)
             y_main[i] = -1.0, y_short[i] = -2.0;
-        struct launch on_main
-            = { ctx, rows, structures[k], y_main, EG_BAD_REQUEST };
-        struct launch on_short
-            = { ctx, rows, structures[k], y_short, EG_BAD_REQUEST };
+        struct launch on_main  = { .ctx = ctx,
+            .unit                      = rows,
+            .structure                 = structures[k],
+            .y                         = y_main,
+            .status                    = EG_BAD_REQUEST };
+        struct launch on_short = { .ctx = ctx,
+            .unit                       = rows,
+            .structure                  = structures[k],
+            .y                          = y_short,
+            .status                     = EG_BAD_REQUEST };
         run_axpb(&on_main);
         char what[200];
         snprintf(what, sizeof(what),
@@ -258,12 +274,15 @@ int main(int argc, char** argv)
             "from a thread of 512 KiB of stack, gives the main thread's values",
             names[k]);
         row_check(rows != NULL && on_main.status == EG_OK
-                && on_small_thread(run_axpb, &on_short)
+                && on_thread(run_axpb, &on_short, 512 * 1024)
                 && on_short.status == EG_OK && y_main[1] == 1.5
                 && memcmp(y_main, y_short, sizeof(y_main)) == 0,
             what);
-        struct launch failing
-            = { ctx, huge, structures[k], y_short, EG_BAD_REQUEST };
+        struct launch failing = { .ctx = ctx,
+            .unit                      = huge,
+            .structure                 = structures[k],
+            .y                         = y_short,
+            .status                    = EG_BAD_REQUEST };
         for (int32_t i = 0; i < N; ++i)
             y_short[i] = -2.0;
         run_axpb(&failing);
@@ -282,6 +301,67 @@ int main(int argc, char** argv)
     }
     eg_unit_free(ctx, huge);
     eg_unit_free(ctx, rows);
+
+    row_check(load(ctx, argv[1], "axpb_frame_none", 0x60) == EG_NOT_WRITTEN
+            && row_reason_has(ctx,
+                "target 'host' states no 'host_frame_bytes': it was built "
+                "before this runtime's host frame (the largest stack frame of "
+                "its host functions); build it again with this runtime's "
+                "backend"),
+        "a host record stating no frame is refused NOT_WRITTEN as built "
+        "before, with the way out");
+    row_check(load(ctx, argv[1], "axpb_frame_negative", 0x61) == EG_BAD_REQUEST
+            && row_reason_has(ctx,
+                "states 'host_frame_bytes' -1, which is not a count of bytes"),
+        "a negative frame is refused BAD_REQUEST");
+    row_check(load(ctx, argv[1], "axpb_frame_huge", 0x62) == EG_BAD_REQUEST
+            && row_reason_has(ctx,
+                "its host functions need a stack frame of 8323073 bytes and a "
+                "host worker holds 8323072"),
+        "a frame past what a host worker's stack holds is refused BAD_REQUEST "
+        "naming both");
+    void* library   = dlopen(argv[1], RTLD_NOW);
+    int* calls      = library ? dlsym(library, "axpb_frame_calls") : NULL;
+    eg_unit* framed = row_unit(ctx, argv[1], "axpb_frame_large", 0x63);
+    for (int k = 0; k < 2; ++k) {
+        char what[200];
+        struct launch shallow = { .ctx = ctx,
+            .unit                      = framed,
+            .structure                 = structures[k],
+            .y                         = y_short,
+            .status                    = EG_BAD_REQUEST };
+        snprintf(what, sizeof(what),
+            "a %s launch of a unit stating a frame of 256 KiB from a thread "
+            "of 128 KiB is refused EG_FAULT by name and runs no body",
+            names[k]);
+        row_check(calls != NULL && framed != NULL
+                && on_thread(run_axpb, &shallow, 128 * 1024)
+                && shallow.status == EG_FAULT
+                && strstr(shallow.reason,
+                    "axpb_frame_large: its host functions need 327680 "
+                    "bytes of stack and this thread has ")
+                && strstr(shallow.reason,
+                    " left; call it from a thread with more stack (the "
+                    "main thread has 8 MiB, a Python thread 16 MiB)")
+                && *calls == 0,
+            what);
+        struct launch deep = { .ctx = ctx,
+            .unit                   = framed,
+            .structure              = structures[k],
+            .y                      = y_short,
+            .status                 = EG_BAD_REQUEST };
+        snprintf(what, sizeof(what),
+            "the same %s launch from a thread of 8 MiB runs", names[k]);
+        row_check(calls != NULL && framed != NULL
+                && on_thread(run_axpb, &deep, (size_t)8 << 20)
+                && deep.status == EG_OK && *calls > 0 && y_short[1] == 1.5,
+            what);
+        if (calls != NULL)
+            *calls = 0;
+    }
+    eg_unit_free(ctx, framed);
+    if (library != NULL)
+        dlclose(library);
     check_table(ctx, argv[1], "axpb_rows", 0x59, EAGLE_HOST_TABLE_OK, y_main);
     check_table(
         ctx, argv[1], "axpb_huge", 0x5A, EAGLE_HOST_TABLE_NO_SCRATCH, NULL);

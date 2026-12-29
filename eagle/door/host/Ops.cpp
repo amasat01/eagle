@@ -385,11 +385,30 @@ namespace {
               "them");
 }
 
+/** @brief Refuse a launch of @p unit that would run a tile of @p part on this
+ * thread when its stack left cannot hold the unit's frame and the reserve. A
+ * pool worker's stack holds any frame the load accepts, so only the caller's
+ * thread is measured, once per launch. */
+void check_caller_stack(const eg_unit_s& unit, const exec::Partition& part)
+{
+    if (part.count <= 0)
+        return;
+    const std::size_t needed = unit.host_frame_bytes + exec::kHostStackReserve;
+    const std::size_t left   = exec::hostStackLeft();
+    if (left < needed)
+        refuse(EG_FAULT,
+            unit.name + ": its host functions need " + std::to_string(needed)
+                + " bytes of stack and this thread has " + std::to_string(left)
+                + " left; call it from a thread with more stack (the main "
+                  "thread has 8 MiB, a Python thread 16 MiB)");
+}
+
 } // namespace
 
 void host_serial(const eg_unit_s& unit, exec::HostBody fn, void* const* args,
     const exec::Partition& part)
 {
+    check_caller_stack(unit, part);
     try {
         exec::HostTeam::run_serial(fn, args, part, unit.host_scratch_bytes);
     } catch (const exec::HostScratchShort&) {
@@ -400,6 +419,7 @@ void host_serial(const eg_unit_s& unit, exec::HostBody fn, void* const* args,
 std::size_t host_team(const eg_unit_s& unit, void* const* args,
     const exec::Partition& part, int threads, std::size_t bytesPerSample)
 {
+    check_caller_stack(unit, part);
     try {
         return exec::HostTeam::run_team(unit.host_entry, args, part, threads,
             bytesPerSample, unit.host_scratch_bytes);

@@ -640,6 +640,25 @@ TEST(HostPoolTest, EveryThreadOfATeamHoldsAMebibyteOfItsOwnScratch)
 }
 
 namespace {
+void noteStack(const void* ctx, std::uint32_t, void*)
+{
+    noteAndAwaitTeam(ctx, hostThreadStack().bytes);
+}
+} // namespace
+
+TEST(HostPoolTest, EveryWorkerRunsOnAStackOfEightMebibytes)
+{
+    Deadline deadline(60);
+    constexpr int team = 8;
+    const auto stacks  = perThread(&noteStack, team, 0);
+    ASSERT_EQ(stacks.size(), static_cast<std::size_t>(team))
+        << "the lanes did not run on the whole team";
+    for (const auto& [thread, bytes] : stacks)
+        if (thread != std::this_thread::get_id())
+            EXPECT_GE(bytes, kHostWorkerStackBytes) << "a worker's stack";
+}
+
+namespace {
 void noteWithoutScratch(const void* ctx, std::uint32_t, void*)
 {
     noteAndAwaitTeam(ctx, 0);

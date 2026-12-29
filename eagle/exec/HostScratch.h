@@ -34,6 +34,7 @@
 #include <utility>
 #include <vector>
 
+#include <pthread.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -53,6 +54,61 @@ inline constexpr std::size_t kHostScratchAlign = 64;
 /** @brief The unit fact a host target states: the scratch bytes one host
  *  thread needs for it. */
 inline constexpr const char* kHostScratchFact = "host_scratch_bytes";
+
+/** @brief The unit fact a host target states: the largest stack frame its host
+ *  functions were compiled with (bytes). */
+inline constexpr const char* kHostFrameFact = "host_frame_bytes";
+
+/** @brief The stack every pool worker is created with (bytes). */
+inline constexpr std::size_t kHostWorkerStackBytes = std::size_t{ 8 } << 20;
+
+/** @brief The stack a host launch keeps beyond its functions' frame, for the
+ *  maths library and the runtime under them (bytes). */
+inline constexpr std::size_t kHostStackReserve = std::size_t{ 64 } << 10;
+
+/** @brief The stack of one thread: its lowest usable address and its size. */
+struct HostThreadStack {
+    std::uintptr_t lowest = 0;
+    std::size_t bytes     = 0;
+};
+
+/** @brief The stack of the calling thread, asked of the system once per thread
+ *  (its bounds never move). On Linux the figure includes the guard page the
+ *  system puts below a created thread's stack; macOS reports it without. */
+inline const HostThreadStack& hostThreadStack()
+{
+    thread_local const HostThreadStack stack = [] {
+        HostThreadStack own;
+#if defined(__APPLE__)
+        const auto top = reinterpret_cast<std::uintptr_t>(
+            pthread_get_stackaddr_np(pthread_self()));
+        own.bytes  = pthread_get_stacksize_np(pthread_self());
+        own.lowest = top - own.bytes;
+#elif defined(__linux__)
+        pthread_attr_t attr;
+        if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+            void* lowest = nullptr;
+            if (pthread_attr_getstack(&attr, &lowest, &own.bytes) == 0)
+                own.lowest = reinterpret_cast<std::uintptr_t>(lowest);
+            pthread_attr_destroy(&attr);
+        }
+#else
+#error "eagle measures a host thread's stack on Linux and macOS only"
+#endif
+        return own;
+    }();
+    return stack;
+}
+
+/** @brief The stack left below the caller's frame on the calling thread
+ *  (bytes); 0 when the system did not say where the thread's stack lies. */
+inline std::size_t hostStackLeft()
+{
+    const auto here
+        = reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0));
+    const HostThreadStack& stack = hostThreadStack();
+    return here > stack.lowest ? here - stack.lowest : 0;
+}
 
 /** @brief A host thread could not reserve the scratch a launch needs; no body
  *  of that launch ran. */

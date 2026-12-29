@@ -4,12 +4,13 @@
 // `eagle::exec::detail::HostPool` -- the host threads eagle owns, and the
 // process-wide thread budget they follow.
 //
-// One pool per process. Its workers are detached POSIX threads of the system's
-// default stack (a host body keeps its working rows in the scratch the runtime
-// hands it, not on its stack); they spin for at most `HOST_SPIN_US` after a
-// launch, then sleep in `std::atomic::wait`: back-to-back launches find them
-// awake, and on a shared machine an idle worker gives its core back instead of
-// holding it for an OS time slice.
+// One pool per process. Its workers are detached POSIX threads of a stated
+// stack, `kHostWorkerStackBytes`, which holds the frame of any host function a
+// unit may state (a host body keeps its working rows in the scratch the runtime
+// hands it, its stack holds the frame alone); they spin for at most
+// `HOST_SPIN_US` after a launch, then sleep in `std::atomic::wait`:
+// back-to-back launches find them awake, and on a shared machine an idle worker
+// gives its core back instead of holding it for an OS time slice.
 //
 // On Linux each worker is pinned to the sibling set of one physical core (the
 // caller's core is left alone), so a team never doubles up on a core while
@@ -389,7 +390,7 @@ private:
         job_ = nullptr;
     }
 
-    // Starts worker k on a detached thread of the system's default stack
+    // Starts worker k on a detached thread of `kHostWorkerStackBytes` of stack
     // (`std::thread` reports a failure only by throwing). False when the system
     // will not start it: the launch goes on with the workers it has.
     bool start_worker(int k)
@@ -407,6 +408,8 @@ private:
         int rc = pthread_attr_init(&attr);
         if (rc == 0) {
             rc = pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+            if (rc == 0)
+                rc = pthread_attr_setstacksize(&attr, kHostWorkerStackBytes);
             pthread_t thread;
             if (rc == 0)
                 rc = pthread_create(
