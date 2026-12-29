@@ -22,6 +22,8 @@
 
 #include <dlfcn.h>
 #include <pthread.h>
+#include <stdlib.h>
+#include <unistd.h>
 
 #define N 65536
 
@@ -89,19 +91,27 @@ static void* run_axpb(void* arg)
     return NULL;
 }
 
-/* Runs @p body(@p arg) on a new thread of @p stack bytes of stack and joins
- * it: 0 when the thread could not be made. */
+/* Runs @p body(@p arg) on a new thread whose stack is a block of exactly
+ * @p stack bytes owned here, and joins it: 0 when the thread could not be
+ * made. The block is the thread's own because a system may hand a thread
+ * that only asks for a size a larger stack left by an earlier thread. */
 static int on_thread(void* (*body)(void*), void* arg, size_t stack)
 {
     pthread_attr_t attr;
     pthread_t thread;
-    if (pthread_attr_init(&attr) != 0)
+    void* block = NULL;
+    if (posix_memalign(&block, (size_t)sysconf(_SC_PAGESIZE), stack) != 0)
         return 0;
-    const int made = pthread_attr_setstacksize(&attr, stack) == 0
+    if (pthread_attr_init(&attr) != 0) {
+        free(block);
+        return 0;
+    }
+    const int made = pthread_attr_setstack(&attr, block, stack) == 0
         && pthread_create(&thread, &attr, body, arg) == 0;
     pthread_attr_destroy(&attr);
     if (made)
         pthread_join(thread, NULL);
+    free(block);
     return made;
 }
 
