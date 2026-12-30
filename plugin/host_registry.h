@@ -70,6 +70,9 @@ using HostEntryV2 = eagle::exec::HostEntryV2;
  * the data is already where the kernel reads it), then ``run(n)`` packs each
  * plugin's args in ``arg_spec`` order and calls its host entry. Move-only; the
  * destructor ``dlclose``s every loaded object.
+ *
+ * A plugin states no stack. Its host entry runs with the stack its thread has: the check that refuses a
+ * compiled kernel on a thread with too little stack does not cover an entry loaded here.
  */
 template <class Scalar>
 class BasicPluginRegistry {
