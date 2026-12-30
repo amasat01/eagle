@@ -88,9 +88,17 @@ class RefIndexTest(unittest.TestCase):
         with open(os.path.join(self.xml, name), "w", encoding="utf-8") as out:
             out.write(text)
 
-    def run_tool(self, root=None):
+    def make_file(self, relative):
+        path = os.path.join(self.folder, relative)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as out:
+            out.write("// copied header\n")
+
+    def run_tool(self, root=None, vendored=()):
         errors = io.StringIO()
         argv = [self.xml, self.output, "--root", root or self.folder]
+        for path in vendored:
+            argv += ["--vendored", path]
         with (
             contextlib.redirect_stdout(io.StringIO()),
             contextlib.redirect_stderr(errors),
@@ -174,13 +182,62 @@ class RefIndexTest(unittest.TestCase):
             compound(
                 members=(
                     member("secret", prot="private"),
-                    member("copied", path="plugin/dlpack.h"),
+                    member("copied", path="lib/third_party/copied.h"),
                 )
             ),
         )
         self.write_xml("struct_fwd.xml", compound(name="lib::Fwd", body_end=-1))
-        self.assertEqual(self.run_tool()[0], 0)
+        self.make_file("lib/third_party/copied.h")
+        self.assertEqual(self.run_tool(vendored=["lib/third_party/copied.h"])[0], 0)
         self.assertEqual([record["name"] for record in self.records()], ["lib::Widget"])
+
+    def test_vendored_header_is_left_out_by_its_real_path(self):
+        self.write_xml(
+            "struct_widget.xml",
+            compound(members=(member("kept"), member("copied", path="x/dlpack.h"))),
+        )
+        self.make_file("x/dlpack.h")
+        self.assertEqual(self.run_tool(vendored=["x/dlpack.h"])[0], 0)
+        self.assertEqual(
+            [record["name"] for record in self.records()],
+            ["lib::Widget", "lib::Widget::kept"],
+        )
+
+    def test_vendored_path_that_does_not_exist_is_an_error(self):
+        self.write_xml("struct_widget.xml", compound())
+        status, errors = self.run_tool(vendored=["plugin/dlpack.h"])
+        self.assertEqual(status, 1)
+        self.assertIn("plugin/dlpack.h is not a file under the repository root", errors)
+        self.assertFalse(os.path.exists(self.output))
+
+    def test_en_and_em_dashes_become_hyphens(self):
+        brief = para("Device-side view <ndash/> what a kernel takes<mdash/>or not.")
+        self.write_xml("struct_widget.xml", compound(brief=brief))
+        self.assertEqual(self.run_tool()[0], 0)
+        self.assertEqual(
+            self.records()[0]["summary"],
+            "Device-side view - what a kernel takes-or not.",
+        )
+
+    def test_array_member_extent_appears_once_in_the_signature(self):
+        self.write_xml(
+            "struct_widget.xml",
+            compound(
+                members=(
+                    member(
+                        "lanes",
+                        kind="variable",
+                        definition="float lib::Widget::lanes[4]",
+                        args="[4]",
+                    ),
+                )
+            ),
+        )
+        self.assertEqual(self.run_tool()[0], 0)
+        found = {record["name"]: record for record in self.records()}
+        self.assertEqual(
+            found["lib::Widget::lanes"]["sig"], "float lib::Widget::lanes[4]"
+        )
 
     def test_empty_text_exits_one_and_names_the_record(self):
         self.write_xml(

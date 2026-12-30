@@ -8,11 +8,15 @@ brief text), ``text`` (brief and detailed text), ``file`` (relative to the repos
 sorted by name, file and line, so a second run writes the same bytes.
 
 The record set is every public member and compound whose location is a header under the Doxyfile's INPUT (the XML
-holds nothing else), outside a ``detail`` namespace or folder and outside the vendored files of ``VENDORED``.
+holds nothing else), outside a ``detail`` namespace or folder and outside the vendored files named by ``--vendored``.
 Macros, enumerators and files are not records. A record with an empty text stops the run with exit status 1 and
 names its file and line, so the file is never written with a member that says nothing.
 
-    python3 ref_index.py <doxygen xml folder> <output file> [--root <repository root>]
+    python3 ref_index.py <doxygen xml folder> <output file> [--root <repository root>] [--vendored <header>]...
+
+``--vendored`` names a header copied from another project, by its path under the root; the path must exist there, and
+its members are not ours to describe. A header of that kind sits at a different place in each repository, so the
+caller says where.
 """
 
 import argparse
@@ -21,9 +25,6 @@ import os
 import re
 import sys
 import xml.etree.ElementTree as ET
-
-# Header files (or folders, ending in "/") copied from other projects; their members are not ours to describe.
-VENDORED = ("aether/fft/pocketfft_hdronly.h", "plugin/dlpack.h")
 
 HEADER_SUFFIXES = (".h", ".hpp", ".cuh")
 # Compounds that are records; a namespace is not (its members are, and its text is the members' business).
@@ -41,6 +42,8 @@ def _flatten(element):
     for child in element:
         if child.tag == "sp":
             parts.append(" ")
+        elif child.tag in ("ndash", "mdash"):
+            parts.append("-")
         else:
             parts.append(_flatten(child))
         parts.append(child.tail or "")
@@ -90,13 +93,6 @@ def _is_detail(qualified_name, path):
     return any(scope == "detail" or scope.endswith("_detail") for scope in scopes)
 
 
-def _is_vendored(path):
-    return any(
-        path == entry or (entry.endswith("/") and path.startswith(entry))
-        for entry in VENDORED
-    )
-
-
 def relative_path(path, root):
     """Return ``path`` relative to the repository ``root``; a path outside the root is an error."""
     if not os.path.isabs(path):
@@ -113,7 +109,7 @@ def _is_declaration_only(compound):
     return location is not None and location.get("bodyend") == "-1"
 
 
-def _record(element, name, kind, sig, root):
+def _record(element, name, kind, sig, root, vendored):
     """Build a record from a compound or member element, or None when it is not in a public header."""
     location = element.find("location")
     if location is None:
@@ -122,7 +118,7 @@ def _record(element, name, kind, sig, root):
     if not path.endswith(HEADER_SUFFIXES):
         return None
     path = relative_path(path, root)
-    if _is_detail(name, path) or _is_vendored(path):
+    if _is_detail(name, path) or path in vendored:
         return None
     brief = description_text(element.find("briefdescription"))
     detail = description_text(element.find("detaileddescription"))
@@ -139,7 +135,7 @@ def _record(element, name, kind, sig, root):
     }
 
 
-def _member_records(compound, compound_name, root, seen):
+def _member_records(compound, compound_name, root, vendored, seen):
     for member in compound.iter("memberdef"):
         if member.get("prot") != "public" or member.get("id") in seen:
             continue
@@ -150,15 +146,23 @@ def _member_records(compound, compound_name, root, seen):
         name = member.findtext("qualifiedname") or compound_name + "::" + short
         sig = _norm(
             _template_prefix(member)
-            + member.findtext("definition", "")
-            + member.findtext("argsstring", "")
+            + _declarator(
+                member.findtext("definition", ""), member.findtext("argsstring", "")
+            )
         )
-        record = _record(member, name, member.get("kind"), sig, root)
+        record = _record(member, name, member.get("kind"), sig, root, vendored)
         if record is not None:
             yield record
 
 
-def _count_macros(file_compound, root):
+def _declarator(definition, args):
+    """Return the definition with its argument list; an array extent is already part of the definition."""
+    if args and _norm(definition).endswith(_norm(args)):
+        return definition
+    return definition + args
+
+
+def _count_macros(file_compound, root, vendored):
     """Count the ``#define`` macros of a header that would otherwise be records (they are left out)."""
     total = 0
     for member in file_compound.iter("memberdef"):
@@ -168,12 +172,20 @@ def _count_macros(file_compound, root):
         path = location.get("file", "")
         if path.endswith(HEADER_SUFFIXES):
             path = relative_path(path, root)
-            total += not (_is_detail("", path) or _is_vendored(path))
+            total += not (_is_detail("", path) or path in vendored)
     return total
 
 
-def read_records(xml_folder, root):
-    """Return (records, counts): every record of the Doxygen XML in ``xml_folder`` and what was left out."""
+def read_records(xml_folder, root, vendored=()):
+    """Return (records, counts): every record of the Doxygen XML in ``xml_folder`` and what was left out.
+
+    ``vendored`` lists headers (paths under ``root``) whose members are left out; each must be a file.
+    """
+    for path in vendored:
+        if not os.path.isfile(os.path.join(root, path)):
+            raise ValueError(
+                "%s is not a file under the repository root %s" % (path, root)
+            )
     records = []
     counts = {"macros": 0}
     seen = set()
@@ -185,7 +197,7 @@ def read_records(xml_folder, root):
             kind = compound.get("kind")
             name = compound.findtext("compoundname", "")
             if kind == "file":
-                counts["macros"] += _count_macros(compound, root)
+                counts["macros"] += _count_macros(compound, root, vendored)
                 continue
             if (
                 kind not in MEMBER_HOLDERS
@@ -200,10 +212,10 @@ def read_records(xml_folder, root):
             ):
                 seen.add(compound.get("id"))
                 sig = _norm(_template_prefix(compound) + kind + " " + name)
-                record = _record(compound, name, kind, sig, root)
+                record = _record(compound, name, kind, sig, root, vendored)
                 if record is not None:
                     records.append(record)
-            records.extend(_member_records(compound, name, root, seen))
+            records.extend(_member_records(compound, name, root, vendored, seen))
     records.sort(key=lambda record: (record["name"], record["file"], record["line"]))
     return records, counts
 
@@ -217,9 +229,17 @@ def main(argv=None):
         default=".",
         help="repository root that absolute paths are made relative to",
     )
+    parser.add_argument(
+        "--vendored",
+        action="append",
+        default=[],
+        help="a header copied from another project, relative to the root (repeatable)",
+    )
     args = parser.parse_args(argv)
     try:
-        records, counts = read_records(args.xml_folder, os.path.abspath(args.root))
+        records, counts = read_records(
+            args.xml_folder, os.path.abspath(args.root), tuple(args.vendored)
+        )
     except ValueError as error:
         print("ref_index: %s" % error, file=sys.stderr)
         return 1

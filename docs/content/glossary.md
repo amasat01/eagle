@@ -40,7 +40,7 @@ sample space
 launch
 : One submission of work: a single kernel call, or one replay of a whole graph.
 Launcher (C++)
-: ``eagle::cuda::Launcher``, the instantiated, replayable form of a graph; calling its ``launch()`` repeats the recorded work with no per-launch setup. Not the same as the family's *launcher* protocol (see the family glossary).
+: ``eagle::cuda::Launcher``, the instantiated, replayable form of a graph; calling its ``launch()`` repeats the recorded work with no per-launch setup.
 mask
 : A per-packet record of which lanes are still active, so inactive lanes (or whole packets) can be skipped.
 memory budget

@@ -584,7 +584,8 @@ struct eg_entry_figures {
     uint32_t flags;          /**< EG_ENTRY_* */
     int32_t regs;            /**< registers per thread of the device function */
     int32_t max_threads;     /**< most threads per block of the device function */
-    int32_t persist_regs, persist_max_threads;   /**< the same for the persist entry */
+    int32_t persist_regs;    /**< registers per thread, persist entry */
+    int32_t persist_max_threads; /**< most threads per block, persist entry */
     int32_t local_bytes;     /**< local memory per thread of the device function (spills and stack) */
     int32_t shared_bytes;    /**< static shared memory per block of the device function */
     int32_t const_bytes;     /**< constant memory of the device function */
@@ -743,18 +744,23 @@ struct eg_cond_desc {
  *  from them (peak rates and ridge points: the figures the dispatch rule reads). */
 struct eg_device_props {
     uint32_t struct_size;  /**< ``sizeof`` of this struct as the caller built it; any other value is refused */
-    int32_t cc_major, cc_minor;  /**< compute capability major and minor */
-    int32_t sm_count, warp_size;  /**< multiprocessors, and threads per warp */
-    int32_t regs_per_sm, regs_per_block;     /**< 32-bit registers */
+    int32_t cc_major;      /**< compute capability, major */
+    int32_t cc_minor;      /**< compute capability, minor */
+    int32_t sm_count;      /**< multiprocessors */
+    int32_t warp_size;     /**< threads per warp */
+    int32_t regs_per_sm;   /**< 32-bit registers per multiprocessor */
+    int32_t regs_per_block; /**< 32-bit registers per block */
     int32_t reserved0;  /**< reserved: written 0 */
-    int64_t shared_mem_per_block, shared_mem_per_sm; /**< bytes */
+    int64_t shared_mem_per_block; /**< bytes of shared memory per block */
+    int64_t shared_mem_per_sm; /**< bytes of shared memory per multiprocessor */
     char name[256];                          /**< the driver's device name, NUL-terminated */
     int32_t clock_rate_khz;                  /**< core clock */
     int32_t memory_clock_rate_khz;  /**< memory clock */
     int32_t memory_bus_width_bits;  /**< memory bus width */
     int32_t reserved1;  /**< reserved: written 0 */
     double peak_bytes_per_s;                 /**< 2 x memory clock (Hz) x bus width (bytes) */
-    double peak_flops_sp, peak_flops_dp;     /**< SMs x clock (Hz) x FMA lanes per SM x 2; dp = sp / fp64_ratio */
+    double peak_flops_sp; /**< SMs x clock (Hz) x FMA lanes per SM x 2 */
+    double peak_flops_dp; /**< peak_flops_sp / fp64_ratio */
     double fp64_ratio;                       /**< single- to double-precision throughput, by compute capability */
     double ridge_flops_per_byte_sp;          /**< peak_flops_sp / peak_bytes_per_s (0 when no bandwidth is known) */
     double ridge_flops_per_byte_dp;  /**< peak_flops_dp / peak_bytes_per_s (0 when no bandwidth is known) */
@@ -1531,7 +1537,12 @@ struct eg_gemm_desc {
     uint32_t flags;                /**< EG_GEMM_* */
     uint32_t dtype_bits;           /**< 32 or 64: the float width of the three planes */
     int32_t reserved0;  /**< reserved: 0 on input, written 0 on output */
-    int64_t a_rows, a_cols, b_rows, b_cols, c_rows, c_cols; /**< the stored shapes, each in 1 .. 2^31 - 1 */
+    int64_t a_rows;     /**< rows of A as stored, in 1 .. 2^31 - 1 */
+    int64_t a_cols;     /**< columns of A as stored, in 1 .. 2^31 - 1 */
+    int64_t b_rows;     /**< rows of B as stored, in 1 .. 2^31 - 1 */
+    int64_t b_cols;     /**< columns of B as stored, in 1 .. 2^31 - 1 */
+    int64_t c_rows;     /**< rows of C as stored, in 1 .. 2^31 - 1 */
+    int64_t c_cols;     /**< columns of C as stored, in 1 .. 2^31 - 1 */
 };
 
 /**
@@ -2180,9 +2191,13 @@ struct eg_graph_node {
 /** One edge of a graph description: ``from`` must finish before ``to`` starts. ``plane`` is NULL for JOIN and ORDER. */
 struct eg_graph_edge {
     uint32_t struct_size;  /**< ``sizeof`` of this struct, written by the library */
-    int32_t from, to;  /**< node indices: ``from`` finishes before ``to`` starts */
+    int32_t from; /**< node index: this node finishes before ``to`` starts */
+    int32_t to;   /**< node index: this node starts after ``from`` finishes */
     eg_gedge_kind kind;  /**< EG_GEDGE_* */
-    int32_t from_slot, to_slot;  /**< the unit slots the hazard goes through, -1 for a node that is not a launch */
+    int32_t from_slot; /**< the unit slot the hazard leaves ``from`` through, -1
+                          for a node that is not a launch */
+    int32_t to_slot; /**< the unit slot the hazard enters ``to`` through, -1 for
+                        a node that is not a launch */
     eg_plane* plane;  /**< the plane the hazard is on, or NULL for JOIN and ORDER */
 };
 

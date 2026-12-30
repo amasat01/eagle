@@ -322,3 +322,57 @@ jobs:
           name: ci-test-door
           digest: ${{ steps.memo.outputs.digest }}
 
+
+  # docs-check: the documentation examples (docs/examples) compiled and run on the host against their committed
+  # expected output, and the reference converter's tests. The CUDA examples need a GPU and are not built here.
+  docs-check:
+    runs-on: ubuntu-24.04
+    env:
+      CC: gcc-13
+      CXX: g++-13
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: eagle
+          fetch-depth: 0
+      - uses: ./eagle/.github/actions/tag-version
+        with:
+          path: eagle
+
+      # companion aether: the ref pinned in .github/companions, else a same-named branch, else main
+      - uses: ./eagle/.github/actions/companion
+        with:
+          repo: aether
+          path: aether
+          token: ${{ secrets.SIBLING_READ_TOKEN || github.token }}
+          pins: eagle/.github/companions
+
+      # companion raptor: the ref pinned in .github/companions, else a same-named branch, else main
+      - uses: ./eagle/.github/actions/companion
+        with:
+          repo: raptor
+          path: raptor
+          token: ${{ secrets.SIBLING_READ_TOKEN || github.token }}
+          pins: eagle/.github/companions
+
+      - run: sudo apt-get update && sudo apt-get install -y g++-13
+
+      # aether's headers installed into a prefix, as the examples' pages show
+      - run: >-
+          cmake -DAETHER_FACTS_DIR="${GITHUB_WORKSPACE}/aether/tests/facts/cpu"
+          -DAETHER_INTEGERS_DIR="${GITHUB_WORKSPACE}/raptor/rs/core/include"
+          -DAETHER_CPP_MODE=ON -DCMAKE_INSTALL_PREFIX="${RUNNER_TEMP}/prefix"
+          -B "${RUNNER_TEMP}/aether_build" -S aether
+          && cmake --install "${RUNNER_TEMP}/aether_build"
+
+      # eagle installed beside it, as the installation page shows
+      - run: >-
+          cmake -DCMAKE_PREFIX_PATH="${RUNNER_TEMP}/prefix" -DCMAKE_INSTALL_PREFIX="${RUNNER_TEMP}/prefix"
+          -DEAGLE_CPP_MODE=ON -DEAGLE_BUILD_TESTS=OFF -B "${RUNNER_TEMP}/eagle_build" -S eagle
+          && cmake --install "${RUNNER_TEMP}/eagle_build"
+
+      - name: every host example builds and prints its expected output
+        run: CONDA_PREFIX="${RUNNER_TEMP}/prefix" bash eagle/docs/examples/run_examples.sh
+
+      - name: reference converter tests
+        run: PYTHONDONTWRITEBYTECODE=1 python3 eagle/docs/_tools/test_ref_index.py

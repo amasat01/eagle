@@ -9,7 +9,7 @@ checkout) and raptor's integer header; aerie embeds its door sources in the back
 - `eagle/`: the header-only core, one folder per idea (`cuda/` graph and launcher, `cpu/` its host twin, `exec/`, `filtering/`, `util/`, ...). `eagle/door/`: the C door.
 - `plugin/`: the C++ plugin registry and interop headers. `tests/`: tests, `check_gate.sh`, name manifests `expected_tests_<mode>.txt`.
 - `benchmarks/`, `tools/`, `examples/`: scripts and examples (tool tests: `tools/tests`). `cmake/`: CMake modules. `ci/`: `conformance.sh`, `constraints.txt`.
-- `docs/`: Sphinx and Doxygen sources; `docs/examples/` are compiled by the docs gate; `docs/_tools/` the page generators.
+- `docs/`: Sphinx and Doxygen sources; `docs/examples/` are compiled and run by the `docs-check` CI job; `docs/_tools/` the page generators.
 
 ## Build and test
 
@@ -25,9 +25,9 @@ CPU build, as `make gate-cpp` does it (aether is a sibling checkout; `AETHER_SRC
 
 - C++: `.clang-format` (WebKit base, `ColumnLimit: 80`); format with `find eagle -name '*.h' -print0 | xargs -0 clang-format -i`. Classes `PascalCase`, functions `camelCase`, private data `member_`, template parameters `DataT`, `KernelFunc`.
 - Python: `ruff.toml` (lint `F`, py39); check with `ruff check $(git ls-files '*.py')` (this is `make gate-lint`, which also runs `bash tools/manifesto_check.sh CONTRIBUTING.md`).
-- Host and device agree: guard CUDA-only code with `#ifndef EAGLE_CPU_ONLY` and give it an OpenMP counterpart. `DEVICEHOST()` marks host-and-device functions, `KERNEL()` marks `__global__` kernels; internal helpers sit in a `detail` namespace wrapped in `/// @cond INTERNAL` ... `/// @endcond`.
+- Host and device agree: guard CUDA-only code with `#ifndef EAGLE_CPU_ONLY` and give it an OpenMP counterpart. `AETHER_DEVICEHOST()` marks host-and-device functions, `AETHER_KERNEL()` marks `__global__` kernels; internal helpers sit in a `detail` namespace wrapped in `/// @cond INTERNAL` ... `/// @endcond`.
 - An added error code: an enumerator (a power of two) in `eagle::err::EagleErrorTypes` and its message in `eagle::err::errorMessages` (`eagle/util/DeviceError.h`).
-- The door stays additive: an added door function is declared in `eagle/door/eg_door.h`, gets a test and a line in `CHANGELOG.md`.
+- A door change is declared in `eagle/door/eg_door.h`, gets a test and a line in `CHANGELOG.md`; any change to a function, struct, enum value or flag moves `EG_DOOR_VERSION_MAJOR`, and nothing is appended within a major.
 
 ## Commits
 

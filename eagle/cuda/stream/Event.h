@@ -63,7 +63,7 @@ public:
         }
     }
 
-    /** @brief Default constructor */
+    /** @brief Destroy the event if this object owns one. */
     ~Event() { destroy_(); }
 
 protected:

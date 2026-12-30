@@ -76,7 +76,7 @@ public:
     /** @brief Get the low-level stream */
     const cudaStream_t& cuda() const { return cuda_; }
 
-    /** @brief Default constructor */
+    /** @brief Destroy the stream if this object owns one. */
     ~Stream() { destroy_(); }
 
 protected:

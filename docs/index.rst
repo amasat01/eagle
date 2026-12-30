@@ -126,6 +126,7 @@ which lays out the arrays eagle launches over. Python users reach eagle through
    :hidden:
 
    content/concepts-and-reference/cpp-api-reference
+   content/concepts-and-reference/c-door-reference
    content/userguide/build_options
    content/devguide/plugin_schema
    content/glossary

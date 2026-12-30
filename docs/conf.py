@@ -41,9 +41,6 @@ except ImportError:   # docs/requirements.txt installs it; an offline local buil
 
 # -- General configuration ---------------------------------------------------
 
-# The torch bridge imports torch at module level; the docs build does not install it.
-autodoc_mock_imports = ["torch"]
-
 extensions = [
     'sphinx_book_theme',
     'sphinx.ext.mathjax',
@@ -73,6 +70,9 @@ breathe_projects = {
 }
 breathe_default_project = "EAGLE"
 breathe_default_members = ('members',)
+# The C door header is C: render it in the C domain, so its function-pointer typedefs and the structs that
+# share a name with a function parse.
+breathe_domain_by_file_pattern = {'*/door/eg_door.h': 'c'}
 
 # Templates and exclusions
 templates_path = ['_templates']

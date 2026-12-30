@@ -25,7 +25,7 @@ Prerequisites
      - Version
      - Notes
    * - aether
-     - ≥ 0.2
+     - ≥ 0.7.1
      - Required; must be installed first (see below).
    * - CUDA Toolkit
      - 12.6 or newer (each performance card records its toolkit)
@@ -43,17 +43,26 @@ Prerequisites
      - C++23
      - GCC ≥ 12 or Clang ≥ 16; for GPU mode, also no newer than your CUDA
        Toolkit's own supported host-compiler ceiling (nvcc rejects a newer one).
+       The compiler must support OpenMP: Apple's clang does not, so on macOS use
+       a clang with OpenMP (for example Homebrew's LLVM ``clang++``) and pass it as
+       ``-DCMAKE_CXX_COMPILER``.
 
 Installing aether first
 ------------------------
 
-eagle depends only on aether, which must be installed into the same prefix:
+eagle depends only on aether, which must be installed into the same prefix.
+aether's configure step takes two inputs: ``AETHER_FACTS_DIR``, the directory that holds the
+generated facts header ``raptor_facts.h`` of your target, and ``AETHER_INTEGERS_DIR``, the
+directory that holds ``raptor_integers.h`` (``rs/core/include`` in the raptor repository).
+The commands below write them as ``<facts-dir>`` and ``<integers-dir>``:
 
 .. code-block:: bash
 
    git clone https://github.com/amasat01/aether.git
    cd aether
-   cmake -DAETHER_DEBUG_MODE=OFF \
+   cmake -DAETHER_FACTS_DIR=<facts-dir> \
+         -DAETHER_INTEGERS_DIR=<integers-dir> \
+         -DAETHER_DEBUG_MODE=OFF \
          -DCMAKE_INSTALL_PREFIX=${CONDA_PREFIX} \
          -B build .
    cmake --install build
@@ -62,7 +71,9 @@ For a CPU-only aether build (required for ``EAGLE_CPP_MODE``):
 
 .. code-block:: bash
 
-   cmake -DAETHER_DEBUG_MODE=OFF \
+   cmake -DAETHER_FACTS_DIR=<facts-dir> \
+         -DAETHER_INTEGERS_DIR=<integers-dir> \
+         -DAETHER_DEBUG_MODE=OFF \
          -DAETHER_CPP_MODE=ON \
          -DCMAKE_INSTALL_PREFIX=${CONDA_PREFIX} \
          -B build .

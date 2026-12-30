@@ -7,16 +7,15 @@ C4 Embed a kernel
 
 **Time:** ~5 min · **Runs on:** CUDA GPU, or CPU only · **You need:** CMake,
 and a CUDA toolchain for the GPU arm (its own standalone build, separate from
-C1–C3's ``exampletest`` gate above)
+C1–C3's compile lines)
 
 The examples above show eagle's own core facilities (graph, host, reduce). A
 separate, larger example shows the *other* side of eagle: **embedding** a
 plugin deployment in a C++/CUDA host through nothing but eagle's binary ABI
 (``plugin/*.h``) — no aether headers, no Python, no code generator at build
 or run time. It lives under ``examples/cpp_embed_plugin/`` (its
-own standalone CMake project, not part of the numbered ``exampletest`` gate
-above, because it stages a multi-artifact manifest + fixture PTX rather than
-compiling one ``NN_topic.cu``) and is the stable C++ embedding entry point
+own standalone CMake project, because it stages a multi-artifact manifest + fixture PTX
+rather than compiling one ``NN_topic.cu``; ``docs/examples/run_examples.sh`` builds and runs its CPU arm) and is the stable C++ embedding entry point
 for deploying a plugin this way.
 
 ``embedding_demo.cu`` loads a 3-plugin manifest through
@@ -59,8 +58,13 @@ CUDA in the build.
 
 .. code-block:: bash
 
-   cmake -S examples/cpp_embed_plugin -B build_cpu -DEMBED_CPU_ONLY=ON
+   cmake -S examples/cpp_embed_plugin -B build_cpu -DEMBED_CPU_ONLY=ON \
+         -DCMAKE_CXX_FLAGS="-I$CONDA_PREFIX/include"
    cmake --build build_cpu && build_cpu/embedding_demo_cpu     # prints PASS
+
+``-I$CONDA_PREFIX/include`` is the prefix where aether is installed: the plugin headers
+include its ``raptor_integers.h``. The compiler must support OpenMP; on macOS add
+``-DCMAKE_CXX_COMPILER=<a Homebrew LLVM clang++>``.
 
 ``PluginRegistry`` runs float64 plugins and ``PluginRegistry32`` float32 ones (the demo
 runs one of each): a description whose ``scalar_type`` is the other one is refused at load by name. A host artifact is a ``.so``, so its manifest entries carry

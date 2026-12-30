@@ -86,7 +86,7 @@ stream>>>`` triple-angle-bracket notation you'll see in
 :doc:`quickstart`'s ``addOne<<<1, N, 0, stream.cuda()>>>(...)`` — along with
 what a "block" and "grid" precisely are, and the full CUDA memory model, are
 raw CUDA C++ concepts that eagle builds on top of but doesn't reinvent.
-eagle's own API (``cpu::Host::launch``, ``GraphPipeline``, the ``Reduction``
+eagle's own API (``cpu::Host::launch``, the ``Reduction``
 / ``Scanner`` helpers) is designed so you rarely need to write that syntax
 yourself. If you do want the full picture — writing a raw CUDA kernel from
 scratch, tuning block/grid sizes, the GPU memory hierarchy in depth —

@@ -123,7 +123,8 @@ protected:
     }
 };
 
-/** @brief Slice */
+/** @brief A selection of elements of one `MyClass` object, held as an array of indices into it
+ *  and the number of those indices that are valid; the object itself is not copied. */
 template<typename MyClass>
 class Slice : public aether::Array<idx_t> {
     using ParentT = aether::Array<idx_t>;

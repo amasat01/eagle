@@ -124,7 +124,9 @@ WARN_LOGFILE           =
 # Input related options
 #---------------------------------------------------------------------------
 
-INPUT                  = ../eagle ../plugin
+# The door's one public header is named on its own: `*/door/*` below keeps every other file
+# under eagle/door (sources, host/, device/, test/, internal headers) out, whatever is added there.
+INPUT                  = ../eagle ../plugin ../eagle/door/eg_door.h
 INPUT_ENCODING         = UTF-8
 INPUT_FILE_ENCODING    =
 FILE_PATTERNS          = *.h *.cuh *.cpp *.cu

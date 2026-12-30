@@ -1,14 +1,12 @@
 # Reproduce
 
-From the eagle repository root, in an environment with eagle, hawk and CuPy, an NVIDIA
+From the eagle repository root, in an environment with hawk and CuPy, an NVIDIA
 driver for the GPU cards (no CUDA toolkit or `nvcc`: hawk compiles kernels with NVRTC) and
 (optionally) Nsight Systems:
 
 ```bash
 python benchmarks/perf_card/perf_card.py       # adaptive RK7(8) orbits, GPU
 python benchmarks/perf_card/cpu_card.py        # adaptive RK7(8) orbits, CPU
-python benchmarks/rk78_card/rk78_card.py       # RK7(8) Kepler orbits, GPU
-python benchmarks/rk78_card/cpu_rk78_card.py   # RK7(8) Kepler orbits, CPU
 ```
 
 Each run builds the hawk kernel(s), verifies the arms against each other,

@@ -2,7 +2,7 @@ C3 Reduce an array
 ==================
 
     Sum an aether SoA array on the GPU with a multi-level CUDA reduction, or
-    on the CPU with a cache-padded OpenMP one -- same call, same answer.
+    on the CPU with a cache-padded OpenMP one -- the same operator and array, the same answer.
 
 **Time:** ~2 min · **Runs on:** CUDA GPU or CPU (OpenMP) · **You need:** C2
 
@@ -32,8 +32,9 @@ What just happened
 ^^^^^^^^^^^^^^^^^^^
 
 - ``Reduction`` took the same aether array and the same combine operator on
-  both backends; only the class name (``eagle::cuda::Reduction`` vs.
-  ``eagle::cpu::Reduction``) differs between the two source files.
+  both backends. The two source files differ in the call: the CUDA one uploads the
+  array, creates a stream and calls ``eagle::cuda::Reduction::reduceBlocking`` with it;
+  the CPU one calls ``eagle::cpu::Reduction<T, Sum>::reduce`` on the host view of the array.
 - The GPU build reduces in multiple levels (block, then grid); the CPU build
   pads each OpenMP thread's partial sum to its own cache line to avoid false
   sharing -- two different implementations reaching the same ``sum(1..1000)``.

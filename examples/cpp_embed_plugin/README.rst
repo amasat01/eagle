@@ -84,14 +84,31 @@ shared object), on the same inputs and against the same references
 
 .. code-block:: bash
 
-   cmake -S examples/cpp_embed_plugin -B /tmp/embed_cpu -DEMBED_CPU_ONLY=ON
+   cmake -S examples/cpp_embed_plugin -B /tmp/embed_cpu -DEMBED_CPU_ONLY=ON \
+         -DCMAKE_CXX_FLAGS="-I$CONDA_PREFIX/include"
    cmake --build /tmp/embed_cpu
    /tmp/embed_cpu/embedding_demo_cpu               # ends with PASS
 
+``$CONDA_PREFIX`` is the prefix where aether is installed: the plugin headers include its
+``raptor_integers.h``. The compiler must support OpenMP; on macOS add
+``-DCMAKE_CXX_COMPILER=<a Homebrew LLVM clang++>``. The CPU arm prints:
+
+::
+
+   N_PLUGINS=3
+   ACTIVE=3
+   LAUNCHED=3
+   MATTRACE_MAX_REL=0.000e+00
+   PRIMAL_MAX_REL=<< 1e-12
+   VJP_X_MAX_REL_VS_FD=<< 1e-5
+   VJP_P_MAX_REL_VS_FD=<< 1e-5
+   F32_PRIMAL_MAX_REL=<< 1e-5
+   PASS
+
 ``docs/examples/run_examples.sh`` builds and runs this arm.
 
-Expected output
-----------------
+Expected output (CUDA arm)
+--------------------------
 
 ::
 
@@ -108,9 +125,7 @@ Expected output
 ``MATTRACE_MAX_REL`` / ``PRIMAL_MAX_REL`` compare the device kernels' output
 against exact host closed-form arithmetic (tolerance ``1e-12``);
 ``VJP_*_MAX_REL_VS_FD`` compares the custom VJP's output against an
-independent central-difference reference (``h = 1e-6``, tolerance ``1e-5`` --
-the same house tolerance ``test_downstream_toy_extension_deploy.py`` uses for
-its numpy finite-difference check).
+independent central-difference reference (``h = 1e-6``, tolerance ``1e-5``).
 
 See also
 --------

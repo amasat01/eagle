@@ -15,16 +15,19 @@ on the GPU.
 Build and run the gate
 ----------------------
 
-aether is a sibling checkout and eagle builds against its install. This is the CPU build with
-warnings as errors. Leave out ``-DEAGLE_CPP_MODE=ON`` for a CUDA build.
+aether is a sibling checkout and eagle builds against its install. aether's configure takes the
+directory with the facts header ``raptor_facts.h`` and the directory with ``raptor_integers.h``
+(``rs/core/include`` in the raptor repository); ``make gate-cpp`` reads them from ``CPU_FACTS_DIR``
+and ``INTEGERS_DIR``. This is the CPU build with warnings as errors. Leave out ``-DAETHER_CPP_MODE=ON`` and ``-DEAGLE_CPP_MODE=ON`` for a CUDA build.
 
 .. code-block:: bash
 
-   cmake -DAETHER_CPP_MODE=ON -DCMAKE_INSTALL_PREFIX=$PWD/__install -B ../aether/build -S ../aether
+   cmake -DAETHER_FACTS_DIR=<facts-dir> -DAETHER_INTEGERS_DIR=<integers-dir> \
+         -DAETHER_CPP_MODE=ON -DCMAKE_INSTALL_PREFIX=$PWD/__install -B ../aether/build -S ../aether
    cmake --install ../aether/build
    cmake -B build -DCMAKE_PREFIX_PATH=$PWD/__install -DEAGLE_BUILD_TESTS=ON \
          -DEAGLE_DEBUG_MODE=ON -DEAGLE_WARN_AS_ERR=ON -DEAGLE_CPP_MODE=ON .
-   cmake --build build -j"$(nproc)"
+   cmake --build build --parallel
    tests/check_gate.sh cpp build/tests/eagle_tests     # or: cuda
 
 Run the suite through ``tests/check_gate.sh``, never the test binary alone. A test run that finds

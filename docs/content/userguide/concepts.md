@@ -33,11 +33,11 @@ why_infrastructure
 
 - [Foundations](foundations): the words the documentation uses, with an example each.
 - [Parallel execution](parallel_execution): one body of code run across many items, on a GPU or a CPU.
-- [Threading](threading): what is safe, and how it is checked. The contract is [raptor's threading page](https://amasat01.github.io/raptor/content/threading.html).
+- [Threading](threading): what is safe, and how it is checked. The same model in full is [graphs, host dispatch and threads](../concepts-and-reference/graphs-host-dispatch-threads).
 - [Why scheduling is infrastructure](why_infrastructure): what eagle owns so applications do not.
 
 ## Library structure
 
 - `eagle/`: the C++ library and the C door.
 - `plugin/`: the C++ plugin registry. `tests/`: the tests.
-- `docs/content/`: the pages; `docs/examples/`: examples the docs gate compiles.
+- `docs/content/`: the pages; `docs/examples/`: examples the `docs-check` CI job compiles and runs.

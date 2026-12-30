@@ -4,11 +4,9 @@
 # Minimal makefile for the eagle Sphinx + Doxygen documentation (C++ and the C door).
 
 # `python -m sphinx`, not the bare `sphinx-build` script: in a layered env
-# (e.g. a lightweight venv over a conda env) the `sphinx-build` console
-# script on PATH can resolve to a DIFFERENT interpreter than the one that
-# has `eagle` (and its `raptor` dependency) importable, which breaks the
-# Python API autosummary/autodoc build silently-until-it-isn't. `python -m`
-# always runs under the interpreter PATH resolves `python` to.
+# the `sphinx-build` console script on PATH can resolve to a different
+# interpreter than the one that has the documentation requirements installed.
+# `python -m` always runs under the interpreter PATH resolves `python` to.
 SPHINXOPTS    ?=
 SPHINXBUILD   ?= python -m sphinx
 SOURCEDIR     = .
@@ -23,14 +21,17 @@ help:
 doxygen:
 	@EAGLE_VERSION=$$(python3 -c "import setuptools_scm; print(setuptools_scm.get_version(root='..', fallback_version='0.0.0'))") && \
 	EAGLE_VERSION="$$EAGLE_VERSION" doxygen Doxyfile.in
-	python3 _tools/ref_index.py $(DOXYBUILDDIR)/xml $(BUILDDIR)/html/reference.jsonl --root ..
+	python3 _tools/ref_index.py $(DOXYBUILDDIR)/xml $(BUILDDIR)/html/reference.jsonl --root .. \
+	    --vendored plugin/dlpack.h
 
 # Compile and run every docs example in its supported mode(s) and diff the
 # output against the committed expectations. This is the "tested C++ cells"
-# gate; the tutorials/examples pages literalinclude these same sources. Needs a
-# CUDA toolchain (+ GPU) for the .cu builds; run before publishing docs.
+# gate; the tutorials/examples pages literalinclude these same sources. The
+# .cu builds run only where nvcc is on PATH (and need a GPU to run); the C++
+# builds use the compiler in CXX (default g++), which must support OpenMP.
+# The docs-check CI job runs it.
 exampletest:
-	CONDA_PREFIX=$${CONDA_PREFIX:?set CONDA_PREFIX to the env with eagle+aether} \
+	CONDA_PREFIX=$${CONDA_PREFIX:?set CONDA_PREFIX to the prefix with eagle+aether installed} \
 	    ./examples/run_examples.sh
 
 # The CI/local integrity gate: 0 Sphinx warnings allowed (-W), but keep going

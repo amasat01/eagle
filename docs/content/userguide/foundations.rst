@@ -100,7 +100,9 @@ CUDA ``Launcher``'s "just call it" shape:
 
 ``cpu::Host`` is the C++/OpenMP counterpart of the CUDA graph launchers —
 where a CUDA kernel runs one GPU thread per sample, ``Host::launch`` runs
-this lambda once per sample across your CPU cores. ``eagle::SampleIndex`` is
+this lambda once per sample. It work-shares the samples among the threads of
+the ``#pragma omp parallel`` region it is called in; called outside one, it runs
+serially on the calling thread. ``eagle::SampleIndex`` is
 just the per-sample index type — eagle builds on **aether**, its sibling
 array library, for this and every other per-sample data type you'll see
 below.

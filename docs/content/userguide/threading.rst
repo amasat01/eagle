@@ -1,7 +1,7 @@
 Threading
 =========
 
-The family-wide model, and how it is checked, is in `raptor's threading page <https://amasat01.github.io/raptor/content/threading.html>`__; this page covers eagle's objects only.
+This page covers eagle's objects; :doc:`../concepts-and-reference/graphs-host-dispatch-threads` tells the same model with the pool and the schedules in detail.
 
 The rule is the same for every object that owns a run: one object, one caller
 at a time. Separate objects run in parallel without any care.
@@ -31,9 +31,11 @@ thread for every 40 µs of that serial time, up to the budget. A stage cheaper
 than that (a one-sample fork in a per-step hook, say) keeps running on the
 calling thread, with no thread woken. Rebinding a graph measures again.
 
-The budget is one number for the whole process: ``eg_host_threads(ctx, N)`` (the door, per context),
-else ``OMP_NUM_THREADS``, else the physical cores this process may run on
-(capped by the container's CPU quota). ``eagle::exec::host_max_threads()`` reads it.
+The budget is one number. ``eagle::exec::host_max_threads()`` reads it and takes the first of these
+that applies: one, when called from inside an OpenMP region; the process-wide setting
+(``eagle::exec::host_threads_setting()``, 0 means unset); the team of the calling thread, when it has set
+one; ``OMP_NUM_THREADS``, read once; the physical cores this process may use, capped by the container's
+CPU quota. The door's ``eg_host_threads(ctx, N)`` caps the launches of that one context only.
 A launch from inside another host launch, or while another thread's launch
 holds the pool, runs on its own thread, so launches never nest and never wait
 for each other. Inside your own OpenMP parallel region, launch from one thread

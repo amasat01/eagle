@@ -27,7 +27,7 @@ and skips the samples that already finished.</p>
 
 eagle is the execution layer of the [RAPTOR family](https://amasat01.github.io/): it captures and replays kernels
 as CUDA graphs to keep work efficient on the GPU, and connects them to the code you already have. See
-[where RAPTOR fits](https://amasat01.github.io/where_raptor_fits.html) for the full four-part story.
+[where RAPTOR fits](https://amasat01.github.io/where_raptor_fits.html) for the family as a whole.
 
 Python users reach eagle through [hawk](https://amasat01.github.io/hawk/): its documentation holds the user guide,
 the tutorials and the how-to pages, and `pip install raptor-hawk` brings the backend libraries. This repository is the C++
@@ -52,7 +52,7 @@ eagle is header-only: build and install it with CMake as the C++ section below s
 <details>
 <summary>C++ library: build, test, install</summary>
 
-Requirements: CMake ≥ 3.20 and a C++23 compiler (GCC ≥ 12 or Clang ≥ 16); CUDA
+Requirements: CMake ≥ 3.20 and a C++23 compiler with OpenMP (GCC ≥ 12 or Clang ≥ 16; Apple's clang has no OpenMP, so on macOS use Homebrew's LLVM); CUDA
 mode also needs a CUDA toolkit 12.6 or newer (the performance cards record the toolkit each was built with), whose nvcc accepts host compilers only up to
 its own ceiling (for example GCC 13 for CUDA 12.6; the ceiling differs per toolkit — pass `-DCMAKE_CUDA_HOST_COMPILER=<g++-13>`
 if your default is newer). `aether` must already be installed into `PREFIX` (see
@@ -237,7 +237,8 @@ Full write-up, method and the per-N tables: [the performance page](https://amasa
   <b>hawk</b> write it ·
   <b>eagle</b> run it (this repo) ·
   <b>aether</b> the numerics core ·
-  <b>raptor</b> the shared contracts —
+  <b>raptor</b> the shared contracts ·
+  <a href="https://amasat01.github.io/aerie/"><b>aerie</b></a> the backend packages —
   <a href="https://amasat01.github.io/">the RAPTOR family</a>
 </p>
 
