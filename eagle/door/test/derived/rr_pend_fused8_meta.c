@@ -8,8 +8,8 @@
 #endif
 /* The derived records, stated by hand. */
 static const struct eg_unit_fact host_scratch_fact = {M(struct_size, sizeof(struct eg_unit_fact)), M(kind, EG_FACT_NUMBER), M(name, "host_scratch_bytes"), M(text, NULL), M(number, 0)};
-static const struct eg_unit_fact host_frame_fact = {M(struct_size, sizeof(struct eg_unit_fact)), M(kind, EG_FACT_NUMBER), M(name, "host_frame_bytes"), M(text, NULL), M(number, 0)};
-static const struct eg_unit_fact* const host_scratch_facts[] = {&host_frame_fact, &host_scratch_fact};
+static const struct eg_unit_fact host_stack_fact = {M(struct_size, sizeof(struct eg_unit_fact)), M(kind, EG_FACT_NUMBER), M(name, "host_stack_bytes"), M(text, NULL), M(number, 0)};
+static const struct eg_unit_fact* const host_scratch_facts[] = {&host_stack_fact, &host_scratch_fact};
 static const struct eg_unit_link t_l0 = {M(struct_size, sizeof(struct eg_unit_link)), M(slot, 1), M(what, EG_WHAT_PRIMAL_SLOT), M(of_slot, 0), M(reduced, 0u), M(form, EG_FORM_VALUE)};
 static const struct eg_unit_link t_l1 = {M(struct_size, sizeof(struct eg_unit_link)), M(slot, 2), M(what, EG_WHAT_PRIMAL_SLOT), M(of_slot, 1), M(reduced, 0u), M(form, EG_FORM_VALUE)};
 static const struct eg_unit_link t_l2 = {M(struct_size, sizeof(struct eg_unit_link)), M(slot, 3), M(what, EG_WHAT_PRIMAL_SLOT), M(of_slot, 2), M(reduced, 0u), M(form, EG_FORM_VALUE)};

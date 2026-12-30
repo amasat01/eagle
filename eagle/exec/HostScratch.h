@@ -55,14 +55,15 @@ inline constexpr std::size_t kHostScratchAlign = 64;
  *  thread needs for it. */
 inline constexpr const char* kHostScratchFact = "host_scratch_bytes";
 
-/** @brief The unit fact a host target states: the largest stack frame its host
- *  functions were compiled with (bytes). */
-inline constexpr const char* kHostFrameFact = "host_frame_bytes";
+/** @brief The unit fact a host target states: the sum of the frames of every
+ *  function of the unit's object, a bound of the stack a call into the unit
+ *  takes (bytes). */
+inline constexpr const char* kHostStackFact = "host_stack_bytes";
 
 /** @brief The stack every pool worker is created with (bytes). */
 inline constexpr std::size_t kHostWorkerStackBytes = std::size_t{ 8 } << 20;
 
-/** @brief The stack a host launch keeps beyond its functions' frame, for the
+/** @brief The stack a host launch keeps beyond its functions' stack, for the
  *  maths library and the runtime under them (bytes). */
 inline constexpr std::size_t kHostStackReserve = std::size_t{ 64 } << 10;
 
@@ -73,8 +74,9 @@ struct HostThreadStack {
 };
 
 /** @brief The stack of the calling thread, asked of the system once per thread
- *  (its bounds never move). On Linux the figure includes the guard page the
- *  system puts below a created thread's stack; macOS reports it without. */
+ *  (its bounds never move). Both systems report the stack a thread may use,
+ *  without the guard page below it; `bytes` is 0 when the system did not
+ *  answer. */
 inline const HostThreadStack& hostThreadStack()
 {
     thread_local const HostThreadStack stack = [] {
@@ -101,14 +103,40 @@ inline const HostThreadStack& hostThreadStack()
 }
 
 /** @brief The stack left below the caller's frame on the calling thread
- *  (bytes); 0 when the system did not say where the thread's stack lies. */
+ *  (bytes). 0 means it could not be measured: the system did not say where
+ *  the thread's stack lies, or the frame is outside it (a signal handler on an
+ *  alternate stack, a context on a block of its own). A frame that runs on its
+ *  thread's stack always has some left, so 0 is never a measure. */
 inline std::size_t hostStackLeft()
 {
     const auto here
         = reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0));
     const HostThreadStack& stack = hostThreadStack();
-    return here > stack.lowest ? here - stack.lowest : 0;
+    const bool inside            = stack.bytes != 0 && here > stack.lowest
+        && here - stack.lowest <= stack.bytes;
+    return inside ? here - stack.lowest : 0;
 }
+
+/** @brief The words of a launch whose caller's thread cannot hold @p needed
+ *  bytes of stack, having @p left (0: not measured), for the unit or table
+ *  @p what. */
+inline std::string hostStackWords(
+    const std::string& what, std::size_t needed, std::size_t left)
+{
+    const std::string has = left == 0
+        ? "this thread's stack could not be measured (the call runs outside "
+          "the stack the system states for its thread)"
+        : "this thread has " + std::to_string(left) + " left";
+    return what + ": its host functions need " + std::to_string(needed)
+        + " bytes of stack and " + has
+        + "; launch it from a thread with more stack";
+}
+
+/** @brief The calling thread's stack left cannot hold what a launch needs; no
+ *  body of that launch ran. */
+struct HostStackRefused : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
 
 /** @brief A host thread could not reserve the scratch a launch needs; no body
  *  of that launch ran. */

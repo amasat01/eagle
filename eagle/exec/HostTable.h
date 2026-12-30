@@ -24,9 +24,12 @@ namespace exec {
  *        `runHostStage`, with the tile loop left orphaned so it binds to the
  *        region the caller is already in. Every thread of that region must
  *        call. Outside any region this is `runHostStage`. Inside one, every
- *        thread opens its own scratch for the stage's widest node, then the
- *        region's threads agree at a barrier: when any of them could not
- *        reserve it, every thread throws `HostScratchShort` and no node runs.
+ *        thread compares its stack left with the stage's need and opens its
+ *        own scratch for the stage's widest node, then the region's threads
+ *        agree at a barrier: when any of them is short of stack every thread
+ *        throws `HostStackRefused`, else when any could not reserve the
+ *        scratch every thread throws `HostScratchShort`, and no node runs.
+ *        Outside a region the calling thread compares its stack first.
  */
 inline void runHostStageShared(const std::vector<HostBranch>& branches)
 {
@@ -34,32 +37,45 @@ inline void runHostStageShared(const std::vector<HostBranch>& branches)
     if (omp_get_level() > 0) {
         detail::checkEntries(branches, "runHostStageShared");
         const std::size_t bytes = detail::scratchOf(branches);
-        std::optional<HostScratchDepth> scratch;
+        // What this thread cannot do: 0 nothing, 1 reserve the scratch,
+        // 2 hold the stage's stack (the stronger refusal).
+        int refusal = 0;
         std::string why;
+        std::optional<HostScratchDepth> scratch;
         try {
+            detail::checkStack(branches);
             scratch.emplace(bytes);
+        } catch (const HostStackRefused& e) {
+            refusal = 2, why = e.what();
         } catch (const HostScratchShort& e) {
-            why = e.what();
+            refusal = 1, why = e.what();
         }
-        // One flag for the region: the address of the single thread's own,
+        // One word for the region: the address of the single thread's own,
         // which lives until the closing barrier below.
-        std::atomic<bool> failedHere{ false };
-        std::atomic<bool>* failed = &failedHere;
-#pragma omp single copyprivate(failed)
+        std::atomic<int> worstHere{ 0 };
+        std::atomic<int>* worst = &worstHere;
+#pragma omp single copyprivate(worst)
         {
         }
-        if (!why.empty())
-            failed->store(true, std::memory_order_relaxed);
+        if (refusal != 0)
+            worst->fetch_or(refusal, std::memory_order_relaxed);
 #pragma omp barrier
-        const bool anyFailed = failed->load(std::memory_order_relaxed);
+        const int agreed = worst->load(std::memory_order_relaxed);
 #pragma omp barrier
-        if (anyFailed)
-            throw HostScratchShort(why.empty()
-                    ? "host scratch: another thread of the parallel region "
+        if ((agreed & 2) != 0)
+            throw HostStackRefused(refusal == 2
+                    ? why
+                    : "host table: another thread of the parallel region has "
+                      "less stack left than the "
+                        + std::to_string(detail::stackOf(branches))
+                        + " bytes a host body needs; nothing ran");
+        if (agreed != 0)
+            throw HostScratchShort(refusal == 1
+                    ? why
+                    : "host scratch: another thread of the parallel region "
                       "could not reserve the "
                         + std::to_string(bytes)
-                        + " bytes a host body needs; nothing ran"
-                    : why);
+                        + " bytes a host body needs; nothing ran");
         const std::int64_t tile = static_cast<std::int64_t>(HostTeam::tile_size(0));
         for (const HostBranch& branch : branches)
             for (const HostBranchNode& node : branch) {
@@ -79,6 +95,7 @@ inline void runHostStageShared(const std::vector<HostBranch>& branches)
         return;
     }
 #endif
+    detail::checkStack(branches);
     runHostStage(branches);
 }
 
@@ -88,13 +105,15 @@ inline void runHostStageShared(const std::vector<HostBranch>& branches)
  * only: each partition is intersected with the range and the intersection runs
  * ascending in tiles of at most `HostTeam::tile_size(0)` samples from the
  * range's base (the L2 rule is a cap, not an alignment). No OpenMP construct,
- * no shared state. Throws `HostScratchShort` before any node when the thread
- * cannot reserve the scratch.
+ * no shared state. Throws `HostStackRefused` before any node when the
+ * thread's stack left cannot hold the stage's need, and `HostScratchShort`
+ * when it cannot reserve the scratch.
  */
 inline void runHostStageRange(const std::vector<HostBranch>& branches,
     std::int64_t base, std::int64_t count)
 {
     detail::checkEntries(branches, "runHostStageRange");
+    detail::checkStack(branches);
     const HostScratchDepth scratch(detail::scratchOf(branches));
     const std::int64_t tile = static_cast<std::int64_t>(HostTeam::tile_size(0));
     for (const HostBranch& branch : branches)

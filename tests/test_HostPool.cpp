@@ -22,6 +22,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -894,6 +895,101 @@ TEST(HostPoolTest,
         << "a thread of the region ran on";
     EXPECT_TRUE(g_ran.empty())
         << "a table run whose scratch could not be reserved ran a body";
+}
+
+TEST(HostPoolTest, InsideARegionATableWhoseStackNoThreadHoldsRunsNothing)
+{
+    Deadline deadline(60);
+    std::vector<double> got(64, -1.0);
+    Spin spin{ got.data(), 0 };
+    const std::vector<HostBranch> branches{ HostBranch{
+        HostBranchNode{ &spinTiles, { &spin }, { Partition::whole(64) }, 0,
+            std::size_t{ 1 } << 40 } } };
+    {
+        std::lock_guard<std::mutex> lock(g_ran_mu);
+        g_ran.clear();
+    }
+    std::atomic<int> refused{ 0 }, threads{ 0 };
+#pragma omp parallel num_threads(4)
+    {
+        threads.fetch_add(1);
+        try {
+            runHostStageShared(branches);
+        } catch (const HostStackRefused&) {
+            refused.fetch_add(1);
+        }
+    }
+    EXPECT_EQ(refused.load(), threads.load())
+        << "a thread of the region ran on";
+    EXPECT_TRUE(g_ran.empty())
+        << "a table run no thread's stack holds ran a body";
+}
+
+namespace {
+// What a region of four opened by the calling thread saw: each thread's stack
+// left, then how many threads ran the stage and how many were refused.
+struct ShortRegion {
+    std::size_t most = 0, least = std::numeric_limits<std::size_t>::max();
+    int threads = 0, refused = 0;
+};
+
+void* openShortRegion(void* arg)
+{
+    auto& seen = *static_cast<ShortRegion*>(arg);
+    std::mutex mu;
+#pragma omp parallel num_threads(4)
+    {
+        const std::size_t left = hostStackLeft();
+        std::lock_guard<std::mutex> lock(mu);
+        seen.most  = std::max(seen.most, left);
+        seen.least = std::min(seen.least, left);
+    }
+    if (seen.least == 0 || seen.most - seen.least < (std::size_t{ 1 } << 20))
+        return nullptr;
+    std::vector<double> got(64, -1.0);
+    Spin spin{ got.data(), 0 };
+    // more than this thread has left, less than the region's other threads
+    const std::vector<HostBranch> branches{ HostBranch{
+        HostBranchNode{ &spinTiles, { &spin }, { Partition::whole(64) }, 0,
+            (seen.most + seen.least) / 2 - kHostStackReserve } } };
+#pragma omp parallel num_threads(4)
+    {
+        bool refused = false;
+        try {
+            runHostStageShared(branches);
+        } catch (const HostStackRefused&) {
+            refused = true;
+        }
+        std::lock_guard<std::mutex> lock(mu);
+        ++seen.threads;
+        seen.refused += refused ? 1 : 0;
+    }
+    return nullptr;
+}
+} // namespace
+
+TEST(HostPoolTest, InsideARegionOneThreadShortOfStackStopsEveryThread)
+{
+    Deadline deadline(60);
+    {
+        std::lock_guard<std::mutex> lock(g_ran_mu);
+        g_ran.clear();
+    }
+    // The region is opened from a thread of 1 MiB, so its own threads, of the
+    // runtime's stack, hold a stage this one cannot.
+    ShortRegion seen;
+    pthread_attr_t attr;
+    ASSERT_EQ(pthread_attr_init(&attr), 0);
+    ASSERT_EQ(pthread_attr_setstacksize(&attr, std::size_t{ 1 } << 20), 0);
+    pthread_t opener;
+    ASSERT_EQ(pthread_create(&opener, &attr, &openShortRegion, &seen), 0);
+    pthread_attr_destroy(&attr);
+    pthread_join(opener, nullptr);
+    if (seen.threads == 0)
+        GTEST_SKIP() << "the threads of a region have stacks alike here";
+    EXPECT_EQ(seen.refused, seen.threads)
+        << "a thread whose stack holds the stage ran on alone";
+    EXPECT_TRUE(g_ran.empty()) << "a body ran though a thread was short";
 }
 #endif
 

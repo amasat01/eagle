@@ -386,21 +386,17 @@ namespace {
 }
 
 /** @brief Refuse a launch of @p unit that would run a tile of @p part on this
- * thread when its stack left cannot hold the unit's frame and the reserve. A
- * pool worker's stack holds any frame the load accepts, so only the caller's
- * thread is measured, once per launch. */
+ * thread when its stack left cannot hold the unit's stack and the reserve. A
+ * pool worker's stack holds any unit stack the load accepts, so only the
+ * caller's thread is measured, once per launch. */
 void check_caller_stack(const eg_unit_s& unit, const exec::Partition& part)
 {
     if (part.count <= 0)
         return;
-    const std::size_t needed = unit.host_frame_bytes + exec::kHostStackReserve;
+    const std::size_t needed = unit.host_stack_bytes + exec::kHostStackReserve;
     const std::size_t left   = exec::hostStackLeft();
     if (left < needed)
-        refuse(EG_FAULT,
-            unit.name + ": its host functions need " + std::to_string(needed)
-                + " bytes of stack and this thread has " + std::to_string(left)
-                + " left; call it from a thread with more stack (the main "
-                  "thread has 8 MiB, a Python thread 16 MiB)");
+        refuse(EG_FAULT, exec::hostStackWords(unit.name, needed, left));
 }
 
 } // namespace

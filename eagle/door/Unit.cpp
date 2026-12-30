@@ -1277,9 +1277,9 @@ constexpr FactRule kDeviceFacts[] = { { EG_FACT_IMAGE, EG_FACT_TEXT }, { EG_FACT
     { EG_FACT_IMAGE_FORMAT, EG_FACT_NUMBER }, { EG_FACT_COMPILER, EG_FACT_TEXT }, { EG_FACT_FLAGS, EG_FACT_TEXT },
     { EG_FACT_PTX_ISA, EG_FACT_NUMBER }, { EG_FACT_PERSIST_FUNCTION, EG_FACT_TEXT }, { EG_FACT_RANGE_FUNCTION, EG_FACT_TEXT } };
 /** The facts of the host key, stated by every host record: the largest stack
- * frame of the unit's host functions and the bytes of scratch one host thread
+ * bound of the unit's host functions and the bytes of scratch one host thread
  * holds for them. */
-constexpr FactRule kHostFacts[] = { { exec::kHostFrameFact, EG_FACT_NUMBER },
+constexpr FactRule kHostFacts[] = { { exec::kHostStackFact, EG_FACT_NUMBER },
     { exec::kHostScratchFact, EG_FACT_NUMBER } };
 
 /** @brief Refuse a host record @p t that does not state the scratch its host
@@ -1303,29 +1303,29 @@ void check_host_scratch(const eg_unit_target& t, const std::string& at)
                 + ", which is not a count of bytes");
 }
 
-/** @brief The largest stack frame of a host record @p t's functions. Refused
+/** @brief The stack a call into a host record @p t's functions takes. Refused
  * when the record does not state it (built before this runtime measured it),
- * states a negative figure, or states a frame that a pool worker's stack
+ * states a negative figure, or states a stack that a pool worker's stack
  * cannot hold beside the reserve. */
-std::size_t host_frame(const eg_unit_target& t, const std::string& at)
+std::size_t host_stack(const eg_unit_target& t, const std::string& at)
 {
-    const eg_unit_fact* f = find_fact(t, exec::kHostFrameFact);
+    const eg_unit_fact* f = find_fact(t, exec::kHostStackFact);
     if (f == nullptr)
         refuse(EG_NOT_WRITTEN,
-            at + " states no '" + exec::kHostFrameFact
-                + "': it was built before this runtime's host frame (the "
-                  "largest stack frame of its host functions); build it again "
+            at + " states no '" + exec::kHostStackFact
+                + "': it was built before this runtime's host stack bound (the "
+                  "stack a call into its host functions takes); build it again "
                   "with this runtime's backend");
     if (f->number < 0)
         refuse(EG_BAD_REQUEST,
             "meta that contradicts itself: " + at + " states '"
-                + exec::kHostFrameFact + "' " + std::to_string(f->number)
+                + exec::kHostStackFact + "' " + std::to_string(f->number)
                 + ", which is not a count of bytes");
     constexpr std::size_t fits
         = exec::kHostWorkerStackBytes - exec::kHostStackReserve;
     if (static_cast<std::uint64_t>(f->number) > fits)
         refuse(EG_BAD_REQUEST,
-            at + ": its host functions need a stack frame of "
+            at + ": its host functions need a stack of "
                 + std::to_string(f->number) + " bytes and a host worker holds "
                 + std::to_string(fits) + "; build it in smaller kernels");
     return static_cast<std::size_t>(f->number);
@@ -1513,7 +1513,7 @@ void read_target(const eg_unit_target& t, bool device, bool device_only, void* l
                  std::vector<bool>& named_fold, eg_unit_s& unit) {
     const std::string at = "unit '" + unit.name + "' target '" + t.key + "'";
     if (!device)
-        unit.host_frame_bytes = host_frame(t, at);
+        unit.host_stack_bytes = host_stack(t, at);
     if (!device && t.entry == nullptr
         && find_fact(t, exec::kHostScratchFact)->number != 0)
         refuse(EG_BAD_REQUEST,

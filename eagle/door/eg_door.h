@@ -2263,6 +2263,8 @@ eg_status eg_graph_node_enable(eg_ctx* ctx, eg_graph* graph, int32_t node, int32
  * the same arrays at once, a data race the table does not detect). Every
  * thread that runs host bodies of either entry holds the scratch they need;
  * when one cannot reserve it the entry returns EAGLE_HOST_TABLE_NO_SCRATCH and
+ * nothing runs; when one has less stack left than the bodies need, or its
+ * stack cannot be measured, it returns EAGLE_HOST_TABLE_THREAD_STACK and
  * nothing runs. The table holds the graph's
  * launches in recording order, one barrier after each, over the tiles of their
  * plans. Only a graph of launches of HOST_TEAM plans of plain units (no stages,

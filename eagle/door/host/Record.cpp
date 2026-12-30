@@ -936,6 +936,8 @@ struct GraphTable {
             try {
                 exec::runHostStageRange(b->stage, base, count);
                 status = EAGLE_HOST_TABLE_OK;
+            } catch (const exec::HostStackRefused&) {
+                status = EAGLE_HOST_TABLE_THREAD_STACK;
             } catch (const exec::HostScratchShort&) {
                 status = EAGLE_HOST_TABLE_NO_SCRATCH;
             } catch (...) {
@@ -956,6 +958,8 @@ struct GraphTable {
             try {
                 exec::runHostStageShared(b->stage);
                 status = EAGLE_HOST_TABLE_OK;
+            } catch (const exec::HostStackRefused&) {
+                status = EAGLE_HOST_TABLE_THREAD_STACK;
             } catch (const exec::HostScratchShort&) {
                 status = EAGLE_HOST_TABLE_NO_SCRATCH;
             } catch (...) {
@@ -1104,7 +1108,8 @@ void graph_host_table(Context& ctx, eg_graph_s* graph, const void** out)
         if (!why.empty()) refuse(EG_NOT_WRITTEN, "eg_graph_host_table: node " + std::to_string(i) + " (" + describe(n) + ") cannot be in a table: " + why +
                                  "; a table holds the launches of HOST_TEAM plans of plain units");
         branch.push_back({ n.plan->unit->host_entry, n.plan->params,
-            n.plan->parts, n.plan->unit->host_scratch_bytes });
+            n.plan->parts, n.plan->unit->host_scratch_bytes,
+            n.plan->unit->host_stack_bytes });
         body.bound.emplace_back(n.plan, n.plan->binds);
         plans.push_back(n.plan);
     }

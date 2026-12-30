@@ -9,14 +9,19 @@
  * the host table of its graph, with the main thread's values; and a unit whose
  * scratch reservation the system refuses fails each launch by name, and each
  * table run with EAGLE_HOST_TABLE_NO_SCRATCH, before any body runs. A host
- * record that states no frame, a negative one or one past a host worker's
- * stack is refused at load; a unit stating a frame of 256 KiB is refused by
+ * record that states no stack, a negative one or one past a host worker's
+ * stack is refused at load; a unit stating a stack of 256 KiB is refused by
  * name, running no body, when launched from a thread of 128 KiB, and runs from
- * a thread of 8 MiB.
+ * a thread of 8 MiB, and is refused from a thread of 288 KiB (its stack but not
+ * the reserve beside it) and from a signal handler on an alternate stack,
+ * whose stack cannot be measured. The table of that unit answers
+ * EAGLE_HOST_TABLE_THREAD_STACK from a thread of 128 KiB and runs from one of
+ * 8 MiB.
  *
  * Usage: host_scratch_test <fixture_unit library>
  */
 #define _POSIX_C_SOURCE 200809L
+#define _XOPEN_SOURCE 700 /* sigaltstack */
 
 #include "row_util.h"
 
@@ -24,6 +29,7 @@
 
 #include <dlfcn.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -117,6 +123,42 @@ static int on_thread(void* (*body)(void*), void* arg, size_t stack)
     return made;
 }
 
+static struct launch* g_on_alternate; /* the launch the handler makes */
+
+static void launch_in_handler(int number)
+{
+    (void)number;
+    run_axpb(g_on_alternate);
+}
+
+/* Runs the launch @p l from a SIGUSR1 handler on an alternate stack of its own
+ * block, outside the stack the system states for this thread: 0 when the
+ * alternate stack or the handler could not be set. */
+static int on_alternate_stack(struct launch* l)
+{
+    const size_t bytes = (size_t)1 << 20;
+    stack_t alternate, before;
+    memset(&alternate, 0, sizeof(alternate));
+    alternate.ss_sp   = malloc(bytes);
+    alternate.ss_size = bytes;
+    struct sigaction act, old;
+    memset(&act, 0, sizeof(act));
+    act.sa_handler = launch_in_handler;
+    act.sa_flags   = SA_ONSTACK;
+    sigemptyset(&act.sa_mask);
+    const int made = alternate.ss_sp != NULL
+        && sigaltstack(&alternate, &before) == 0
+        && sigaction(SIGUSR1, &act, &old) == 0;
+    if (made) {
+        g_on_alternate = l;
+        raise(SIGUSR1);
+        sigaction(SIGUSR1, &old, NULL);
+        sigaltstack(&before, NULL);
+    }
+    free(alternate.ss_sp);
+    return made;
+}
+
 struct table_call {
     const eagle_host_table* table;
     int range; /* run_range over the whole run, else run */
@@ -132,10 +174,10 @@ static void* call_table(void* arg)
 }
 
 /* The host table of one HOST_TEAM launch of @p name (y = 2x + 1), run whole
- * and over a range from a thread of 512 KiB: the status each gives, and
+ * and over a range from a thread of @p stack bytes: the status each gives, and
  * whether y then holds @p want (the main thread's values). */
 static void check_table(eg_ctx* ctx, const char* path, const char* name,
-    uint8_t digest_byte, int want_status, const double* want)
+    uint8_t digest_byte, size_t stack, int want_status, const double* want)
 {
     eg_unit* unit = row_unit(ctx, path, name, digest_byte);
     struct row_tensor ty, tx;
@@ -165,16 +207,15 @@ static void check_table(eg_ctx* ctx, const char* path, const char* name,
         for (int32_t i = 0; i < N; ++i)
             y_short[i] = -2.0;
         struct table_call c = { (const eagle_host_table*)table, range, -1 };
-        const int made      = ok && on_thread(call_table, &c, 512 * 1024);
+        const int made      = ok && on_thread(call_table, &c, stack);
         int same            = 1;
         for (int32_t i = 0; i < N && same; ++i)
             same = want != NULL ? y_short[i] == want[i] : y_short[i] == -2.0;
         char what[300];
         snprintf(what, sizeof(what),
-            "the host table's %s of %s from a thread of 512 KiB returns %d "
-            "(%s) "
-            "and %s",
-            names[range], name, want_status,
+            "the host table's %s of %s from a thread of %zu KiB returns %d "
+            "(%s) and %s",
+            names[range], name, stack / 1024, want_status,
             eagle_host_table_message(want_status),
             want != NULL ? "gives the main thread's values" : "runs no body");
         row_check(made && c.status == want_status && same, what);
@@ -314,69 +355,104 @@ int main(int argc, char** argv)
     eg_unit_free(ctx, huge);
     eg_unit_free(ctx, rows);
 
-    row_check(load(ctx, argv[1], "axpb_frame_none", 0x60) == EG_NOT_WRITTEN
+    row_check(load(ctx, argv[1], "axpb_stack_none", 0x60) == EG_NOT_WRITTEN
             && row_reason_has(ctx,
-                "target 'host' states no 'host_frame_bytes': it was built "
-                "before this runtime's host frame (the largest stack frame of "
-                "its host functions); build it again with this runtime's "
+                "target 'host' states no 'host_stack_bytes': it was built "
+                "before this runtime's host stack bound (the stack a call into "
+                "its host functions takes); build it again with this runtime's "
                 "backend"),
-        "a host record stating no frame is refused NOT_WRITTEN as built "
+        "a host record stating no stack is refused NOT_WRITTEN as built "
         "before, with the way out");
-    row_check(load(ctx, argv[1], "axpb_frame_negative", 0x61) == EG_BAD_REQUEST
+    row_check(load(ctx, argv[1], "axpb_stack_negative", 0x61) == EG_BAD_REQUEST
             && row_reason_has(ctx,
-                "states 'host_frame_bytes' -1, which is not a count of bytes"),
-        "a negative frame is refused BAD_REQUEST");
-    row_check(load(ctx, argv[1], "axpb_frame_huge", 0x62) == EG_BAD_REQUEST
+                "states 'host_stack_bytes' -1, which is not a count of bytes"),
+        "a negative stack is refused BAD_REQUEST");
+    row_check(load(ctx, argv[1], "axpb_stack_huge", 0x62) == EG_BAD_REQUEST
             && row_reason_has(ctx,
-                "its host functions need a stack frame of 8323073 bytes and a "
+                "its host functions need a stack of 8323073 bytes and a "
                 "host worker holds 8323072"),
-        "a frame past what a host worker's stack holds is refused BAD_REQUEST "
+        "a stack past what a host worker's stack holds is refused BAD_REQUEST "
         "naming both");
     void* library   = dlopen(argv[1], RTLD_NOW);
-    int* calls      = library ? dlsym(library, "axpb_frame_calls") : NULL;
-    eg_unit* framed = row_unit(ctx, argv[1], "axpb_frame_large", 0x63);
+    int* calls       = library ? dlsym(library, "axpb_stack_calls") : NULL;
+    eg_unit* stacked = row_unit(ctx, argv[1], "axpb_stack_large", 0x63);
     for (int k = 0; k < 2; ++k) {
         char what[200];
         struct launch shallow = { .ctx = ctx,
-            .unit                      = framed,
+            .unit                      = stacked,
             .structure                 = structures[k],
             .y                         = y_short,
             .status                    = EG_BAD_REQUEST };
         snprintf(what, sizeof(what),
-            "a %s launch of a unit stating a frame of 256 KiB from a thread "
+            "a %s launch of a unit stating a stack of 256 KiB from a thread "
             "of 128 KiB is refused EG_FAULT by name and runs no body",
             names[k]);
-        row_check(calls != NULL && framed != NULL
+        row_check(calls != NULL && stacked != NULL
                 && on_thread(run_axpb, &shallow, 128 * 1024)
                 && shallow.status == EG_FAULT
                 && strstr(shallow.reason,
-                    "axpb_frame_large: its host functions need 327680 "
+                    "axpb_stack_large: its host functions need 327680 "
                     "bytes of stack and this thread has ")
                 && strstr(shallow.reason,
-                    " left; call it from a thread with more stack (the "
-                    "main thread has 8 MiB, a Python thread 16 MiB)")
+                    " left; launch it from a thread with more stack")
+                && *calls == 0,
+            what);
+        /* 288 KiB holds the stated 256 KiB but not the reserve beside it */
+        struct launch between = { .ctx = ctx,
+            .unit                      = stacked,
+            .structure                 = structures[k],
+            .y                         = y_short,
+            .status                    = EG_BAD_REQUEST };
+        snprintf(what, sizeof(what),
+            "a %s launch of that unit from a thread of 288 KiB, more than "
+            "its stack and less than its stack and the reserve, is refused",
+            names[k]);
+        row_check(calls != NULL && stacked != NULL
+                && on_thread(run_axpb, &between, 288 * 1024)
+                && between.status == EG_FAULT
+                && strstr(between.reason, "this thread has ") && *calls == 0,
+            what);
+        struct launch aside = { .ctx = ctx,
+            .unit                    = stacked,
+            .structure               = structures[k],
+            .y                       = y_short,
+            .status                  = EG_BAD_REQUEST };
+        snprintf(what, sizeof(what),
+            "a %s launch from a signal handler on an alternate stack is "
+            "refused: that stack cannot be measured",
+            names[k]);
+        row_check(calls != NULL && stacked != NULL && on_alternate_stack(&aside)
+                && aside.status == EG_FAULT
+                && strstr(aside.reason,
+                    "axpb_stack_large: its host functions need 327680 bytes "
+                    "of stack and this thread's stack could not be measured")
                 && *calls == 0,
             what);
         struct launch deep = { .ctx = ctx,
-            .unit                   = framed,
+            .unit                   = stacked,
             .structure              = structures[k],
             .y                      = y_short,
             .status                 = EG_BAD_REQUEST };
         snprintf(what, sizeof(what),
             "the same %s launch from a thread of 8 MiB runs", names[k]);
-        row_check(calls != NULL && framed != NULL
+        row_check(calls != NULL && stacked != NULL
                 && on_thread(run_axpb, &deep, (size_t)8 << 20)
                 && deep.status == EG_OK && *calls > 0 && y_short[1] == 1.5,
             what);
         if (calls != NULL)
             *calls = 0;
     }
-    eg_unit_free(ctx, framed);
+    eg_unit_free(ctx, stacked);
     if (library != NULL)
         dlclose(library);
-    check_table(ctx, argv[1], "axpb_rows", 0x59, EAGLE_HOST_TABLE_OK, y_main);
-    check_table(
-        ctx, argv[1], "axpb_huge", 0x5A, EAGLE_HOST_TABLE_NO_SCRATCH, NULL);
+    check_table(ctx, argv[1], "axpb_rows", 0x59, 512 * 1024,
+        EAGLE_HOST_TABLE_OK, y_main);
+    check_table(ctx, argv[1], "axpb_huge", 0x5A, 512 * 1024,
+        EAGLE_HOST_TABLE_NO_SCRATCH, NULL);
+    check_table(ctx, argv[1], "axpb_stack_large", 0x63, 128 * 1024,
+        EAGLE_HOST_TABLE_THREAD_STACK, NULL);
+    check_table(ctx, argv[1], "axpb_stack_large", 0x63, (size_t)8 << 20,
+        EAGLE_HOST_TABLE_OK, y_main);
     eg_ctx_free(ctx);
     printf("host_scratch_test: %d failed\n", row_failures);
     return row_failures != 0;

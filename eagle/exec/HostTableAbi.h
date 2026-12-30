@@ -21,6 +21,9 @@ extern "C" {
 #define EAGLE_HOST_TABLE_NO_SCRATCH                                            \
     5 /* a thread that runs the table could not reserve the scratch its host   \
          bodies need; nothing ran */
+#define EAGLE_HOST_TABLE_THREAD_STACK                                          \
+    6 /* a thread that runs the table has less stack left than its host        \
+         bodies need, or its stack could not be measured; nothing ran */
 
 /* A table pointer is never NULL: the entries below do not check it. */
 typedef struct eagle_host_table {
@@ -35,14 +38,19 @@ typedef struct eagle_host_table {
  * makes a whole run of its own over the same arrays at once, a data race the
  * table does not detect. Each thread that runs host bodies holds the scratch
  * they need; when one cannot reserve it the call returns
- * EAGLE_HOST_TABLE_NO_SCRATCH and nothing runs. */
+ * EAGLE_HOST_TABLE_NO_SCRATCH and nothing runs. Each thread that runs host
+ * bodies compares its stack left with what the table's bodies need first;
+ * when one has less, or its stack cannot be measured, the call returns
+ * EAGLE_HOST_TABLE_THREAD_STACK and nothing runs. */
 static inline int eagle_host_table_run(const eagle_host_table* table) { return table->run(table); }
 
 /* 0 on success, else an EAGLE_HOST_TABLE_* code. Runs every node of every stage
  * on the CALLING thread, with that thread's scratch, over the samples
  * [base, base + count) only, with no OpenMP construct: several threads may call
  * it at once on disjoint ranges. A thread that cannot reserve the scratch gets
- * EAGLE_HOST_TABLE_NO_SCRATCH and nothing runs. `base` must be a multiple of
+ * EAGLE_HOST_TABLE_NO_SCRATCH and nothing runs; a thread whose stack left
+ * cannot hold what the table's bodies need, or cannot be measured, gets
+ * EAGLE_HOST_TABLE_THREAD_STACK and nothing runs. `base` must be a multiple of
  * the range granule and the range must end on a granule boundary or at the last
  * sample, else EAGLE_HOST_TABLE_BAD_RANGE and nothing runs. A table with a node
  * that reads or writes rows of other samples, or whose nodes count different
@@ -76,6 +84,10 @@ static inline const char* eagle_host_table_message(int status)
         : status == EAGLE_HOST_TABLE_NO_SCRATCH
         ? "eagle host table: the scratch a host body needs could not be "
           "reserved on a thread that runs it; nothing ran"
+        : status == EAGLE_HOST_TABLE_THREAD_STACK
+        ? "eagle host table: a thread that runs it has less stack left than "
+          "its host bodies need, or its stack could not be measured; nothing "
+          "ran; run it from a thread with more stack"
         : status == EAGLE_HOST_TABLE_BAD_RANGE
         ? "eagle host table: the range is not whole granules, or lies outside "
           "the "

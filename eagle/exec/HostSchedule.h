@@ -69,6 +69,7 @@ struct HostBranchNode {
     std::vector<void*> params;
     std::vector<Partition> parts;
     std::size_t scratchBytes = 0;
+    std::size_t stackBytes   = 0; ///< the stack a call into the entry takes
 };
 
 using HostBranch = std::vector<HostBranchNode>;
@@ -82,6 +83,27 @@ inline std::size_t scratchOf(const std::vector<HostBranch>& branches)
         for (const HostBranchNode& node : branch)
             bytes = std::max(bytes, node.scratchBytes);
     return bytes;
+}
+
+/** @brief The stack a calling thread needs to run any node of @p branches:
+ *  the largest node's, with the reserve. */
+inline std::size_t stackOf(const std::vector<HostBranch>& branches)
+{
+    std::size_t bytes = 0;
+    for (const HostBranch& branch : branches)
+        for (const HostBranchNode& node : branch)
+            bytes = std::max(bytes, node.stackBytes);
+    return bytes + kHostStackReserve;
+}
+
+/** @brief Throw `HostStackRefused` when the calling thread's stack left cannot
+ *  hold what @p branches need. */
+inline void checkStack(const std::vector<HostBranch>& branches)
+{
+    const std::size_t needed = stackOf(branches);
+    const std::size_t left   = hostStackLeft();
+    if (left < needed)
+        throw HostStackRefused(hostStackWords("host table", needed, left));
 }
 
 inline void runBranch(const HostBranch& branch, void* scratch)

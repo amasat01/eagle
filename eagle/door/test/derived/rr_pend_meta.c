@@ -8,8 +8,8 @@
 #endif
 /* The derived records, stated by hand. */
 static const struct eg_unit_fact host_scratch_fact = {M(struct_size, sizeof(struct eg_unit_fact)), M(kind, EG_FACT_NUMBER), M(name, "host_scratch_bytes"), M(text, NULL), M(number, 0)};
-static const struct eg_unit_fact host_frame_fact = {M(struct_size, sizeof(struct eg_unit_fact)), M(kind, EG_FACT_NUMBER), M(name, "host_frame_bytes"), M(text, NULL), M(number, 0)};
-static const struct eg_unit_fact* const host_scratch_facts[] = {&host_frame_fact, &host_scratch_fact};
+static const struct eg_unit_fact host_stack_fact = {M(struct_size, sizeof(struct eg_unit_fact)), M(kind, EG_FACT_NUMBER), M(name, "host_stack_bytes"), M(text, NULL), M(number, 0)};
+static const struct eg_unit_fact* const host_scratch_facts[] = {&host_stack_fact, &host_scratch_fact};
 static const struct eg_unit_slot p_s0 = {M(struct_size, sizeof(struct eg_unit_slot)), M(flags, EG_SLOT_PRIOR), M(role, EG_ROLE_MUTABLE), M(dtype, EG_DTYPE_REAL), M(rank, 0), M(like_slot, -1), M(n_gather, 0), M(reserved0, 0), M(shape, NULL), M(gather, NULL), M(name, "t")};
 static const struct eg_unit_slot p_s1 = {M(struct_size, sizeof(struct eg_unit_slot)), M(flags, EG_SLOT_PRIOR), M(role, EG_ROLE_MUTABLE), M(dtype, EG_DTYPE_REAL), M(rank, 0), M(like_slot, -1), M(n_gather, 0), M(reserved0, 0), M(shape, NULL), M(gather, NULL), M(name, "v")};
 static const struct eg_unit_slot p_s2 = {M(struct_size, sizeof(struct eg_unit_slot)), M(flags, EG_SLOT_PRIOR), M(role, EG_ROLE_MUTABLE), M(dtype, EG_DTYPE_REAL), M(rank, 0), M(like_slot, -1), M(n_gather, 0), M(reserved0, 0), M(shape, NULL), M(gather, NULL), M(name, "x")};

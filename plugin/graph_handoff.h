@@ -28,7 +28,10 @@
  * Every thread that runs host bodies of either entry holds the scratch they
  * need (inside a parallel region, each thread of the region its own); when one
  * cannot reserve it the entry returns EAGLE_HOST_TABLE_NO_SCRATCH and nothing
- * runs.
+ * runs. Each of those threads first compares its stack left with what the
+ * table's host bodies need (the largest `host_stack_bytes` of its units and
+ * 64 KiB); when one has less, or its stack cannot be measured, the entry
+ * returns EAGLE_HOST_TABLE_THREAD_STACK and nothing runs.
  * The struct grew: `run` is still its first member, so an older caller is
  * unaffected, but a caller built against this header may call `run_range` and
  * `range_granule` only on a table made by an eagle that has them.

@@ -57,16 +57,16 @@ typedef int32_t eg_test_index;
 #define EG_TEST_FACT(kind_, name_, ...) \
     (&(const struct eg_unit_fact){ .struct_size = sizeof(struct eg_unit_fact), .kind = kind_, .name = name_, __VA_ARGS__ })
 
-/** The facts of a host record: the largest stack frame of its host functions and the scratch one host thread holds for them. */
-#define HOST_FACTS(frame_, scratch_) \
-    .n_facts = 2, .facts = (const struct eg_unit_fact* const[]){ EG_TEST_FACT(EG_FACT_NUMBER, "host_frame_bytes", .number = frame_), \
+/** The facts of a host record: the stack a call into its host functions takes and the scratch one host thread holds for them. */
+#define HOST_FACTS(stack_, scratch_) \
+    .n_facts = 2, .facts = (const struct eg_unit_fact* const[]){ EG_TEST_FACT(EG_FACT_NUMBER, "host_stack_bytes", .number = stack_), \
         EG_TEST_FACT(EG_FACT_NUMBER, "host_scratch_bytes", .number = scratch_) }
 
 /** The figure a host library exports beside its host entry `entry_`: the scratch its host functions were compiled for. */
 #define EG_TEST_HOST_SCRATCH_EXPORT(entry_, bytes_) \
     __attribute__((visibility("default"))) const uint64_t entry_##_scratch_bytes = bytes_;
 
-/** A "host" record whose functions take no scratch and no stated frame, and the members after it. */
+/** A "host" record whose functions take no scratch and no stated stack, and the members after it. */
 #define EG_TEST_HOST_RECORD(...) EG_TEST_TARGET(EG_TARGET_KEY_HOST, HOST_FACTS(0, 0), __VA_ARGS__)
 
 /** A unit with a "host" record (``HOST_TARGET(.entry = "f_host")``). */

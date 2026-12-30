@@ -5,9 +5,9 @@
 // process-wide thread budget they follow.
 //
 // One pool per process. Its workers are detached POSIX threads of a stated
-// stack, `kHostWorkerStackBytes`, which holds the frame of any host function a
+// stack, `kHostWorkerStackBytes`, which holds the stack of any host unit a
 // unit may state (a host body keeps its working rows in the scratch the runtime
-// hands it, its stack holds the frame alone); they spin for at most
+// hands it, its stack holds the functions' frames alone); they spin for at most
 // `HOST_SPIN_US` after a launch, then sleep in `std::atomic::wait`:
 // back-to-back launches find them awake, and on a shared machine an idle worker
 // gives its core back instead of holding it for an OS time slice.

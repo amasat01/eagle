@@ -266,13 +266,13 @@ void axpb_bare_host(void* const* params, int64_t base, int64_t count, int64_t n,
     axpb_host(params, base, count, n, scratch);
 }
 
-/* axpb that counts its calls, for a unit stating a frame of 256 KiB. */
-EG_FIXTURE_EXPORT int axpb_frame_calls;
-int axpb_frame_calls;
-EG_FIXTURE_EXPORT void axpb_frame_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
-EG_TEST_HOST_SCRATCH_EXPORT(axpb_frame_host, 0)
-void axpb_frame_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
-    ++axpb_frame_calls;
+/* axpb that counts its calls, for a unit stating a stack of 256 KiB. */
+EG_FIXTURE_EXPORT int axpb_stack_calls;
+int axpb_stack_calls;
+EG_FIXTURE_EXPORT void axpb_stack_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch);
+EG_TEST_HOST_SCRATCH_EXPORT(axpb_stack_host, 0)
+void axpb_stack_host(void* const* params, int64_t base, int64_t count, int64_t n, void* scratch) {
+    ++axpb_stack_calls;
     axpb_host(params, base, count, n, scratch);
 }
 
@@ -1516,23 +1516,23 @@ static const struct eg_unit_meta unit_axpb_scratch_narrow = {
 static const struct eg_unit_meta unit_axpb_scratch_entryless = {
     .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_scratch_entryless", .digest = DIGEST(0x5F), .pattern = EG_PATTERN_PURE,
     .precision = EG_PRECISION_FLOAT64, EG_TEST_ONE_TARGET(EG_TARGET_KEY_HOST, HOST_FACTS(0, 8)), .body = &body, .launch = &launch };
-/* axpb stating a frame of 256 KiB; records stating no frame, a negative one, and one past what a host worker holds (8 MiB less 64 KiB) */
-static const struct eg_unit_meta unit_axpb_frame_large = {
-    .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_frame_large", .digest = DIGEST(0x63), .pattern = EG_PATTERN_PURE,
+/* axpb stating a stack of 256 KiB; records stating no stack, a negative one, and one past what a host worker holds (8 MiB less 64 KiB) */
+static const struct eg_unit_meta unit_axpb_stack_large = {
+    .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_stack_large", .digest = DIGEST(0x63), .pattern = EG_PATTERN_PURE,
     .precision = EG_PRECISION_FLOAT64,
-    EG_TEST_ONE_TARGET(EG_TARGET_KEY_HOST, .entry = "axpb_frame_host", HOST_FACTS(256 * 1024, 0)), .body = &body, .launch = &launch };
-static const struct eg_unit_meta unit_axpb_frame_none = {
-    .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_frame_none", .digest = DIGEST(0x60), .pattern = EG_PATTERN_PURE,
+    EG_TEST_ONE_TARGET(EG_TARGET_KEY_HOST, .entry = "axpb_stack_host", HOST_FACTS(256 * 1024, 0)), .body = &body, .launch = &launch };
+static const struct eg_unit_meta unit_axpb_stack_none = {
+    .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_stack_none", .digest = DIGEST(0x60), .pattern = EG_PATTERN_PURE,
     .precision = EG_PRECISION_FLOAT64,
     EG_TEST_ONE_TARGET(EG_TARGET_KEY_HOST, .entry = "axpb_host", .n_facts = 1,
         .facts = (const struct eg_unit_fact* const[]){ EG_TEST_FACT(EG_FACT_NUMBER, "host_scratch_bytes", .number = 0) }),
     .body = &body, .launch = &launch };
-static const struct eg_unit_meta unit_axpb_frame_negative = {
-    .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_frame_negative", .digest = DIGEST(0x61), .pattern = EG_PATTERN_PURE,
+static const struct eg_unit_meta unit_axpb_stack_negative = {
+    .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_stack_negative", .digest = DIGEST(0x61), .pattern = EG_PATTERN_PURE,
     .precision = EG_PRECISION_FLOAT64, EG_TEST_ONE_TARGET(EG_TARGET_KEY_HOST, .entry = "axpb_host", HOST_FACTS(-1, 0)), .body = &body,
     .launch = &launch };
-static const struct eg_unit_meta unit_axpb_frame_huge = {
-    .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_frame_huge", .digest = DIGEST(0x62), .pattern = EG_PATTERN_PURE,
+static const struct eg_unit_meta unit_axpb_stack_huge = {
+    .struct_size = sizeof(struct eg_unit_meta), .name = "axpb_stack_huge", .digest = DIGEST(0x62), .pattern = EG_PATTERN_PURE,
     .precision = EG_PRECISION_FLOAT64,
     EG_TEST_ONE_TARGET(EG_TARGET_KEY_HOST, .entry = "axpb_host", HOST_FACTS((8 << 20) - (64 << 10) + 1, 0)), .body = &body,
     .launch = &launch };
@@ -3207,7 +3207,7 @@ static const struct eg_unit_meta* const units[] = { &unit_axpb, &unit_wait,
     &unit_cell_reserved, &unit_vecs_nn_other, &unit_vecs_idx64,
     &unit_dispatch_reserved, &unit_realisation_count,
     &unit_steps_without_finish, &unit_targets_missing, &unit_cuda_only,
-    &unit_cuda_only_width, &unit_axpb_host_folds, &unit_axpb_host_fact, &unit_axpb_rows, &unit_axpb_huge, &unit_axpb_scratch_other, &unit_axpb_scratch_none, &unit_axpb_scratch_text, &unit_axpb_scratch_negative, &unit_axpb_scratch_unexported, &unit_axpb_scratch_code, &unit_axpb_scratch_narrow, &unit_axpb_scratch_entryless, &unit_axpb_frame_large, &unit_axpb_frame_none, &unit_axpb_frame_negative, &unit_axpb_frame_huge,
+    &unit_cuda_only_width, &unit_axpb_host_folds, &unit_axpb_host_fact, &unit_axpb_rows, &unit_axpb_huge, &unit_axpb_scratch_other, &unit_axpb_scratch_none, &unit_axpb_scratch_text, &unit_axpb_scratch_negative, &unit_axpb_scratch_unexported, &unit_axpb_scratch_code, &unit_axpb_scratch_narrow, &unit_axpb_scratch_entryless, &unit_axpb_stack_large, &unit_axpb_stack_none, &unit_axpb_stack_negative, &unit_axpb_stack_huge,
     &unit_axpb_host_size, &unit_sg_cls, &unit_sg_k0, &unit_sg_k1, &unit_sgf,
     &unit_sgr_k0, &unit_sgr_k1, &unit_sgm_k0, &unit_sgm_k1, &unit_sgv_k0,
     &unit_sgv_k1, &unit_whs, &unit_whsr, &unit_whonce, &unit_whfill,
