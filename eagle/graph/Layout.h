@@ -31,8 +31,13 @@ namespace graph {
 /** @brief ``layer[v]`` and ``order[v]`` (position inside the layer) per node;
  *  ``xy[v] = {order - (width - 1) / 2, layer}``, y growing downwards. */
 struct Layout {
+    /** @brief Layer of each node, indexed by node id. */
     std::vector<gidx> layer;
+    /** @brief Position of each node inside its layer, indexed by node id. */
     std::vector<gidx> order;
+    /**
+     * @brief Drawing coordinates of each node, indexed by node id: x then y.
+     */
     std::vector<std::array<double, 2>> xy;
 };
 

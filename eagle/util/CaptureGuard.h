@@ -128,7 +128,12 @@ public:
     /** @brief Number of destroys queued, not yet run (tests / diagnostics). */
     std::size_t pendingCount() const { return local().pending.size(); }
 
+    /** @brief The state is a per-process singleton and cannot be copied. */
     CaptureGuardState(const CaptureGuardState&)            = delete;
+    /**
+     * @brief The state is a per-process singleton and cannot be copy-
+     *        assigned.
+     */
     CaptureGuardState& operator=(const CaptureGuardState&) = delete;
 
 private:
@@ -138,8 +143,11 @@ private:
      *  backstop: any still-pending destroys of an aborted/never-closed
      *  capture run then, so they cannot leak. Never throws (teardown). */
     struct Local {
+        /** @brief Number of capture scopes open on this thread. */
         int depth = 0;
+        /** @brief Destroys queued until the outermost capture scope exits. */
         std::vector<std::function<void()>> pending;
+        /** @brief Runs the destroys still pending when the thread exits. */
         ~Local()
         {
             for (auto& op : pending) {
@@ -176,16 +184,31 @@ private:
  */
 class CaptureScope {
 public:
+    /**
+     * @brief Enters the capture state: the capture depth of this thread goes
+     *        up by one until the scope is released or destroyed.
+     */
     CaptureScope()
     {
         CaptureGuardState::instance().enter();
         active_ = true;
     }
+    /** @brief Leaves the capture scope if it is still active. */
     ~CaptureScope() { release(); }
 
+    /** @brief A scope cannot be copied: it owns one level of capture depth. */
     CaptureScope(const CaptureScope&)            = delete;
+    /**
+     * @brief A scope cannot be copy-assigned: it owns one level of capture
+     *        depth.
+     */
     CaptureScope& operator=(const CaptureScope&) = delete;
+    /** @brief A scope cannot be moved: it owns one level of capture depth. */
     CaptureScope(CaptureScope&&)                 = delete;
+    /**
+     * @brief A scope cannot be move-assigned: it owns one level of capture
+     *        depth.
+     */
     CaptureScope& operator=(CaptureScope&&)      = delete;
 
     /** @brief Exit the scope early. Idempotent -- calling it again (or on a

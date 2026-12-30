@@ -31,11 +31,17 @@ namespace plugin {
 
 /// One plugin entry of a manifest: its id, injection order, enabled flag, and the artifact and sidecar file names (relative to the manifest's directory) with the artifact format (`ptx`, `cubin`, `fatbin` or `host`).
 struct ManifestEntry {
+    /// Plugin id, the `id` key of the entry.
     std::string id;
+    /// Injection order, the `order` key of the entry.
     int order = 0;
+    /// The entry's `enabled` flag; a disabled plugin is loaded but never run.
     bool enabled = true;
+    /// The `artifact` key: file name relative to the manifest's directory.
     std::string artifact;   // filename, relative to the manifest's directory
+    /// The `sidecar` key: file name relative to the manifest's directory.
     std::string sidecar;    // filename, relative to the manifest's directory
+    /// The `format` key: `ptx`, `cubin`, `fatbin` or `host`.
     std::string format;     // "ptx" | "cubin" | "fatbin" | "host"
 };
 
@@ -45,10 +51,17 @@ struct ManifestEntry {
 /// the key was present, since absence and an empty value differ), and the plugin
 /// entries in declared (injection) order.
 struct Manifest {
+    /// Directory of the manifest file with a trailing '/'; './' when the path
+    /// has none.
     std::string dir;                      // manifest's directory (trailing '/')
+    /// The `aether_abi` key; empty when absent.
     std::string aether_abi;                 // binary-ABI tag (empty if absent)
+    /// The `schema_version` key, else the `version` key; 0 when both are
+    /// absent.
     int schema_version = 0;               // plugin-schema version (0 = absent -> v1)
+    /// The `pattern` key; empty when absent.
     std::string pattern;                  // "vector" | "pure" | "graph_block" (the plugin family)
+    /// Whether the quoted text `blocks` occurs anywhere in the document.
     bool has_blocks = false;              // a top-level "blocks[]" key is present (parse-pure record)
     // ---- the schema-v2 EXECUTION AXIS --------------
     // FLAT top-level keys, not a nested ``execution`` object: this reader is a
@@ -59,12 +72,19 @@ struct Manifest {
     // ``EXEC_OPS`` / ``EXEC_KEYS``); this is its C++ half. PRESENCE is recorded
     // separately from the value because absence and empty mean different things
     // here: a v2 document missing the axis is REFUSED, never defaulted.
+    /// Whether the `exec_targets` key is present.
     bool has_exec_targets = false;
+    /// Whether the `exec_access` key is present.
     bool has_exec_access  = false;
+    /// Whether the `exec_op` key is present.
     bool has_exec_op      = false;
+    /// Values of the `exec_targets` array.
     std::vector<std::string> exec_targets;  // "device" | "host"
+    /// Value of the `exec_access` key.
     std::string exec_access;                // L3's access class
+    /// Value of the `exec_op` key.
     std::string exec_op;                    // "sum"|"times"|"max"|"land" (mapreduce only)
+    /// The entries of the `plugins` array, in declared order.
     std::vector<ManifestEntry> plugins;   // in declared (== injection) order
 };
 
@@ -72,10 +92,13 @@ struct Manifest {
 // (``raptor/schema/manifest.py``: ``EXEC_TARGETS``, ``EXEC_ACCESS_CLASSES``,
 // ``EXEC_OPS``) — raptor owns the SHAPE, this header is the
 // C++ loader's copy of the vocabulary it must gate on.
+/// The values `exec_targets` may hold: `device` and `host`.
 inline constexpr const char* const kExecTargets[] = { "device", "host" };
+/// The values `exec_access` may hold.
 inline constexpr const char* const kExecAccessClasses[] = {
     "cross_sample_read", "cross_sample_write", "mapreduce", "sample_local",
 };
+/// The values `exec_op` may hold.
 inline constexpr const char* const kExecOps[] = { "land", "max", "sum", "times" };
 
 /// The `n` strings of `v` joined with ", ".

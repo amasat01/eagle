@@ -85,6 +85,8 @@ struct BranchCost {
 
 /** @brief The branches of one dispatch group, as counted from its IR. */
 struct CostVector {
+    /// Number of branches of the dispatch group; the first ``count`` entries of
+    /// ``branch`` are used.
     int count = 0;
     /// The fused host loop is vectorised: it evaluates every branch and selects,
     /// so it costs the sum of the branches whatever the mix (and its chain is the
@@ -92,6 +94,7 @@ struct CostVector {
     /// switch that runs each sample's own branch.
     bool fusedVectorised = false;
     int regsPerThread = 0;  ///< registers the compiled kernel needs per thread; 0 when unknown (full rate)
+    /// Work of each branch per sample, indexed by branch.
     std::array<BranchCost, MAX_BRANCHES> branch{};
 };
 
@@ -105,6 +108,7 @@ inline bool priced(const CostVector& cost)
 
 /** @brief How many samples took each branch (exact integer counts), and the run around them. */
 struct Mix {
+    /// Number of samples that took each branch, indexed by branch.
     std::array<std::int64_t, MAX_BRANCHES> counts{};
     std::int64_t fusedSteps = 1;      ///< steps one fused launch covers; the split path launches per step
     std::int64_t remainingSteps = DECISION_EVERY;  ///< steps left to pay one class sort over
@@ -121,6 +125,7 @@ struct Mix {
 
 /** @brief Per-target constants; the built-in rows of the door hold the numbers. */
 struct Weights {
+    /// Where the weights apply: the host or the device.
     Target target = Target::Host;
     double arith32 = 1;       ///< one 32-bit operation, in 64-bit operations
     double special32 = 20;    ///< one 32-bit transcendental, in 64-bit operations
@@ -140,15 +145,30 @@ struct Weights {
 
 /** @brief What the rule remembers between two looks. */
 struct HysteresisState {
+    /// The path the rule chose at its last decision.
     Policy current = Policy::Switch;
+    /// Steps run since the last decision; reset to 0 when the next decision is
+    /// due.
     int sinceDecision = 0;
 };
 
 /** @brief One row of the door's EG_WEIGHT_ROWS. */
 struct WeightRow {
-    int target, vendor, family, model;
-    double arith32, special32, special64, launchSeconds, splitSeconds, sortSeconds, laneRatePerCore, memoryRate, cacheRatio,
-        chainSecondsPerCore, vectorWidth;
+    int target, /**< Target of the class, as an integer */
+        vendor, /**< vendor of the class; 0 in the built-in row */
+        family, /**< family of the class; 0 in the built-in row */
+        model;  /**< model of the class; 0 in the built-in row */
+    double arith32, /**< as Weights::arith32 */
+        special32, /**< as Weights::special32 */
+        special64, /**< as Weights::special64 */
+        launchSeconds, /**< as Weights::launchSeconds */
+        splitSeconds, /**< as Weights::splitSeconds */
+        sortSeconds, /**< as Weights::sortSeconds */
+        laneRatePerCore, /**< 64-bit operations per second of one physical core */
+        memoryRate, /**< as Weights::memoryRate */
+        cacheRatio, /**< as Weights::cacheRatio */
+        chainSecondsPerCore, /**< seconds of one dependent operation on one core */
+        vectorWidth; /**< as Weights::vectorWidth */
 };
 
 /** @brief The row of the class (@p vendor, @p family, @p model) of @p target among @p rows, or -1 for the built-in row: an unknown class takes it, nothing
@@ -164,7 +184,11 @@ inline int weightRowIndex(const WeightRow* rows, int count, Target target, int v
 
 /** @brief One row of the door's EG_GEMM_ROUTE_ROWS. */
 struct GemmRouteRow {
-    int target, family, model, dtypeBits, route;
+    int target, /**< Target of the class, as an integer; only the device is valid */
+        family, /**< device family; the built-in row of the width has family 0 and model 0 */
+        model, /**< device model; the built-in row of the width has family 0 and model 0 */
+        dtypeBits, /**< element width in bits, 32 or 64 */
+        route; /**< 0 for the direct route, 1 for the gemm route */
 };
 
 /** @brief What is wrong with the route table @p rows (nullptr: nothing): a row that is not device, 32 or 64 bits, route 0 or 1; two rows of one
@@ -202,7 +226,9 @@ inline int gemmRoute(const GemmRouteRow* rows, int count, int family, int model,
 
 /** @brief The facts of the live machine a row does not hold: physical cores (host; 1 on a device) and the bytes of cache a gathered plane may sit in. */
 struct Machine {
+    /// Number of physical cores of the host; 1 on a device.
     double physicalCores = 1;
+    /// Bytes of cache in which a gathered plane may sit.
     double cacheBytes = 0;
 };
 
@@ -294,7 +320,7 @@ inline double warpShare(double p, double mixed32) {
 }
 
 /** @brief Seconds per step of the two paths for one mix. */
-struct PathSeconds { double fused; double split; };
+struct PathSeconds { /** Seconds per step of the fused path. */ double fused; /** Seconds per step of the split path. */ double split; };
 
 /**
  * @brief Predicted seconds per step of the fused `switch` kernel and of the

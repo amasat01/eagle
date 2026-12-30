@@ -55,8 +55,11 @@ using aether::interop::BufferView;
 using aether::interop::Requirements;
 
 // The DLPack stream codes with a fixed meaning.
+/// DLPack stream code for the legacy default stream.
 inline constexpr std::intptr_t kStreamLegacy    = 1;
+/// DLPack stream code for the per-thread default stream.
 inline constexpr std::intptr_t kStreamPerThread = 2;
+/// DLPack stream code requesting no ordering.
 inline constexpr std::intptr_t kStreamNoOrder   = -1;
 
 /// The error every refusal of this layer raises.
@@ -66,7 +69,10 @@ struct InteropError : std::invalid_argument {
 
 /// A stream argument resolved against the DLPack codes.
 struct ResolvedStream {
+    /// Whether ordering is requested; false for code -1.
     bool order = true;            // false for -1: no ordering requested
+    /// The DLPack stream code (1 or 2) or the stream handle value; 0 when
+    /// `order` is false.
     std::intptr_t handle = 0;     // the raw cudaStream_t value (when `order`)
 };
 
@@ -134,6 +140,7 @@ private:
 /// CUDA context is gone is an error.
 class EventPool {
 public:
+    /// The process-wide pool, created on first use and never destroyed.
     static EventPool& instance()
     {
         static EventPool* pool = new EventPool();
@@ -141,6 +148,8 @@ public:
     }
 
     // An event of the current device (created only when the pool is empty).
+    /// Returns a pooled event for `device`, creating one only when that device
+    /// has none free.
     cudaEvent_t acquire(int device)
     {
         {
@@ -158,6 +167,7 @@ public:
         return ev;
     }
 
+    /// Returns `ev` to the free list of `device`.
     void release(int device, cudaEvent_t ev)
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -165,6 +175,7 @@ public:
     }
 
     // How many events the pool has created so far.
+    /// Number of events the pool has created so far.
     std::size_t created() const
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -203,7 +214,10 @@ inline void fence(std::optional<std::intptr_t> producer, std::optional<std::intp
 /// A buffer plus the stream its contents are ordered on: the producer side of
 /// every later export and re-fence. `stream` is empty for a CPU buffer.
 struct OrderedBuffer {
+    /// The buffer being ordered.
     BufferView buffer;
+    /// DLPack stream argument the contents are ordered on; empty for a CPU
+    /// buffer.
     std::optional<std::intptr_t> stream;
 };
 

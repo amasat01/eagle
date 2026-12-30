@@ -51,24 +51,37 @@ enum class Op : std::uint32_t {
 
 /// The operands of one op (the seam desc, flattened).
 struct Args {
+    /// Destination of the op (the result buffer, or the count cell for a count
+    /// op).
     void* p0 = nullptr;
+    /// First source operand buffer.
     const void* p1 = nullptr;
+    /// Second source operand buffer, or an index buffer or scratch, depending
+    /// on the op.
     const void* p2 = nullptr;
+    /// Third buffer: a mask or an output cell, depending on the op.
     const void* p3 = nullptr;
+    /// Number of elements the op runs over.
     std::int64_t n = 0;
-    std::int64_t i0 = 0, i1 = 0;
-    double f0 = 0.0, f1 = 0.0;
+    std::int64_t i0 = 0, /**< first integer parameter: the start of Arange, the value of Fill, or the scalar (or lower bound of Clip) of a scalar op */
+        i1 = 0;  /**< second integer parameter: the step of Arange, or the upper bound of Clip */
+    double f0 = 0.0, /**< first real parameter: the start of Linspace, the value of Fill, or the scalar (or lower bound of Clip) of a scalar op */
+        f1 = 0.0;  /**< second real parameter: the step of Linspace, or the upper bound of Clip */
+    /// Element dtype code of the op, an EAGLE_BACKEND_DTYPE_* value; the
+    /// default is float64.
     int dtype = 7;   // an EAGLE_BACKEND_DTYPE_* code
 };
 
 /// A tag carrying an element type, for the dtype dispatch.
-template <class T> struct Tag { using type = T; };
+template <class T> struct Tag { /** The element type the tag stands for. */ using type = T; };
 
 /// True for the real types an op treats as floating point: ``float``, ``double`` and the two 16-bit floats
 /// (the device build specialises it for ``__half`` and ``__nv_bfloat16``).
 template <class T> struct IsFloat : std::is_floating_point<T> {};
 /// IsFloat for the host 16-bit float type SmallFloat: true.
 template <int M, int E> struct IsFloat<SmallFloat<M, E>> : std::true_type {};
+/// True when ``T`` is a floating-point type, including the 16-bit SmallFloat
+/// types.
 template <class T> inline constexpr bool is_float_v = IsFloat<T>::value;
 
 /// ``f(Tag<T>{})`` for the C++ type of compute dtype ``dt`` (bool is stored as ``uint8_t``); ``H`` and ``B`` are the

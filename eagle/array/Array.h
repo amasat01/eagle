@@ -35,27 +35,49 @@
 
 namespace eagle::array {
 
+/// Largest rank (number of axes) an Array can have.
 inline constexpr std::size_t kMaxRank = 6;
 
 /// Where the bytes live. ``Cpu`` and ``Pinned`` are host-addressable; ``Cuda`` carries a device ordinal.
 struct Placement {
-    enum class Kind : std::uint8_t { Cpu = 0, Pinned = 1, Cuda = 2 } kind = Kind::Cpu;
+    /// Memory kind of a placement: ordinary host memory, pinned host memory, or
+    /// device memory.
+    enum class Kind : std::uint8_t { Cpu = 0, Pinned = 1, Cuda = 2 } kind = Kind::Cpu;  ///< Memory kind; host-addressable unless Cuda.
+    /// Device ordinal for a Cuda placement; 0 for host kinds.
     int device = 0;
+    /// True when the bytes can be addressed from host code (every kind except
+    /// Cuda).
     bool host() const { return kind != Kind::Cuda; }
+    /// Two placements are equal when both kind and device ordinal are equal.
     bool operator==(const Placement& o) const { return kind == o.kind && device == o.device; }
 };
 
 /// The bytes of one allocation and how to release them (``release`` runs once, when the last view goes).
 struct Storage {
+    /// First byte of the allocation; null when the allocation is empty or
+    /// borrowed from a null pointer.
     void* base = nullptr;
+    /// Size of the allocation in bytes.
     std::size_t bytes = 0;
+    /// Where the allocation lives.
     Placement place{};
+    /// Identifier of the stream the allocation is made on; device storage is
+    /// freed on it.
     std::uint64_t stream = 0;   // allocation stream (device storage frees on it)
+    /// False when the memory is borrowed from a producer that asks for no
+    /// synchronisation, so exports insert no wait.
     bool ordered = true;        // false: borrowed from a producer that asks for no synchronisation (CAI "stream": None)
+    /// Called once when the storage is destroyed to give the memory back; empty
+    /// when nothing is to be released.
     std::function<void()> release;
+    /// An empty storage: no memory, no release action.
     Storage() = default;
+    /// Storage is not copyable: it owns the allocation, so views share it
+    /// through a shared_ptr.
     Storage(const Storage&) = delete;
+    /// Storage is not copy-assignable, for the same reason as copying.
     Storage& operator=(const Storage&) = delete;
+    /// Runs ``release`` when one is set.
     ~Storage() { if (release) release(); }
 };
 
@@ -87,6 +109,7 @@ inline Allocator& allocator()
 /// reshape, transpose and view_as return views and never copy.
 class Array {
 public:
+    /// An empty array: rank 0, no storage.
     Array() = default;
 
     /// A new owned array (contiguous, row-major) of ``shape`` and ``dtype``.
@@ -121,19 +144,37 @@ public:
     }
 
     // ---- queries
+    /// Pointer to the first element of this view (not of the allocation).
     void* data() const { return data_; }
+    /// Offset in bytes of this view's first element from the start of the
+    /// allocation; 0 without storage.
     std::int64_t byte_offset() const { return st_ ? data_ - static_cast<char*>(st_->base) : 0; }
+    /// Element type of the array.
     DType dtype() const { return dtype_; }
+    /// Placement of the allocation. The array must have storage: an empty Array
+    /// dereferences a null pointer.
     const Placement& placement() const { return st_->place; }
+    /// Stream the allocation is made on; 0 without storage.
     std::uint64_t stream() const { return st_ ? st_->stream : 0; }
     /// False when the memory came from a producer that needs no synchronisation: exports then insert no wait.
     bool ordered() const { return !st_ || st_->ordered; }
+    /// Number of axes.
     std::size_t rank() const { return rank_; }
+    /// Number of elements along axis ``i``; ``i`` is not checked against the
+    /// rank.
     std::int64_t extent(std::size_t i) const { return shape_[i]; }
+    /// Distance between neighbouring elements along axis ``i``, counted in
+    /// elements, not bytes; ``i`` is not checked against the rank.
     std::int64_t stride(std::size_t i) const { return strides_[i]; }
+    /// The extents of all axes, outermost first, as a vector.
     std::vector<std::int64_t> shape() const { return { shape_.begin(), shape_.begin() + static_cast<std::ptrdiff_t>(rank_) }; }
+    /// Total number of elements (the product of the extents; 1 for rank 0).
     std::int64_t size() const { std::int64_t n = 1; for (std::size_t i = 0; i < rank_; ++i) n *= shape_[i]; return n; }
+    /// Total number of bytes the elements occupy when stored densely (size
+    /// times the element size).
     std::size_t nbytes() const { return static_cast<std::size_t>(size()) * itemsize(dtype_); }
+    /// True when the elements are laid out densely in row-major order with no
+    /// gaps (axes of extent 1 are ignored).
     bool contiguous() const
     {
         std::int64_t acc = 1;
@@ -143,10 +184,17 @@ public:
         }
         return true;
     }
+    /// The shared storage behind this view; null for an empty Array.
     const std::shared_ptr<Storage>& storage() const { return st_; }
+    /// Number of owners of the storage, views included (0 without storage).
     long use_count() const { return st_.use_count(); }
 
     // ---- views (share storage; never copy)
+    /// A view of axis ``axis`` from ``start`` up to but not including ``stop``,
+    /// every ``step``-th element, with slice semantics (negative
+    /// positions count from the end, out-of-range ones are clamped). Throws
+    /// std::out_of_range when ``axis`` is not below the rank and
+    /// std::invalid_argument when ``step`` is 0.
     Array slice(std::size_t axis, std::int64_t start, std::int64_t stop, std::int64_t step = 1) const
     {
         if (axis >= rank_) throw std::out_of_range("eagle::array slice: axis " + std::to_string(axis) + " of a rank-" + std::to_string(rank_) + " array");
@@ -179,6 +227,9 @@ public:
     }
     /// Element ``i`` of axis 0.
     Array index(std::int64_t i) const { return select(0, i); }
+    /// The same elements under ``shape`` as a view. Throws
+    /// std::invalid_argument when the element count differs or when this array
+    /// is not contiguous.
     Array reshape(const std::vector<std::int64_t>& shape) const
     {
         std::int64_t n = 1;
@@ -189,6 +240,8 @@ public:
         r.set_shape_(shape);
         return r;
     }
+    /// A view with the order of the axes reversed (shape and strides); no data
+    /// moves.
     Array transpose() const
     {
         Array r = *this;

@@ -19,8 +19,10 @@ namespace cuda {
 namespace order {
 
 constexpr int kBlock = 256;                                  ///< threads of a tile: eight warps
+/// Warps in a tile.
 constexpr int kWarps = kBlock / scan::kWarp;
 constexpr int kItems = 16;                                   ///< samples per thread
+/// Samples in a tile: the threads of a tile times the samples per thread.
 constexpr long long kTile = static_cast<long long>(kBlock) * kItems;
 constexpr unsigned kMaxWidth = 8;                            ///< bits of a digit: at most 256 bins
 constexpr unsigned kMaxPasses = 4;                           ///< passes over a 32-bit key
@@ -30,12 +32,12 @@ constexpr long long kShortStretch = 8;                       ///< keys a lane wr
 
 /** @brief What a sort of ``n`` samples with the key bound ``bound`` does: the bits its keys need, the passes over them and the tiles. */
 struct Shape {
-    long long n;
-    long long bound;
+    long long n;  ///< number of samples
+    long long bound;  ///< keys lie in [0, bound)
     unsigned bits;     ///< ``ceil(log2(bound))``: 0 for a bound of 1
     unsigned passes;   ///< radix passes: ``ceil(bits / kMaxWidth)``
     unsigned width;    ///< bits of every digit but the last: ``ceil(bits / passes)``
-    int tiles;
+    int tiles;  ///< number of tiles of the samples
     unsigned bins;     ///< ``1 << width``
 };
 
@@ -55,7 +57,14 @@ constexpr std::size_t up16(std::size_t bytes) { return (bytes + 15) / 16 * 16; }
 /** @brief Where the temporary arrays of a sort lie in its scratch (not zeroed). */
 struct Layout {
     std::size_t bad = 0;              ///< a 32-bit count of keys outside the bound
-    std::size_t key_a, idx_a, key_b, idx_b, digits, ticket, status, bytes;
+    std::size_t key_a, ///< byte offset of the keys of the first buffer
+        idx_a, ///< byte offset of the sample indices of the first buffer
+        key_b, ///< byte offset of the keys of the second buffer
+        idx_b, ///< byte offset of the sample indices of the second buffer
+        digits, ///< byte offset of the digit counts of all passes
+        ticket, ///< byte offset of the tile counter
+        status, ///< byte offset of the per-tile digit counts
+        bytes; ///< total size of the scratch in bytes
 };
 
 /** @brief The Layout of the scratch for a sort of shape `s`; its `bytes` is the scratch size. */
@@ -159,6 +168,8 @@ __global__ void __launch_bounds__(kBlock) digit_bases(std::uint32_t* digits, uns
 /** @brief Status of a tile's count of one digit in ``scatter``: ``kAggregate`` is the tile's own count, ``kInclusive`` the count of all
  *  the tiles up to and including it; both ride in the high word of one 64-bit store, so a reader sees a flag with its value. */
 constexpr unsigned long long kAggregate = 1ull << 32;
+/// Flag in the high word of a status value: the count covers all tiles up to
+/// and including this one.
 constexpr unsigned long long kInclusive = 2ull << 32;
 
 /** @brief Place every sample of a tile at its sorted place for this digit: the digit's first place (``bases``) plus the samples of the

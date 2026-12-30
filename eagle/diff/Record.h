@@ -73,14 +73,23 @@ public:
         return true;
     }
 
+    /**
+     * @brief Counter of the recording the slot holds; it moves on at each
+     *        begin.
+     */
     std::uint64_t generation() const {
         std::lock_guard<std::mutex> lock(mutex_);
         return generation_;
     }
+    /**
+     * @brief True from a successful begin until a finished reverse or a keep
+     *        consumes the record, or abandon is called.
+     */
     bool live() const {
         std::lock_guard<std::mutex> lock(mutex_);
         return live_;
     }
+    /** @brief True while a reverse holds the record for reading. */
     bool held() const {
         std::lock_guard<std::mutex> lock(mutex_);
         return readers_ > 0;

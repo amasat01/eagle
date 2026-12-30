@@ -27,9 +27,14 @@ extern "C" {
 
 /** The handle of a built host table: its entry points, called through the inline helpers below. A table pointer is never NULL: the entries do not check it. */
 typedef struct eagle_host_table {
+    /** Runs the whole graph once; see eagle_host_table_run. */
     int (*run)(const struct eagle_host_table*);
+    /**
+     * Runs the graph over a range of samples; see eagle_host_table_run_range.
+     */
     int (*run_range)(
         const struct eagle_host_table*, long long base, long long count);
+    /** Returns the range granule; see eagle_host_table_range_granule. */
     long long (*range_granule)(const struct eagle_host_table*);
 } eagle_host_table;
 

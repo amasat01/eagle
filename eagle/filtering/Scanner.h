@@ -36,6 +36,10 @@ public:
     /** @brief A single scan component, as a scalar view. */
     using componentT = GRefArrT<DataT>;
 
+    /**
+     * @brief True when each output includes its own element (inclusive
+     *        scan), false for an exclusive scan.
+     */
     static constexpr bool Inclusive = ScannerT::Inclusive;
 
     /** @brief Factory method to construct from the packed view */
@@ -119,7 +123,12 @@ class Scanner : public aether::Array<DataT_, HANDLESIZE> {
     using Self    = Scanner;
 
 public:
+    /**
+     * @brief True when each output includes its own element (inclusive
+     *        scan), false for an exclusive scan.
+     */
     static constexpr bool Inclusive = Inclusive_;
+    /** @brief Element type of the scanned data. */
     using DataT                     = DataT_;
     /** @brief Expose the reference type (one tier; see `RefScanner`). */
     using GRef = RefScanner<Self>;
@@ -243,6 +252,9 @@ public:
     {
         return GRef::make(const_cast<Scanner&>(*this).ParentT::hostView());
     }
+    /**
+     * @brief A non-owning reference to the host copy; the same as hostRef().
+     */
     GRef ref() const { return hostRef(); }
 
 #ifndef EAGLE_CPU_ONLY

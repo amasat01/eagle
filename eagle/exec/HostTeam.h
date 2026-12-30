@@ -70,9 +70,13 @@ struct HostTeam {
 
     /** @brief What one tile of an entry cost when this thread last probed it. */
     struct Cost {
+        /** @brief Address of the entry the cost belongs to. */
         std::uintptr_t entry   = 0;
+        /** @brief Tile size in samples the cost is measured at. */
         std::int64_t tile = 0;
+        /** @brief Measured cost of one tile in microseconds. */
         double perTileUs = 0.0;
+        /** @brief Launches counted since the last measurement. */
         std::uint32_t launches = 0;
     };
 
@@ -180,10 +184,16 @@ private:
     /// + (i + 1) * grain)`.
     template<class Entry>
     struct Tiles {
+        /** @brief The body each tile runs. */
         Entry fn;
+        /** @brief The packed arguments of the body. */
         void* const* args;
+        /** @brief The partition the tiles cut up. */
         Partition part;
-        std::int64_t tile, ntiles, first, grain;
+        std::int64_t tile, /**< samples per tile */
+            ntiles, /**< number of tiles of the partition */
+            first, /**< index of the first tile of lane 0 */
+            grain; /**< tiles per lane */
     };
 
     static void call(HostBody fn, void* const* args, std::int64_t base,

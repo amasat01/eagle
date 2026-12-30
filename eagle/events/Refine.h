@@ -106,6 +106,7 @@ EAGLE_EVENTS_HD inline T spacing(T x) {
  */
 template <class T>
 struct EventPlanes {
+    /// Number of samples; every plane holds one entry per sample.
     idx_t n = 0;
     int guards = 0;                       ///< stop rules
     int components = 0;                   ///< extended-state rows in a/b/c
@@ -113,17 +114,31 @@ struct EventPlanes {
     const T* dg[kMaxGuards] = {};         ///< dG_j/dtau at the current tau
     T* gbar[kMaxGuards] = {};             ///< the IFT seed of each guard (Sensitivity.h)
     T* a[kMaxComponents] = {};            ///< op-specific component rows
+    /// Component rows read by the operation: the refined state (commit), the
+    /// guard gradient g_x (graze), the adjoint xbar (seed) or the end-state
+    /// adjoint (select).
     const T* b[kMaxComponents] = {};
+    /// Component rows read by the operation: the time derivative Phi_tau of the
+    /// extended state (graze, seed) or the refined step's input adjoint (select).
     const T* c[kMaxComponents] = {};
+    /// Per sample: nonzero when the run stopped; a sample that did not stop has
+    /// no event.
     const std::uint8_t* terminated = nullptr;
     const std::int64_t* applied = nullptr;   ///< steps applied, the stop step included
+    /// Time at the start of the run, per sample.
     const T* t0 = nullptr;
     const T* h = nullptr;                    ///< the grid step, per sample
+    /// Event status per sample, one of the Status values.
     std::int8_t* status = nullptr;
     std::int8_t* which = nullptr;            ///< the crossing guard
+    /// Time offset of the event from the start of the stop step, per sample.
     T* tau = nullptr;
+    /// Lower end of the bracket of tau, per sample.
     T* lo = nullptr;
+    /// Upper end of the bracket of tau, per sample.
     T* hi = nullptr;
+    /// Time at which the sample stops, per sample (the event time of a
+    /// located sample).
     T* tStop = nullptr;
 };
 

@@ -51,9 +51,13 @@ inline EdgeKind parseEdgeKind(const std::string& s)
  *  (``"while"``) or a plain stage band (``"stage"``). ``parent`` is the
  *  enclosing frame's id, ``-1`` at top level. */
 struct Frame {
+    /** @brief Position of the frame in Description::frames. */
     gidx id = 0;
+    /** @brief What the frame is: "if", "while" or "stage". */
     std::string kind;
+    /** @brief Text drawn on the frame; may be empty (see text). */
     std::string label;
+    /** @brief Id of the enclosing frame, -1 at top level. */
     gidx parent = -1;
 
     /** @brief The text drawn on the frame: its label, else its kind. */
@@ -65,26 +69,39 @@ struct Frame {
  *  build; ``frame`` the id of the frame it sits in or ``-1``; ``opaque``
  *  marks a node whose planes were declared by the caller. */
 struct Node {
+    /** @brief Position of the node in Description::nodes. */
     gidx id = 0;
+    /** @brief Text drawn on the node. */
     std::string label;
+    /** @brief Word naming what the node does, for example "reduce" or "sum". */
     std::string kind;
+    /** @brief The schedule the node runs under; empty before a build. */
     std::string stage;
+    /** @brief Id of the frame the node sits in, -1 when it sits in none. */
     gidx frame = -1;
+    /** @brief True when the caller declared the node's planes. */
     bool opaque = false;
 };
 
 /** @brief ``src`` must finish before ``dst`` starts. */
 struct Edge {
+    /** @brief Id of the node that must finish first. */
     gidx src = 0;
+    /** @brief Id of the node that starts after it. */
     gidx dst = 0;
+    /** @brief Name of the plane the dependency goes through. */
     std::string plane;
+    /** @brief Hazard between the two nodes: RAW, WAR or WAW. */
     EdgeKind kind = EdgeKind::RAW;
 };
 
 /** @brief Nodes, edges and frames. Ids equal positions. */
 struct Description {
+    /** @brief The nodes; a node's id is its position. */
     std::vector<Node> nodes;
+    /** @brief The edges between nodes. */
     std::vector<Edge> edges;
+    /** @brief The frames; a frame's id is its position. */
     std::vector<Frame> frames;
 
     /** @brief Check the description is well formed.

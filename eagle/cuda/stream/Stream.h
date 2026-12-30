@@ -43,6 +43,7 @@ public:
 
     /** @brief Copy constructor */
     Stream(Stream& other)       = delete;
+    /** @brief Copying is forbidden: a stream owns one CUDA stream. */
     Stream(const Stream& other) = delete;
 
     /** @brief Move constructor */
@@ -54,6 +55,7 @@ public:
 
     /** @brief Copy constructor is forbidden */
     Stream& operator=(Stream& other)       = delete;
+    /** @brief Copy assignment is forbidden: a stream owns one CUDA stream. */
     Stream& operator=(const Stream& other) = delete;
 
     /** @brief Move assignment operator*/

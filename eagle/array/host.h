@@ -26,7 +26,13 @@ namespace eagle::array::host {
 /// (they narrow to a byte). Elsewhere the loop is a plain ``parallel for`` and the optimizer decides alone.
 template <class T> inline constexpr bool simd_wide =
     std::is_same_v<T, float> || std::is_same_v<T, double> || std::is_same_v<T, std::int32_t> || std::is_same_v<T, std::uint32_t>;
+/// True when ``T`` is a 16-bit float, the types the vectorizer accepts only for
+/// pure data movement.
 template <class T> inline constexpr bool simd_half = is_float_v<T> && sizeof(T) == 2;
+/// True when the host loop of ``op`` on element type ``T`` is marked ``simd``:
+/// never for Eq, Ne, Gt, EqS, NeS, GtS and LtS; for the other operations when
+/// ``T`` is float, double, int32 or uint32, and for Where, Take and Scatter
+/// also when ``T`` is a 16-bit float.
 template <Op op, class T> inline constexpr bool simd_ok =
     op == Op::Eq || op == Op::Ne || op == Op::Gt || op == Op::EqS || op == Op::NeS || op == Op::GtS || op == Op::LtS
         ? false

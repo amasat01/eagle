@@ -74,19 +74,37 @@ EAGLE_ARRAY_HD inline double decode_small_float(std::uint16_t b, int mant, int e
 /// carried out in float and rounded back.
 template <int Mant, int EBits>
 struct SmallFloat {
+    /// The raw bit pattern of the value, in the 16-bit layout given by the two
+    /// template arguments.
     std::uint16_t bits;
+    /// Leaves ``bits`` uninitialised; copying and moving copy the bit pattern.
     SmallFloat() = default;
     template <class V, class = std::enable_if_t<std::is_arithmetic_v<V>>>
+    /// Converts any arithmetic value to this format, rounding to the nearest
+    /// representable number.
     EAGLE_ARRAY_HD explicit SmallFloat(V v) : bits(detail::encode_small_float(static_cast<double>(v), Mant, EBits)) {}
     template <int M2, int E2, class = std::enable_if_t<(M2 != Mant || E2 != EBits)>>
+    /// Converts a value of another small float format to this one by way of
+    /// float, rounding as needed.
     EAGLE_ARRAY_HD explicit SmallFloat(SmallFloat<M2, E2> o) : SmallFloat(static_cast<float>(o)) {}
+    /// Widens the value to float; every value of the format is exactly
+    /// representable.
     EAGLE_ARRAY_HD operator float() const { return static_cast<float>(detail::decode_small_float(bits, Mant, EBits)); }
+    /// Sum computed in float and rounded back to this format.
     EAGLE_ARRAY_HD friend SmallFloat operator+(SmallFloat a, SmallFloat b) { return SmallFloat(static_cast<float>(a) + static_cast<float>(b)); }
+    /// Difference computed in float and rounded back to this format.
     EAGLE_ARRAY_HD friend SmallFloat operator-(SmallFloat a, SmallFloat b) { return SmallFloat(static_cast<float>(a) - static_cast<float>(b)); }
+    /// Product computed in float and rounded back to this format.
     EAGLE_ARRAY_HD friend SmallFloat operator*(SmallFloat a, SmallFloat b) { return SmallFloat(static_cast<float>(a) * static_cast<float>(b)); }
+    /// True when the two values compare equal as floats (so NaN is never
+    /// equal).
     EAGLE_ARRAY_HD friend bool operator==(SmallFloat a, SmallFloat b) { return static_cast<float>(a) == static_cast<float>(b); }
+    /// True when the two values differ as floats (so NaN differs from
+    /// everything).
     EAGLE_ARRAY_HD friend bool operator!=(SmallFloat a, SmallFloat b) { return static_cast<float>(a) != static_cast<float>(b); }
+    /// True when ``a`` is less than ``b`` as floats.
     EAGLE_ARRAY_HD friend bool operator<(SmallFloat a, SmallFloat b) { return static_cast<float>(a) < static_cast<float>(b); }
+    /// True when ``a`` is greater than ``b`` as floats.
     EAGLE_ARRAY_HD friend bool operator>(SmallFloat a, SmallFloat b) { return static_cast<float>(a) > static_cast<float>(b); }
 };
 

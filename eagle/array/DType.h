@@ -32,13 +32,18 @@ enum class DType : std::uint8_t {
     EmulatedPartial = 14,   ///< the 16-byte partial sum of the emulated precision (a partials plane): never a user dtype, zero = 16 zero bytes
 };
 
+/// Number of dtype codes; the size of every per-dtype table below.
 inline constexpr int kDTypeCount = 15;
 /// Dtypes the ops run on: codes below this.
 inline constexpr int kComputeDTypes = 10;
 
+/// Size in bytes of one element, indexed by dtype code.
 inline constexpr std::size_t kItemsize[kDTypeCount] = { 1, 1, 4, 4, 8, 8, 4, 8, 2, 2, 1, 2, 2, 8, 16 };
+/// Canonical dtype names such as "float32", indexed by dtype code.
 inline constexpr const char* kName[kDTypeCount] = { "bool", "uint8", "int32", "uint32", "int64", "uint64",
     "float32", "float64", "float16", "bfloat16", "int8", "int16", "uint16", "emulated", "emulated_partial" };
+/// One-letter kind per dtype code in the array-interface convention: 'b' bool,
+/// 'u' unsigned, 'i' signed, 'f' float, 'V' opaque.
 inline constexpr char kKind[kDTypeCount] = { 'b', 'u', 'i', 'u', 'i', 'u', 'f', 'f', 'f', 'f', 'i', 'i', 'u', 'V', 'V' };
 /// CAI / ``__array_interface__`` typestr (bfloat16 has none in the standard: ``<V2``; emulated is an opaque 8-byte cell: ``|V8``).
 inline constexpr const char* kTypestr[kDTypeCount] = { "|b1", "|u1", "<i4", "<u4", "<i8", "<u8", "<f4", "<f8",

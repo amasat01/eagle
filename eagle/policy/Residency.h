@@ -24,8 +24,8 @@ inline constexpr int REGISTER_UNIT = 8;
 
 /** @brief The device facts residency reads. A zero field is "not reported". */
 struct ResidencyDevice {
-    int ccMajor = 0;
-    int ccMinor = 0;
+    int ccMajor = 0;  ///< major number of the compute capability; 0 = not reported
+    int ccMinor = 0;  ///< minor number of the compute capability; 0 = not reported
     int regsPerSm = 0;        ///< 32-bit registers in the SM's file
     int maxThreadsPerSm = 0;  ///< resident-thread limit; 0 leaves the register file as the only limit
 };
@@ -80,8 +80,8 @@ inline int registerEdge(const ResidencyDevice& dev, int regs) {
 
 /** @brief What a compiled kernel needs per thread, and the code it takes. */
 struct KernelResources {
-    int regs = 0;
-    int localBytes = 0;
+    int regs = 0;  ///< registers per thread; 0 = not known
+    int localBytes = 0;  ///< bytes of per-thread local memory
     long long textBytes = 0;  ///< the entry's ELF .text size; 0 when not known
 };
 

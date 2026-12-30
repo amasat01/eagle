@@ -21,6 +21,7 @@ namespace scan {
 
 constexpr int kBlock = 128;   ///< threads of a tile (a multiple of the warp, at most 32 warps)
 constexpr int kGroup = 128;   ///< tiles per group; a group publishes the fold up to itself once, in group order
+/// Lanes in a warp.
 constexpr int kWarp = 32;
 
 /** @brief The folds a scan can compute: sum, minimum or maximum. */
@@ -29,6 +30,8 @@ enum Fold { kSum = 0, kMin = 1, kMax = 2 };
 /** @brief The fold ``F`` over ``T``: an integer sum wraps; a real minimum or maximum skips a NaN (``fmin``, ``fmax``). */
 template <class T, int F>
 struct Op {
+    /// The identity of the fold: 0 for a sum, the largest value of T (infinity
+    /// for reals) for a minimum, the lowest for a maximum.
     __host__ __device__ static T identity() {
         if constexpr (F == kSum) return T(0);
         constexpr bool low = F == kMax;
@@ -39,6 +42,7 @@ struct Op {
             return low ? lowest : static_cast<T>(~lowest);
         }
     }
+    /// The fold of ``a`` and ``b``.
     __host__ __device__ static T apply(T a, T b) {
         if constexpr (F == kSum) {
             if constexpr (std::is_integral_v<T>) {
@@ -60,7 +64,11 @@ struct Op {
  *  takes a 16-byte word; either is written and read as one volatile access, so a reader sees the value its flag names. */
 template <class T>
 struct Cell {
+    /// Number of 64-bit words one published cell takes: 2 for an 8-byte value,
+    /// 1 otherwise.
     static constexpr int words = sizeof(T) == 8 ? 2 : 1;
+    /// Publishes the value ``v`` in cell ``i`` with one volatile store that
+    /// carries the value and its flag together.
     __device__ static void put(void* cells, long long i, T v) {
         if constexpr (sizeof(T) == 8) {
             unsigned long long x;
@@ -134,6 +142,8 @@ inline int tiles_of(std::int64_t n) { return static_cast<int>((n + tile_values<T
 
 /** @brief Mask bytes per thread of a compaction tile (one 16-byte vector). */
 constexpr int kCompactItems = 16;
+/// Samples in a compaction tile: the threads of a tile times the mask bytes per
+/// thread.
 constexpr long long kCompactTile = static_cast<long long>(kBlock) * kCompactItems;
 
 /** @brief The tiles of a compaction over ``n`` samples. */

@@ -39,8 +39,14 @@ public:
     /** @brief RAII ownership of the guard; leaves it on destruction. */
     class Scope {
     public:
+        /** @brief A scope that holds no guard; leaving it does nothing. */
         Scope() = default;
+        /** @brief Takes over the guard held by @p o, which then holds none. */
         Scope(Scope&& o) noexcept : guard_(std::exchange(o.guard_, nullptr)) {}
+        /**
+         * @brief Leaves the guard this scope holds, then takes over the one
+         *        held by @p o, which then holds none.
+         */
         Scope& operator=(Scope&& o) noexcept
         {
             if (this != &o) {
@@ -49,8 +55,17 @@ public:
             }
             return *this;
         }
+        /**
+         * @brief A scope cannot be copied: it is the single holder of the
+         *        guard.
+         */
         Scope(const Scope&)            = delete;
+        /**
+         * @brief A scope cannot be copy-assigned: it is the single holder of
+         *        the guard.
+         */
         Scope& operator=(const Scope&) = delete;
+        /** @brief Leaves the guard if this scope holds one. */
         ~Scope() { release_(); }
 
     private:
@@ -68,7 +83,12 @@ public:
      *  ``"eagle.Graph"``. */
     explicit BusyGuard(std::string owner) : owner_(std::move(owner)) {}
 
+    /** @brief A guard cannot be copied: it holds the flag of one object. */
     BusyGuard(const BusyGuard&)            = delete;
+    /**
+     * @brief A guard cannot be copy-assigned: it holds the flag of one
+     *        object.
+     */
     BusyGuard& operator=(const BusyGuard&) = delete;
 
     /** @brief Take the guard for ``method`` or return false (never blocks). */
@@ -118,6 +138,10 @@ public:
         return current_;
     }
 
+    /**
+     * @brief The owner text given at construction, which starts every
+     *        refusal message.
+     */
     const std::string& owner() const { return owner_; }
 
 private:

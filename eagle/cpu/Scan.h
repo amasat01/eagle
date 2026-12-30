@@ -20,6 +20,7 @@ namespace cpu {
  *  anything that reads ``samples()`` and ``(i)`` (aether array views, or a pointer and a length as the door's host scan
  *  makes them). */
 struct Scan {
+    /** @brief The scan type itself. */
     using Self = Scan;
 
     /** @brief Run the overall scan on at most ``team`` host threads: every block is scanned on its own, the block

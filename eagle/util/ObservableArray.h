@@ -23,10 +23,13 @@ class Array : public Observable<Array<DataT>>, public aether::Array<DataT> {
     using ParentT = aether::Array<DataT>;
 
 public:
+    /** @brief The observer type that registers with this array. */
     using ObserverT = typename Observable<Array<DataT>>::ObserverT;
     /** @brief The one non-owning reference tier (aether's `View`). */
     using GRef    = GRefArrT<DataT>;
+    /** @brief Non-owning read-only reference to the elements. */
     using CRef    = CRefArrT<DataT>;
+    /** @brief Stream handle type of the backend, used for transfers. */
     using StreamT = nativeStream_t;
 
     /** @brief Default construction is forbidden */
@@ -43,6 +46,10 @@ public:
 
     /** @brief Copy construction is forbidden */
     Array(Array& other)       = delete;
+    /**
+     * @brief Copying is forbidden: an array owns its memory and its
+     *        observers.
+     */
     Array(const Array& other) = delete;
 
     /** @brief Move construction is allowed */
@@ -50,6 +57,10 @@ public:
         : ParentT{ std::move(other) }
     {
     }
+    /**
+     * @brief Takes over the data of @p other and has the observers follow
+     *        this object.
+     */
     Array(Array&& other)
         : ParentT{ std::move(other) }
     {
@@ -58,6 +69,10 @@ public:
 
     /** @brief Copy assignment is forbidden */
     Array& operator=(Array& other)       = delete;
+    /**
+     * @brief Copy assignment is forbidden: an array owns its memory and its
+     *        observers.
+     */
     Array& operator=(const Array& other) = delete;
 
     /** @brief Move assignment is allowed */
@@ -66,6 +81,10 @@ public:
         ParentT::operator=(std::move(other));
         return *this;
     }
+    /**
+     * @brief Takes over the data of @p other and has the observers follow
+     *        this object.
+     */
     Array& operator=(Array&& other)
     {
         ParentT::operator=(std::move(other));
@@ -83,6 +102,9 @@ public:
     {
         return const_cast<Array&>(*this).ParentT::hostView();
     }
+    /**
+     * @brief A non-owning reference to the host copy; the same as hostRef().
+     */
     GRef ref() const { return hostRef(); }
 
 #ifndef EAGLE_CPU_ONLY

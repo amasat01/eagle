@@ -30,12 +30,22 @@ namespace graph {
 /** @brief One plane a node touches. ``access``: 0 read, 1 write, 2 in place
  *  (read and write). ``strides`` are in bytes and may be negative. */
 struct PlaneRef {
+    /** @brief Name of the plane. */
     std::string name;
+    /** @brief Id of the node that touches the plane. */
     gidx node = 0;
+    /** @brief Address of the plane's first element. */
     std::uint64_t base = 0;
+    /** @brief Number of elements along each axis. */
     std::vector<gidx> shape;
+    /**
+     * @brief Distance between neighbouring elements along each axis, in
+     *        bytes (may be negative).
+     */
     std::vector<gidx> strides;
+    /** @brief Size in bytes of one element. */
     gidx itemsize = 0;
+    /** @brief How the node touches the plane: 0 read, 1 write, 2 in place. */
     int access = 0;
 };
 
@@ -43,16 +53,22 @@ struct PlaneRef {
  *  nodes of branch ``b`` (run in order inside the branch). Nodes of different
  *  branches are siblings; they may run concurrently. */
 struct SiblingGroup {
+    /** @brief For each branch of the group, the ids of the nodes in it. */
     std::vector<std::vector<gidx>> branches;
 };
 
 /** @brief Two sibling nodes touching overlapping memory, at least one of them
  *  writing. ``kind`` is the hazard from ``a`` (earlier) to ``b``. */
 struct Conflict {
+    /** @brief Id of the earlier node. */
     gidx a = 0;
+    /** @brief Id of the later node. */
     gidx b = 0;
+    /** @brief Name of the plane @c a touches. */
     std::string planeA;
+    /** @brief Name of the plane @c b touches. */
     std::string planeB;
+    /** @brief Hazard from @c a to @c b: RAW, WAR or WAW. */
     EdgeKind kind = EdgeKind::RAW;
 };
 

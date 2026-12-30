@@ -94,18 +94,34 @@ public:
      *  same args over many tiles — moving a std::vector moves its buffer, so the
      *  interior pointers survive the move. */
     struct PackedArgs {
+        /** @brief (W, N) views for the out, vec_in, mat_in and vector or
+         *  matrix mutable arguments, one per such argument. */
         std::vector<GRefMirror> grefs;
+        /** @brief Flat handles for the per-sample, terminated, lookup, wide
+         *  and accumulate arguments and scalar mutables. */
         std::vector<ScalarHandle> handles;
+        /** @brief By-value float uniforms. */
         std::vector<Scalar> scalars;
+        /** @brief By-value integer uniforms. */
         std::vector<UniformInt> ints;
+        /** @brief Sample count values for the nsamples arguments. */
         std::vector<unsigned> counts;
+        /** @brief Address of each argument in arg_spec order, as passed to the
+         *  entry call. */
         std::vector<void*> params;
     };
 
+    /** @brief Constructs an empty registry that has loaded no plugin. */
     BasicPluginRegistry()                                      = default;
+    /** @brief Deleted: a registry owns its loaded objects and is move-only. */
     BasicPluginRegistry(const BasicPluginRegistry&)            = delete;
+    /** @brief Deleted: a registry owns its loaded objects and is move-only. */
     BasicPluginRegistry& operator=(const BasicPluginRegistry&) = delete;
 
+    /** @brief Takes over the plugins and bindings of another registry, which
+     *  is left owning no plugin.
+     *
+     *  @param o Registry to take over. */
     BasicPluginRegistry(BasicPluginRegistry&& o) noexcept
         : plugins_(std::move(o.plugins_))
         , vec_(std::move(o.vec_))
@@ -120,6 +136,7 @@ public:
             .clear(); // moved-from owns nothing -> its dtor dlcloses nothing
     }
 
+    /** @brief Calls dlclose on every loaded plugin object. */
     ~BasicPluginRegistry()
     {
         for (auto& p : plugins_)
@@ -293,7 +310,10 @@ public:
         }
     }
 
+    /** @brief Sets the global flag that gates every run; when off, running
+     *  launches no plugin. */
     void set_enabled(bool on) { enabled_ = on; }
+    /** @brief Returns the global run flag, true by default. */
     bool enabled() const { return enabled_; }
 
     /** @brief How many plugins one ``run()`` would call: the global flag AND
@@ -500,6 +520,7 @@ public:
         return pack_(at_(index), nSamples);
     }
 
+    /** @brief Number of plugins loaded, enabled or not. */
     std::size_t size() const { return plugins_.size(); }
 
     /** @brief Samples a finishing kernel counted as finished in the current/last run (the

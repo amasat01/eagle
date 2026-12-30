@@ -24,6 +24,7 @@ class RefSlice : public util::RefSlice<typename SliceT::ParentT> {
     using Self    = RefSlice;
 
 public:
+    /** @brief Stream handle type of the backend. */
     using StreamT = typename ParentT::StreamT;
     /** @brief Expose element access operator */
     using ParentT::operator[];
@@ -44,6 +45,7 @@ public:
 
     /** @brief Expose the scanner */
     AETHER_DEVICEHOST() ScannerT& scanner() { return scanner_; }
+    /** @brief The scanner reference, read-only. */
     AETHER_DEVICEHOST() const ScannerT& scanner() const { return scanner_; }
 
     /** @brief Clone this reference object */
@@ -60,7 +62,9 @@ class FilteringSlice : public util::Slice<MyClass> {
     using Self = FilteringSlice;
 
 public:
+    /** @brief The slice type this class extends. */
     using ParentT = util::Slice<MyClass>;
+    /** @brief Stream handle type of the backend. */
     using StreamT = typename ParentT::StreamT;
     /** @brief Expose the scanner type */
     using ScannerT = Scanner<idx_t, aether::SumOp<idx_t>, false>;
@@ -95,6 +99,7 @@ public:
 
     /** @brief Copy constructor is forbidden */
     FilteringSlice(FilteringSlice& other)       = delete;
+    /** @brief Copying is forbidden: a slice owns its index arrays. */
     FilteringSlice(const FilteringSlice& other) = delete;
 
     /** @brief Move constructor */
@@ -106,6 +111,7 @@ public:
 
     /** @brief Copy assignment is forbidden */
     FilteringSlice& operator=(FilteringSlice& other)       = delete;
+    /** @brief Copy assignment is forbidden: a slice owns its index arrays. */
     FilteringSlice& operator=(const FilteringSlice& other) = delete;
 
     /** @brief Move assignment operator */
@@ -118,6 +124,7 @@ public:
 
     /** @brief Expose the scanner */
     ScannerT& scanner() { return scanner_; }
+    /** @brief The scanner, read-only. */
     const ScannerT& scanner() const { return scanner_; }
 
     /** @brief Run the scan and scatter on host */
@@ -133,6 +140,9 @@ public:
     {
         return GRef::make(ParentT::hostRef(), scanner_.hostRef());
     }
+    /**
+     * @brief A non-owning reference to the host copy; the same as hostRef().
+     */
     GRef ref() const { return hostRef(); }
 
 #ifndef EAGLE_CPU_ONLY

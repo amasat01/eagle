@@ -69,7 +69,9 @@ inline constexpr std::size_t kHostStackReserve = std::size_t{ 64 } << 10;
 
 /** @brief The stack of one thread: its lowest usable address and its size. */
 struct HostThreadStack {
+    /** @brief Lowest address a thread may use of its stack. */
     std::uintptr_t lowest = 0;
+    /** @brief Size in bytes of that stack. */
     std::size_t bytes     = 0;
 };
 
@@ -161,14 +163,22 @@ struct HostScratchShort : std::runtime_error {
  *  grows. Move-only; unmapped when destroyed. */
 class HostScratchBuffer {
 public:
+    /** @brief An empty buffer with no mapping. */
     HostScratchBuffer()                                    = default;
+    /** @brief Copying is forbidden: a buffer owns its mapping. */
     HostScratchBuffer(const HostScratchBuffer&)            = delete;
+    /** @brief Copy assignment is forbidden: a buffer owns its mapping. */
     HostScratchBuffer& operator=(const HostScratchBuffer&) = delete;
+    /** @brief Takes over the mapping of @p other, which is left empty. */
     HostScratchBuffer(HostScratchBuffer&& other) noexcept
         : base_(std::exchange(other.base_, nullptr))
         , bytes_(std::exchange(other.bytes_, 0))
     {
     }
+    /**
+     * @brief Unmaps this buffer's mapping, then takes over the one of @p
+     *        other, which is left empty.
+     */
     HostScratchBuffer& operator=(HostScratchBuffer&& other) noexcept
     {
         if (this != &other) {
@@ -178,6 +188,7 @@ public:
         }
         return *this;
     }
+    /** @brief Unmaps the mapping if there is one. */
     ~HostScratchBuffer() { release(); }
 
     /** @brief Make the buffer at least @p bytes long. A buffer that holds them
@@ -246,6 +257,10 @@ inline ThreadScratch& thread_scratch()
  *  buffer kept, when the bytes cannot be reserved. */
 class HostScratchDepth {
 public:
+    /**
+     * @brief Opens the next launch depth with at least @p bytes of scratch;
+     *        throws HostScratchShort when they cannot be reserved.
+     */
     explicit HostScratchDepth(std::size_t bytes)
     {
         detail::ThreadScratch& scratch = detail::thread_scratch();
@@ -270,8 +285,17 @@ public:
         base_ = scratch.depths[scratch.open].base();
         ++scratch.open;
     }
+    /**
+     * @brief Copying is forbidden: a depth is open until its owner is
+     *        destroyed.
+     */
     HostScratchDepth(const HostScratchDepth&)            = delete;
+    /**
+     * @brief Copy assignment is forbidden: a depth is open until its owner
+     *        is destroyed.
+     */
     HostScratchDepth& operator=(const HostScratchDepth&) = delete;
+    /** @brief Closes the depth. */
     ~HostScratchDepth() { --detail::thread_scratch().open; }
 
     /** @brief The buffer of this depth: at least the bytes asked, aligned to

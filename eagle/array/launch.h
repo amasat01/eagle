@@ -48,7 +48,10 @@ inline void launch(const Args& a, cudaStream_t s)
     kernel<op, T><<<static_cast<unsigned>(g), 256, 0, s>>>(a);
 }
 
+/// Threads per block of the cumulative-sum kernel.
 constexpr int kScanThreads = 256;
+/// Elements each thread of the cumulative-sum kernel scans: the tile size
+/// divided by the threads per block.
 constexpr int kScanPerThread = static_cast<int>(kCumsumTile) / kScanThreads;
 
 /// Decoupled look-back inclusive scan. Scratch (zeroed): ticket u32 | status u32[t] | aggregate u64[t] | prefix u64[t].

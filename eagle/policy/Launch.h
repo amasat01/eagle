@@ -33,6 +33,7 @@ inline constexpr int PERSIST_THREAD_STEP = 64;
 inline constexpr double PERSIST_FIRST_FILL = 0.5;
 /** @brief Fewest and most steps one work-stealing chunk runs: a chunk of 2 ties 4 on low-end FP64 parts and 1 never won. */
 inline constexpr int PERSIST_CHUNK_MIN = 2;
+/** @brief Most steps one work-stealing chunk runs. */
 inline constexpr int PERSIST_CHUNK_MAX = 32;
 /** @brief Cycles of latency (about 2000) a chunk head's fetch exposes; persistThreads divides it by the chunk's arithmetic cycles to count the warps that cover it. */
 inline constexpr double PERSIST_FETCH_CYCLES = 2000.0;
@@ -61,16 +62,16 @@ inline constexpr double BAND_HIDDEN_WASTE = 0.25;
 
 /** @brief The device facts the launch rules read. A zero field is "not reported". */
 struct LaunchDevice {
-    ResidencyDevice residency;
-    int sms = 0;
+    ResidencyDevice residency;  ///< facts residency reads: compute capability, register file, thread limit
+    int sms = 0;  ///< number of streaming multiprocessors; 0 = not reported
     int fp64Ratio = 0;      ///< FP32:FP64 throughput ratio (1 when not reported)
-    int clockKhz = 0;
+    int clockKhz = 0;  ///< core clock in kilohertz; 0 = not reported
     int memClockKhz = 0;    ///< memory clock; with busWidthBits gives the bandwidth, 0 = not reported
-    int busWidthBits = 0;
+    int busWidthBits = 0;  ///< memory bus width in bits; 0 = not reported
 };
 
 /** @brief Scheduler partitions and FP32 lanes per SM, where they differ from 4 x 32. */
-struct SmLayout { int partitions; int lanes; };
+struct SmLayout { /** Scheduler partitions of an SM. */ int partitions; /** FP32 lanes of each partition. */ int lanes; };
 
 /** @brief The SmLayout of compute capability `ccMajor`.`ccMinor`: 2 partitions of 64 lanes (6.0), 4 of 64 (7.0, 7.2, 7.5, 8.0), else 4 of 128. */
 inline constexpr SmLayout smLayout(int ccMajor, int ccMinor) {
@@ -172,9 +173,9 @@ inline int persistChunk(const LaunchDevice& dev, bool fp64, double ops, double m
     return chunk;
 }
 
-/** @brief The steps of the first paced launch of a banded run and the fewest of
- * any but the last: the host loop's and the device's. */
-inline constexpr std::int64_t kBandK0 = 16, kBandKMin = 8;
+/** @brief The steps of the first paced launch of a banded run (kBandK0) and the
+ * fewest of any but the last (kBandKMin): the host loop's and the device's. */
+inline constexpr std::int64_t kBandK0 = 16, /**< steps of the first paced launch */ kBandKMin = 8; /**< fewest steps of any launch but the last */
 
 /**
  * @brief Steps to the next compaction of a banded run: the power of two nearest

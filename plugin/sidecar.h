@@ -34,7 +34,9 @@ struct ArgEntry {
     // plugin/roles.h (out | vec_in | mat_in | per_sample | lookup | mutable |
     // terminated | uniform | nsamples). validate_sidecar() rejects anything
     // outside that set at load time.
+    /// Role of the argument, one of kPluginArgRoles.
     std::string role;
+    /// Name the argument is bound by.
     std::string name;
 };
 
@@ -44,8 +46,11 @@ struct ArgEntry {
 /// rows times columns for a matrix); a matrix's shape is recorded in
 /// Sidecar::mat_shapes.
 struct MutableInfo {
+    /// Name the mutable is bound by.
     std::string name;
+    /// Element kind: `float`, `int`, `vector` or `matrix`.
     std::string dtype;  // "float" | "int" | "vector" | "matrix"
+    /// Row count: 1 for a scalar, rows times columns for a matrix.
     int width = 1;
 };
 
@@ -53,9 +58,13 @@ struct MutableInfo {
 /// the product of its shape, is the flat element count the registry uploads once
 /// and binds by value as a flat scalar handle.
 struct BufferInfo {
+    /// Name the buffer is bound by.
     std::string name;
+    /// Buffer kind; `lookup` is the only one accepted.
     std::string kind;   // "lookup"
+    /// Element type, `float`.
     std::string dtype;  // "float"
+    /// Flat element count, the product of the shape.
     std::size_t count = 0;
 };
 
@@ -64,11 +73,17 @@ struct BufferInfo {
 /// `residual_policy` is `recompute` and `residuals` is empty; validate_sidecar
 /// rejects a populated `residuals` list. Launching ignores this block.
 struct Derivative {
+    /// True when the sidecar has a `derivative` block.
     bool present = false;
+    /// The derivative kind, `vjp` or `jvp`.
     std::string kind;             // "vjp" | "jvp"
+    /// Logical id of the primal kernel.
     std::string primal;           // the primal kernel's logical id
+    /// Names of the differentiated inputs.
     std::vector<std::string> wrt; // differentiated input names
+    /// The `residual_policy` key as written; it is not validated.
     std::string residual_policy;  // "recompute" (Phase A)
+    /// True when the `residuals` array is non-empty; validation refuses that.
     bool residuals_populated = false;  // Phase A: always false (residuals == [])
 };
 
@@ -77,8 +92,11 @@ struct Derivative {
 /// (forward, vjp or jvp) and how the reference reads. It is a name, never a launch
 /// target; the artifact is an ordinary `pure` plugin.
 struct ExecRef {
+    /// True when the descriptor carries this reference.
     bool present = false;
+    /// The reference's `kind`.
     std::string kind;    // value-strict against roles.h kExecRefKinds
+    /// Logical id of the referenced artifact.
     std::string kernel;  // the referenced artifact's logical id
     // Any top-level key OTHER than "kind"/"kernel" seen while parsing this object
     // an exec ref is a fixed two-key
@@ -86,6 +104,8 @@ struct ExecRef {
     // time (parse_sidecar), because by the time validate_sidecar runs the raw text
     // is gone — this is the same "capture now, check later" split every other
     // ExecRef field already follows.
+    /// Keys of the reference object other than `kind` and `kernel`, kept so
+    /// validation can refuse them.
     std::vector<std::string> unknown_keys;
 };
 
@@ -93,9 +113,13 @@ struct ExecRef {
 /// read by validate_sidecar's pattern-specific clause. Fields are keyed by name so
 /// that an absent field differs from a zero one.
 struct BlockInfo {
+    /// Integer fields of the descriptor by name; only those present.
     std::map<std::string, long long> ints;  // present integer fields only
+    /// True when the descriptor has a `scatter_policy`.
     bool has_scatter_policy = false;
+    /// The `scatter_policy` value.
     std::string scatter_policy;
+    /// The exec references present, keyed by field name.
     std::map<std::string, ExecRef> execs;   // keyed by kBlockExecRefFields name
 };
 
@@ -103,9 +127,13 @@ struct BlockInfo {
 /// computing `T` lanes `stride` apart, so a launch's `base` and `count` count
 /// threads, not lanes. `present` is false for a box-free kernel.
 struct Box {
+    /// True when the sidecar has a `launch.box` record.
     bool present = false;
+    /// The box's `axis` key; -1 when absent.
     long long axis = -1;
+    /// The box's `T` key, the lanes one thread computes; 0 when absent.
     long long T = 0;
+    /// The box's `stride` key, the spacing of those lanes; 0 when absent.
     long long stride = 0;
 };
 
@@ -116,32 +144,46 @@ struct Box {
 /// derivative, graph-block and thread-box records. Empty or zero fields mean the
 /// key was absent; see validate_sidecar for what is accepted.
 struct Sidecar {
+    /// The `kernel` key: the kernel's logical name and its device entry symbol.
     std::string kernel;
+    /// The `aether_abi` key; empty when absent.
     std::string aether_abi;  // binary-ABI tag (empty if an older sidecar lacks it)
     // Plugin family ("vector" | "pure"), schema-v1's variant DISCRIMINANT.
     // Empty if an older/hand-built sidecar never stamped one — validate_sidecar
     // stays absence-lenient (pre-freeze sidecars), value-strict otherwise.
+    /// The `pattern` key; empty when absent.
     std::string pattern;
+    /// The `schema_version` key; 0 when absent.
     int schema_version = 0;   // plugin-schema version (0 = absent -> treated as v1)
+    /// The `scalar_type` key; empty when absent.
     std::string scalar_type;  // "float64"|"float32"|"banded" ("" = pre-dtype
                               // sidecar, treated as float64)
     // Optional dlopen'd host entry-point symbol for the CPU plugin path (the
     // reserved ``launch`` capability, host face). Empty -> the HostPluginRegistry
     // defaults to ``<kernel>_host``. The device path ignores this field.
+    /// The `host_entry` key, the host entry symbol; empty means
+    /// `<kernel>_host`.
     std::string host_entry;
+    /// Role and name of each argument, in argument order.
     std::vector<ArgEntry> arg_spec;
+    /// Declared read-only buffers; may be empty.
     std::vector<BufferInfo> buffers;  // declared buffers (may be empty)
+    /// Writable per-sample state of a pure kernel; may be empty.
     std::vector<MutableInfo> mutables;  // pure-kernel writable state (may be empty)
     // (R, C) per matrix argument name — both ``mat_in`` inputs (from the sidecar's
     // ``mat_shapes`` object) and matrix Mutables (from their ``shape``). A host packs a
     // matrix through the SAME GRef mirror as a vector, so this is used only for the
     // bind-time shape guard; empty for a matrix-free kernel (backward-lenient).
+    /// (rows, columns) of each matrix argument, by name.
     std::map<std::string, std::pair<int, int>> mat_shapes;
     // Optional derivative-kernel metadata (absent on a primal / ordinary kernel).
+    /// The `derivative` block; `present` is false when absent.
     Derivative derivative;
     // The ``graph_block`` descriptor surface (inert on a kernel sidecar).
+    /// The `graph_block` descriptor fields.
     BlockInfo block;
     // ``launch.box`` (absent on a box-free kernel).
+    /// The `launch.box` record; `present` is false when absent.
     Box box;
 };
 
@@ -523,6 +565,7 @@ inline Sidecar parse_sidecar(const std::string& path) {
 // DISPATCH — this clause validates exactly one family — the ``_require_pattern``
 // precedent. Membership in ``kRecognizedPatterns`` is what makes the
 // value legal; this is what selects the clause.
+/// The `pattern` value that selects the graph-block validation clause.
 inline constexpr const char* kGraphBlockPattern = "graph_block";
 
 /// Validate one exec reference of a graph block: strict shape and a recognized
@@ -667,7 +710,7 @@ inline void _validate_graph_block(const Sidecar& sc, const std::string& ctx) {
 }
 
 /// Validate a parsed sidecar before any binding, for every loader. A schema
-/// version newer than this build supports (plugin/roles.h `kPluginSchemaVersion`)
+/// version newer than this build supports (plugin/roles.h `kPluginMaxSchemaVersion`)
 /// is rejected, and an absent one reads as 1. Every `arg_spec` role must be
 /// canonical (`is_valid_role`); the plugin family, buffers, derivative block and
 /// `graph_block` descriptor are checked as well. The entry points that run this

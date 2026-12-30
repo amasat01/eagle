@@ -105,6 +105,11 @@ struct AdjointChain {
     idx_t start = 0;       ///< first step of the current window.
     idx_t len = 0;         ///< its length.
 
+    /**
+     * @brief Sets the plane the first launch reads from the number of @p
+     *        steps, the @p window length and the fused window size @p
+     *        fusedKSteps.
+     */
     AdjointChain(idx_t steps, idx_t window, idx_t fusedKSteps) : fusedK(fusedKSteps) {
         idx_t flips = steps;
         if (fusedK > 0) {
@@ -121,9 +126,11 @@ struct AdjointChain {
         len = length;
         return fused();
     }
+    /** @brief True when the current window is exactly one fused launch. */
     bool fused() const { return fusedK > 0 && len == fusedK; }
     /** @brief The one step of a fused window that issues the launch. */
     idx_t top() const { return start + len - 1; }
+    /** @brief Switches to the other adjoint plane. */
     void flip() { cur ^= 1; }
 };
 

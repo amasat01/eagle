@@ -31,10 +31,15 @@ namespace cpu {
  */
 template<typename T, typename OP>
 struct Reduction {
+    /** @brief The reduction type itself. */
     using Self = Reduction;
 
     /* Avoid false sharing by padding each thread's local value */
     struct alignas(64) PaddedT {
+        /**
+         * @brief The thread's local value, padded to a cache line of its
+         *        own.
+         */
         T value;
     };
 

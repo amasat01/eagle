@@ -64,6 +64,7 @@ namespace compose {
  */
 class MemberEngine {
 public:
+    /** @brief Destroys the engine through a pointer to this interface. */
     virtual ~MemberEngine() = default;
     /** @brief Replay this member ``n`` times, host-blocking (synchronize
      *  before returning if it owns a stream). */
@@ -90,6 +91,7 @@ public:
  */
 class FlatCaptureEngine {
 public:
+    /** @brief Destroys the engine through a pointer to this interface. */
     virtual ~FlatCaptureEngine() = default;
     /** @brief Register one more raw, kernel-issuing member (its target
      *  stream crosses as a ``uintptr_t`` so this interface stays CUDA-type-
@@ -411,7 +413,9 @@ private:
  */
 class GraphComposer {
 public:
+    /** @brief The composer type itself. */
     using Self         = GraphComposer;
+    /** @brief A callable run before each launch of a member. */
     using PreLaunchFn  = std::function<void()>;
 
 #ifndef EAGLE_CPU_ONLY
@@ -445,9 +449,16 @@ public:
         }
     }
 
+    /** @brief Copying is forbidden: a composer owns its members and engines. */
     GraphComposer(const GraphComposer&)            = delete;
+    /**
+     * @brief Copy assignment is forbidden: a composer owns its members and
+     *        engines.
+     */
     GraphComposer& operator=(const GraphComposer&) = delete;
+    /** @brief Defaulted: a move transfers the members and engines. */
     GraphComposer(GraphComposer&&)                 = default;
+    /** @brief Defaulted: a move transfers the members and engines. */
     GraphComposer& operator=(GraphComposer&&)      = default;
 
     // ------------------------------------------------------------ registration
@@ -695,7 +706,12 @@ public:
 
     // ------------------------------------------------------------ introspection
 
+    /**
+     * @brief The mode given at construction: "sequenced", "enabled" or
+     *        "rebuild".
+     */
     const std::string& mode() const { return mode_; }
+    /** @brief Number of registered members. */
     idx_t numMembers() const { return idx_t(members_.size()); }
 
     /** @brief Registration-order member names (empty string for an
@@ -716,14 +732,25 @@ public:
         return firedHistory_;
     }
 
+    /** @brief Empties the record of fired members that firedHistory returns. */
     void resetFiredHistory() { firedHistory_.clear(); }
 
 private:
     struct Member {
-        enum class Kind { Engine, Nested, FlatCaptured } kind = Kind::Engine;
+        /**
+         * @brief How a member runs: through an engine, as a nested composer, or
+         *        inside the flat capture.
+         */
+        enum class Kind { Engine, Nested, FlatCaptured } kind = Kind::Engine;  ///< how this member runs
+        /** @brief Name of the member; may be empty. */
         std::string name;
+        /**
+         * @brief Callable run before each launch of the member; may be empty.
+         */
         PreLaunchFn preLaunch;
+        /** @brief The engine of a Kind::Engine member. */
         std::shared_ptr<MemberEngine> engine;   // Kind::Engine
+        /** @brief The composer of a Kind::Nested member. */
         std::shared_ptr<GraphComposer> nested;  // Kind::Nested
         // Kind::FlatCaptured members carry no per-member state here at all
         // -- their replay logic lives entirely inside flatCapture_, and

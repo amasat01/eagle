@@ -66,9 +66,13 @@ inline Schedule resolve(std::int64_t n, std::int64_t branches, std::int64_t thre
  *  partitions it covers and the scratch one thread needs for it (its unit's
  *  `host_scratch_bytes`). */
 struct HostBranchNode {
+    /** @brief Entry point of the host body. */
     HostBody entry = nullptr;
+    /** @brief The packed arguments the body is called with. */
     std::vector<void*> params;
+    /** @brief The partitions the node covers. */
     std::vector<Partition> parts;
+    /** @brief Bytes of scratch one thread needs for the node. */
     std::size_t scratchBytes = 0;
     std::size_t stackBytes   = 0; ///< the stack a call into the entry takes
 };

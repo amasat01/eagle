@@ -39,10 +39,16 @@ namespace exec {
  * (`registry.h`'s `counts.push_back(unsigned(n))`), which silently caps at 2^31.
  */
 struct Partition {
+    /** @brief Global index of the first sample of the partition. */
     std::int64_t base     = 0;
+    /** @brief Number of samples the partition covers. */
     std::int64_t count    = 0;
+    /** @brief Total number of samples the whole run spans. */
     std::int64_t nSamples = 0;
 
+    /**
+     * @brief The partition that covers all @p n samples: base 0, count @p n.
+     */
     static Partition whole(std::int64_t n) { return Partition{ 0, n, n }; }
 
     /** @brief Is this the whole view — the only shape a legacy v1 plugin may be

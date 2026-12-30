@@ -215,8 +215,16 @@ using ErrorMessageMap = std::map<DeviceFlag, const char*>;
 /* Leverage macros to detect if we are compiling into a shared module. If so,
  * make the variable extern (will be defined later) to keep a single instance */
 #ifndef EAGLE_INTO_SHARED_LIBRARY
+/**
+ * @brief Device-side word whose bits kernels set (with atomicOr) to report
+ *        errors; the codes are EagleErrorTypes.
+ */
 [[maybe_unused]] static __device__ DeviceFlag deviceErrorFlag;
 #else
+/**
+ * @brief Device-side word whose bits kernels set (with atomicOr) to report
+ *        errors; the codes are EagleErrorTypes.
+ */
 [[maybe_unused]] extern __device__ DeviceFlag deviceErrorFlag;
 #endif
 
@@ -230,6 +238,10 @@ enum EagleErrorTypes : DeviceFlag {
     ERR_MAX = (DeviceFlag)1 << 63            ///< Sentinel — maximum error flag value.
 };
 
+/**
+ * @brief The message text of each EagleErrorTypes code, keyed by the code's
+ *        bit.
+ */
 const static ErrorMessageMap errorMessages = {
     { FAILED_WARP_LEADER,
         "Warp leader error: the warp leader should always meet the condition, "

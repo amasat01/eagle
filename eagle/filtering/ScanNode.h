@@ -40,7 +40,9 @@ namespace filtering {
 template<typename DataT, typename OP, bool Inclusive>
 class ScanNode {
 public:
+    /** @brief Non-owning mutable reference to the data array. */
     using GRefT  = GRefArrT<DataT>;
+    /** @brief Non-owning read-only reference to the data array. */
     using CRefT  = CRefArrT<DataT>;
     /** @brief Mode-agnostic stream type (``cudaStream_t`` under CUDA,
      *  ``int`` in ``EAGLE_CPU_ONLY``). */

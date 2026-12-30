@@ -30,6 +30,10 @@ public:
 
     /** @brief Copy construction is forbidden */
     Observer(Observer& other)       = delete;
+    /**
+     * @brief Copying is forbidden: an observer is registered once with its
+     *        referent.
+     */
     Observer(const Observer& other) = delete;
 
     /** @brief Move construction is allowed */
@@ -37,6 +41,10 @@ public:
 
     /** @brief Copy assignment is forbidden */
     Observer& operator=(Observer& other)       = delete;
+    /**
+     * @brief Copy assignment is forbidden: an observer is registered once
+     *        with its referent.
+     */
     Observer& operator=(const Observer& other) = delete;
 
     /** @brief Move assignment is allowed */
@@ -84,6 +92,7 @@ public:
         assertValidObj_();
         return ref_;
     }
+    /** @brief The observed object, read-only; checked to be valid first. */
     const T* operator->() const
     {
         assertValidObj_();

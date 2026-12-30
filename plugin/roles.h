@@ -45,6 +45,7 @@ namespace plugin {
 // The same finding's other half: ``wide_in``/``wide_out`` were in this register but
 // NEITHER C++ registry could launch them (seven role arms, then throw). All three
 // are launchable arms now, in both registries.
+/// The canonical arg_spec role names.
 inline constexpr const char* const kPluginArgRoles[] = {
     "out", "vec_in", "mat_in", "per_sample", "lookup", "mutable",
     "terminated", "uniform", "nsamples", "wide_in", "wide_out", "accum_out",
@@ -62,6 +63,8 @@ inline bool is_valid_role(const std::string& role) {
 // untagged artifact (``schema_version`` absent, parsed as 0) is treated as v1
 // (backward-lenient — pre-freeze artifacts stay loadable). This is orthogonal to
 // the ``"aether-abi/1"`` tag, which is the ABI-stable binary-layout contract.
+/// The base plugin-schema version; an artifact without `schema_version` reads
+/// as this.
 inline constexpr int kPluginSchemaVersion = 1;
 
 // The HIGHEST ``schema_version`` this build ACCEPTS -- the
@@ -76,6 +79,7 @@ inline constexpr int kPluginSchemaVersion = 1;
 // keys (``exec_targets`` / ``exec_access`` / ``exec_op``) and is refused
 // without them; a v1 document must carry NONE of them. Schema v3 is v2 with
 // ``cells`` replacing ``sample_sums``; it carries the same axis and tag.
+/// The highest `schema_version` a loader accepts; a higher value is refused.
 inline constexpr int kPluginMaxSchemaVersion = 3;
 
 // The plugin FAMILIES a manifest/sidecar ``pattern`` may name (schema v1): the
@@ -151,11 +155,14 @@ inline constexpr int kPluginMaxSchemaVersion = 3;
 //      ``check_aether_abi``, all before ``cuInit`` so a refusal never touches the
 //      GPU.   Launch set: ``vector`` only (it binds vector-shaped role sets).
 //
+/// The plugin families a `pattern` may name: `vector`, `pure` and
+/// `graph_block`.
 inline constexpr const char* const kRecognizedPatterns[] = {
     "vector", "pure", "graph_block",
 };
 
 // The families a launching loader will bind and run (subset of the recognized set).
+/// The families the two C++ registries launch: `vector` and `pure`.
 inline constexpr const char* const kLaunchCertifiedPatterns[] = { "vector", "pure" };
 
 /// Is ``pattern`` a family the shared sidecar validator can structurally validate?
@@ -231,6 +238,7 @@ inline void check_launch_certified_pattern(const std::string& pattern,
 // aggregate/plan-bundle kind RESHAPES the object (a digest payload alongside
 // ``kind``), which is a meaning change and therefore a ``schema_version`` bump
 // (an additive change). KEEP IN SYNC with ``EXEC_REF_KINDS``.
+/// The values an exec reference's `kind` may take: `kernel`.
 inline constexpr const char* const kExecRefKinds[] = { "kernel" };
 
 // The declared TERMINAL-WRITE CONTRACT of a block's scatter.
@@ -252,6 +260,8 @@ inline constexpr const char* const kExecRefKinds[] = { "kernel" };
 // this work: the value here landed first (GPU-free); the executor is
 // package 2/3's (ForwardPipeline::commit's accumulate variant).
 // KEEP IN SYNC with ``SCATTER_POLICIES``.
+/// The terminal-write contracts a `scatter_policy` may name: `unique_write` and
+/// `accumulate`.
 inline constexpr const char* const kScatterPolicies[] = { "unique_write", "accumulate" };
 
 // The fields a ``graph_block`` descriptor MUST carry, beyond the general required
@@ -261,6 +271,8 @@ inline constexpr const char* const kScatterPolicies[] = { "unique_write", "accum
 // requiredness can drift. KEEP IN SYNC with ``BLOCK_REQUIRED_FIELDS``.
 // A schema-key rename (both-ends): ``fanin``/``fanout`` ->
 // ``in_degree``/``out_degree``. SCHEMA_VERSION stays 1 (pre-release hard break).
+/// Fields a `graph_block` descriptor must carry beyond the general required
+/// set.
 inline constexpr const char* const kBlockRequiredFields[] = {
     "in_degree", "out_degree", "input_width", "output_width", "state_width",
     "param_width", "scatter_policy", "forward_exec",
@@ -271,6 +283,7 @@ inline constexpr const char* const kBlockRequiredFields[] = {
 // strictly shaped when present. The C++ parser also uses this list to BOUND each
 // nested object before scanning top-level keys — see parse_sidecar.
 // KEEP IN SYNC with ``BLOCK_EXEC_REF_FIELDS``.
+/// Keys of a `graph_block` descriptor whose values are exec references.
 inline constexpr const char* const kBlockExecRefFields[] = {
     "forward_exec", "vjp_exec", "jvp_exec",
 };
@@ -285,6 +298,7 @@ inline constexpr const char* const kBlockExecRefFields[] = {
 // empty string / empty container for absence throughout, so a present-but-empty
 // value is indistinguishable from absence by construction, and any real copy of
 // one of these fields is non-empty. KEEP IN SYNC with ``BLOCK_FORBIDDEN_FIELDS``.
+/// Kernel fields a `graph_block` descriptor must not carry.
 inline constexpr const char* const kBlockForbiddenFields[] = {
     "aether_abi", "derivative", "buffers", "mutables", "mat_shapes", "host_entry",
 };
@@ -352,6 +366,7 @@ inline std::string scatter_policies_joined() {
 // not validation — an unrecognized kind would silently vanish from the binding set
 // rather than fail. ``validate_sidecar`` (sidecar.h) closes that filter by rejecting
 // the value up front.
+/// The buffer `kind` values a sidecar may declare: `lookup`.
 inline constexpr const char* const kBufferKinds[] = { "lookup" };
 
 /// Is ``kind`` one of the canonical schema-v1 buffer kinds?
@@ -381,11 +396,15 @@ inline std::string buffer_kinds_joined() {
 // rather than handed to the loader as though it were one of the known kinds.
 // ``host`` is a host shared library, loaded only by the host registry; the device
 // registries refuse it.
+/// The artifact formats a manifest entry may name: `ptx`, `cubin`, `fatbin` and
+/// `host`.
 inline constexpr const char* const kManifestFormats[] = { "ptx", "cubin", "fatbin", "host" };
 
 // The reserved ``lookup`` plane a finishing kernel counts newly finished samples into: one
 // ``uint32`` cell. Both C++ registries allocate, zero before each run and bind it
 // themselves, so a caller never supplies it (and may not consolidate that name).
+/// Name of the lookup plane both registries bind for the finished-sample
+/// counter, one uint32 cell.
 inline constexpr const char* const kFinishedCounter = "finished_count";
 
 /// Is ``format`` one of the canonical schema-v1 manifest-entry artifact formats?

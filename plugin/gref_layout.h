@@ -52,6 +52,8 @@ namespace plugin {
 // The width is the IR contract's address type (`raptor_integers.h`, the one
 // switch `RAPTOR_ADDRESS_BITS`), the type aether's index takes too: no aether
 // header is read for it.
+/// The IR contract's address type, which names the wire index width. The
+/// registries pack `nsamples` as a 32-bit unsigned.
 #define EAGLE_ABI_INDEX_T raptor_address_t
 
 // The DLPack device-type codes a mirror's `Device` tag carries. Spelled as
@@ -59,7 +61,9 @@ namespace plugin {
 // DLPack enum itself lives in plugin/dlpack.h, whose own static_assert already
 // pins kDLCUDA == 2); aether's `Device` is a thin `DLDevice` wrapper
 // (aether/device/Device.h), so these ARE the values it stores.
+/// DLPack device-type code of host memory (kDLCPU).
 inline constexpr std::int32_t kEagleAbiDeviceCPU  = 1;  // kDLCPU
+/// DLPack device-type code of CUDA device memory (kDLCUDA).
 inline constexpr std::int32_t kEagleAbiDeviceCUDA = 2;  // kDLCUDA
 
 /// Plain-data mirror of a rank-2 (W, N) double view (a 40-byte POD).
@@ -68,11 +72,17 @@ inline constexpr std::int32_t kEagleAbiDeviceCUDA = 2;  // kDLCUDA
 /// only changes indexing inside the kernel. The device code is a DLPack device
 /// type (kEagleAbiDeviceCPU or kEagleAbiDeviceCUDA).
 struct GRefMirror {
+    /// Pointer to the first element of the buffer (component 0, sample 0).
     double*       data_        = nullptr;              // 0  device pointer to the SoA buffer
+    /// Sample count N, the one dynamic extent.
     std::uint64_t samples_     = 0;                    // 8  extents<N,dyn>'s ONE dynamic extent
+    /// Elements between the starts of consecutive components.
     std::uint64_t compStride_  = 0;                    // 16 mapping().stride(0): component pitch
+    /// Elements between consecutive samples; 1 for a contiguous buffer.
     std::uint64_t sampleStride_= 1;                    // 24 mapping().stride(1): sample pitch
+    /// DLPack device-type code of the memory `data_` points into.
     std::int32_t  deviceType_  = kEagleAbiDeviceCUDA;  // 32 Device::raw.device_type
+    /// Device ordinal within that device type.
     std::int32_t  deviceId_    = 0;                    // 36 Device::raw.device_id
 };
 static_assert(sizeof(GRefMirror) == 40, "GRefMirror must match aether View<double,extents<N,dyn>,layout_stride> (40 B)");
@@ -96,10 +106,15 @@ static_assert(std::is_trivially_copyable<GRefMirror>::value, "GRefMirror POD");
 /// and a device code. Carries per-sample scalars and the termination mask, so the
 /// kernel knows the sample count without another argument.
 struct ScalarHandle {
+    /// Pointer to the first element.
     void*         data       = nullptr;              // 0
+    /// Number of samples, the one extent.
     std::uint64_t samples    = 0;                    // 8
+    /// Elements between consecutive samples; make_handle sets 1.
     std::uint64_t stride     = 1;                    // 16
+    /// DLPack device-type code of the memory `data` points into.
     std::int32_t  deviceType = kEagleAbiDeviceCUDA;  // 24
+    /// Device ordinal within that device type.
     std::int32_t  deviceId   = 0;                    // 28
 };
 static_assert(sizeof(ScalarHandle) == 32, "ScalarHandle must match aether View<T,extents<dyn>,layout_stride> (32 B)");
@@ -118,10 +133,15 @@ static_assert(std::is_trivially_copyable<ScalarHandle>::value, "ScalarHandle POD
 /// ScalarHandle but a distinct type for an integer-valued slot (a pure kernel's
 /// integer `mutable` state).
 struct IntHandle {
+    /// Pointer to the first integer.
     void*         data       = nullptr;
+    /// Number of integers, the one extent.
     std::uint64_t samples    = 0;
+    /// Elements between consecutive integers; make_int_handle sets 1.
     std::uint64_t stride     = 1;
+    /// DLPack device-type code of the memory `data` points into.
     std::int32_t  deviceType = kEagleAbiDeviceCUDA;
+    /// Device ordinal within that device type.
     std::int32_t  deviceId   = 0;
 };
 static_assert(sizeof(IntHandle) == 32, "IntHandle must match aether View<Int,extents<dyn>,layout_stride> (32 B)");
@@ -206,9 +226,11 @@ inline IntHandle make_int_handle(void* ptr, std::uint64_t n, std::int32_t dev) {
 // the read happens before any binding exists to touch.
 
 // The fixed export symbol every aether-abi/2 plugin carries.
+/// Symbol under which a plugin exports its array of layout sizes.
 inline constexpr const char* kEagleLayoutSymbol = "eagle_layout_sizes";
 
 // How many fields the array carries.
+/// Number of unsigned 64-bit entries in that array.
 inline constexpr std::size_t kEagleLayoutFieldCount = 5;
 
 /// The int64 partition triple `{base, count, nSamples}` a version 2 plugin takes
@@ -216,8 +238,11 @@ inline constexpr std::size_t kEagleLayoutFieldCount = 5;
 /// device fixtures build their layout-size export from `sizeof(PartitionTriple)`,
 /// so the struct is free of host-only types.
 struct PartitionTriple {
+    /// First sample of the partition.
     std::int64_t base     = 0;
+    /// Number of samples in the partition.
     std::int64_t count    = 0;
+    /// Total sample count of the run, not the partition's count.
     std::int64_t nSamples = 0;
 };
 static_assert(sizeof(PartitionTriple) == 24, "the L2 partition triple is three int64s");
