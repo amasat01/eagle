@@ -26,14 +26,15 @@ namespace seg {
 
 /** @brief One caller plane the branch units read in sorted order: a copy of its rows in the order of the sort, and a binding repointed at it. */
 struct Owned {
-    std::int32_t slot = -1;
+    std::int32_t slot = -1;  ///< the plan slot it is bound to
     char* data = nullptr;                     ///< the caller's plane
-    std::size_t elem = 0, rows = 0;
-    bool written = false;
+    std::size_t elem = 0, rows = 0;  ///< the bytes of one element, and the rows of the plane
+    bool written = false;  ///< whether the branch units write it (it is copied back)
     std::vector<char> buf;                    ///< rows * n elements, in the order of the sort
-    eg_plan_s::Binding bind;
+    eg_plan_s::Binding bind;  ///< the binding repointed at ``buf``
 };
 
+/** @brief Whether sample @p slot is live in @p mask: true with no mask, else when its mask element is zero (@p n is unused). */
 inline bool live_at(const Owned* mask, std::size_t slot, std::size_t n) {
     if (mask == nullptr) return true;
     const char* p = mask->buf.data() + slot * mask->elem;

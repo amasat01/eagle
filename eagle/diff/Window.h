@@ -23,6 +23,7 @@
 namespace eagle {
 namespace diff {
 
+/** @brief Signed 64-bit index and count type. */
 using idx_t = std::int64_t;
 
 /** @brief The smallest @c r with r*r >= @p s (exact for every int64 input). */

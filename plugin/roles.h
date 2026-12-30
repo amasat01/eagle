@@ -50,7 +50,7 @@ inline constexpr const char* const kPluginArgRoles[] = {
     "terminated", "uniform", "nsamples", "wide_in", "wide_out", "accum_out",
 };
 
-// Is ``role`` one of the canonical schema-v1 arg-spec roles?
+/// Is ``role`` one of the canonical schema-v1 arg-spec roles?
 inline bool is_valid_role(const std::string& role) {
     for (const char* r : kPluginArgRoles)
         if (role == r) return true;
@@ -158,22 +158,22 @@ inline constexpr const char* const kRecognizedPatterns[] = {
 // The families a launching loader will bind and run (subset of the recognized set).
 inline constexpr const char* const kLaunchCertifiedPatterns[] = { "vector", "pure" };
 
-// Is ``pattern`` a family the shared sidecar validator can structurally validate?
+/// Is ``pattern`` a family the shared sidecar validator can structurally validate?
 inline bool is_recognized_pattern(const std::string& pattern) {
     for (const char* p : kRecognizedPatterns)
         if (pattern == p) return true;
     return false;
 }
 
-// Is ``pattern`` a family this build's launching loaders will bind and run?
+/// Is ``pattern`` a family this build's launching loaders will bind and run?
 inline bool is_launch_certified_pattern(const std::string& pattern) {
     for (const char* p : kLaunchCertifiedPatterns)
         if (pattern == p) return true;
     return false;
 }
 
-// A human-readable "vector, pure" rendering of ``kRecognizedPatterns``, for an error
-// message naming the supported set.
+/// A human-readable "vector, pure, graph_block" rendering of ``kRecognizedPatterns``, for an error
+/// message naming the supported set.
 inline std::string recognized_patterns_joined() {
     std::string s;
     for (std::size_t i = 0;
@@ -184,7 +184,7 @@ inline std::string recognized_patterns_joined() {
     return s;
 }
 
-// The same rendering for ``kLaunchCertifiedPatterns`` (the launching loaders' gate).
+/// The same rendering for ``kLaunchCertifiedPatterns`` (the launching loaders' gate).
 inline std::string launch_certified_patterns_joined() {
     std::string s;
     for (std::size_t i = 0;
@@ -196,20 +196,13 @@ inline std::string launch_certified_patterns_joined() {
     return s;
 }
 
-// Refuse ``pattern`` at a LAUNCHING door, with the two-branch message this
-// function locks. THE ONE SPELLING: every launching door that gates on the certified set
-// calls this rather than re-writing the compare and the wording (the ``check_aether_abi``
-// architecture — a fourth inline copy is a fourth spelling).
-//
-// ``subject`` names the artifact and is followed directly by " pattern '<value>'",
-// so callers pass e.g. "plugin manifest", "host manifest", or "host plugin 'k':".
-// An EMPTY pattern is lenient (a pre-freeze artifact never stamped one, and no
-// caller of this helper dispatches on the value).
-//
-// Door #7 (plugin_host.cpp) deliberately does NOT call this: its launch set is
-// ``vector`` alone rather than the certified set, so it spells its own dispatch —
-// but it emits the SAME "recognized but not launchable by this loader" substring,
-// which is what the conformance corpus and the named host tests check.
+/// Refuse a plugin family that a launching loader will not run. An empty
+/// pattern is accepted. `subject` names the artifact and is followed by " pattern
+/// '<value>'" in the message (for example "plugin manifest"). Throws
+/// std::runtime_error: "not a supported plugin family" for an unknown value,
+/// "recognized but not launchable by this loader" for a known family outside the
+/// launch set. The plugin host entry has its own launch set but uses the same
+/// second wording.
 inline void check_launch_certified_pattern(const std::string& pattern,
                                            const std::string& subject) {
     if (pattern.empty() || is_launch_certified_pattern(pattern)) return;
@@ -296,21 +289,21 @@ inline constexpr const char* const kBlockForbiddenFields[] = {
     "aether_abi", "derivative", "buffers", "mutables", "mat_shapes", "host_entry",
 };
 
-// Is ``kind`` a recognized exec-reference kind?
+/// Is ``kind`` a recognized exec-reference kind?
 inline bool is_valid_exec_ref_kind(const std::string& kind) {
     for (const char* k : kExecRefKinds)
         if (kind == k) return true;
     return false;
 }
 
-// Is ``policy`` a recognized terminal-write contract?
+/// Is ``policy`` a recognized terminal-write contract?
 inline bool is_valid_scatter_policy(const std::string& policy) {
     for (const char* p : kScatterPolicies)
         if (policy == p) return true;
     return false;
 }
 
-// A human-readable "kernel" rendering of ``kExecRefKinds``.
+/// A human-readable "kernel" rendering of ``kExecRefKinds``.
 inline std::string exec_ref_kinds_joined() {
     std::string s;
     for (std::size_t i = 0; i < sizeof(kExecRefKinds) / sizeof(kExecRefKinds[0]); ++i) {
@@ -320,7 +313,7 @@ inline std::string exec_ref_kinds_joined() {
     return s;
 }
 
-// A human-readable rendering of ``kBlockRequiredFields`` (declaration order).
+/// A human-readable rendering of ``kBlockRequiredFields`` (declaration order).
 inline std::string block_required_fields_joined() {
     std::string s;
     for (std::size_t i = 0;
@@ -331,7 +324,7 @@ inline std::string block_required_fields_joined() {
     return s;
 }
 
-// A human-readable rendering of ``kBlockForbiddenFields`` (declaration order).
+/// A human-readable rendering of ``kBlockForbiddenFields`` (declaration order).
 inline std::string block_forbidden_fields_joined() {
     std::string s;
     for (std::size_t i = 0;
@@ -342,7 +335,7 @@ inline std::string block_forbidden_fields_joined() {
     return s;
 }
 
-// A human-readable "unique_write" rendering of ``kScatterPolicies``.
+/// A human-readable "unique_write" rendering of ``kScatterPolicies``.
 inline std::string scatter_policies_joined() {
     std::string s;
     for (std::size_t i = 0;
@@ -361,15 +354,15 @@ inline std::string scatter_policies_joined() {
 // the value up front.
 inline constexpr const char* const kBufferKinds[] = { "lookup" };
 
-// Is ``kind`` one of the canonical schema-v1 buffer kinds?
+/// Is ``kind`` one of the canonical schema-v1 buffer kinds?
 inline bool is_valid_buffer_kind(const std::string& kind) {
     for (const char* k : kBufferKinds)
         if (kind == k) return true;
     return false;
 }
 
-// A human-readable "lookup" rendering of ``kBufferKinds``, for an error message
-// naming the supported set.
+/// A human-readable "lookup" rendering of ``kBufferKinds``, for an error message
+/// naming the supported set.
 inline std::string buffer_kinds_joined() {
     std::string s;
     for (std::size_t i = 0; i < sizeof(kBufferKinds) / sizeof(kBufferKinds[0]); ++i) {
@@ -395,15 +388,15 @@ inline constexpr const char* const kManifestFormats[] = { "ptx", "cubin", "fatbi
 // themselves, so a caller never supplies it (and may not consolidate that name).
 inline constexpr const char* const kFinishedCounter = "finished_count";
 
-// Is ``format`` one of the canonical schema-v1 manifest-entry artifact formats?
+/// Is ``format`` one of the canonical schema-v1 manifest-entry artifact formats?
 inline bool is_valid_manifest_format(const std::string& format) {
     for (const char* f : kManifestFormats)
         if (format == f) return true;
     return false;
 }
 
-// A human-readable "ptx, cubin, fatbin, host" rendering of ``kManifestFormats``, for an
-// error message naming the supported set.
+/// A human-readable "ptx, cubin, fatbin, host" rendering of ``kManifestFormats``, for an
+/// error message naming the supported set.
 inline std::string manifest_formats_joined() {
     std::string s;
     for (std::size_t i = 0;

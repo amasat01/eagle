@@ -50,6 +50,7 @@
 namespace eagle {
 namespace events {
 
+/** @brief Signed 64-bit index and count type. */
 using idx_t = std::int64_t;
 
 /** @brief Per-sample event status (the ``event_status`` plane, int8). */
@@ -302,6 +303,7 @@ int refineLoop(Evaluate&& evaluate, Update&& update, Pending&& pending) {
 #ifdef __CUDACC__
 namespace device {
 
+/** @brief One thread per sample: apply the refinement step `op` (a `kOp*` code from kOpClassify to kOpCommit) to that sample. */
 template <class T>
 __global__ void refineKernel(EventPlanes<T> p, std::uint32_t op) {
     const idx_t i = static_cast<idx_t>(blockIdx.x) * blockDim.x + threadIdx.x;

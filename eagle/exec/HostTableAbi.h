@@ -25,7 +25,7 @@ extern "C" {
     6 /* a thread that runs the table has less stack left than its host        \
          bodies need, or its stack could not be measured; nothing ran */
 
-/* A table pointer is never NULL: the entries below do not check it. */
+/** The handle of a built host table: its entry points, called through the inline helpers below. A table pointer is never NULL: the entries do not check it. */
 typedef struct eagle_host_table {
     int (*run)(const struct eagle_host_table*);
     int (*run_range)(
@@ -33,8 +33,8 @@ typedef struct eagle_host_table {
     long long (*range_granule)(const struct eagle_host_table*);
 } eagle_host_table;
 
-/* 0 on success, else an EAGLE_HOST_TABLE_* code. Runs the whole graph once on
- * the calling thread: one thread calls it. Every thread of a team that calls it
+/** Run the whole graph once. Returns 0 on success, else an EAGLE_HOST_TABLE_* code.
+ * It runs on the calling thread: one thread calls it. Every thread of a team that calls it
  * makes a whole run of its own over the same arrays at once, a data race the
  * table does not detect. Each thread that runs host bodies holds the scratch
  * they need; when one cannot reserve it the call returns
@@ -44,8 +44,8 @@ typedef struct eagle_host_table {
  * EAGLE_HOST_TABLE_THREAD_STACK and nothing runs. */
 static inline int eagle_host_table_run(const eagle_host_table* table) { return table->run(table); }
 
-/* 0 on success, else an EAGLE_HOST_TABLE_* code. Runs every node of every stage
- * on the CALLING thread, with that thread's scratch, over the samples
+/** Run every node of every stage over a range of samples. Returns 0 on success,
+ * else an EAGLE_HOST_TABLE_* code. It runs on the CALLING thread, with that thread's scratch, over the samples
  * [base, base + count) only, with no OpenMP construct: several threads may call
  * it at once on disjoint ranges. A thread that cannot reserve the scratch gets
  * EAGLE_HOST_TABLE_NO_SCRATCH and nothing runs; a thread whose stack left
@@ -61,7 +61,7 @@ static inline int eagle_host_table_run_range(
     return table->run_range(table, base, count);
 }
 
-/* The range granule in samples (one cache line of doubles): `base` of a range
+/** The range granule of the table, in samples (one cache line of doubles): `base` of a range
  * must be a multiple of it. Positive, and the same for the whole life of the
  * table. */
 static inline long long eagle_host_table_range_granule(
@@ -70,7 +70,7 @@ static inline long long eagle_host_table_range_granule(
     return table->range_granule(table);
 }
 
-/* The words for a nonzero status. */
+/** The message for the status code `status`: "ok" for zero, else the words that explain the failure. */
 static inline const char* eagle_host_table_message(int status)
 {
     return status == EAGLE_HOST_TABLE_OK ? "ok"

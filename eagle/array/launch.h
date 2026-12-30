@@ -22,12 +22,15 @@
 #include "eagle/array/kernels.h"
 
 namespace eagle::array {
+/// IsFloat for the CUDA `__half`: true.
 template <> struct IsFloat<__half> : std::true_type {};
+/// IsFloat for the CUDA `__nv_bfloat16`: true.
 template <> struct IsFloat<__nv_bfloat16> : std::true_type {};
 }  // namespace eagle::array
 
 namespace eagle::array::device {
 
+/// The device kernel of op `op` on element type `T`: one thread per element, running `body<op, T>`.
 template <Op op, class T>
 __global__ void kernel(Args a)
 {
@@ -35,6 +38,7 @@ __global__ void kernel(Args a)
     if (j < a.n) body<op, T>(a, j);
 }
 
+/// Enqueue op `op` of type `T` over `a.n` elements on `s` (nothing when `a.n` is not positive). Throws std::invalid_argument when `a.n` exceeds the launch grid.
 template <Op op, class T>
 inline void launch(const Args& a, cudaStream_t s)
 {
@@ -114,6 +118,10 @@ __global__ void cumsum_kernel(Args a)
     }
 }
 
+/// Enqueue the inclusive scan of `a.p1` (or, with `Flags`, the compaction of the
+/// indices of its nonzero values) on `s`, zeroing the scratch `a.p2` first.
+/// Throws std::invalid_argument when `a.p2` is null and std::runtime_error when
+/// the scratch memset fails.
 template <class T, bool Flags = false>
 inline void cumsum(const Args& a, cudaStream_t s)
 {
@@ -135,6 +143,7 @@ __global__ void count_kernel(Args a)
         atomicAdd(static_cast<unsigned long long*>(a.p0), static_cast<unsigned long long>(__popc(ballot)));
 }
 
+/// Enqueue the count of the nonzero values of `a.p1` into the int64 cell `a.p0` on `s`, zeroing the cell first. Throws std::runtime_error when the memset fails.
 template <class T>
 inline void count(const Args& a, cudaStream_t s)
 {

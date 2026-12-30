@@ -102,10 +102,12 @@ extern "C" {
 
 /* ---- version ------------------------------------------------------------- */
 
+/** The major version of this door; a caller names it in ``eg_ctx_settings.abi_major``. */
 #define EG_DOOR_VERSION_MAJOR 11u
 
 /* ---- status: one value per refusal kind ---------------------------------- */
 
+/** The result of every door call: EG_OK, or one of the three refusal kinds below. */
 typedef int32_t eg_status;
 /** Done. */
 #define EG_OK 0
@@ -149,12 +151,14 @@ typedef int32_t eg_reduce_policy;
 #define EG_REDUCE_COMPENSATED 0 /**< compensated, canonical order (the default) */
 #define EG_REDUCE_FIXED 1       /**< plain sum in a fixed leaf order */
 
+/** How a recorded runner reverses its steps (``eg_runner_desc.steps_reverse``). */
 typedef int32_t eg_steps_reverse;
-#define EG_STEPS_REVERSE_PER_STEP 0
-#define EG_STEPS_REVERSE_FUSED 1
+#define EG_STEPS_REVERSE_PER_STEP 0 /**< one reverse call per recorded step */
+#define EG_STEPS_REVERSE_FUSED 1    /**< one K-step reverse call per window of K steps (needs EG_RUN_RECORD) */
 #define EG_STEPS_REVERSE_AUTO 2 /**< FUSED or PER_STEP, chosen at eg_runner_new from the unit's measured table; the choice is
                                      reported by eg_runner_figures */
 
+/** How a runner treats the step at which a sample stops (``eg_runner_desc.events``). */
 typedef int32_t eg_events;
 #define EG_EVENTS_STEP 0   /**< a sample stops at the step its mask was set */
 #define EG_EVENTS_REFINE 1 /**< locate each stop inside its stop step; a plain run takes exactly the derived units
@@ -171,6 +175,7 @@ typedef int32_t eg_events;
 #define EG_EVENT_GRAZE 4    /**< a tangent crossing: the event time is not differentiable */
 #define EG_EVENT_TWO 5      /**< two guards cross inside the tolerance in one step */
 
+/** What a refine run does with a sample that has no crossing in its stop step. */
 typedef int32_t eg_no_event;
 #define EG_NO_EVENT_REFUSE 0 /**< a sample with no crossing in its stop step is refused */
 #define EG_NO_EVENT_ZERO 1   /**< its stop stays the stepped one */
@@ -184,11 +189,12 @@ typedef int32_t eg_run_mode;
 #define EG_MODE_RECORD 4    /**< a run of an EG_RUN_RECORD runner (host or device): the recording forward */
 #define EG_MODE_REFINE 5    /**< a run with events REFINE (host or device): the forward and the refine pass */
 
+/** The kind of a recorded conditional (``eg_cond_desc.kind``). */
 typedef int32_t eg_cond_kind;
-#define EG_COND_IF 0
-#define EG_COND_IF_ELSE 1
-#define EG_COND_WHILE 2
-#define EG_COND_SWITCH 3
+#define EG_COND_IF 0      /**< one arm, taken when the test holds */
+#define EG_COND_IF_ELSE 1 /**< two arms: the first when the test holds, the second otherwise (needs EG_CAP_COND_IF_ELSE) */
+#define EG_COND_WHILE 2   /**< a loop whose body repeats while the test holds */
+#define EG_COND_SWITCH 3  /**< ``n_arms`` arms, the one ``cell[cell_index]`` names is taken (needs EG_CAP_COND_SWITCH) */
 
 /** Capability bits (``eg_ctx_info.capabilities``). */
 #define EG_CAP_HOST (UINT64_C(1) << 0)
@@ -200,13 +206,13 @@ typedef int32_t eg_cond_kind;
 
 /** INPUT to ``eg_unit_load``. */
 struct eg_unit_load_desc {
-    uint32_t struct_size;
+    uint32_t struct_size;  /**< ``sizeof`` of this struct as the caller built it; any other value is refused */
     uint32_t flags;                 /**< none defined: must be 0 */
     const char* path;               /**< the unit library */
     const struct eg_unit_ref* unit; /**< which unit of the library, by name + digest */
     eg_unit* const* deps;           /**< already-loaded units its stages name */
-    int32_t n_deps;
-    int32_t reserved0;
+    int32_t n_deps;  /**< entries of ``deps`` */
+    int32_t reserved0;  /**< reserved: 0 on input, written 0 on output */
 };
 
 /** Settings flags. */
@@ -215,7 +221,7 @@ struct eg_unit_load_desc {
 /** INPUT to ``eg_ctx_new``. Zero-filled with ``struct_size`` and ``abi_major``
  * set, it is a host-only context. */
 struct eg_ctx_settings {
-    uint32_t struct_size;
+    uint32_t struct_size;  /**< ``sizeof`` of this struct as the caller built it; any other value is refused */
     uint32_t flags;        /**< EG_CTX_* */
     uint32_t abi_major;    /**< EG_DOOR_VERSION_MAJOR the caller was built for */
     int32_t device; /**< With EG_CTX_DEVICE: the driver ordinal, >= 0, of the
@@ -233,11 +239,11 @@ struct eg_ctx_settings {
 
 /** OUTPUT of ``eg_ctx_info``. */
 struct eg_ctx_info {
-    uint32_t struct_size;
+    uint32_t struct_size;  /**< ``sizeof`` of this struct as the caller built it; any other value is refused */
     uint32_t abi_major; /**< EG_DOOR_VERSION_MAJOR of the library that made the
                            context */
     int32_t device;          /**< the driver ordinal of the device this context was made on; -1 host only */
-    int32_t reserved0;
+    int32_t reserved0;  /**< reserved: written 0 */
     uint64_t capabilities;   /**< EG_CAP_* */
     int32_t host_threads;    /**< threads a host launch of this context uses now */
     int32_t device_type; /**< DLPack device type of ``device``: kDLCPU (1) when
@@ -249,7 +255,7 @@ struct eg_ctx_info {
     int32_t weight_model;    /**< host: the CPUID display model, 0 with no CPUID class (vendor, family and model all 0: no class key, the built-in row); device: the compute capability minor */
     int32_t weight_row;      /**< the index of the EG_WEIGHT_ROWS row taken, -1 for the built-in row of the target (no row of that class) */
     int32_t member;          /**< the id of this context's member: the value ``eg_plane_desc.device`` takes for a plane on it */
-    int32_t reserved1;
+    int32_t reserved1;  /**< reserved: written 0 */
     const char* platform; /**< EG_PLATFORM_CUDA for a device context,
                              EG_PLATFORM_HOST for a host-only one; a constant
                              string, never NULL, never freed by the caller */
@@ -257,13 +263,13 @@ struct eg_ctx_info {
 
 /** OUTPUT of ``eg_library_info``. */
 struct eg_library_info {
-    uint32_t struct_size;
+    uint32_t struct_size;  /**< ``sizeof`` of this struct as the caller built it; any other value is refused */
     uint32_t abi_major;            /**< the door major this library implements
                                       (EG_DOOR_VERSION_MAJOR; the value ``eg_ctx_info``
                                       reports) */
     int32_t device_type;           /**< DLPack device type of the arrays the library's device member serves: kDLCUDA (2) with the device group,
                                         kDLCPU (1) for a host-only library */
-    int32_t reserved0;
+    int32_t reserved0;  /**< reserved: written 0 */
     const char* name;              /**< what the library calls itself, a constant UTF-8 string: "cuda" with the device group, "cpu" without;
                                         never NULL, never freed by the caller */
 };
@@ -279,10 +285,10 @@ struct eg_library_info {
  *  A unit that reads an index set or a prefix count takes ONE partition, whose [base, base + count) are POSITIONS of
  *  the set (the first entries of its map, or the first samples of a prefix); a launch runs those below the live count. */
 struct eg_plan_desc {
-    uint32_t struct_size;
+    uint32_t struct_size;  /**< ``sizeof`` of this struct as the caller built it; any other value is refused */
     uint32_t flags;               /**< EG_PLAN_SPLIT_EVENLY or 0 */
     eg_unit* unit;                /**< the source unit; its stages ride in its meta */
-    eg_structure structure;
+    eg_structure structure;  /**< how the plan runs, EG_STRUCTURE_* */
     eg_reduce_policy policy;      /**< order of the unit's sums over samples */
     int64_t n_samples;            /**< 0 up to what the unit's holders count, else BAD_REQUEST naming the holder. A device structure counts up to
                                        2^32 - 1. A host structure keeps sample indices in 64 bits, so a unit of 8-byte addresses whose index map is
@@ -307,8 +313,8 @@ typedef int32_t eg_value_kind;
 /** One uniform's number as the caller holds it; the door converts it once to
  * the slot's wire type. */
 typedef union eg_value {
-    int64_t i;
-    double r;
+    int64_t i;  /**< the number for EG_VALUE_INT and EG_VALUE_BOOL */
+    double r;  /**< the number for EG_VALUE_REAL */
 } eg_value;
 
 /** INPUT to ``eg_bind`` and ``eg_reverse``: planes and uniforms by SLOT, the
@@ -329,10 +335,10 @@ typedef union eg_value {
  *  refused by name. A call that fails changes nothing. ``eg_reverse`` takes no
  *  uniforms in its seeds or gradients. */
 struct eg_bind_desc {
-    uint32_t struct_size;
+    uint32_t struct_size;  /**< ``sizeof`` of this struct as the caller built it; any other value is refused */
     uint32_t flags; /**< none defined: must be 0 */
-    int32_t n_planes;
-    int32_t n_uniforms;
+    int32_t n_planes;  /**< entries of ``plane_slots`` and ``planes`` */
+    int32_t n_uniforms;  /**< entries of ``uniform_slots``, ``uniform_kinds`` and ``uniform_values`` */
     const int32_t* plane_slots; /**< n_planes slot indices */
     eg_plane* const* planes; /**< n_planes planes (eagle takes a reference) */
     const int32_t* uniform_slots;       /**< n_uniforms slot indices */
@@ -353,19 +359,19 @@ struct eg_bind_desc {
 
 /** One per-step graph of a runner (``eg_runner_desc.step_graphs``). */
 struct eg_step_graph {
-    uint32_t struct_size;
+    uint32_t struct_size;  /**< ``sizeof`` of this struct as the caller built it; any other value is refused */
     int32_t before_plan;     /**< the index of the plan it runs ahead of, 0 .. n_plans; n_plans: after the last plan. Graphs sharing a position run in array order */
     eg_graph* graph;         /**< the graph to run once per step */
 };
 
 /** INPUT to ``eg_runner_new``. */
 struct eg_runner_desc {
-    uint32_t struct_size;
+    uint32_t struct_size;  /**< ``sizeof`` of this struct as the caller built it; any other value is refused */
     uint32_t flags;                     /**< EG_RUN_* */
     int32_t n_plans;                    /**< plans of one step, launched in order */
-    int32_t n_derived;
+    int32_t n_derived;  /**< entries of ``derived_roles`` and ``derived_units`` */
     eg_plan* const* plans;              /**< bound plans; the first carries the finish mask */
-    const eg_derived_role* derived_roles;
+    const eg_derived_role* derived_roles;  /**< n_derived roles, one per entry of ``derived_units`` */
     eg_unit* const* derived_units;      /**< what EG_RUN_RECORD / EG_EVENTS_REFINE need */
     int64_t max_steps;                  /**< a compacting run stops after ceil(max_steps / every) cadences of ``every`` steps, a
                                              non-compacting K-step run after ceil(max_steps / K) launches, so a sample may take up
@@ -393,9 +399,9 @@ struct eg_runner_desc {
                           threads is BAD_REQUEST. AUTO takes the derived units
                           of FUSED; the K-step vjp is left unused when PER_STEP
                           is chosen */
-    eg_events events;
-    eg_no_event on_no_event;
-    int32_t reserved0;
+    eg_events events;  /**< how a stopping sample is treated, EG_EVENTS_* */
+    eg_no_event on_no_event;  /**< with EG_EVENTS_REFINE: what a sample with no crossing in its stop step does, EG_NO_EVENT_* */
+    int32_t reserved0;  /**< reserved: 0 on input, written 0 on output */
     const struct eg_step_graph*
         step_graphs; /**< per-step work, or NULL with n_step_graphs 0: graphs,
                    each recorded on the runner's own side (a host graph for a
@@ -467,7 +473,7 @@ struct eg_runner_desc {
                    reverse_bitwise. The device reverse runs the graphs' reverse
                    per step, host driven, between the vjp launches. */
     int32_t n_step_graphs;              /**< entries of step_graphs */
-    int32_t reserved1;
+    int32_t reserved1;  /**< reserved: 0 on input, written 0 on output */
 };
 
 /** Report flags. */
@@ -497,22 +503,22 @@ struct eg_runner_desc {
 
 /** OUTPUT of ``eg_run``. */
 struct eg_run_report {
-    uint32_t struct_size;
+    uint32_t struct_size;  /**< ``sizeof`` of this struct as the caller built it; any other value is refused */
     uint32_t flags;          /**< EG_REPORT_* */
-    eg_run_mode mode;
-    int32_t reserved0;
+    eg_run_mode mode;  /**< the launch shape the run took, EG_MODE_* */
+    int32_t reserved0;  /**< reserved: written 0 */
     int64_t n;               /**< samples */
     int64_t finished;        /**< samples whose mask is set at the end */
     int64_t launches;        /**< loop iterations */
     int64_t steps;           /**< steps the loop ran */
-    int64_t compactions;
-    int64_t reorders;
+    int64_t compactions;  /**< times the active set was compacted */
+    int64_t reorders;  /**< times the bound planes were reordered */
     int64_t mapped;          /**< samples launched over, summed over launches */
     double build_s;          /**< one-time capture wall; 0 on host */
     double slot_fill;        /**< with EG_REPORT_SLOT_FILL only: lane-steps run over slots offered, (0, 1] (0 when no slot was offered) */
     int32_t dispatch_policy; /**< with EG_REPORT_DISPATCH: the policy in force
                                 at the end, EG_DISPATCH_POLICY_* */
-    int32_t reserved1;
+    int32_t reserved1;  /**< reserved: written 0 */
     double dispatch_gain;    /**< with EG_REPORT_DISPATCH: the predicted gain of
                                 splitting at the last look only; above 1 the split
                                 wins */
@@ -535,7 +541,7 @@ struct eg_run_report {
 
 /** OUTPUT of ``eg_runner_figures``. ``block``, ``chunk`` and ``grid`` are -1 where the runner has no such launch. */
 struct eg_runner_figures {
-    uint32_t struct_size;
+    uint32_t struct_size;  /**< ``sizeof`` of this struct as the caller built it; any other value is refused */
     uint32_t flags;          /**< none defined */
     eg_run_mode mode;        /**< EG_MODE_HOST for a host runner; a device runner's mode as in ``eg_run_report`` */
     int32_t block;           /**< threads per block of the launch the runner's unit made */
@@ -547,7 +553,7 @@ struct eg_runner_figures {
     int32_t reverse_bitwise; /**< 1 once an ``eg_reverse`` ran: its sums over samples are the canonical compensated pair, bitwise (0 when a step graph's reverse wrote an adjoint a cross-sample scatter-add feeds); 0 before one */
     /* the launch policy's figures; -1 (-1.0) where the runner has none */
     int32_t go;              /**< steps AUTO on the host, after a run: 1 if the policy would launch again, else 0; -1 otherwise (``go``) */
-    int32_t reserved1;
+    int32_t reserved1;  /**< reserved: written 0 */
     double fill;             /**< PERSIST only: the step fill the persist launch was sized for (``fill``) */
     double rate;             /**< steps AUTO on the host: the finishing-rate weight of a compaction the band read (``rate``) */
     int64_t k;               /**< steps AUTO on the host, after a run: the band's steps for the next launch (``k``) */
@@ -574,7 +580,7 @@ struct eg_runner_figures {
  * reported: the driver does not state it.
  */
 struct eg_entry_figures {
-    uint32_t struct_size;
+    uint32_t struct_size;  /**< ``sizeof`` of this struct as the caller built it; any other value is refused */
     uint32_t flags;          /**< EG_ENTRY_* */
     int32_t regs;            /**< registers per thread of the device function */
     int32_t max_threads;     /**< most threads per block of the device function */
@@ -582,12 +588,12 @@ struct eg_entry_figures {
     int32_t local_bytes;     /**< local memory per thread of the device function (spills and stack) */
     int32_t shared_bytes;    /**< static shared memory per block of the device function */
     int32_t const_bytes;     /**< constant memory of the device function */
-    int32_t reserved0;
+    int32_t reserved0;  /**< reserved: written 0 */
 };
 
 /** OUTPUT of ``eg_plan_counters``. */
 struct eg_plan_counters {
-    uint32_t struct_size;
+    uint32_t struct_size;  /**< ``sizeof`` of this struct as the caller built it; any other value is refused */
     uint32_t flags;          /**< none defined: 0 */
     int64_t finished;        /**< the finished counter's value, -1 when the unit has none */
     int64_t steps;           /**< the steps word's value, -1 when the unit has none */
@@ -607,21 +613,21 @@ struct eg_plan_counters {
  *  and its value is NaN, as the reduction without ``index`` returns there. The
  * result does not depend on the thread count. */
 struct eg_reduce_desc {
-    uint32_t struct_size;
+    uint32_t struct_size;  /**< ``sizeof`` of this struct as the caller built it; any other value is refused */
     uint32_t flags;          /**< EG_REDUCE_PAIR */
-    eg_plane* in;
-    eg_plane* out;
+    eg_plane* in;  /**< the plane folded, (columns, n) samples-last */
+    eg_plane* out;  /**< the result, one element per column */
     eg_plane* comp;          /**< compensation companion, or NULL */
-    eg_reduce_op op;
-    eg_reduce_policy policy;
+    eg_reduce_op op;  /**< how the samples are folded, EG_REDUCE_* */
+    eg_reduce_policy policy;  /**< the order of a sum, EG_REDUCE_COMPENSATED or EG_REDUCE_FIXED */
     eg_plane* index;         /**< the index of the winning sample per column (int32), or NULL */
 };
 
 /** What ``eg_scan`` folds: the running sum, minimum or maximum. */
 typedef int32_t eg_scan_op;
-#define EG_SCAN_SUM 0
-#define EG_SCAN_MIN 1
-#define EG_SCAN_MAX 2
+#define EG_SCAN_SUM 0 /**< running sum */
+#define EG_SCAN_MIN 1 /**< running minimum */
+#define EG_SCAN_MAX 2 /**< running maximum */
 
 /** Scan flags. */
 #define EG_SCAN_EXCLUSIVE (1u << 0) /**< ``out[i]`` folds ``in[0..i-1]``; ``out[0]`` is the identity of ``op`` */
@@ -638,34 +644,34 @@ typedef int32_t eg_scan_op;
  * legal for EG_SCAN_MIN and EG_SCAN_MAX only, and does not depend on the thread
  * count. */
 struct eg_scan_desc {
-    uint32_t struct_size;
+    uint32_t struct_size;  /**< ``sizeof`` of this struct as the caller built it; any other value is refused */
     uint32_t flags;          /**< EG_SCAN_EXCLUSIVE */
-    eg_plane* in;
-    eg_plane* out;
-    eg_scan_op op;
-    int32_t reserved0;
+    eg_plane* in;  /**< the plane scanned */
+    eg_plane* out;  /**< the running fold of ``in``, same extent */
+    eg_scan_op op;  /**< what is folded, EG_SCAN_* */
+    int32_t reserved0;  /**< reserved: 0 on input, written 0 on output */
     eg_plane* index; /**< the running winner's index (int32), or NULL */
 };
 
 /** INPUT to ``eg_compact``: ``keep`` is a bool plane of n bytes, ``kept`` n 32-bit indices (int32 or uint32), ``count`` a
  *  one-element uint32 plane. */
 struct eg_compact_desc {
-    uint32_t struct_size;
+    uint32_t struct_size;  /**< ``sizeof`` of this struct as the caller built it; any other value is refused */
     uint32_t flags;          /**< none defined: 0 */
-    eg_plane* keep;
-    eg_plane* kept;
-    eg_plane* count;
+    eg_plane* keep;  /**< a bool plane of n bytes: the samples to keep */
+    eg_plane* kept;  /**< receives the indices of the kept samples, in order (int32 or uint32) */
+    eg_plane* count;  /**< receives the number of kept samples (one uint32 element) */
 };
 
 /** INPUT to ``eg_order_by_key``: ``keys`` is an integer plane of n samples (8 to
  * 64 bits), ``order`` n 32-bit indices (int32 or uint32), ``starts`` ``bound +
  * 1`` 32-bit indices of the same type as ``order``. */
 struct eg_order_desc {
-    uint32_t struct_size;
+    uint32_t struct_size;  /**< ``sizeof`` of this struct as the caller built it; any other value is refused */
     uint32_t flags; /**< none defined: 0 */
-    eg_plane* keys;
-    eg_plane* order;
-    eg_plane* starts;
+    eg_plane* keys;  /**< an integer plane of n samples, each key in [0, ``bound``) */
+    eg_plane* order;  /**< receives the stable sort permutation: n 32-bit indices */
+    eg_plane* starts;  /**< receives where each key's run begins in ``order``: ``bound`` + 1 indices of the type of ``order`` */
     int64_t bound; /**< K: every key lies in [0, K) */
 };
 
@@ -674,12 +680,12 @@ struct eg_order_desc {
  * (rows..., n) samples-last, moves every row by the same order. ``order`` is an
  * int32 or uint32 plane of n indices. */
 struct eg_reorder_desc {
-    uint32_t struct_size;
+    uint32_t struct_size;  /**< ``sizeof`` of this struct as the caller built it; any other value is refused */
     uint32_t flags; /**< none defined: 0 */
-    uint32_t n_planes;
-    uint32_t reserved0;
-    eg_plane* const* planes;
-    eg_plane* order;
+    uint32_t n_planes;  /**< entries of ``planes``, 1 or more */
+    uint32_t reserved0;  /**< reserved: 0 on input, written 0 on output */
+    eg_plane* const* planes;  /**< the planes moved in place, each by the same ``order`` */
+    eg_plane* order;  /**< the permutation: n 32-bit indices; afterwards ``p[j]`` holds what ``p[order[j]]`` held */
 };
 
 /** ``eg_cond_desc.flags``: IF, IF_ELSE and WHILE test the cell for zero instead of non-zero. SWITCH refuses it. */
@@ -713,9 +719,9 @@ struct eg_reorder_desc {
  * counter for each iteration it rebuilds, restoring the final count; only an
  * outermost loop's counter) and refuses one holding a ``brk``, by name. */
 struct eg_cond_desc {
-    uint32_t struct_size;
+    uint32_t struct_size;  /**< ``sizeof`` of this struct as the caller built it; any other value is refused */
     uint32_t flags;          /**< EG_COND_NEGATE, or 0 */
-    eg_cond_kind kind;
+    eg_cond_kind kind;  /**< EG_COND_* */
     int32_t n_arms;          /**< SWITCH only: arm count */
     eg_plane* cell;          /**< a one-dimensional int32 or uint32 plane (a mask reduction or a kernel writes uint32): truth, or the arm index;
                                   NULL only for a WHILE that has a ``limit`` or a ``brk`` */
@@ -736,22 +742,22 @@ struct eg_cond_desc {
 /** OUTPUT of ``eg_device_props`` (device group): the driver's raw facts of one device and the roofline figures derived
  *  from them (peak rates and ridge points: the figures the dispatch rule reads). */
 struct eg_device_props {
-    uint32_t struct_size;
-    int32_t cc_major, cc_minor;
-    int32_t sm_count, warp_size;
+    uint32_t struct_size;  /**< ``sizeof`` of this struct as the caller built it; any other value is refused */
+    int32_t cc_major, cc_minor;  /**< compute capability major and minor */
+    int32_t sm_count, warp_size;  /**< multiprocessors, and threads per warp */
     int32_t regs_per_sm, regs_per_block;     /**< 32-bit registers */
-    int32_t reserved0;
+    int32_t reserved0;  /**< reserved: written 0 */
     int64_t shared_mem_per_block, shared_mem_per_sm; /**< bytes */
     char name[256];                          /**< the driver's device name, NUL-terminated */
     int32_t clock_rate_khz;                  /**< core clock */
-    int32_t memory_clock_rate_khz;
-    int32_t memory_bus_width_bits;
-    int32_t reserved1;
+    int32_t memory_clock_rate_khz;  /**< memory clock */
+    int32_t memory_bus_width_bits;  /**< memory bus width */
+    int32_t reserved1;  /**< reserved: written 0 */
     double peak_bytes_per_s;                 /**< 2 x memory clock (Hz) x bus width (bytes) */
     double peak_flops_sp, peak_flops_dp;     /**< SMs x clock (Hz) x FMA lanes per SM x 2; dp = sp / fp64_ratio */
     double fp64_ratio;                       /**< single- to double-precision throughput, by compute capability */
     double ridge_flops_per_byte_sp;          /**< peak_flops_sp / peak_bytes_per_s (0 when no bandwidth is known) */
-    double ridge_flops_per_byte_dp;
+    double ridge_flops_per_byte_dp;  /**< peak_flops_dp / peak_bytes_per_s (0 when no bandwidth is known) */
 };
 
 /* ======================================================================== */
@@ -950,18 +956,18 @@ typedef int32_t eg_mem;
  *  id) when wrapped, and a node whose planes sit on two members is refused by
  *  name with ``eg_copy`` as the way. */
 struct eg_plane_desc {
-    uint32_t struct_size;
+    uint32_t struct_size;  /**< ``sizeof`` of this struct as the caller built it; any other value is refused */
     uint32_t flags;          /**< EG_PLANE_* */
-    eg_mem kind;
-    int32_t ndim;
+    eg_mem kind;  /**< where the plane lives, EG_MEM_* */
+    int32_t ndim;  /**< number of axes, >= 0 */
     uint32_t dtype_code;     /**< DLDataTypeCode: kDLInt 0, kDLUInt 1, kDLFloat 2, kDLBool 6 */
-    uint32_t dtype_bits;
+    uint32_t dtype_bits;  /**< the element width in bits */
     const int64_t* shape;    /**< ndim extents, each >= 0 (ndim 0: one element) */
     int32_t
         device; /**< the member the plane sits on: EG_DEVICE_DEFAULT or a
                    member id as ``eg_ctx_info.member`` reports it. An id the
                    context does not have is refused by name */
-    int32_t reserved0;
+    int32_t reserved0;  /**< reserved: 0 on input, written 0 on output */
 };
 
 /**
@@ -1170,7 +1176,9 @@ eg_status eg_launch_block(eg_ctx* ctx, eg_plan* plan, uint32_t block, uint64_t* 
  * registers and the wave a run launches at once (the smaller of that and the card's width); NOT_WRITTEN for a host plan.
  */
 eg_status eg_plan_partitions(eg_ctx* ctx, const eg_plan* plan, int32_t cap, int64_t* base, int64_t* count, int32_t* n);
+/** The tiles one launch of a host plan runs, written to ``*tiles`` and ``*tile_size`` (see the group text above). */
 eg_status eg_plan_tiles(eg_ctx* ctx, const eg_plan* plan, uint64_t* tiles, uint64_t* tile_size);
+/** The samples a device plan keeps resident, ``*resident``, and the wave a run launches at once, ``*wave`` (see the group text above). */
 eg_status eg_plan_device_capacity(eg_ctx* ctx, const eg_plan* plan, int64_t* resident, int64_t* wave);
 
 /**
@@ -1431,6 +1439,7 @@ eg_status eg_copy(eg_ctx* ctx, eg_plane* src, eg_plane* dst);
 
 /* ---- transforms ---------------------------------------------------------- */
 
+/** Which transform an ``eg_fft`` makes. */
 typedef int32_t eg_fft_kind;
 #define EG_FFT_C2C 0 /**< complex to complex; forward unless EG_FFT_INVERSE */
 #define EG_FFT_R2C 1 /**< real to complex, forward */
@@ -1455,15 +1464,15 @@ typedef int32_t eg_fft_norm;
  * ``shape[axis] / 2 + 1`` bins there (n even: bins 0 and n/2 are real).
  */
 struct eg_fft_desc {
-    uint32_t struct_size;
+    uint32_t struct_size;  /**< ``sizeof`` of this struct as the caller built it; any other value is refused */
     uint32_t flags;          /**< EG_FFT_* */
-    eg_fft_kind kind;
-    eg_fft_norm norm;
+    eg_fft_kind kind;  /**< EG_FFT_C2C, EG_FFT_R2C or EG_FFT_C2R */
+    eg_fft_norm norm;  /**< the scaling, EG_FFT_NORM_* */
     uint32_t dtype_bits;     /**< 32 or 64: the float width of both planes */
     int32_t ndim;            /**< data axes, >= 1 */
     const int64_t* shape;    /**< ndim extents; a transformed axis needs one >= 1 */
     int32_t n_axes;          /**< >= 1 */
-    int32_t reserved0;
+    int32_t reserved0;  /**< reserved: 0 on input, written 0 on output */
     const int32_t* axes;     /**< n_axes distinct axes in [0, ndim) */
 };
 
@@ -1518,10 +1527,10 @@ eg_status eg_fft_free(eg_ctx* ctx, eg_fft* plan);
  * B is stored (n, k) under EG_GEMM_TRANS_B, C is stored (m, n), or (n, m) under EG_GEMM_TRANS_C.
  */
 struct eg_gemm_desc {
-    uint32_t struct_size;
+    uint32_t struct_size;  /**< ``sizeof`` of this struct as the caller built it; any other value is refused */
     uint32_t flags;                /**< EG_GEMM_* */
     uint32_t dtype_bits;           /**< 32 or 64: the float width of the three planes */
-    int32_t reserved0;
+    int32_t reserved0;  /**< reserved: 0 on input, written 0 on output */
     int64_t a_rows, a_cols, b_rows, b_cols, c_rows, c_cols; /**< the stored shapes, each in 1 .. 2^31 - 1 */
 };
 
@@ -1594,13 +1603,13 @@ typedef void (*eg_host_release_fn)(void* user);
 #define EG_ACCESS_READ 1u
 #define EG_ACCESS_WRITE 2u
 
-/** INPUT to ``eg_host_node_new``. */
 /** ``eg_host_node_desc.flags``: the reverse of this node (its ``vjp``) is not bit-reproducible, so every gradient that flows through it
  *  is reported not bitwise by ``eg_graph_reverse`` (``bitwise[k]`` is 0; under EG_REVERSE_STRICT the call is refused naming the node). */
 #define EG_HOST_NODE_NOT_BITWISE (1u << 0)
 
+/** INPUT to ``eg_host_node_new``. */
 struct eg_host_node_desc {
-    uint32_t struct_size;
+    uint32_t struct_size;  /**< ``sizeof`` of this struct as the caller built it; any other value is refused */
     uint32_t flags;               /**< EG_HOST_NODE_NOT_BITWISE, or 0 */
     const char* name;             /**< shown by ``eg_graph_describe`` and in refusals and failures; copied; required, not empty */
     eg_host_fn fn;                /**< required */
@@ -1674,7 +1683,7 @@ eg_status eg_host_call(eg_ctx* ctx, eg_host_node* node, int32_t n_planes, eg_pla
 /** INPUT to ``eg_record_child_graph``: 80 bytes, no implicit padding (LP64, as
  * the layout pin asserts). */
 struct eg_child_graph_desc {
-    uint32_t struct_size;
+    uint32_t struct_size;  /**< ``sizeof`` of this struct as the caller built it; any other value is refused */
     uint32_t flags; /**< EG_CHILD_NOT_BITWISE, EG_CHILD_CONSTANT, or 0 */
     uint64_t graph; /**< a CUgraph another library captured; the door clones it
                        at the call */
@@ -1907,20 +1916,20 @@ eg_status eg_record_wait(eg_ctx* ctx, int32_t n_planes, eg_plane* const* planes)
  * has no identity to check and is refused. Put a kernel and its vjp in one
  * library bundle. */
 struct eg_node_vjp {
-    uint32_t struct_size;
-    int32_t launch;
-    eg_unit* vjp;
+    uint32_t struct_size;  /**< ``sizeof`` of this struct as the caller built it; any other value is refused */
+    int32_t launch;  /**< the 0-based ordinal of the recorded ``eg_launch`` this vjp reverses */
+    eg_unit* vjp;  /**< the vjp unit, of the same library as the launch's unit*/
 };
 
 /** INPUT to ``eg_record_end``. */
 struct eg_record_end_desc {
-    uint32_t struct_size;
+    uint32_t struct_size;  /**< ``sizeof`` of this struct as the caller built it; any other value is refused */
     uint32_t flags;                    /**< EG_RECORD_DIFF, or 0 */
     int32_t n_vjps;                    /**< EG_RECORD_DIFF: one per recorded launch a gradient flows through */
-    int32_t reserved0;
-    const struct eg_node_vjp* vjps;
+    int32_t reserved0;  /**< reserved: 0 on input, written 0 on output */
+    const struct eg_node_vjp* vjps;  /**< n_vjps entries, or NULL */
     int32_t n_constants; /**< EG_RECORD_DIFF: the entries of ``constants`` */
-    int32_t reserved1;
+    int32_t reserved1;  /**< reserved: 0 on input, written 0 on output */
     const int32_t* constants; /**< the launches held constant, see below */
 };
 
@@ -2028,14 +2037,14 @@ eg_status eg_graph_launch(eg_ctx* ctx, eg_graph* graph);
 
 /** INPUT to ``eg_graph_reverse``. Planes are matched by handle, not by slot: graph planes are shared across nodes. */
 struct eg_graph_reverse_desc {
-    uint32_t struct_size;
+    uint32_t struct_size;  /**< ``sizeof`` of this struct as the caller built it; any other value is refused */
     uint32_t flags;                    /**< EG_REVERSE_STRICT, or 0 */
-    int32_t n_seeds;
-    int32_t reserved0;
+    int32_t n_seeds;  /**< entries of ``outputs`` and ``seeds`` */
+    int32_t reserved0;  /**< reserved: 0 on input, written 0 on output */
     eg_plane* const* outputs;          /**< planes written by the graph */
     eg_plane* const* seeds;            /**< dJ/d(outputs[i]), one value per element; an output with no seed has cotangent zero */
-    int32_t n_grads;
-    int32_t reserved1;
+    int32_t n_grads;  /**< entries of ``inputs`` and ``grads`` */
+    int32_t reserved1;  /**< reserved: 0 on input, written 0 on output */
     eg_plane* const* inputs; /**< planes the graph reads, or only adds into,
                                 before anything stores them (their gradient is at
                                 the graph's start); or a float plane the graph
@@ -2049,7 +2058,7 @@ struct eg_graph_reverse_desc {
     int32_t* passes;                   /**< OUT, or NULL: the memory passes the reverse ran in; 1 (a graph has no memory budget) */
     int32_t n_value_grads; /**< the by-value parameters whose gradient is asked,
                               one entry per launch that reads each */
-    int32_t reserved2;
+    int32_t reserved2;  /**< reserved: 0 on input, written 0 on output */
     const int32_t* value_launches; /**< the launch ordinal of entry i, as
                                       ``eg_node_vjp.launch`` counts launches */
     const int32_t* value_slots;    /**< the by-value (uniform) slot of that
@@ -2136,14 +2145,14 @@ typedef int32_t eg_gedge_kind;
 
 /** One node of a graph description. ``planes``, ``access`` and ``slot`` hold ``n_planes`` entries. */
 struct eg_graph_node {
-    uint32_t struct_size;
-    eg_gnode_kind kind;
+    uint32_t struct_size;  /**< ``sizeof`` of this struct, written by the library */
+    eg_gnode_kind kind;  /**< EG_GNODE_* */
     int32_t parent;       /**< the enclosing node: an ARM's COND, a BRANCH's FORK, else the ARM or BRANCH the call was recorded in; -1 at top level */
     int32_t level;        /**< the schedule level: nodes of one level may run at the same time */
     int32_t arm;          /**< ARM: its index; COND: its ``eg_cond_kind``; else -1 */
     int32_t n_planes;     /**< the planes the node reads or writes (a plane bound to two slots appears twice) */
     const char* unit;     /**< LAUNCH: the unit's name; RUN: the first plan's unit name; HOST: the host node's name; else NULL */
-    eg_plane* const* planes;
+    eg_plane* const* planes;  /**< n_planes planes */
     const uint8_t* access;  /**< per plane: 1 read, 2 write, 3 both */
     const int32_t* slot;    /**< per plane: the unit slot of a LAUNCH, else -1 */
     uint32_t cond_flags;    /**< COND: the ``eg_cond_desc.flags`` it was opened with (EG_COND_NEGATE) */
@@ -2157,7 +2166,7 @@ struct eg_graph_node {
     const int32_t* plane_ndim;            /**< per plane: its number of axes */
     const int64_t* const* plane_shape;    /**< per plane: its ``ndim`` extents. A unit's plane is samples-last: its per-sample shape is every axis but the last */
     int32_t side;                         /**< EG_GSIDE_* */
-    int32_t reserved0;
+    int32_t reserved0;  /**< reserved: written 0 */
     int64_t n_samples;                    /**< a LAUNCH or RUN that side HOST runs: the samples of its plan the host runtime covers; else 0 */
 };
 
@@ -2170,29 +2179,29 @@ struct eg_graph_node {
 
 /** One edge of a graph description: ``from`` must finish before ``to`` starts. ``plane`` is NULL for JOIN and ORDER. */
 struct eg_graph_edge {
-    uint32_t struct_size;
-    int32_t from, to;
-    eg_gedge_kind kind;
+    uint32_t struct_size;  /**< ``sizeof`` of this struct, written by the library */
+    int32_t from, to;  /**< node indices: ``from`` finishes before ``to`` starts */
+    eg_gedge_kind kind;  /**< EG_GEDGE_* */
     int32_t from_slot, to_slot;  /**< the unit slots the hazard goes through, -1 for a node that is not a launch */
-    eg_plane* plane;
+    eg_plane* plane;  /**< the plane the hazard is on, or NULL for JOIN and ORDER */
 };
 
 /** OUTPUT of ``eg_graph_describe``. */
 struct eg_graph_description {
-    uint32_t struct_size;
+    uint32_t struct_size;  /**< ``sizeof`` of this struct as the caller built it; any other value is refused */
     uint32_t flags; /**< EG_RECORD_DIFF when the graph was ended so;
                        EG_DESCRIBE_RECORDING when it describes a recording still
                        open; else 0 */
-    int32_t n_nodes;
-    int32_t reserved0;
+    int32_t n_nodes;  /**< entries of ``nodes`` */
+    int32_t reserved0;  /**< reserved: written 0 */
     const struct eg_graph_node* nodes;     /**< recording order: a node's parent and every edge point to lower indices */
-    int32_t n_edges;
-    int32_t reserved1;
-    const struct eg_graph_edge* edges;
+    int32_t n_edges;  /**< entries of ``edges`` */
+    int32_t reserved1;  /**< reserved: written 0 */
+    const struct eg_graph_edge* edges;  /**< n_edges edges */
     int32_t n_levels; /**< 0 for an empty graph, else the highest ``level`` plus
                          one; -1 for a recording still open, whose nodes then
                          all have ``level`` -1 */
-    int32_t reserved2;
+    int32_t reserved2;  /**< reserved: written 0 */
 };
 
 /**
@@ -2249,7 +2258,9 @@ eg_status eg_graph_member_nodes(eg_ctx* ctx, const eg_graph* graph, const char* 
  * NULL, freed or foreign graph and a NULL answer pointer.
  */
 eg_status eg_graph_node_toggleable(eg_ctx* ctx, const eg_graph* graph, int32_t node, int32_t* toggleable);
+/** Whether graph node ``node`` is switched on, written to ``*on`` (see the group text above for what is switchable). */
 eg_status eg_graph_node_enabled(eg_ctx* ctx, const eg_graph* graph, int32_t node, int32_t* on);
+/** Switch graph node ``node`` on (``on`` non-zero) or off (0); a switched-off node is skipped by every later replay. */
 eg_status eg_graph_node_enable(eg_ctx* ctx, eg_graph* graph, int32_t node, int32_t on);
 
 /**
@@ -2303,6 +2314,7 @@ eg_status eg_graph_node_enable(eg_ctx* ctx, eg_graph* graph, int32_t node, int32
  * freed or foreign graph, a NULL answer pointer, the other side's graph).
  */
 eg_status eg_graph_host_table(eg_ctx* ctx, eg_graph* graph, const void** table);
+/** The CUDA graph of a device graph, written to ``*handle`` (see the group text above for ownership and refusals). */
 eg_status eg_graph_driver_graph(eg_ctx* ctx, const eg_graph* graph, uint64_t* handle);
 
 /** Free a graph. NULL-safe. */

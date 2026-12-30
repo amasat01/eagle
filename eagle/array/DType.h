@@ -21,6 +21,11 @@
 
 namespace eagle::array {
 
+/// The element types of an Array, with stable numeric codes (the order below). The
+/// first kComputeDTypes (codes 0 to 9) are the types ops run on; the others
+/// (int8, int16, uint16, emulated, emulated_partial) are storage only.
+/// EmulatedPartial is the 16-byte partial sum of the emulated precision and is
+/// never a user dtype.
 enum class DType : std::uint8_t {
     Bool = 0, U8 = 1, I32 = 2, U32 = 3, I64 = 4, U64 = 5, F32 = 6, F64 = 7,
     F16 = 8, BF16 = 9, I8 = 10, I16 = 11, U16 = 12, Emulated = 13,
@@ -41,19 +46,29 @@ inline constexpr const char* kTypestr[kDTypeCount] = { "|b1", "|u1", "<i4", "<u4
 /// Buffer-protocol format characters (``struct`` module spelling; bfloat16 has none: ``H``; emulated shows its 8-byte cell word: ``Q``).
 inline constexpr char kFormat[kDTypeCount] = { '?', 'B', 'i', 'I', 'q', 'Q', 'f', 'd', 'e', 'H', 'b', 'h', 'H', 'Q', 'Q' };
 
+/// The size in bytes of one element of `d`.
 inline constexpr std::size_t itemsize(DType d) { return kItemsize[static_cast<int>(d)]; }
+/// The canonical name of `d`, for example "float64".
 inline constexpr const char* name(DType d) { return kName[static_cast<int>(d)]; }
+/// The one-letter kind of `d` in the array-interface convention: 'b' bool, 'u' unsigned, 'i' signed, 'f' float, 'V' opaque.
 inline constexpr char kind(DType d) { return kKind[static_cast<int>(d)]; }
+/// Whether `d` is a floating-point type (float16, bfloat16, float32, float64).
 inline constexpr bool is_float(DType d) { return kind(d) == 'f'; }
+/// Whether `d` is a signed integer type.
 inline constexpr bool is_signed_int(DType d) { return d == DType::I32 || d == DType::I64 || d == DType::I8 || d == DType::I16; }
+/// Whether ops run on `d` (its code is below kComputeDTypes).
 inline constexpr bool is_compute(DType d) { return static_cast<int>(d) < kComputeDTypes; }
 
+/// The DType with numeric `code`. Throws std::invalid_argument for a code outside [0, kDTypeCount).
 inline DType from_code(int code)
 {
     if (code < 0 || code >= kDTypeCount) throw std::invalid_argument("eagle dtype code " + std::to_string(code) + " is unknown");
     return static_cast<DType>(code);
 }
 
+/// The DType named `s`: a canonical name, or one of the aliases float, double,
+/// float_ (float64), int, int_ (int64), bool_ (bool) and half (float16).
+/// Throws std::invalid_argument for any other name.
 inline DType from_name(const std::string& s)
 {
     for (int i = 0; i < kDTypeCount; ++i)

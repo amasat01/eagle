@@ -72,6 +72,7 @@ struct LaunchDevice {
 /** @brief Scheduler partitions and FP32 lanes per SM, where they differ from 4 x 32. */
 struct SmLayout { int partitions; int lanes; };
 
+/** @brief The SmLayout of compute capability `ccMajor`.`ccMinor`: 2 partitions of 64 lanes (6.0), 4 of 64 (7.0, 7.2, 7.5, 8.0), else 4 of 128. */
 inline constexpr SmLayout smLayout(int ccMajor, int ccMinor) {
     if (ccMajor == 6 && ccMinor == 0) return { 2, 64 };
     if ((ccMajor == 7 && (ccMinor == 0 || ccMinor == 2 || ccMinor == 5)) || (ccMajor == 8 && ccMinor == 0))

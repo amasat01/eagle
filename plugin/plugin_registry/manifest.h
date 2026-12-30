@@ -29,6 +29,7 @@
 namespace eagle {
 namespace plugin {
 
+/// One plugin entry of a manifest: its id, injection order, enabled flag, and the artifact and sidecar file names (relative to the manifest's directory) with the artifact format (`ptx`, `cubin`, `fatbin` or `host`).
 struct ManifestEntry {
     std::string id;
     int order = 0;
@@ -38,6 +39,11 @@ struct ManifestEntry {
     std::string format;     // "ptx" | "cubin" | "fatbin" | "host"
 };
 
+/// A parsed plugin manifest: its directory, binary-ABI tag, schema version, plugin
+/// family (`vector`, `pure` or `graph_block`), the schema-2 execution axis
+/// (`exec_targets`, `exec_access`, `exec_op`, each with a flag recording whether
+/// the key was present, since absence and an empty value differ), and the plugin
+/// entries in declared (injection) order.
 struct Manifest {
     std::string dir;                      // manifest's directory (trailing '/')
     std::string aether_abi;                 // binary-ABI tag (empty if absent)
@@ -72,30 +78,37 @@ inline constexpr const char* const kExecAccessClasses[] = {
 };
 inline constexpr const char* const kExecOps[] = { "land", "max", "sum", "times" };
 
+/// The `n` strings of `v` joined with ", ".
 inline std::string _joined(const char* const* v, std::size_t n) {
     std::string s;
     for (std::size_t i = 0; i < n; ++i) { if (i) s += ", "; s += v[i]; }
     return s;
 }
+/// The valid `exec_targets` values rendered for an error message.
 inline std::string exec_targets_joined() { return _joined(kExecTargets, 2); }
+/// The valid `exec_access` classes rendered for an error message.
 inline std::string exec_access_classes_joined() { return _joined(kExecAccessClasses, 4); }
+/// The valid `exec_op` values rendered for an error message.
 inline std::string exec_ops_joined() { return _joined(kExecOps, 4); }
 
+/// Whether `t` is a valid `exec_targets` value (`device` or `host`).
 inline bool is_valid_exec_target(const std::string& t) {
     for (const char* v : kExecTargets) if (t == v) return true;
     return false;
 }
+/// Whether `a` is a valid `exec_access` class.
 inline bool is_valid_exec_access(const std::string& a) {
     for (const char* v : kExecAccessClasses) if (a == v) return true;
     return false;
 }
+/// Whether `o` is a valid `exec_op` value.
 inline bool is_valid_exec_op(const std::string& o) {
     for (const char* v : kExecOps) if (o == v) return true;
     return false;
 }
 
-// The bool that follows ``"key":`` (bounded to its value token so a later key's
-// value cannot leak in).
+/// The bool that follows ``"key":`` (bounded to its value token so a later key's
+/// value cannot leak in).
 inline bool _bool_value(const std::string& s, const std::string& key) {
     auto k = s.find("\"" + key + "\"");
     if (k == std::string::npos) throw std::runtime_error("manifest missing key: " + key);
@@ -105,7 +118,7 @@ inline bool _bool_value(const std::string& s, const std::string& key) {
     return val.find("true") != std::string::npos;
 }
 
-// The integer that follows ``"key":`` (atoi stops at the first non-digit).
+/// The integer that follows ``"key":`` (atoi stops at the first non-digit).
 inline int _int_value(const std::string& s, const std::string& key) {
     auto k = s.find("\"" + key + "\"");
     if (k == std::string::npos) throw std::runtime_error("manifest missing key: " + key);
@@ -113,6 +126,10 @@ inline int _int_value(const std::string& s, const std::string& key) {
     return std::atoi(s.c_str() + c);
 }
 
+/// Read the manifest file at `path` into a Manifest. This is a scanner over the
+/// strict manifest document and does not validate it; see validate_manifest_formats
+/// and validate_execution_axis. Throws std::runtime_error when the file cannot be
+/// opened or a required key is missing.
 inline Manifest parse_manifest(const std::string& path) {
     const std::string s = _slurp(path);
     Manifest m;
@@ -193,27 +210,13 @@ inline Manifest parse_manifest(const std::string& path) {
     return m;
 }
 
-// ---------------------------------------------------------------------------
-// The schema-v2 EXECUTION AXIS gate
-// ---------------------------------------------------------------------------
-// Shared by BOTH registries, exactly like ``validate_manifest_formats`` above, and
-// for the same reason: a check with two spellings is a check that drifts.
-//
-// The rules, and the WHY of each:
-//   * the ``schema_version`` and the ``aether_abi`` tag must AGREE ("v1
-//     loaders refuse v2 plugins and vice versa"). A v1-tagged document stamped
-//     schema 2 would be read as partitionable while its artifacts take no triple.
-//   * schema v1 must carry NONE of the execution keys — the legacy bridge is
-//     whole-view/single-device BY THE AXIS'S ABSENCE, so a v1 document naming one
-//     is a strict-key violation, never a silent upgrade.
-//   * schema v2 REQUIRES ``exec_targets`` + ``exec_access``: legality is DERIVED
-//     from the declaration and never guessed, so absence is a load refusal,
-//     not a default.
-//   * ``exec_op`` is required IFF ``exec_access == "mapreduce"`` and forbidden
-//     otherwise (L3's ``mapreduce(op)`` is the only class with a combine).
-//
-// Message shapes mirror raptor's ``check_execution_axis`` leading clauses, which is
-// what keeps the C++ and Python refusals recognisably the same rule.
+/// Check the schema-2 execution axis of a manifest, for both registries.
+/// Rules: the schema version and the binary-ABI tag must agree; a schema 1
+/// manifest carries none of the execution keys; a schema 2 manifest requires
+/// `exec_targets` and `exec_access`; `exec_op` is required exactly when
+/// `exec_access` is `mapreduce` and forbidden otherwise. Each value must be in the
+/// vocabulary. `what` names the manifest in the message. Throws
+/// std::runtime_error naming the broken rule.
 inline void validate_execution_axis(const Manifest& m, const std::string& what) {
     const int version = (m.schema_version == 0) ? 1 : m.schema_version;
     if (!m.aether_abi.empty()) {
@@ -275,16 +278,12 @@ inline void validate_execution_axis(const Manifest& m, const std::string& what) 
             "supported reduction op (supported: " + exec_ops_joined() + ")");
 }
 
-// Validate every declared entry's ``format`` against the canonical schema-v1
-// vocabulary (plugin/roles.h ``kManifestFormats`` — matches the producer of
-// record, the code generator's bundling). ``format`` is a schema DISCRIMINANT
-// it selects HOW the registry must load the artifact bytes a manifest
-// entry names, so an unrecognized value must be refused rather than handed to
-// ``cuModuleLoadData`` (or dlopen'd) as though it were a known container. Shared
-// by both registries (mirrors ``validate_sidecar``'s "one check, not N" property):
-// called over every entry BEFORE any sidecar parse / module load, so a bad
-// manifest fails fast with no partial load — the manifest-level twin of the
-// duplicate-id structural check both registries already run at this point.
+/// Check a manifest's entries before any sidecar is parsed or module loaded, for
+/// both registries, so a bad manifest fails with nothing loaded. Refuses a
+/// manifest that carries a `blocks[]` section, a `host` format
+/// entry when `host` is false (it belongs to the host registry), and any format
+/// outside plugin/roles.h `kManifestFormats`. Throws std::runtime_error naming
+/// the entry.
 inline void validate_manifest_formats(const Manifest& m, bool host = false) {
     // The orphaned-blocks guard: a "blocks[]" section is graph-block machinery
     // reachable ONLY under pattern "graph_block" — and the pattern gate already

@@ -23,6 +23,7 @@ namespace door {
 inline bool reads_role(std::int32_t r) {
     return r == EG_ROLE_PLANE_IN || r == EG_ROLE_LOOKUP || r == EG_ROLE_WIDE_IN;
 }
+/** @brief Whether a slot of role @p r is written by its unit (MUTABLE counts as a write). */
 inline bool writes_role(std::int32_t r) { return r == EG_ROLE_MUTABLE || r == EG_ROLE_PLANE_OUT || r == EG_ROLE_OUT; }
 
 /** @brief Whether a launch of @p u marks samples in its slot @p slot: the mask its finish record names, or, for a SEGMENTED group, a
@@ -36,15 +37,15 @@ int slot_access(const eg_unit_s& u, std::size_t slot);
  * check that needs no driver has passed: the planes are live handles of the
  *  context, each declared once, the reverse's members consistent with them. */
 struct ChildGraph {
-    std::string name;
-    std::uint32_t flags = 0;
+    std::string name;  ///< the node's name in descriptions and refusals
+    std::uint32_t flags = 0;  ///< ``eg_child_graph_desc.flags`` (EG_CHILD_*)
     std::uint64_t graph = 0,
                   vjp
         = 0; ///< the driver graphs the caller captured, still to be cloned
-    std::vector<eg_plane_s*> planes;
+    std::vector<eg_plane_s*> planes;  ///< the declared planes, each once
     std::vector<std::uint32_t>
         access; ///< per plane: EG_ACCESS_READ, EG_ACCESS_WRITE or both
-    std::vector<eg_plane_s*> vjp_planes;
+    std::vector<eg_plane_s*> vjp_planes;  ///< the reverse graph's buffers
     std::vector<std::int32_t>
         vjp_of; ///< per reverse buffer: its forward plane's index in ``planes``
     std::vector<std::uint32_t>
@@ -54,9 +55,9 @@ struct ChildGraph {
 /** @brief A recorded child graph: the request, the clones the door made of its graphs (0: freed, or none) and the instance of the reverse's.
  *  It holds the planes of the request and an entry of the context's table of child graphs until the recording or the graph drops it. */
 struct ChildNode {
-    ChildGraph request;
-    std::uint64_t graph = 0, vjp = 0;
-    std::uint64_t vjp_exec = 0;
+    ChildGraph request;  ///< the request the node was recorded from
+    std::uint64_t graph = 0, vjp = 0;  ///< the door's clones of the forward graph and of the reverse graph, 0: freed or none
+    std::uint64_t vjp_exec = 0;  ///< the instance of the reverse's clone, 0: none
     std::string outside_body;   ///< the kind of its first node that no conditional or loop body holds; empty: none
 };
 /** @brief The words that name child graph @p name in a description, a race and a refusal. */
@@ -79,15 +80,15 @@ struct Node {
         Reorder,
         Child
     } kind              = Launch;
-    eg_plan_s* plan = nullptr;
-    eg_runner_s* runner = nullptr;
-    host::ReduceOp reduce;
+    eg_plan_s* plan = nullptr;  ///< a launch's plan
+    eg_runner_s* runner = nullptr;  ///< a run's runner
+    host::ReduceOp reduce;  ///< a reduce
     host::ScanOp scan;                          ///< a scan
     host::CompactOp compact;                    ///< a compaction
     host::OrderOp order;                        ///< a sort by key
     host::ReorderOp reorder;                    ///< a reorder by an order
-    eg_fft_s* fft = nullptr;
-    eg_gemm_s* gemm = nullptr;
+    eg_fft_s* fft = nullptr;  ///< a transform's plan
+    eg_gemm_s* gemm = nullptr;  ///< a product
     eg_host_node_s* host = nullptr;             ///< a host call's node
     std::vector<eg_plane_s*> hplanes;           ///< a host call's declared planes, in declaration order
     std::vector<std::uint32_t> haccess;         ///< and how each is declared (EG_ACCESS_READ, EG_ACCESS_WRITE or both)
@@ -97,26 +98,26 @@ struct Node {
     eg_plane_s* dst = nullptr;                  ///< a copy's target, a transform's output
     int ordinal = -1;                           ///< the node's ordinal in the recording's shape
     bool enabled = true;                        ///< a replay skips a node switched off (eg_graph_node_enable)
-    eg_cond_kind cond = EG_COND_IF;
-    eg_plane_s* cell = nullptr;
+    eg_cond_kind cond = EG_COND_IF;  ///< a conditional's kind
+    eg_plane_s* cell = nullptr;  ///< the plane the test reads
     std::int64_t cell_index = 0;                ///< the element of ``cell`` the test reads
     eg_plane_s* baseline = nullptr;             ///< the plane the test compares with (null: zero)
-    std::int64_t baseline_index = 0;
+    std::int64_t baseline_index = 0;  ///< the element of ``baseline`` the test reads
     std::size_t want = 0;                       ///< arms the conditional needs
     bool negate = false;                        ///< the conditional tests its cell for zero (EG_COND_NEGATE)
     std::int64_t max_iters = 0;                 ///< WHILE: the most iterations a replay runs; 0: no cap
     eg_plane_s* counter = nullptr;              ///< WHILE: the one-cell plane that receives the iteration index and the completed count
     eg_plane_s* limit = nullptr;                ///< WHILE: the plane whose element ``limit_index`` bounds the iteration count
-    std::int64_t limit_index = 0;
+    std::int64_t limit_index = 0;  ///< the element of ``limit`` read
     eg_plane_s* brk = nullptr;                  ///< WHILE: the plane whose element ``brk_index`` stops the loop once an iteration leaves it non-zero
-    std::int64_t brk_index = 0;
-    std::vector<std::vector<Node>> arms;
+    std::int64_t brk_index = 0;  ///< the element of ``brk`` read and zeroed
+    std::vector<std::vector<Node>> arms;  ///< one node list per arm; a WHILE has one, the body
 };
 
 /** @brief Zeroed bytes, 8-byte aligned: host memory, or (given a context) device memory freed in stream order. */
 struct Bytes {
-    std::vector<std::uint64_t> words;
-    std::shared_ptr<char> dev;
+    std::vector<std::uint64_t> words;  ///< the host bytes, when not on a device
+    std::shared_ptr<char> dev;  ///< the device bytes, freed in stream order; null for host bytes
     explicit Bytes(std::size_t n = 0, Context* on = nullptr)
     {
         if (on == nullptr) {
@@ -156,15 +157,15 @@ struct VjpLink {
 
 /** @brief How a host call's declared plane is seen by its vjp: its index in GraphDiff::planes (-1: untracked, it has no value or adjoint the vjp needs) and its declared access. */
 struct HostArg {
-    int plane = -1;
-    std::uint32_t access = 0;
+    int plane = -1;  ///< the plane's index in GraphDiff::planes, -1: untracked
+    std::uint32_t access = 0;  ///< EG_ACCESS_READ, EG_ACCESS_WRITE or both
     bool real = false;                          ///< a float plane: it has an adjoint
 };
 
 /** @brief One leaf's accesses and what reverses it: a launch has its vjp, the other calls the transposes the door makes at eg_record_end
  *  (a copy and a sum reduce need none). A call with no float plane has no adjoint and is left with no accesses. */
 struct DiffNode {
-    Node::Kind kind = Node::Launch;
+    Node::Kind kind = Node::Launch;  ///< the kind of call it reverses
     eg_plan_s* plan = nullptr;                  ///< a launch
     std::vector<int> reads, writes;             ///< indices in GraphDiff::planes
     std::vector<int> adds; ///< the entries of ``writes`` the leaf only adds
@@ -190,11 +191,11 @@ struct DiffNode {
 
 /** @brief A plane the graph copied just before node ``node`` overwrites it (or reads it in place). */
 struct Snapshot {
-    std::size_t node = 0;
+    std::size_t node = 0;  ///< the index in ``plan.leaves`` of the node that overwrites the plane
     int alias = -1;                             ///< a leaf copy in a windowed WHILE: the entry whose buffer it shares (same body leaf, iteration mod w); else -1
-    int plane = -1;
+    int plane = -1;  ///< the plane's index in GraphDiff::planes
     std::size_t size = 0;                       ///< bytes of the plane
-    Bytes bytes;
+    Bytes bytes;  ///< the copy
 };
 
 /** @brief What the forward keeps of a windowed WHILE: the planes its body writes, copied at the start of every w-th iteration. */
@@ -217,12 +218,12 @@ struct GraphDiff {
     std::vector<TestSave> saved;                ///< per ``plan.tests``: what the last replay's test saw
     std::vector<LoopTape> loops;                ///< per ``plan.loops``
     std::vector<Snapshot> snapshots;            ///< ``node`` is the index in ``plan.leaves``
-    bool launched = false;
+    bool launched = false;  ///< whether the graph has launched since eg_record_end
     /** @brief A plan the graph runs: its bind count at eg_record_end (a launch of the graph refuses a rebound plan) and its
      *  launch count just after the graph's last launch (the reverse refuses a plan launched outside the graph since). */
     struct PlanMark {
-        eg_plan_s* plan = nullptr;
-        std::uint64_t binds = 0, launches = 0;
+        eg_plan_s* plan = nullptr;  ///< the plan the graph runs
+        std::uint64_t binds = 0, launches = 0;  ///< the plan's bind count at eg_record_end, and its launch count just after the graph's last launch
     };
     std::vector<PlanMark> marks;
 };
@@ -245,6 +246,7 @@ void host_vjp_run(Context& ctx, const eg_host_node_s& node, std::int32_t n,
     DLManagedTensorVersioned* const* adjoints_out);
 /** @brief Take / drop the references a recorded node holds (its plans, runner, transform, product, planes and host node). */
 void node_hold(const Node& n);
+/** @brief Drop the references a recorded node holds; the counterpart of node_hold. */
 void node_drop(Context& ctx, const Node& n);
 /** @brief eg_host_call while a device recording is open: the capture ends before the call and the call becomes a step of the graph that eg_graph_launch runs between
  *  that capture and the next; refused NOT_WRITTEN inside a conditional arm, a fork branch or a WHILE (device/Device.cpp). */
@@ -269,28 +271,30 @@ void device_child_reverse(Context& ctx, const ChildNode& child);
 struct StepTape {
     std::vector<Bytes> snapshots;               ///< by GraphDiff::snapshots (an aliased entry has none of its own)
     std::vector<std::vector<Bytes>> ckpt;       ///< by GraphDiff::loops: the buffers of its windows, plane by plane within a window
-    std::vector<TestSave> saved;
+    std::vector<TestSave> saved;  ///< by GraphDiff::saved: the tests the launch saw
     std::vector<Bytes> planes;                  ///< by GraphDiff::planes
 };
 /** @brief Keep what the last launch of step graph @p graph (a DIFF graph) left, into @p out; and put it back before that step's reverse. */
 void step_tape_save(Context& ctx, eg_graph_s* graph, StepTape& out);
+/** @brief Put back what step_tape_save kept, before the reverse of that step. */
 void step_tape_restore(Context& ctx, eg_graph_s* graph, const StepTape& tape);
 /** @brief A plane of a step graph's tape: whether the graph reads it before any node writes it, and whether it writes it. */
 struct StepPlane {
-    eg_plane_s* plane = nullptr;
-    bool input = false, written = false;
+    eg_plane_s* plane = nullptr;  ///< the plane
+    bool input = false, written = false;  ///< whether the graph reads the plane before any node writes it
     std::string unreversed;     ///< a host node or a child graph (its label) that writes the plane and declares no reverse; empty if none
 };
+/** @brief The planes of step graph @p graph with whether each is read before it is written and whether it is written. */
 std::vector<StepPlane> step_graph_planes(Context& ctx, eg_graph_s* graph);
 /** @brief A float plane with a running adjoint (@p adjoint, the plane's element count of floats of the plane's width, in the plane's own sample order). */
 struct StepAdjoint {
-    eg_plane_s* plane = nullptr;
-    char* adjoint = nullptr;
+    eg_plane_s* plane = nullptr;  ///< the plane
+    char* adjoint = nullptr;  ///< its running adjoint
 };
 /** @brief What a step graph's reverse reports: the memory passes it ran in (one per call) and whether every adjoint it wrote is bitwise reproducible. */
 struct StepReverseInfo {
-    std::int32_t passes = 0;
-    bool bitwise = true;
+    std::int32_t passes = 0;  ///< the memory passes the reverse ran in
+    bool bitwise = true;  ///< whether every adjoint it wrote is bitwise reproducible
 };
 /** @brief Reverse the last launch of step graph @p graph over @p states: a plane the graph writes is seeded with its adjoint and gets it REPLACED
  *  by what flows to it through the graph's reads (zero when the graph never reads it first); a plane it only reads gets that ADDED. Planes of
@@ -317,20 +321,23 @@ void diff_allocate(Context& ctx, GraphDiff& diff);
 void leaf_checks(const std::vector<const Node*>& others);
 /** @brief Whether leaf @p leaf ran at the last replay, from the tests the replay saved. */
 bool leaf_ran(const GraphDiff& diff, std::size_t leaf);
+/** @brief Free the tape @p diff, including what diff_allocate made; safe after a refusal of diff_plan or diff_allocate. */
 void diff_free(Context& ctx, GraphDiff& diff);
 /** @brief Refuse a launch of the graph when a plan of @p diff was rebound since eg_record_end; after a launch, @p diff_launched marks it. */
 void diff_check_launch(const GraphDiff& diff);
+/** @brief Mark @p diff as launched, so a later rebinding of its plans is refused by diff_check_launch. */
 void diff_launched(GraphDiff& diff);
 
 }  // namespace door
 }  // namespace eagle
 
+/** @brief The recorded graph behind an ``eg_graph`` handle: its nodes, tape, shape, reference count and the host tables handed out. */
 struct eg_graph_s {
-    std::vector<eagle::door::Node> nodes;
+    std::vector<eagle::door::Node> nodes;  ///< the recorded calls, in order
     std::unique_ptr<eagle::door::GraphDiff> diff;   ///< set when ended with EG_RECORD_DIFF
     eagle::door::GraphShape shape;                  ///< what eg_graph_describe returns
     int refs = 1;                                   ///< the caller's reference plus one per runner that runs it as its step graph
-    bool caller_ref = true;
+    bool caller_ref = true;  ///< whether the caller still holds its reference (counted in ``refs`` until its free drops it)
     mutable std::unique_ptr<eagle::door::DescribeStore> described;   ///< the arrays of the last description
     std::vector<std::shared_ptr<void>> tables;      ///< the host tables handed out (eg_graph_host_table), alive as long as the graph
 };

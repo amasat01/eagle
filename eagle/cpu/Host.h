@@ -26,6 +26,9 @@ inline bool mayOpenTeam()
 #endif
 }
 
+/** @brief Host launch helpers over aether packets: masked packet loads and stores and
+ *  the launch wrappers that run a kernel over samples one packet at a time on
+ *  an OpenMP team. All members are static; see mayOpenTeam for when a team opens. */
 struct Host {
 
     /** @brief Safe scalar packet load — uses masked load for tail packets. */

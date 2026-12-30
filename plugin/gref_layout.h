@@ -62,16 +62,11 @@ namespace plugin {
 inline constexpr std::int32_t kEagleAbiDeviceCPU  = 1;  // kDLCPU
 inline constexpr std::int32_t kEagleAbiDeviceCUDA = 2;  // kDLCUDA
 
-// Mirror of aether::Array<Real, N>::ViewT — i.e. aether::View<double,
-// aether::extents<N, aether::dyn>, aether::layout_stride> (a 40-byte POD).
-//
-// The struct is width-independent: for a
-// contiguous (N_vec, N) buffer the component pitch is N regardless of the
-// vector width N_vec (width only changes in-kernel indexing). What replaced
-// An earlier `nVecs_`/`dimOffset_` pair is now aether's `layout_stride` mapping: ONE
-// dynamic extent (the trailing/batch mode — the sample count) plus one stride
-// per mode. The unused texture fields are simply gone: aether's View has no
-// texture path at all, so there is nothing to leave zero.
+/// Plain-data mirror of a rank-2 (W, N) double view (a 40-byte POD).
+/// The sample count is the one dynamic extent; each mode has a stride. For a
+/// contiguous buffer the component stride is N whatever the vector width W, which
+/// only changes indexing inside the kernel. The device code is a DLPack device
+/// type (kEagleAbiDeviceCPU or kEagleAbiDeviceCUDA).
 struct GRefMirror {
     double*       data_        = nullptr;              // 0  device pointer to the SoA buffer
     std::uint64_t samples_     = 0;                    // 8  extents<N,dyn>'s ONE dynamic extent
@@ -97,14 +92,9 @@ static_assert(offsetof(GRefMirror, deviceId_) == 36, "deviceId_ offset");
 static_assert(std::is_standard_layout<GRefMirror>::value, "GRefMirror layout");
 static_assert(std::is_trivially_copyable<GRefMirror>::value, "GRefMirror POD");
 
-// Mirror of aether::Array<T>::ViewT — aether::View<T, aether::extents<
-// aether::dyn>, aether::layout_stride> (a 32-byte POD): the rank-1 sibling of
-// GRefMirror, one mode instead of two. Used for the per-sample spacecraft
-// scalars (mass/area/cr/cd) and the bool termination mask.
-//
-// This is the mirror that CHANGED SHAPE, not just size: the earlier `HandleT` was a
-// bare device pointer with no extent and no device tag, so the kernel had to
-// be told the sample count some other way. aether's View carries both.
+/// Plain-data mirror of a rank-1 view (a 32-byte POD): one extent, one stride
+/// and a device code. Carries per-sample scalars and the termination mask, so the
+/// kernel knows the sample count without another argument.
 struct ScalarHandle {
     void*         data       = nullptr;              // 0
     std::uint64_t samples    = 0;                    // 8
@@ -124,10 +114,9 @@ static_assert(offsetof(ScalarHandle, deviceId) == 28, "ScalarHandle deviceId off
 static_assert(std::is_standard_layout<ScalarHandle>::value, "ScalarHandle layout");
 static_assert(std::is_trivially_copyable<ScalarHandle>::value, "ScalarHandle POD");
 
-// Mirror of aether::Array<Int>::ViewT: structurally identical to ScalarHandle
-// but kept as a distinct type for an int-valued slot — a pure kernel's
-// `Mutable[int]` state. Naming it apart from the Real/bool ScalarHandle makes
-// the int element type explicit at the call site.
+/// Plain-data mirror of a rank-1 integer view, structurally identical to
+/// ScalarHandle but a distinct type for an integer-valued slot (a pure kernel's
+/// integer `mutable` state).
 struct IntHandle {
     void*         data       = nullptr;
     std::uint64_t samples    = 0;
@@ -146,10 +135,10 @@ static_assert(offsetof(IntHandle, deviceId) == 28, "IntHandle deviceId offset");
 static_assert(std::is_standard_layout<IntHandle>::value, "IntHandle layout");
 static_assert(std::is_trivially_copyable<IntHandle>::value, "IntHandle POD");
 
-// The `dev` argument is EXPLICIT at every call site rather than defaulted: the
-// device registry binds CUDA buffers and the host registry binds plain host
-// ones, and aether refuses a transfer whose Device tag disagrees with the
-// memory — a silently-defaulted tag would be a lie the kernel cannot detect.
+/// Build the mirror of a contiguous (W, N) buffer of `n` samples on device code
+/// `dev`. The device code is explicit at every call site: the device registry
+/// binds device buffers, the host registry host buffers, and the tag must agree
+/// with the memory.
 inline GRefMirror make_gref(double* data, std::uint64_t n, std::int32_t dev) {
     GRefMirror g;
     g.data_ = data;
@@ -162,6 +151,7 @@ inline GRefMirror make_gref(double* data, std::uint64_t n, std::int32_t dev) {
     return g;
 }
 
+/// Build a ScalarHandle over `n` samples at `ptr` (unit stride) on device code `dev`.
 inline ScalarHandle make_handle(void* ptr, std::uint64_t n, std::int32_t dev) {
     ScalarHandle h;
     h.data = ptr;
@@ -171,6 +161,7 @@ inline ScalarHandle make_handle(void* ptr, std::uint64_t n, std::int32_t dev) {
     return h;
 }
 
+/// Build an IntHandle over `n` integers at `ptr` (unit stride) on device code `dev`.
 inline IntHandle make_int_handle(void* ptr, std::uint64_t n, std::int32_t dev) {
     IntHandle h;
     h.data = ptr;
@@ -220,11 +211,10 @@ inline constexpr const char* kEagleLayoutSymbol = "eagle_layout_sizes";
 // How many fields the array carries.
 inline constexpr std::size_t kEagleLayoutFieldCount = 5;
 
-// The int64 partition triple `{base, count, nSamples}` (L2) as it rides the wire —
-// declared here so its size is a MEASURED fact of this build rather than a
-// hand-written 24 in two places. Device fixtures build their `eagle_layout_sizes`
-// export from `sizeof(PartitionTriple)` directly (see
-// tests/fixtures/device_plugin_execv2.cu), so this struct must be device-clean.
+/// The int64 partition triple `{base, count, nSamples}` a version 2 plugin takes
+/// after its role arguments. Declared here so its size is measured by this build;
+/// device fixtures build their layout-size export from `sizeof(PartitionTriple)`,
+/// so the struct is free of host-only types.
 struct PartitionTriple {
     std::int64_t base     = 0;
     std::int64_t count    = 0;

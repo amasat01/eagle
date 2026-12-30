@@ -19,15 +19,15 @@ struct DeviceLoop;  ///< an instantiated graph: one WHILE node over the step
 
 /** @brief A step inside the loop body that runs, on the stream it is given, only while ``*count != *base``. */
 struct LoopGate {
-    std::function<void(std::uint64_t)> run;
-    const unsigned* count;
+    std::function<void(std::uint64_t)> run;  ///< queues the step on the stream it is given
+    const unsigned* count;  ///< the device words compared: the step runs only while ``*count != *base``
     const unsigned* base;
 };
 
 /** @brief A per-sample plane a reorder moves: its device address and element size. */
 struct DevicePlane {
-    void* data;
-    unsigned bytes;
+    void* data;  ///< the plane's device address
+    unsigned bytes;  ///< the size of one element in bytes
 };
 
 /**
@@ -75,7 +75,7 @@ private:
 
 /** @brief An allocation whose free waits for a caller's stream capture to end. It names no stream, so none need outlive it. */
 struct HeldFree {
-    void* data = nullptr;
+    void* data = nullptr;  ///< the allocation to free
     void* after[2] = { nullptr, nullptr };    ///< events marking what the free comes after on the streams that took work when it was asked
 };
 
@@ -278,6 +278,7 @@ void loop_free(DeviceLoop* loop) noexcept;
 
 /** @brief The instantiated graph and its template as the driver's handles (CUgraphExec, CUgraph), for node updates. */
 std::uint64_t loop_exec(const DeviceLoop* loop);
+/** @brief The driver's graph (template) of @p loop; see ``loop_exec`` for the instance. */
 std::uint64_t loop_graph(const DeviceLoop* loop);
 
 /** @brief Instantiate @p loop's template again, after its nodes were changed, and drop the old instance. */
@@ -291,6 +292,7 @@ struct DevicePool;   ///< the streams and events a recording's conditionals and 
 
 /** @brief Make @p streams streams and @p events events; free them with pool_free once the capture has ended. */
 DevicePool* pool_new(unsigned streams, unsigned events);
+/** @brief Free the streams and events of @p pool (NULL is allowed), once the capture has ended. */
 void pool_free(DevicePool* pool) noexcept;
 
 /** @brief Whether @p pool still has @p streams streams and @p events events to hand out. */
@@ -309,9 +311,9 @@ void table_copy_step(std::uint64_t stream, const void* src, std::size_t bytes, v
 
 /** @brief One device-to-host read of read_many. */
 struct ReadItem {
-    void* host;
-    const void* device;
-    std::size_t bytes;
+    void* host;  ///< the host destination
+    const void* device;  ///< the device source
+    std::size_t bytes;  ///< the bytes to read
 };
 
 /** @brief Queue every read of @p items on @p stream and wait once. */

@@ -41,6 +41,8 @@
 
 namespace eagle::array {
 
+/// The array ops, numbered as the backend's cell codes. The operand layout of each
+/// (which of `Args`' fields it reads and writes) is listed in the file header.
 enum class Op : std::uint32_t {
     Add = 9, Fill = 10, Sub = 11, Mul = 12, Max = 13, Eq = 14, Ne = 15, Gt = 16, Where = 17, Clip = 18,
     Arange = 19, Linspace = 20, Take = 21, Cumsum = 22, Scatter = 23, CountNz = 24, FlatNz = 25,
@@ -65,6 +67,7 @@ template <class T> struct Tag { using type = T; };
 /// True for the real types an op treats as floating point: ``float``, ``double`` and the two 16-bit floats
 /// (the device build specialises it for ``__half`` and ``__nv_bfloat16``).
 template <class T> struct IsFloat : std::is_floating_point<T> {};
+/// IsFloat for the host 16-bit float type SmallFloat: true.
 template <int M, int E> struct IsFloat<SmallFloat<M, E>> : std::true_type {};
 template <class T> inline constexpr bool is_float_v = IsFloat<T>::value;
 
@@ -86,6 +89,7 @@ inline decltype(auto) with_type(int dt, F&& f)
     }
 }
 
+/// The larger of `a` and `b`; for floating-point types a NaN operand is returned (as numpy.maximum).
 template <class T> EAGLE_ARRAY_HD inline T maxv(T a, T b)
 {
     if constexpr (is_float_v<T>) {
@@ -95,6 +99,7 @@ template <class T> EAGLE_ARRAY_HD inline T maxv(T a, T b)
     return a < b ? b : a;
 }
 
+/// `x` limited to the closed range [`lo`, `hi`].
 template <class T> EAGLE_ARRAY_HD inline T clipv(T x, T lo, T hi) { return x < lo ? lo : (x > hi ? hi : x); }
 
 /// The scalar parameter ``k`` (0 or 1) of a clip / fill as ``T``.
@@ -173,7 +178,9 @@ inline void check_arch(Op op, int dtype, int cc_major, int cc_minor)
 
 /// Tile size (elements) of the device cumsum and the bytes of zeroed scratch it needs for ``n`` elements.
 inline constexpr std::int64_t kCumsumTile = 1024;
+/// The number of kCumsumTile-element tiles the device cumsum uses for `n` elements.
 EAGLE_ARRAY_HD inline std::int64_t cumsum_tiles(std::int64_t n) { return (n + kCumsumTile - 1) / kCumsumTile; }
+/// The bytes of zeroed scratch the device cumsum needs for `n` elements.
 inline std::size_t cumsum_scratch_bytes(std::int64_t n)
 {
     const std::size_t t = static_cast<std::size_t>(cumsum_tiles(n));

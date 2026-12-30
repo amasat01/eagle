@@ -26,6 +26,9 @@
 namespace eagle {
 namespace plugin {
 
+/// One `arg_spec` entry of a sidecar: a canonical role (the
+/// `kPluginArgRoles` of plugin/roles.h) and the argument name. validate_sidecar rejects a role outside the
+/// set.
 struct ArgEntry {
     // ``role`` is one of the canonical schema-v1 arg-spec roles enumerated in
     // plugin/roles.h (out | vec_in | mat_in | per_sample | lookup | mutable |
@@ -35,20 +38,20 @@ struct ArgEntry {
     std::string name;
 };
 
-// A pure kernel's writable per-sample state (the ``mutable`` role) — the pure output.
-// ``dtype`` picks the by-value ABI: a "vector" / "matrix" Mutable rides the ``(W, N)`` /
-// ``(R*C, N)`` GRef path (like ``out``/``vec_in``/``mat_in``); a "float"/"int" one a flat
-// scalar handle. ``width`` is the SoA row count (1 for a scalar, R*C for a matrix). A
-// "matrix" Mutable's (R, C) is recorded in ``Sidecar::mat_shapes`` (keyed by name).
+/// A pure kernel's writable per-sample state (the `mutable` role). `dtype` picks
+/// the by-value ABI: vector and matrix mutables travel as (W, N) mirrors, float
+/// and int ones as flat scalar handles. `width` is the row count (1 for a scalar,
+/// rows times columns for a matrix); a matrix's shape is recorded in
+/// Sidecar::mat_shapes.
 struct MutableInfo {
     std::string name;
     std::string dtype;  // "float" | "int" | "vector" | "matrix"
     int width = 1;
 };
 
-// A declared read-only buffer (a lookup table or a shared constant). ``count``
-// (== prod(shape)) is the flat element count the registry allocates + uploads at
-// consolidation and binds by value as a flat scalar handle of that many Reals.
+/// A declared read-only buffer (a lookup table or a shared constant). `count`,
+/// the product of its shape, is the flat element count the registry uploads once
+/// and binds by value as a flat scalar handle.
 struct BufferInfo {
     std::string name;
     std::string kind;   // "lookup"
@@ -56,15 +59,10 @@ struct BufferInfo {
     std::size_t count = 0;
 };
 
-// Optional derivative-kernel metadata (an external autodiff tool's output; schema-v1 ADDITIVE field).
-// Present only for a VJP/JVP derivative artifact — GENERATED (``build_vjp``/``build_jvp``)
-// or CUSTOM (``set_custom_vjp``/``set_custom_jvp``); the two are structurally
-// indistinguishable here (one emission path). A primal / ordinary kernel leaves
-// ``present`` false. Phase A is recompute-only: the artifact re-reads its primal inputs,
-// so ``residual_policy`` is always "recompute" and ``residuals`` is empty — a populated
-// ``residuals`` list is a FUTURE schema revision (validate_sidecar rejects it, naming the
-// schema-bump rule). The device / host launch ignores this block entirely: the artifact
-// still runs as an ordinary pure kernel without a loader reading it.
+/// Metadata of a derivative kernel (a VJP or JVP artifact). `present` is false
+/// for any other kernel. The artifact recomputes from its primal inputs, so
+/// `residual_policy` is `recompute` and `residuals` is empty; validate_sidecar
+/// rejects a populated `residuals` list. Launching ignores this block.
 struct Derivative {
     bool present = false;
     std::string kind;             // "vjp" | "jvp"
@@ -74,11 +72,10 @@ struct Derivative {
     bool residuals_populated = false;  // Phase A: always false (residuals == [])
 };
 
-// One ``*_exec`` reference on a ``graph_block`` descriptor:
-// ``{"kind": "kernel", "kernel": "<id>"}``. It names WHICH artifact implements a leg of
-// the block (forward / vjp / jvp) and HOW the reference must be read. The referenced
-// artifact is an ordinary ``pure`` plugin that loads through the normal doors — this is
-// a NAME, never a launch target in itself.
+/// One `*_exec` reference of a `graph_block` descriptor, `{"kind": "kernel",
+/// "kernel": "<id>"}`. It names the artifact that implements a leg of the block
+/// (forward, vjp or jvp) and how the reference reads. It is a name, never a launch
+/// target; the artifact is an ordinary `pure` plugin.
 struct ExecRef {
     bool present = false;
     std::string kind;    // value-strict against roles.h kExecRefKinds
@@ -92,16 +89,9 @@ struct ExecRef {
     std::vector<std::string> unknown_keys;
 };
 
-// The parse-side surface of a ``graph_block`` DESCRIPTOR (C++ gets parse +
-// validate, NOT a public descriptor type). Filled by parse_sidecar
-// for every sidecar — the fields simply stay absent on a kernel sidecar — and consumed
-// ONLY by validate_sidecar's pattern-conditional clause. A typed C++ descriptor, and the
-// layer/buffer types beside it, land with their first C++ consumer: freezing a
-// struct layout nobody reads is the compile-probe lesson inverted.
-//
-// Everything is keyed by name because the requiredness loop ITERATES roles.h's
-// ``kBlockRequiredFields`` rather than hand-writing a check per field — so ABSENT must
-// be distinguishable from zero, which is what the map (not a struct of ints) buys.
+/// The parsed fields of a `graph_block` descriptor, filled by parse_sidecar and
+/// read by validate_sidecar's pattern-specific clause. Fields are keyed by name so
+/// that an absent field differs from a zero one.
 struct BlockInfo {
     std::map<std::string, long long> ints;  // present integer fields only
     bool has_scatter_policy = false;
@@ -109,9 +99,9 @@ struct BlockInfo {
     std::map<std::string, ExecRef> execs;   // keyed by kBlockExecRefFields name
 };
 
-// ``launch.box``: a kernel emitted with a thread box, one thread computing ``T`` lanes
-// ``stride`` apart, so a launch's ``base``/``count`` count THREADS, not lanes (the twin of
-// ``eagle.sidecar.read_box``). ``present`` is false for a box-free kernel.
+/// The `launch.box` record: a kernel emitted with a thread box, one thread
+/// computing `T` lanes `stride` apart, so a launch's `base` and `count` count
+/// threads, not lanes. `present` is false for a box-free kernel.
 struct Box {
     bool present = false;
     long long axis = -1;
@@ -119,6 +109,12 @@ struct Box {
     long long stride = 0;
 };
 
+/// A parsed plugin sidecar: the kernel name, binary-ABI tag, plugin family
+/// (`vector`, `pure` or `graph_block`), schema version (0 means absent and reads as 1), scalar
+/// type, optional host entry symbol (empty means `<kernel>_host`), the argument
+/// spec, declared buffers and mutables, matrix shapes by name, and the optional
+/// derivative, graph-block and thread-box records. Empty or zero fields mean the
+/// key was absent; see validate_sidecar for what is accepted.
 struct Sidecar {
     std::string kernel;
     std::string aether_abi;  // binary-ABI tag (empty if an older sidecar lacks it)
@@ -149,6 +145,7 @@ struct Sidecar {
     Box box;
 };
 
+/// The whole file at `path` as bytes. Throws std::runtime_error when it cannot be opened.
 inline std::string _slurp(const std::string& path) {
     std::ifstream f(path, std::ios::binary);
     if (!f) throw std::runtime_error("cannot open sidecar: " + path);
@@ -157,11 +154,9 @@ inline std::string _slurp(const std::string& path) {
     return ss.str();
 }
 
-// Position of the KEY occurrence of ``"key"`` in ``s`` at or after ``from`` — an
-// occurrence whose next non-whitespace character is ':'. A bare ``"kernel"`` appearing
-// as a VALUE (``"kind": "kernel"``) is skipped, which a plain ``find`` cannot do. This
-// is half of the fix; the other half (masking nested objects) is in
-// parse_sidecar, because a nested KEY of the same name is still a real key.
+/// Position of the key occurrence of `"key"` in `s` at or after `from`, an
+/// occurrence whose next non-whitespace character is ':'. The same text as a value
+/// is skipped. Returns std::string::npos when there is none.
 inline std::size_t _key_pos(const std::string& s, const std::string& key,
                             std::size_t from = 0) {
     const std::string q = "\"" + key + "\"";
@@ -172,19 +167,13 @@ inline std::size_t _key_pos(const std::string& s, const std::string& key,
     return std::string::npos;
 }
 
-// Whether ``s`` declares ``key`` as a key at all (not merely as some value's text).
+/// Whether `s` declares `key` as a key (not merely as the text of a value).
 inline bool _has_key(const std::string& s, const std::string& key) {
     return _key_pos(s, key) != std::string::npos;
 }
 
-// The top-level key names of a FLAT ``{...}`` object whose values are all quoted
-// strings (an exec reference: only ``kind``/``kernel`` are defined, but an
-// unrecognized key must be SEEN before it can be rejected). Every quoted token in
-// ``obj`` whose next non-whitespace character is ':' is a key — the same "is this
-// occurrence a KEY" test ``_key_pos`` uses per-name, generalized here from "does the
-// object contain THIS key" to "what keys does the object contain". A value token is
-// never mistaken for a key, because a value's closing quote is followed by ',' or
-// '}', not ':'.
+/// The top-level key names of a flat `{...}` object whose values are quoted
+/// strings (an exec reference): every quoted token followed by ':' is a key.
 inline std::vector<std::string> _object_keys(const std::string& obj) {
     std::vector<std::string> keys;
     for (std::size_t i = 0; i < obj.size();) {
@@ -200,8 +189,7 @@ inline std::vector<std::string> _object_keys(const std::string& obj) {
     return keys;
 }
 
-// Return the quoted string value that follows ``"key"`` in ``s`` (the next
-// double-quoted token after the key's colon).
+/// The quoted string value that follows `"key"` in `s`.
 inline std::string _string_value(const std::string& s, const std::string& key) {
     auto k = _key_pos(s, key);
     if (k == std::string::npos) throw std::runtime_error("sidecar missing key: " + key);
@@ -210,8 +198,7 @@ inline std::string _string_value(const std::string& s, const std::string& key) {
     return s.substr(q1 + 1, q2 - q1 - 1);
 }
 
-// Return the quoted strings of the array that follows ``"key"`` in ``s`` (e.g. the
-// ``wrt`` name list). Absent key -> empty vector.
+/// The quoted strings of the array that follows `"key"` in `s`; empty when the key is absent.
 inline std::vector<std::string> _string_array(const std::string& s,
                                               const std::string& key) {
     std::vector<std::string> out;
@@ -231,8 +218,7 @@ inline std::vector<std::string> _string_array(const std::string& s,
     return out;
 }
 
-// Whether the array that follows ``"key"`` in ``s`` has any non-whitespace content
-// between its ``[`` and ``]`` (i.e. is a *populated* list). ``residuals: []`` -> false.
+/// Whether the array that follows `"key"` in `s` has any content between its brackets; `[]` gives false.
 inline bool _array_populated(const std::string& s, const std::string& key) {
     auto k = _key_pos(s, key);
     if (k == std::string::npos) return false;
@@ -245,8 +231,7 @@ inline bool _array_populated(const std::string& s, const std::string& key) {
     return false;
 }
 
-// The ``{ ... }`` object that follows the key at ``key_pos`` in ``s`` (braces matched); empty
-// when there is none or it is truncated.
+/// The `{...}` object (braces matched) that follows the key at `key_pos` in `s`; empty when there is none or it is truncated.
 inline std::string _object_text(const std::string& s, std::size_t key_pos) {
     auto ob = s.find('{', key_pos);
     if (ob == std::string::npos) return {};
@@ -258,6 +243,10 @@ inline std::string _object_text(const std::string& s, std::size_t key_pos) {
     return {};
 }
 
+/// Read the sidecar file at `path` into a Sidecar. Keys of nested execution
+/// references are masked before the top-level keys are scanned, so a nested key
+/// never reads as a top-level one. Does not validate: call validate_sidecar.
+/// Throws std::runtime_error when the file cannot be opened.
 inline Sidecar parse_sidecar(const std::string& path) {
     const std::string raw = _slurp(path);
     Sidecar sc;
@@ -536,10 +525,8 @@ inline Sidecar parse_sidecar(const std::string& path) {
 // value legal; this is what selects the clause.
 inline constexpr const char* kGraphBlockPattern = "graph_block";
 
-// One ``{"kind": ..., "kernel": ...}`` exec reference: strict shape, value-strict
-// ``kind``. An exec ref names WHICH artifact implements a leg of the block and HOW the
-// reference must be read, so an unrecognized ``kind`` is refused rather than dispatched
-// on as though it were a plain kernel.
+/// Validate one exec reference of a graph block: strict shape and a recognized
+/// `kind`. `field` and `ctx` name it in the message. Throws std::runtime_error.
 inline void _validate_exec_ref(const ExecRef& ref, const std::string& field,
                                const std::string& ctx) {
     // CLOSED shape: an exec ref is a fixed
@@ -567,14 +554,10 @@ inline void _validate_exec_ref(const ExecRef& ref, const std::string& field,
             ".kernel must be a non-empty kernel id");
 }
 
-// The pattern-conditional ``graph_block`` clause of the shared validator —
-// the C++ twin of ``eagle.sidecar._validate_graph_block``, pinned check for check and
-// leading-clause for leading-clause by the shared conformance corpus.
-//
-// A descriptor is not a kernel: it carries no ``arg_spec`` entries, no artifact of its
-// own, and nothing launches it (``graph_block`` is RECOGNIZED but never
-// LAUNCH-CERTIFIED). It declares the block's shape and NAMES the kernels that implement
-// it; those are ordinary ``pure`` artifacts loaded through the normal doors.
+/// The graph-block clause of validate_sidecar: checks the descriptor's required
+/// and forbidden fields and its exec references. A descriptor has no `arg_spec`
+/// entries and no artifact of its own, and nothing launches it. Throws
+/// std::runtime_error naming the broken rule; `ctx` names the artifact.
 inline void _validate_graph_block(const Sidecar& sc, const std::string& ctx) {
     // The descriptor's wire identity. ``parse_sidecar`` already
     // required the KEY; this rejects an empty value.
@@ -683,37 +666,14 @@ inline void _validate_graph_block(const Sidecar& sc, const std::string& ctx) {
     }
 }
 
-// Validate a parsed sidecar against the schema-v1 contract, before any binding:
-//   * forward-strict schema version — a ``schema_version`` newer than this build
-//     supports (plugin/roles.h ``kPluginSchemaVersion``) is rejected; absent (0) is
-//     treated as v1 (backward-lenient, so pre-freeze sidecars stay loadable);
-//   * canonical roles — every ``arg_spec`` role must be in the vocabulary
-//     (``is_valid_role``), the same set the Python loader enforces.
-// ``ctx`` names the artifact in the error (e.g. "plugin 'gravity'").
-//
-// THIS IS THE SHARED VALIDATOR — the first gate at every door that reads a
-// sidecar, and at doors #3/#5 the ONLY family gate there is. The NORMATIVE
-// entry-point register (all seven doors, each with its gates and its launch set)
-// lives in plugin/roles.h next to the pattern sets it governs; that table is the
-// review anchor and is the one to
-// edit when a launcher is added. Restated here as the enumeration a reader of
-// THIS file needs — which doors run the checks below:
-//
-//   #1 plugin_registry/registry.h ``from_manifest``  — runs it per sidecar.
-//   #2 host_registry.h ``load``                      — runs it via #3 per entry.
-//   #3 host_registry.h ``add_plugin``                — runs it; SOLE family gate.
-//   #4 python .. loaded.py ``LoadedVector``/``LoadedPure`` — Python twin, then
-//      ``_require_pattern``.
-//   #5 python .. host_launch.py ``HostPluginLibrary`` — Python twin; SOLE
-//      family gate (the Python mirror of #3).
-//   #6 python .. registry.py ``load_manifest``       — Python twin, then the
-//      ``loaders`` dict dispatch.
-//   #7 plugin/plugin_host.cpp                        — runs it FIRST, before its
-//      family dispatch and its ``check_aether_abi``, and before ``cuInit``.
-//
-// A seventh row exists because an earlier audit stopped at six: plugin_host had
-// launched with zero gates since it was written. If you add an
-// eighth door, add it in BOTH places.
+/// Validate a parsed sidecar before any binding, for every loader. A schema
+/// version newer than this build supports (plugin/roles.h `kPluginSchemaVersion`)
+/// is rejected, and an absent one reads as 1. Every `arg_spec` role must be
+/// canonical (`is_valid_role`); the plugin family, buffers, derivative block and
+/// `graph_block` descriptor are checked as well. The entry points that run this
+/// check are listed in plugin/roles.h. `ctx` names the artifact in the message
+/// (for example "plugin 'gravity'"). Throws std::runtime_error naming the first
+/// broken rule.
 inline void validate_sidecar(const Sidecar& sc, const std::string& ctx) {
     // Forward-strict schema gate. The ceiling is ``kPluginMaxSchemaVersion``
     // (v1 AND v2 both load, v3+ does not), NOT ``kPluginSchemaVersion`` — that
@@ -791,12 +751,12 @@ inline void validate_sidecar(const Sidecar& sc, const std::string& ctx) {
                 "); upgrade eagle");
 }
 
-// A lane partition ``[base, base + count)`` of a run over ``n`` lanes, in the units a launch of
-// ``sc`` counts: lanes for a box-free kernel, THREADS for a boxed one (``T`` lanes ``stride``
-// apart per thread; the thread count of a whole run is ``eagle._sample_bind.threads``'s).
-// A boxed kernel owns whole spans of ``T * stride`` lanes, so a partition is expressible only
-// if it starts on a span and ends on one or at ``n``; any other is refused by name, never run
-// with lanes landing in the wrong partition. Returns ``{base, count}``.
+/// The launch range `{base, count}` for the partition `[base, base + count)` of
+/// a run over `n` lanes. A box-free kernel counts lanes and the partition is
+/// returned unchanged; a boxed kernel counts threads and owns whole spans of
+/// `T * stride` lanes, so the partition must start on a span and end on one or at
+/// `n`. Any other is refused by name with std::runtime_error. `what` names the
+/// artifact in the message.
 inline std::pair<long long, long long> box_partition(const Sidecar& sc, long long base,
                                                      long long count, long long n,
                                                      const std::string& what) {

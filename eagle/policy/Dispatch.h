@@ -58,7 +58,9 @@ inline constexpr int WARP_LANES = 32;
 /// 8 is the knee measured on a P2000 (1:32 FP64 rate).
 inline constexpr int ISSUE_KNEE_WARPS = 8;
 
+/** @brief How a K-way dispatch group runs: Switch (one fused kernel, each sample runs its own branch), Segmented (samples are grouped by branch and each group runs alone) or Unpriced (a branch has a loop of unknown trip count, so the group stays a switch). */
 enum class Policy { Switch, Segmented, Unpriced };
+/** @brief Where a dispatch group runs: Host or Device. */
 enum class Target { Host, Device };
 
 /** @brief Work of one branch, per sample: counts of operations by class. */

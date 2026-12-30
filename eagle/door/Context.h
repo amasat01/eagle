@@ -109,12 +109,14 @@ inline void check_reserved_members(
     check_reserved(d.reserved0, what + ".reserved0");
     static_assert(reserved_count<eg_unit_ref>() == 1);
 }
+/** @brief Refuse BAD_REQUEST a non-zero reserved member of @p d, naming it after @p what. */
 inline void check_reserved_members(
     const eg_unit_load_desc& d, const std::string& what)
 {
     check_reserved(d.reserved0, what + ".reserved0");
     static_assert(reserved_count<eg_unit_load_desc>() == 1);
 }
+/** @brief Refuse BAD_REQUEST a non-zero reserved member of @p d, naming it after @p what. */
 inline void check_reserved_members(
     const eg_runner_desc& d, const std::string& what)
 {
@@ -122,36 +124,42 @@ inline void check_reserved_members(
     check_reserved(d.reserved1, what + ".reserved1");
     static_assert(reserved_count<eg_runner_desc>() == 2);
 }
+/** @brief Refuse BAD_REQUEST a non-zero reserved member of @p d, naming it after @p what. */
 inline void check_reserved_members(
     const eg_scan_desc& d, const std::string& what)
 {
     check_reserved(d.reserved0, what + ".reserved0");
     static_assert(reserved_count<eg_scan_desc>() == 1);
 }
+/** @brief Refuse BAD_REQUEST a non-zero reserved member of @p d, naming it after @p what. */
 inline void check_reserved_members(
     const eg_reorder_desc& d, const std::string& what)
 {
     check_reserved(d.reserved0, what + ".reserved0");
     static_assert(reserved_count<eg_reorder_desc>() == 1);
 }
+/** @brief Refuse BAD_REQUEST a non-zero reserved member of @p d, naming it after @p what. */
 inline void check_reserved_members(
     const eg_plane_desc& d, const std::string& what)
 {
     check_reserved(d.reserved0, what + ".reserved0");
     static_assert(reserved_count<eg_plane_desc>() == 1);
 }
+/** @brief Refuse BAD_REQUEST a non-zero reserved member of @p d, naming it after @p what. */
 inline void check_reserved_members(
     const eg_fft_desc& d, const std::string& what)
 {
     check_reserved(d.reserved0, what + ".reserved0");
     static_assert(reserved_count<eg_fft_desc>() == 1);
 }
+/** @brief Refuse BAD_REQUEST a non-zero reserved member of @p d, naming it after @p what. */
 inline void check_reserved_members(
     const eg_gemm_desc& d, const std::string& what)
 {
     check_reserved(d.reserved0, what + ".reserved0");
     static_assert(reserved_count<eg_gemm_desc>() == 1);
 }
+/** @brief Refuse BAD_REQUEST a non-zero reserved member of @p d, naming it after @p what. */
 inline void check_reserved_members(
     const eg_record_end_desc& d, const std::string& what)
 {
@@ -159,6 +167,7 @@ inline void check_reserved_members(
     check_reserved(d.reserved1, what + ".reserved1");
     static_assert(reserved_count<eg_record_end_desc>() == 2);
 }
+/** @brief Refuse BAD_REQUEST a non-zero reserved member of @p d, naming it after @p what. */
 inline void check_reserved_members(
     const eg_graph_reverse_desc& d, const std::string& what)
 {
@@ -169,6 +178,7 @@ inline void check_reserved_members(
 }
 template<class T>
     requires(reserved_count<T>() == 0)
+/** @brief Refuse BAD_REQUEST a non-zero reserved member of @p d, naming it after @p what. */
 void check_reserved_members(const T&, const std::string&)
 {
 }
@@ -209,10 +219,10 @@ void write_output(T* out, T value, const char* what) {
 
 /** @brief One argument slot of a loaded unit, as eg_bind and eg_launch read it. */
 struct SlotFacts {
-    std::int32_t role = 0;
-    std::int32_t dtype = 0;
-    std::string name;
-    std::int32_t rank = 0;
+    std::int32_t role = 0;  ///< EG_ROLE_*, as in the meta (what the slot holds)
+    std::int32_t dtype = 0;  ///< EG_DTYPE_*: the element type on the wire
+    std::string name;  ///< the declared name; refusals quote it
+    std::int32_t rank = 0;  ///< the rank of the per-sample component
     std::vector<std::int64_t> shape;          ///< ``rank`` extents; the plane is (*shape, n)
     bool mirror = false;                      ///< passed as the 40-byte GRefMirror, else the 32-byte handle
     bool gathered = false;                    ///< a compact (rows, cols, m) matrix read at sample indices: m is not the sample count
@@ -221,10 +231,10 @@ struct SlotFacts {
     bool param_plane = false;                 ///< a LOOKUP read at index 0 only (a parameter in a one-cell plane); validated, not acted on
     /** @brief One named axis of a zeroed PLANE_OUT plane: a static extent, or -1 and the sample axis whose extent it shares. */
     struct Axis {
-        std::string label;
-        std::int64_t extent      = -1;
-        int sample_axis          = -1;
-        std::int32_t extent_slot = -1;
+        std::string label;  ///< the axis name, empty: unnamed
+        std::int64_t extent      = -1;  ///< the static extent, -1: runtime
+        int sample_axis          = -1;  ///< the sample axis whose extent a runtime axis shares, else -1
+        std::int32_t extent_slot = -1;  ///< the EG_ROLE_EXTENT slot eagle fills with this axis's extent, else -1
     };
     std::vector<Axis> axes; ///< a plane with named axes: they follow its
                             ///< payload extents (empty: any compact plane)
@@ -284,7 +294,7 @@ inline const eg_unit_fact* find_fact(const eg_unit_target& t, const char* name)
 
 /** @brief A compensation companion eagle makes beside the target the caller binds, and the fold it runs after each launch. */
 struct CompanionFacts {
-    std::int32_t slot = -1, target = -1;
+    std::int32_t slot = -1, target = -1;  ///< the companion's slot (eagle-made), and the slot it compensates
     eagle::exec::HostBody fold = nullptr; ///< the host fold entry, nullptr: the
                                           ///< unit's library has none
     std::string device_fold_name;             ///< the fold function's name in the device image, empty: none
@@ -299,8 +309,8 @@ DLDataType cell_row_dtype(CellElement element);
 
 /** @brief One component of a cell: its row slot and the fold (SUM is refused: the meta states no compensation slot). */
 struct CellFacts {
-    std::int32_t slot = -1;
-    eg_reduce_op op = EG_REDUCE_SUM;
+    std::int32_t slot = -1;  ///< the cell's row slot
+    eg_reduce_op op = EG_REDUCE_SUM;  ///< the fold of the cell's rows
     std::int32_t comp = -1;                   ///< SUM: the row slot of its compensation; MAX, MIN: of the winners' indices; else -1
     bool position = false;                    ///< MAX, MIN: the cell takes the index of the winner, not its value
     std::string name;                         ///< the cell's name (a column's slot is named <cell>_<k> when the cell has several)
@@ -310,26 +320,26 @@ struct CellFacts {
  *  cell plane eagle makes and later stages read by this name). */
 struct SplitCell {
     bool position = false;                    ///< MAX, MIN: the cell takes the index of the winner, not its value (see CellFacts)
-    std::int32_t stage = 0, row_slot = -1, comp_slot = -1, source = -1;
-    eg_reduce_op op = EG_REDUCE_SUM;
-    std::string name;
+    std::int32_t stage = 0, row_slot = -1, comp_slot = -1, source = -1;  ///< the stage whose rows these are; the row slot, the compensation row slot and the source slot they fold into, -1: none
+    eg_reduce_op op = EG_REDUCE_SUM;  ///< the fold, EG_REDUCE_*
+    std::string name;  ///< the cell's name, joined by the stages' cells_in and cells_out
 };
 
 /** @brief One measured row of steps_reverse AUTO: the narrowest and widest regime where FUSED won at (width, k). */
 struct StepsRow {
-    std::int64_t width = 0, k = 0;
-    double lo = 0.0, hi = 0.0;
+    std::int64_t width = 0, k = 0;  ///< the state width and the K (steps per fused launch) of the row
+    double lo = 0.0, hi = 0.0;  ///< the narrowest and widest regime of the row
 };
 
 /** @brief A target's measured rows of steps_reverse AUTO, copied from eg_unit_steps_table; no rows: AUTO picks PER_STEP. */
 struct StepsTable {
     bool per_resident = false;       ///< the regime is n / (SMs * resident threads per SM), else the sample count n
-    std::vector<StepsRow> rows;
+    std::vector<StepsRow> rows;  ///< the measured rows
 };
 
 /** @brief A unit's finish record, as eg_runner_new and eg_run read it. */
 struct FinishFacts {
-    bool present = false;
+    bool present = false;  ///< whether the unit states a finish record
     std::int32_t mask_slot = -1;     ///< the TERMINATED slot it marks
     std::int32_t counter_slot = -1;  ///< the uint32 LOOKUP cell eagle makes
     std::int64_t steps = 0;          ///< steps one launch takes, >= 1; EG_STEPS_AUTO
@@ -344,35 +354,35 @@ struct FinishFacts {
 /** @brief A derived unit's record (eg_unit_derived), copied at eg_unit_load; eg_runner_new checks it
  *  against the runner's primal. */
 struct DerivedFacts {
-    struct Taped { std::int32_t slot = -1, row0 = 0, rows = 0; };
-    struct Link { std::int32_t slot = -1, what = -1, of_slot = -1; std::uint32_t reduced = 0; std::int32_t form = -1; };
-    bool present = false;
-    std::int32_t role = -1, of_unit = -1, tape_slot = -1, tape_rows = 0, steps_slot = -1, tape_on_slot = -1;
-    std::int32_t time0_slot = -1, fused_steps_slot = -1;
-    std::vector<Taped> taped;
-    std::vector<Link> links;
+    struct Taped { std::int32_t slot = -1, row0 = 0, rows = 0; };   ///< the primal slot, and the tape rows [row0, row0 + rows) that hold it
+    struct Link { std::int32_t slot = -1, what = -1, of_slot = -1; std::uint32_t reduced = 0; std::int32_t form = -1; };   ///< slot (in this unit), what (EG_WHAT_*), of_slot (the slot it refers to), reduced (GRAD only: 1 when summed over samples), form (EG_FORM_*)
+    bool present = false;  ///< whether the unit states a derived record
+    std::int32_t role = -1, of_unit = -1, tape_slot = -1, tape_rows = 0, steps_slot = -1, tape_on_slot = -1;  ///< EG_DERIVED_*, the primal's unit index, the tape slot, rows per recorded step, the steps slot and the tape switch slot (the members of eg_unit_derived); -1 or 0: none
+    std::int32_t time0_slot = -1, fused_steps_slot = -1;  ///< the time plane's start copy slot, and the fused-steps word slot; -1: none
+    std::vector<Taped> taped;  ///< the taped primal slots
+    std::vector<Link> links;  ///< every linked slot of the unit
 };
 /** @brief One matrix product of a unit's gemm record (eg_unit_gemm_call), copied at eg_unit_load. A plan holds its own copy
  *  with the extents resolved and ``m``, ``n``, ``k`` set (op(A) is (m, k), op(B) is (k, n)). */
 struct GemmCall {
-    std::uint32_t flags = 0;
+    std::uint32_t flags = 0;  ///< EG_GEMM_*
     std::int32_t a = -1, b = -1, c = -1;      ///< slots of the unit
     std::int64_t a_rows = 0, a_cols = 0, b_rows = 0, b_cols = 0, c_rows = 0, c_cols = 0;   ///< stored shapes; -1 until a plan resolves it
-    std::int64_t m = 0, n = 0, k = 0;
+    std::int64_t m = 0, n = 0, k = 0;  ///< rows of op(A) and C, columns of op(B) and C, and the contracted extent, as resolved
 };
 
 /** @brief A unit's gemm record (eg_unit_meta.gemm): the products a DEVICE plan runs instead of a kernel. */
 struct GemmFacts {
-    bool present = false;
-    std::int64_t sample_fanin = 0;
-    std::vector<GemmCall> calls;
+    bool present = false;  ///< whether the unit states a gemm record
+    std::int64_t sample_fanin = 0;  ///< the other operand's free extent (eg_unit_gemm.sample_fanin), 0: none
+    std::vector<GemmCall> calls;  ///< the products, run in order
 };
 
 /** @brief A scratch entry of a unit's group (eg_unit_group_scratch), copied at
  * eg_unit_load. */
 struct GroupScratchFacts {
-    std::string name;
-    std::int32_t dtype    = 0;
+    std::string name;  ///< the entry's name
+    std::int32_t dtype    = 0;  ///< the element type, EG_DTYPE_*
     std::int64_t elements = 0, bytes = 0; ///< per group
     std::int32_t host_realisation   = 0; ///< EG_SCRATCH_LOCAL or EG_SCRATCH_PLANE
     std::int32_t device_realisation = 0; ///< EG_SCRATCH_LOCAL or EG_SCRATCH_PLANE
@@ -386,9 +396,9 @@ struct GroupScratchFacts {
 /** @brief A unit's group record (eg_unit_meta.group), checked at eg_unit_load; the device launch reads it
  * (a block per group, its scratch in dynamic shared memory); the host launch reads it for the groups of a range. */
 struct GroupFacts {
-    bool present            = false;
+    bool present            = false;  ///< whether the unit states a group
     std::int32_t membership = 0; ///< EG_GROUP_*
-    std::int32_t phases     = 0;
+    std::int32_t phases     = 0;  ///< the phases of the body, >= 1
     std::int32_t key_slot = -1; ///< KEY: the slot of the per-sample key, else -1
     std::int64_t count    = 0;  ///< COUNT: the lanes of a group, else 0
     std::int64_t max_size
@@ -400,26 +410,26 @@ struct GroupFacts {
     std::int64_t scratch_bytes
         = 0; ///< the bytes of all scratch entries of one group
     std::vector<std::int32_t> axes; ///< AXES: the sample axes that span a group
-    std::vector<GroupScratchFacts> scratch;
+    std::vector<GroupScratchFacts> scratch;  ///< the scratch entries of one group
     std::vector<std::int32_t>
         distinct; ///< the slots the unit assumes are distinct memory, ascending
 };
 
 /** @brief A team plane of a split unit (eg_unit_team_plane), copied at eg_unit_load. */
 struct TeamPlaneFacts {
-    std::int32_t dtype = 0, unit = 0, layout = 0, wide = 0;
-    std::int64_t size = 1, fill = 0;
-    bool fill_promised = false;
-    std::string name;
+    std::int32_t dtype = 0, unit = 0, layout = 0, wide = 0;  ///< as the meta states them: EG_DTYPE_*, what a slice stands for (EG_UNIT_*), EG_LAYOUT_*, EG_WIDE_*
+    std::int64_t size = 1, fill = 0;  ///< elements of one slice; the value at the start of every run, read only with ``fill_promised``
+    bool fill_promised = false;  ///< whether ``fill`` is promised at the start of every run
+    std::string name;  ///< joins the stage slot of that name; refusals quote it
     std::int32_t keyed = -1;                  ///< unit KEY: the record in the unit's keyed table, else -1
     std::int32_t target = -1;                 ///< unit TARGET: the source slot whose cells the slices stand for, else -1
 };
 
 /** @brief A record of the keyed table (eg_unit_keyed): ``width`` payload entries over the kept sample axes. */
 struct KeyedFacts {
-    std::int64_t width = 1;
+    std::int64_t width = 1;  ///< payload entries of one key
     std::vector<std::int64_t> extents;        ///< per kept axis, -1: runtime
-    std::string name;
+    std::string name;  ///< joins the stage slot of that name
 };
 
 /** @brief One stage of a split unit: its unit, its team (LANES grid only on the host) and the join of its slots, made once at load. */
@@ -428,10 +438,10 @@ struct StageFacts {
     bool self = false;                        ///< the stage is the source unit itself
     bool held = false;                        ///< a reference to ``unit`` is held (a dep)
     std::string ref_name;                     ///< the stage reference, resolved against deps at load
-    std::array<std::uint8_t, EG_DIGEST_BYTES> ref_digest{};
+    std::array<std::uint8_t, EG_DIGEST_BYTES> ref_digest{};  ///< the digest of the stage reference, resolved against deps at load
     std::int32_t space = EG_STAGE_SAMPLES;    ///< what the stage ranges over: the samples, the run (one call after the folds before it) or the keys of ``keyed``
-    bool team = false;
-    std::int32_t grid = 0, threads = 1, warps = 1, lanes = 1, groups = 1;
+    bool team = false;  ///< whether the stage runs on a team
+    std::int32_t grid = 0, threads = 1, warps = 1, lanes = 1, groups = 1;  ///< the team: EG_GRID_*, threads of one team, warps, lanes one block serves, blocks per key (as eg_unit_team)
     std::int32_t keyed = -1;                  ///< grid KEYS or space KEYS: the record in the source unit's keyed table, else -1
     std::int32_t of_slot = -1;                ///< grids CHUNKS, TARGETS: the source slot the ordered scatter adds into, else -1
     std::int32_t status_plane = -1;           ///< grid CHUNKS: the team plane of out-of-range flags checked after a launch, else -1
@@ -439,28 +449,28 @@ struct StageFacts {
     std::vector<std::int32_t> plane_of;       ///< per stage slot: the team plane it joins, else -1 (both -1: the sample count)
     std::vector<std::int32_t> row_of, comp_of, read_of;   ///< per stage slot: the split cell whose rows / compensation rows it is, or whose plane it reads
     std::int64_t cell_row = 0;                ///< samples per row of the stage's cells
-    std::vector<std::string> cells_in, cells_out;
+    std::vector<std::string> cells_in, cells_out;  ///< the names of the cells the stage reads and writes
     /** @brief A companion of the stage's unit, folded after the stage runs: its index in that unit's companions, and the plane it folds
      *  into (its target's source slot, or its team plane). */
-    struct Fold { std::size_t companion = 0; std::int32_t source = -1, plane = -1; };
-    std::vector<Fold> folds;
+    struct Fold { std::size_t companion = 0; std::int32_t source = -1, plane = -1; };   ///< companion: its index in the stage unit's companions; source, plane: the source slot or the team plane it folds into, the other -1
+    std::vector<Fold> folds;  ///< the companions folded after the stage runs
 };
 
 /** @brief A unit reference of a dispatch record, resolved against deps by unit_load. */
 struct RefFacts {
-    std::string name;
-    std::array<std::uint8_t, EG_DIGEST_BYTES> digest{};
+    std::string name;  ///< the referenced unit's name
+    std::array<std::uint8_t, EG_DIGEST_BYTES> digest{};  ///< the referenced unit's digest
 };
 
 /** @brief A dispatch group of a unit (eg_unit_dispatch), copied at eg_unit_load. */
 struct DispatchFacts {
-    std::int32_t strategy = 0, k = 2, mix = -1, cls = -1, stale = -1, offsets = -1;
-    std::string name;
+    std::int32_t strategy = 0, k = 2, mix = -1, cls = -1, stale = -1, offsets = -1;  ///< EG_DISPATCH_*, the group's branch count, then the slots of the mix counters, the class plane, the stale mask and the run offsets, -1: none
+    std::string name;  ///< the group's name
     bool classify_record = false;             ///< SEGMENTED: a classify unit's own record (``cls`` is its class slot)
     bool branch_record = false;               ///< SEGMENTED: a branch unit's record (it names the group's units)
-    std::vector<RefFacts> branches;
-    RefFacts classify, sweep;
-    bool has_classify = false, has_sweep = false;
+    std::vector<RefFacts> branches;  ///< the k branch units named, in class order
+    RefFacts classify, sweep;  ///< the classify unit named, when ``has_classify``
+    bool has_classify = false, has_sweep = false;  ///< whether ``classify`` is named
     std::vector<eg_branch_cost> costs;        ///< AUTO: the cost of each branch (k entries), or empty: not stated
     std::uint32_t cost_flags = 0;             ///< AUTO: EG_DISPATCH_FUSED_VECTORISED, EG_DISPATCH_VECTOR_STATED
     bool names_set = false;                   ///< AUTO: the record names its segmented set (``branches`` and ``classify``)
@@ -470,14 +480,14 @@ struct DispatchFacts {
  *  slots to the plan's (the branch unit's slots, then the slots of the other units no earlier slot names). */
 struct SegFacts {
     static constexpr std::int32_t kMap = -2, kCount = -3;   ///< a sweep's active map and count: eagle's own, joined to no plan slot
-    bool present = false;
+    bool present = false;  ///< whether the unit is a branch unit loaded with its group
     bool dynamic = false;                     ///< a stale slot and a sweep, no classify unit
     std::size_t own_slots = 0;                ///< the planned unit's own slot count: its kernel takes that many arguments, not the group's extra slots
     std::int32_t k = 0, class_slot = -1, stale_slot = -1, offsets_slot = -1, mask_slot = -1;   ///< plan slots; mask: the slot a member's finish record names, -1: every sample is launched
-    std::string name;
+    std::string name;  ///< the group's name
     std::vector<eg_unit_s*> branches;         ///< k units in class order; a reference may be the unit itself
-    eg_unit_s* classify = nullptr;
-    eg_unit_s* sweep = nullptr;
+    eg_unit_s* classify = nullptr;  ///< the classify unit of a static selector, else NULL
+    eg_unit_s* sweep = nullptr;  ///< the sweep unit of a dynamic selector, else NULL
     std::vector<eg_unit_s*> held;             ///< the units a reference is held on (deps)
     std::vector<std::vector<std::int32_t>> join;   ///< per member (branches, then classify or sweep), per its slot: the plan slot, or kMap / kCount
     std::int32_t access = 0;                  ///< the strictest access of the units launched over the same partitions
@@ -547,7 +557,7 @@ inline bool compact(const DLTensor& t) {
 
 /** @brief One loaded unit: its library, its entry and the slot facts copied from its meta. */
 struct eg_unit_s {
-    Context* ctx  = nullptr;
+    Context* ctx  = nullptr;  ///< the owning context
     void* library = nullptr;                  ///< dlopen handle, closed when ``refs`` drops to 0
     eg_unit_s* owed_next
         = nullptr; ///< while the unit waits in ``eagle::door::Owed`` for its
@@ -561,12 +571,12 @@ struct eg_unit_s {
              ///< host record's fact)
     std::string name;
     std::string path;                         ///< the library file the unit was loaded from, named by a refusal of its device image
-    std::int32_t precision = 0;
-    std::int32_t access = 0;
+    std::int32_t precision = 0;  ///< EG_PRECISION_*
+    std::int32_t access = 0;  ///< EG_ACCESS_*, of the unit's body
     std::int32_t address_bytes = 4;           ///< 4 or 8: the width of the unit's own addresses (its build's, eg_unit_meta.address_bytes),
                                               ///< not the door's: it sets the most samples a plan of the unit counts and its NSAMPLES type
     std::vector<eagle::door::SlotFacts> slots;
-    eagle::door::FinishFacts finish;
+    eagle::door::FinishFacts finish;  ///< the unit's finish record, when present
     eagle::door::DerivedFacts derived;        ///< a derived unit (eg_unit_meta.derived), else not present
     eagle::door::GemmFacts gemm;              ///< a dense-contraction unit (eg_unit_meta.gemm), else not present
     eagle::door::GroupFacts
@@ -574,18 +584,18 @@ struct eg_unit_s {
                       ///< present
     std::int32_t index = -1;                  ///< the unit index in its library table
     std::int32_t fault_slot = -1;             ///< a checked unit: the two-cell int64 LOOKUP the door makes per plan for the generated checks, else -1
-    std::array<std::uint8_t, EG_DIGEST_BYTES> digest{};
-    std::vector<eagle::door::TeamPlaneFacts> team_planes;
+    std::array<std::uint8_t, EG_DIGEST_BYTES> digest{};  ///< the unit's digest
+    std::vector<eagle::door::TeamPlaneFacts> team_planes;  ///< the team planes of a split unit
     std::int64_t scatter_chunks = 0;          ///< the most chunks of an ordered scatter (body.scatter_chunks), 0: none
     std::vector<eagle::door::KeyedFacts> keyed;    ///< the keyed table of a split unit's body
     std::vector<std::string> source_cells;    ///< a split unit's cells (no row slots: the stages own the rows)
-    std::vector<eagle::door::SplitCell> split_cells;
+    std::vector<eagle::door::SplitCell> split_cells;  ///< the cell columns of a split unit's stages
     std::vector<eagle::door::StageFacts> stages;   ///< non-empty: a split unit, run stage by stage
     std::vector<eagle::door::DispatchFacts> dispatches;   ///< the unit's dispatch groups
     eagle::door::SegFacts seg;                ///< a branch unit loaded with its group's units in deps
     eg_unit_s* auto_seg = nullptr;            ///< an AUTO group that names its segmented set: the branch-0 unit loaded with the set in deps (a reference held)
-    std::vector<eagle::door::CompanionFacts> companions;
-    std::vector<eagle::door::CellFacts> cells;
+    std::vector<eagle::door::CompanionFacts> companions;  ///< the compensation companions eagle makes
+    std::vector<eagle::door::CellFacts> cells;  ///< the cells of the unit, one per component
     std::int64_t cell_row = 0;                ///< samples per row of a cell's rows, 0: no cells
     std::int32_t active_map_slot = -1;        ///< the int32 LOOKUP of live sample slots a runner makes, -1: none
     std::int32_t active_count_slot = -1;      ///< the uint32 LOOKUP count of its live prefix
@@ -600,10 +610,10 @@ struct eg_unit_s {
     std::uint64_t function = 0;               ///< its device function (a CUfunction), 0: none
     int regs = 0, max_threads = 0;            ///< the device function's registers per thread and most threads per block
     std::uint64_t persist_fn = 0, range_fn = 0;   ///< AUTO: the image's ``<function>_persist`` / ``_range`` entries, 0: absent
-    int persist_regs = 0, persist_max_threads = 0;
+    int persist_regs = 0, persist_max_threads = 0;  ///< registers per thread and most threads per block of the persist entry
     int local_bytes = 0, shared_bytes = 0, const_bytes = 0;   ///< the device function's local (per thread), static shared and constant memory
     int refs = 1;                             ///< the caller's reference plus one per plan
-    bool caller_ref = true;
+    bool caller_ref = true;  ///< whether the caller still holds its reference (counted in ``refs`` until its free drops it)
 };
 
 namespace eagle {
@@ -630,10 +640,10 @@ inline std::int64_t chunks_of(std::int64_t n, std::int64_t cells, std::int64_t c
 
 /** @brief A handle on one DLPack tensor eagle holds: reference-counted, the tensor's deleter called once. */
 struct eg_plane_s {
-    Context* ctx                     = nullptr;
-    DLManagedTensorVersioned* tensor = nullptr;
+    Context* ctx                     = nullptr;  ///< the owning context
+    DLManagedTensorVersioned* tensor = nullptr;  ///< the DLPack tensor the plane holds; its deleter is called once, when the last reference drops
     int refs = 1;                             ///< the caller's reference plus one per binding and one per unreleased export
-    bool caller_ref = true;
+    bool caller_ref = true;  ///< whether the caller still holds its reference (counted in ``refs`` until its free drops it)
     bool pinned = false;                      ///< eagle-made page-locked host memory: the tensor says kDLCPU, an export kDLCUDAHost
     eg_plane_s* source = nullptr;             ///< a handle wrapped from this context's own export: the plane it holds a reference
                                               ///< of and whose tensor it shares; the deleter is that plane's to call
@@ -695,8 +705,8 @@ struct SegState {
     std::uint32_t count = 0;                  ///< the live prefix of ``map``
     std::int64_t stale_now = 0;               ///< stale live samples after the last launch
     std::int64_t sorts = 0;                   ///< sorts of the samples by class made since the plan was made (a launch re-sorts when the batch went stale)
-    bool sorted = false;
-    plugin::ScalarHandle map_h{}, count_h{};
+    bool sorted = false;  ///< whether the samples have been sorted by class
+    plugin::ScalarHandle map_h{}, count_h{};  ///< the handles of the sweep's active map and count planes
     std::vector<std::uint8_t> sortkey;        ///< DEVICE dynamic: the class of each sample (sample order) at the last sort
     std::vector<void*> dev_bufs;              ///< DEVICE: the device memory of the sort and the sorted copies, made at the first launch, freed with the plan
 };
@@ -740,16 +750,16 @@ struct StepFailure {
 struct eg_plan_s {
     /** @brief One slot's binding: a plane (by handle) or a uniform (by value). */
     struct Binding {
-        eg_plane_s* plane = nullptr;
-        bool bound = false;
-        eagle::plugin::ScalarHandle handle{};
-        eagle::plugin::GRefMirror mirror{};
-        alignas(8) unsigned char value[16] = {};
+        eg_plane_s* plane = nullptr;  ///< the bound plane (a reference held); null for a uniform
+        bool bound = false;  ///< whether the slot has a binding
+        eagle::plugin::ScalarHandle handle{};  ///< the 32-byte handle of a plane bound to a handle slot
+        eagle::plugin::GRefMirror mirror{};  ///< the 40-byte mirror of a plane bound to a mirror slot
+        alignas(8) unsigned char value[16] = {};  ///< the bytes of a uniform, at the slot's width
     };
-    Context* ctx           = nullptr;
-    eg_unit_s* unit = nullptr;
-    eg_structure structure = EG_STRUCTURE_HOST_TEAM;
-    std::int64_t n_samples = 0;
+    Context* ctx           = nullptr;  ///< the owning context
+    eg_unit_s* unit = nullptr;  ///< the plan's unit; a reference is held
+    eg_structure structure = EG_STRUCTURE_HOST_TEAM;  ///< EG_STRUCTURE_*
+    std::int64_t n_samples = 0;  ///< the samples the plan covers
     std::uint32_t samples32 = 0;              ///< n_samples as a UINT32 NSAMPLES slot (a unit of 4-byte addresses) holds it: set by
                                               ///< eg_plan_new for a unit that reads one, after refusing a count above 2^32 - 1
     std::uint64_t samples64 = 0;              ///< n_samples as a UINT64 NSAMPLES slot (a unit of 8-byte addresses) holds it: set by
@@ -785,7 +795,7 @@ struct eg_plan_s {
     std::uint64_t device_steps = 0;           ///< DEVICE with steps AUTO: eagle's own device int64 steps word (`steps_cell`)
     eg_runner_s* active_owner = nullptr;      ///< the runner whose active set the plan reads
     int refs = 1;                             ///< the caller's reference plus one per runner
-    bool caller_ref = true;
+    bool caller_ref = true;  ///< whether the caller still holds its reference (counted in ``refs`` until its free drops it)
     std::atomic<std::uint64_t> binds{
         0
     }; ///< eg_bind and eg_clear calls on this plan; read by a host table from
@@ -826,6 +836,7 @@ inline std::int64_t team_blocks(const eg_plan_s& plan, const StageFacts& st) {
 inline std::int32_t set_map_slot(const eg_plan_s& p) {
     return p.unit->index_count_slot >= 0 ? p.unit->index_map_slot : p.active_owner == nullptr ? p.unit->active_map_slot : -1;
 }
+/** @brief The slot that holds the live count of the set of positions of @p p (see set_map_slot); -1: none. */
 inline std::int32_t set_count_slot(const eg_plan_s& p) {
     return p.unit->index_count_slot >= 0 ? p.unit->index_count_slot : p.active_owner == nullptr ? p.unit->active_count_slot : -1;
 }
@@ -842,7 +853,7 @@ namespace door {
 /** @brief The active set of a runner whose units read one: the live-slot map and its count,
  *  the compaction counters, and (EG_RUN_REORDER) the permutation of the bound planes. */
 struct ActiveState {
-    std::int64_t n = 0;
+    std::int64_t n = 0;  ///< the samples the set covers
     std::int64_t group = 1;                   ///< lanes per group: a group is live while any of its lanes is
     std::int64_t every_launches = 1;          ///< launches of the step between two compactions
     std::int64_t every_steps = 1;             ///< steps between two compactions
@@ -850,11 +861,11 @@ struct ActiveState {
     std::uint32_t count = 0;                  ///< the live prefix launched
     std::int64_t done_at_last = 0;            ///< the finished count at the last compaction
     bool reorder = false;                     ///< EG_RUN_REORDER over at least MIN_REORDER_SPAN samples
-    double theta = 0.0;
+    double theta = 0.0;  ///< the reorder threshold (``eg_runner_desc.reorder_theta``)
     std::vector<std::int32_t> perm, inv;      ///< slot -> sample and sample -> slot, while reordered
     std::int64_t span = 0;                    ///< slots a reorder may still move
     bool fire = false;                        ///< the last compaction found a reorder worth running
-    std::int64_t compactions = 0, reorders = 0, restored_at = 0;
+    std::int64_t compactions = 0, reorders = 0, restored_at = 0;  ///< compactions and reorders made since the runner started; the value of ``reorders`` when the planes were last put back in sample order
     int threads = 0;                          ///< the host threads a compaction uses, set by the run; 0: the default budget
     std::vector<std::uint64_t> scratch;       ///< the compaction's working memory, kept between compactions and grown with the sample count
     std::vector<std::uint8_t> narrowed;       ///< a mask wider than a byte, one byte per sample, kept between compactions
@@ -899,9 +910,9 @@ struct DeviceRun {
 
 /** @brief The figures of the band policy after a host run of an automatic unit: what ``eg_runner_figures`` reads (the cells of ``Runner.policy``). */
 struct BandFigures {
-    double rate = -1.0;
-    std::int64_t k = -1, finished_at_launch = -1, steps_done = -1, max_steps = -1;
-    int go = -1;
+    double rate = -1.0;  ///< the finishing-rate weight of the last compaction, -1: none
+    std::int64_t k = -1, finished_at_launch = -1, steps_done = -1, max_steps = -1;  ///< in order: the steps of the next launch, the finished count the band last read, the steps launched so far, the step budget; -1 for each: none
+    int go = -1;  ///< 1 if the policy would launch again, else 0; -1: none
 };
 
 /** @brief Add @p launches to the bin of ``eg_run_report.launches_by_k`` that holds @p k steps per launch. */
@@ -928,14 +939,14 @@ struct AutoLook {
 /** @brief A run-until-done loop over bound plans (the first carries the finish). */
 struct eg_runner_s {
     std::vector<eg_plan_s*> plans;            ///< one reference each
-    std::int64_t max_steps = 0;
+    std::int64_t max_steps = 0;  ///< the step budget of the batch
     int refs = 1;                             ///< the caller's reference plus one per recorded graph
-    bool caller_ref = true;
+    bool caller_ref = true;  ///< whether the caller still holds its reference (counted in ``refs`` until its free drops it)
     bool active = false;                      ///< the plans read an active set
     std::int32_t reverse_passes = 0;          ///< the memory passes of the last eg_reverse (a step graph's reverse of each step adds one); 0 before one
     bool reverse_not_bitwise = false;         ///< a step graph's reverse of the last eg_reverse wrote an adjoint a cross-sample scatter-add feeds
     eg_steps_reverse steps_reverse = EG_STEPS_REVERSE_PER_STEP;   ///< a recorded runner's reverse mode, AUTO resolved
-    eagle::door::ActiveState act;
+    eagle::door::ActiveState act;  ///< the active set of the runner's plans (``active``)
     eagle::door::DeviceRun dev;               ///< a DEVICE runner's loop and cells
     eagle::door::RunRecord* record = nullptr; ///< EG_RUN_RECORD: the derived plans and the last record
     eagle::door::AutoLook* look = nullptr;    ///< a runner over an AUTO group that names its segmented set: the look that decides each run
@@ -983,12 +994,12 @@ struct DeviceState {
     std::unordered_set<std::uint64_t> adopted_streams;               ///< raw streams the caller passed to eg_stream_use (never destroyed here)
     std::unordered_map<const void*, std::uint64_t> events;           ///< eg_event handle -> its CUevent (device/Device.cpp)
     struct ScanState {
-        void* data = nullptr;
-        std::size_t bytes = 0;
+        void* data = nullptr;  ///< the working memory
+        std::size_t bytes = 0;  ///< its size in bytes
         std::size_t clean = 0;    ///< the first ``clean`` bytes are zero (what a scan, a compaction or a sort asks of its working memory)
     };
     std::unordered_map<std::uint64_t, ScanState> scan_state;         ///< stream -> the working memory of its eager scans, grown on demand (device/Device.cpp)
-    int sms = 0, regs_per_sm = 0, smem_per_sm = 0, smem_per_block = 0, threads_per_sm = 0, cc_major = 0, cc_minor = 0;
+    int sms = 0, regs_per_sm = 0, smem_per_sm = 0, smem_per_block = 0, threads_per_sm = 0, cc_major = 0, cc_minor = 0;  ///< multiprocessors, registers per SM, shared memory per SM and per block, threads per SM, compute capability major and minor of the device
     int clock_khz = 0, memory_clock_khz = 0, bus_bits = 0, l2_bytes = 0;   ///< the device's clocks, memory bus and L2: what its peak rates are derived from
     int fp64_ratio = 1;                       ///< FP32:FP64 throughput ratio (1 when not reported)
     std::unordered_map<void*, std::uint64_t> alloc_stream;   ///< each live device_alloc block -> the stream it was allocated on
@@ -1012,7 +1023,7 @@ struct eg_recording_s;  // the recording in progress on a context (host/Record.c
  * norm of the transform that computes it, plus the Hermitian weight of the bins along the halved axis.
  */
 struct eg_fft_s {
-    Context* ctx     = nullptr;
+    Context* ctx     = nullptr;  ///< the owning context
     bool device = false;                      ///< the context's target: cuFFT, else pocketfft
     eg_fft_kind kind = EG_FFT_C2C;            ///< as run: R2C^H runs C2R and C2R^H runs R2C
     bool forward = true;                      ///< the c2c direction (R2C is forward, C2R inverse)
@@ -1025,36 +1036,37 @@ struct eg_fft_s {
     eagle::door::DeviceFft* dev = nullptr;    ///< a device plan's cuFFT plans
     void* work = nullptr;                     ///< a device C2R's copy of its input (cuFFT's c2r destroys it)
     int refs = 1;                             ///< the caller's reference plus one per recording that runs it
-    bool caller_ref = true;
+    bool caller_ref = true;  ///< whether the caller still holds its reference (counted in ``refs`` until its free drops it)
 };
 
 /** @brief A direct matrix product (eg_gemm_new): one GemmCall with its extents resolved, the width and the target. */
 /** One event (eg_event_new): the steady-clock time it was last recorded at; ``recorded`` says whether it ever was. */
 struct eg_event_s {
-    std::chrono::steady_clock::time_point stamp;
-    bool recorded = false;
+    std::chrono::steady_clock::time_point stamp;  ///< the time of the last record
+    bool recorded = false;  ///< whether the event has a recorded time
 };
 
+/** @brief The matrix product behind an ``eg_gemm`` handle: its context, side, stored shapes and flags. */
 struct eg_gemm_s {
-    Context* ctx = nullptr;
+    Context* ctx = nullptr;  ///< the owning context
     bool device = false;                      ///< the context's target: cuBLAS, else the reference loop
     bool f32 = false;                         ///< the float width of the three planes
     eagle::door::GemmCall call;               ///< the stored shapes, flags and m, n, k; its slots are unused
     int refs = 1;                             ///< the caller's reference plus one per recording that runs it
-    bool caller_ref = true;
+    bool caller_ref = true;  ///< whether the caller still holds its reference (counted in ``refs`` until its free drops it)
 };
 
 /** @brief A caller's callback the door runs as one node (eg_host_node_new). */
 struct eg_host_node_s {
-    Context* ctx = nullptr;
-    std::string name;
-    eg_host_fn fn = nullptr;
+    Context* ctx = nullptr;  ///< the owning context
+    std::string name;  ///< shown by descriptions and refusals
+    eg_host_fn fn = nullptr;  ///< the caller's function
     eg_host_vjp_fn vjp = nullptr;             ///< NULL: no reverse
     bool not_bitwise = false;                 ///< EG_HOST_NODE_NOT_BITWISE: the gradients through its vjp are reported not bitwise
-    void* user = nullptr;
+    void* user = nullptr;  ///< handed back to every callback
     eg_host_release_fn release = nullptr;     ///< called once with ``user`` when the last reference drops
     int refs = 1;                             ///< the caller's reference plus one per recorded graph that runs it
-    bool caller_ref = true;
+    bool caller_ref = true;  ///< whether the caller still holds its reference (counted in ``refs`` until its free drops it)
     eg_host_node_s* owed_next = nullptr;      ///< while the node waits in ``eagle::door::Owed`` for its ``release`` to run
 };
 
@@ -1149,8 +1161,8 @@ private:
 
 /** @brief The last non-OK reason of one calling thread; @c lost when its text could not be stored (out of memory). */
 struct Reason {
-    std::string text;
-    bool lost = false;
+    std::string text;  ///< the reason text
+    bool lost = false;  ///< whether the reason text could not be stored (out of memory)
 };
 }  // namespace door
 }  // namespace eagle
@@ -1233,9 +1245,9 @@ struct eagle::door::Context {
  * stays the first member: it is the one word read before anything else.
  */
 struct eg_ctx_s {
-    const void* stamp;
-    std::atomic<std::uint32_t> state;
-    std::uint32_t reserved0;
+    const void* stamp;                        ///< the address that marks this library copy's contexts (kCopyStamp)
+    std::atomic<std::uint32_t> state;         ///< kHeadLive, or kHeadFreed once the caller freed the context
+    std::uint32_t reserved0;                  ///< reserved: 0
     Context* body; ///< null once freed
 };
 static_assert(
@@ -1254,6 +1266,7 @@ inline constexpr std::uint32_t kHeadLive = 1, kHeadFreed = 2;
  * memory is not this copy's to read past the stamp), freed by the caller, or
  * live. */
 enum class HeadKind { Absent, Foreign, Freed, Live };
+/** @brief Classify the caller's @p head; see HeadKind. */
 inline HeadKind head_kind(const eg_ctx* head) noexcept
 {
     if (head == nullptr)
@@ -1471,6 +1484,8 @@ void check_member(const std::unordered_set<H*>& set, const H* handle,
  * handle the caller freed that a holder keeps is refused to a caller's entry,
  * never to the holder's own call on it. */
 inline thread_local int replay_depth = 0;
+/** @brief Marks the thread as inside a replay for the life of the object: a handle the caller freed that a holder keeps is then still
+ *  run. */
 struct Replay {
     Replay() { ++replay_depth; }
     ~Replay() { --replay_depth; }
@@ -1503,14 +1518,18 @@ void check_handle(const std::unordered_set<H*>& set, const H* handle,
     }
 }
 
-// Bodies of the exported functions (Context.cpp, Unit.cpp, Plane.cpp, Plan.cpp).
+/** @brief ``eg_ctx_new``'s body (Context.cpp); a context is made also when it refuses, so the reason can be read. The bodies that follow are those of the exported functions (Context.cpp, Unit.cpp, Plane.cpp, Plan.cpp). */
 eg_status ctx_new(const eg_ctx_settings* settings, eg_ctx** out) noexcept;
 /** @brief ``eg_ctx_free``'s last step: tombstone the head of @p ctx and free
  * the context. */
 void ctx_delete(Context& ctx) noexcept;
+/** @brief Body of ``eg_error``: copy the context's last reason into @p buf (capacity @p cap), its length into @p len. */
 eg_status error_read(eg_ctx* ctx, char* buf, std::size_t cap, std::size_t* len) noexcept;
+/** @brief Free everything the context holds; in a forked child only eagle's own memory is freed. */
 void ctx_free_all(Context& ctx);
+/** @brief ``eg_ctx_free``'s body: with exports outstanding mark @p ctx closed and return true (the last export's release frees it); otherwise free everything now and return false. */
 bool ctx_close(Context& ctx);
+/** @brief Body of ``eg_ctx_info``. */
 void ctx_info(Context& ctx, struct eg_ctx_info* out);
 /**
  * @brief The unit library of one eg_unit_load, opened before the call takes the
@@ -1536,8 +1555,10 @@ private:
     void* library_ = nullptr;
     std::optional<Refusal> refusal_;
 };
+/** @brief Body of ``eg_unit_load``, with the library @p opening opened before the context's lock is taken. */
 void unit_load(Context& ctx, const eg_unit_load_desc* desc, eg_unit** out,
     LibraryOpening& opening);
+/** @brief Drop one reference to @p unit; the last frees it. */
 void unit_release(Context& ctx, eg_unit_s* unit);
 /** @brief Why the caller may not bind slot @p slot of @p unit: the tail of the
  * refusal ("is the finished counter: ..."), or NULL when the caller may bind
@@ -1547,6 +1568,7 @@ const char* made_reason(const eg_unit_s& unit, std::int32_t slot);
 /** @brief The slots the library supplies: those the caller may not bind and
  * those it may leave unbound (the AUTO mix counters), in slot order. */
 std::vector<std::int32_t> made_slots(const eg_unit_s& unit);
+/** @brief Body of ``eg_unit_made_slots``: the slots of @p unit the library supplies, by the two-call array protocol. */
 void unit_made_slots(Context& ctx, const eg_unit_s* unit, std::int32_t cap,
     std::int32_t* slots, std::int32_t* n);
 /** @brief eg_unit_slot_names: the names of the slots of @p unit, in slot order,
@@ -1555,22 +1577,33 @@ void unit_slot_names(Context& ctx, const eg_unit_s* unit, std::int32_t cap,
     const char** names, std::int32_t* n);
 /** @brief Drop one load of a unit library; the last one unloads it and closes the file it was read from. */
 void close_library(void* library);
+/** @brief Body of ``eg_plane_wrap``: take a reference to a DLPack tensor as a plane. */
 void plane_wrap(Context& ctx, DLManagedTensorVersioned* tensor, eg_plane** out);
+/** @brief Drop one reference to @p plane; the last frees its memory. */
 void plane_release(Context& ctx, eg_plane_s* plane);
+/** @brief End @p plane, which has left the context's set: the memory of a plane eagle made is freed here; a caller's tensor owes its deleter, run after the call releases the context's lock. */
 void plane_end(Context& ctx, eg_plane_s* plane);
+/** @brief A plane eagle owns, of dtype @p dtype and @p shape, in host, pinned (@p pinned) or device (@p device) memory, zeroed when @p
+ *  zero. */
 eg_plane_s* make_plane(Context& ctx, const DLDataType& dtype,
     std::vector<std::int64_t> shape, bool device = false, bool pinned = false,
     bool zero = true);
+/** @brief Body of ``eg_plane_new``. */
 void plane_new(Context& ctx, const eg_plane_desc* desc, eg_plane** out);
+/** @brief ``eg_plane_dlpack``: a DLPack tensor over the plane's memory that keeps the plane alive until the consumer releases it. */
 void plane_dlpack(
     Context& ctx, eg_plane_s* plane, DLManagedTensorVersioned** out);
+/** @brief Body of ``eg_plan_new``. */
 void plan_new(Context& ctx, const eg_plan_desc* desc, eg_plan** out);
+/** @brief The caller's drop of its reference to @p plan. */
 void plan_free(Context& ctx, eg_plan_s* plan);
 
 /** @brief Make again the scratch planes sized by the target bound at @p slot (plane @p t). */
 void renew_target_scratch(
     Context& ctx, eg_plan_s& plan, int slot, const DLTensor& t);
+/** @brief Drop one reference to @p plan; the last frees it. */
 void plan_release(Context& ctx, eg_plan_s* plan);
+/** @brief ``eg_plan_counters``: the finished counter, the steps word and every AUTO group's mix counters, read at the call. */
 void plan_counters(Context& ctx, const eg_plan_s* plan,
     struct eg_plan_counters* out, std::uint32_t* mix, std::int32_t mix_cap,
     std::int32_t* n_mix);
@@ -1580,25 +1613,36 @@ void* steps_cell(const eg_plan_s& plan);
 std::int64_t steps_of(const eg_plan_s& plan);
 /** @brief Set a host plan's steps word to @p steps, written at the width its steps slot states. */
 void set_steps(eg_plan_s& plan, std::int64_t steps);
+/** @brief Refuse BAD_REQUEST, naming the slot, a plan with an unbound slot. */
 void check_bound(const eg_plan_s& plan);
+/** @brief Body of ``eg_bind``. */
 void bind(Context& ctx, eg_plan_s* plan, const eg_bind_desc* desc);
+/** @brief ``eg_plan_unbind``: drop the planes of the @p n_slots named slots; every check runs before the first plane is dropped. */
 void unbind(Context& ctx, eg_plan_s* plan, std::int32_t n_slots,
     const std::int32_t* slots);
 /** @brief Writes the emulated cell of @p x (``cell_bytes`` bytes, no alignment) at @p out; a value the precision cannot
  * hold is refused with aether's reason, after @p what. */
 void emulated_cell(double x, const std::string& what, void* out);
+/** @brief Body of ``eg_clear``. */
 void clear(Context& ctx, eg_plan_s* plan, std::int32_t n_slots,
     const std::int32_t* slots);
+/** @brief ``eg_set_count``: write @p m into the bound index count plane. */
 void set_count(Context& ctx, eg_plan_s* plan, std::uint32_t m);
+/** @brief Body of ``eg_emulated_layout``. */
 void emulated_layout(Context& ctx, std::uint32_t* cell_bytes, std::uint32_t* partial_bytes);
+/** @brief Body of ``eg_emulated_pack``. */
 void emulated_pack(Context& ctx, const double* in, std::uint64_t n, void* out, std::uint64_t out_bytes);
+/** @brief Body of ``eg_emulated_unpack``. */
 void emulated_unpack(Context& ctx, const void* in, std::uint64_t in_bytes, double* out, std::uint64_t n);
+/** @brief Body of ``eg_emulated_pack_scalar``. */
 void emulated_pack_scalar(Context& ctx, double x, void* out, std::uint64_t out_bytes);
+/** @brief Bind @p count elements at @p data to @p slot of @p plan without a plane handle. */
 void bind_raw(eg_plan_s& plan, int slot, void* data, std::uint64_t count);
 /** @brief The sample count the plane @p t bound at @p slot of @p plan states in its handle or mirror (eg_bind's rule). */
 std::uint64_t bound_count(const eg_plan_s& plan, int slot, const DLTensor& t);
 /** @brief Copy @p bytes on one side: host memory, or device to device on @p dev (host/Reverse.cpp). */
 void copy_bytes(Context* dev, void* dst, const void* src, std::size_t bytes);
+/** @brief Body of ``eg_launch``; the tiles it ran into @p tiles when not NULL. */
 void launch(Context& ctx, eg_plan_s* plan, std::uint64_t* tiles);
 /** @brief ``eg_launch_block``: one launch of DEVICE plan @p plan with @p block threads per block in place of the unit's. */
 void launch_with_block(
@@ -1614,14 +1658,23 @@ void plan_tiles(Context& ctx, const eg_plan_s* plan, std::uint64_t* tiles,
     std::uint64_t* tile_size);
 /** @brief ``eg_runner_graph``: one run of @p runner recorded as a graph. */
 void runner_graph(Context& ctx, eg_runner_s* runner, eg_graph** out);
+/** @brief Body of ``eg_runner_new``. */
 void runner_new(Context& ctx, const eg_runner_desc* desc, eg_runner** out);
+/** @brief The caller's drop of its reference to @p runner. */
 void runner_free(Context& ctx, eg_runner_s* runner);
+/** @brief ``eg_runner_new`` with EG_RUN_RECORD: check the derived record against the primal and keep the twin and the vjp. */
 void record_new(Context& ctx, eg_runner_s& runner, const eg_runner_desc& d);
+/** @brief Free the record of @p runner. */
 void record_free(Context& ctx, eg_runner_s& runner);
+/** @brief Drop what the last run left to read: its record (``eg_reverse`` then refuses) and its refine results. */
 void record_reset(eg_runner_s& runner);
+/** @brief ``eg_runner_reset``: the state ``eg_runner_new`` left, so the next ``eg_run`` starts the batch over. */
 void runner_reset(Context& ctx, eg_runner_s* runner);
+/** @brief Put the counters of the active set @p a back to those of a runner that has not run. */
 void active_counters(ActiveState& a);
+/** @brief Make @p a the active set of a new runner: every sample live, the map and (reordering) the permutation the identity, the counters zero. */
 void active_identity(ActiveState& a);
+/** @brief The recording forward run of an EG_RUN_RECORD runner, into @p report. */
 void record_forward(Context& ctx, eg_runner_s& runner, eg_run_report* report);
 /** @brief eg_run_events (host/Reverse.cpp). */
 void run_events(
@@ -1632,31 +1685,49 @@ void reverse(Context& ctx, eg_runner_s* runner, const eg_bind_desc* seeds,
 /** @brief The primal slots of recorded runner @p runner (EG_RUN_RECORD, or refine with it) that carry a float plane: the taped states, which the
  *  run reads and overwrites, and the other planes it reads and gives a gradient for. */
 struct RunSlots {
-    std::vector<int> states, reads;
+    std::vector<int> states, reads;  ///< the taped state slots
 };
+/** @brief The slots of recorded runner @p runner described by RunSlots. */
 RunSlots recorded_run_slots(const eg_runner_s& runner);
 /** @brief Whether @p runner's run can be reversed: an EG_RUN_RECORD runner (events refine included, when it was made with the flag). */
 bool run_reversible(const eg_runner_s& runner);
 /** @brief The run a recorded graph replays: the runner back at its start (eg_runner_reset), then its run, taped when it is an EG_RUN_RECORD runner. */
 void run_from_start(Context& ctx, eg_runner_s* runner);
+/** @brief Drop one reference to @p runner; the last frees it. */
 void runner_release(Context& ctx, eg_runner_s* runner);
+/** @brief Body of ``eg_run``. */
 void run(Context& ctx, eg_runner_s* runner, eg_run_report* report);
+/** @brief The host loop of ``run``, filling @p report. */
 void run_loop(Context& ctx, eg_runner_s* runner, eg_run_report* report);
 /** @brief The look of a runner over an AUTO group with a segmented set (Look.cpp): check the request, attach the look to a new runner, run, reset, free. */
 void look_check(const Context& ctx, const eg_runner_desc& desc);
+/** @brief Attach the look to the new runner @p runner. */
 void look_attach(Context& ctx, eg_runner_s& runner);
+/** @brief Run @p runner with its look, into @p report. */
 void look_run(Context& ctx, eg_runner_s* runner, eg_run_report* report);
+/** @brief Reset the look of @p runner. */
 void look_reset(Context& ctx, eg_runner_s& runner);
+/** @brief Free the look of @p runner. */
 void look_free(Context& ctx, eg_runner_s& runner);
+/** @brief A plan's SEGMENTED state back to a new plan's: sorts again at its next launch, from zero classes and stale marks. */
 void seg_reset(Context& ctx, eg_plan_s& plan);
+/** @brief Body of ``eg_reduce``. */
 void reduce(Context& ctx, const eg_reduce_desc* desc);
+/** @brief Body of ``eg_scan``. */
 void scan(Context& ctx, const eg_scan_desc* desc);
+/** @brief Body of ``eg_compact``. */
 void compact(Context& ctx, const eg_compact_desc* desc);
+/** @brief Body of ``eg_order_by_key``. */
 void order_by_key(Context& ctx, const eg_order_desc* desc);
+/** @brief Body of ``eg_reorder``. */
 void reorder(Context& ctx, const eg_reorder_desc* desc);
+/** @brief Body of ``eg_copy``. */
 void copy(Context& ctx, eg_plane_s* src, eg_plane_s* dst);
+/** @brief Body of ``eg_fft_new``. */
 void fft_new(Context& ctx, const eg_fft_desc* desc, eg_fft** out);
+/** @brief Body of ``eg_fft_run``. */
 void fft_run(Context& ctx, eg_fft_s* plan, eg_plane_s* in, eg_plane_s* out);
+/** @brief Drop one reference to transform plan @p plan; the last frees it. */
 void fft_release(Context& ctx, eg_fft_s* plan);
 /** @brief Free every transform plan of @p ctx (the context is closing). */
 void fft_free_all(Context& ctx);
@@ -1678,27 +1749,42 @@ bool gemm_routed(const eg_plan_s& plan);
 /** @brief Read the gemm route of @p ctx's device class from @p rows (a device context; refused EG_FAULT when the table is malformed). Run once at eg_ctx_new. */
 void resolve_gemm_routes(
     Context& ctx, const eagle::policy::GemmRouteRow* rows, int count);
+/** @brief Body of ``eg_gemm_new``. */
 void gemm_new(Context& ctx, const eg_gemm_desc* desc, eg_gemm** out);
+/** @brief Body of ``eg_gemm_run``. */
 void gemm_run(
     Context& ctx, eg_gemm_s* gemm, eg_plane_s* a, eg_plane_s* b, eg_plane_s* c);
+/** @brief Drop one reference to product @p gemm; the last frees it. */
 void gemm_release(Context& ctx, eg_gemm_s* gemm);
 /** @brief eg_gemm_run while recording on the host: keep the checked run, false when the context is not recording. */
 bool record_gemm(
     Context& ctx, eg_gemm_s* gemm, eg_plane_s* a, eg_plane_s* b, eg_plane_s* c);
+/** @brief ``eg_launch`` while recording: keep @p plan in the recording; false when the context is not recording. */
 bool record_launch(Context& ctx, eg_plan_s* plan);
+/** @brief ``eg_run`` while recording: keep the run of @p runner; false when the context is not recording. */
 bool record_run(Context& ctx, eg_runner_s* runner);
+/** @brief Body of ``eg_record_begin``. */
 void record_begin(Context& ctx);
+/** @brief Body of ``eg_record_cond_begin``. */
 void record_cond_begin(Context& ctx, const eg_cond_desc* desc);
 /** @brief Refuse the counter, limit and brk of @p d (and a WHILE that has no way to stop) as eg_record_cond_begin does on host and device. */
 void check_loop_control(Context& ctx, const eg_cond_desc& d);
+/** @brief Body of ``eg_record_cond_arm``. */
 void record_cond_arm(Context& ctx);
+/** @brief Body of ``eg_record_cond_end``. */
 void record_cond_end(Context& ctx);
+/** @brief Body of ``eg_record_fork_begin``. */
 void record_fork_begin(Context& ctx);
+/** @brief Body of ``eg_record_fork_branch``. */
 void record_fork_branch(Context& ctx);
+/** @brief Body of ``eg_record_fork_end``. */
 void record_fork_end(Context& ctx);
+/** @brief Body of ``eg_record_wait``. */
 void record_wait(
     Context& ctx, std::int32_t n_planes, eg_plane_s* const* planes);
+/** @brief Body of ``eg_record_end``. */
 void record_end(Context& ctx, const eg_record_end_desc* desc, eg_graph** out);
+/** @brief Body of ``eg_record_abort``. */
 void record_abort(Context& ctx);
 /** @brief eg_graph_reverse; @p from_step: the seeds and gradients are planes of the caller's own (views over its buffers, not handles) and the
  *  tests of the replay were restored by step_tape_restore, not read from the device (a runner's step graph, host/Reverse.cpp). */
@@ -1709,39 +1795,54 @@ void zero_memory(Context& ctx, bool device, void* data, std::size_t bytes);
 /** @brief A plan of a derived unit over eagle's memory: one whole partition of @p n samples (host/Reverse.cpp). */
 eg_plan_s* inner_plan(
     Context& ctx, eg_unit_s* unit, eg_structure structure, std::int64_t n);
+/** @brief Free the plan @p p made by inner_plan and set it to null. */
 void inner_free(Context& ctx, eg_plan_s*& p);
 /** @brief The sum of @p x[0, count) as a canonical compensated pair in sample order, on @p threads threads (host/Reverse.cpp). */
 double sample_sum(const double* x, std::int64_t count, int threads);
+/** @brief The float overload of sample_sum. */
 float sample_sum(const float* x, std::int64_t count, int threads);
 /** @brief Bind the by-value uniform of @p slot of @p p. */
 void bind_value(eg_plan_s& p, int slot, const void* value, std::size_t bytes);
 /** @brief eg_host_node_new / eg_host_node_release / eg_host_call (host/HostNode.cpp, host/Record.cpp). */
 void host_node_new(
     Context& ctx, const eg_host_node_desc* desc, eg_host_node** out);
+/** @brief Drop one reference to host node @p node; the last runs its release function and frees it. */
 void host_node_release(Context& ctx, eg_host_node_s* node);
+/** @brief Body of ``eg_host_call``. */
 void host_call(Context& ctx, eg_host_node_s* node, std::int32_t n_planes,
     eg_plane_s* const* planes, const std::uint32_t* access);
 /** @brief Checked units (host/Fault.cpp): set the fault cell of @p plan (or of every plan of a runner) to -1 before a launch, replay or run; read it after
  *  (a device plan: after the work queued on the stream) and refuse EG_FAULT "unit 'u': slot k ('name'): index i outside its N elements" when a check fired.
  *  Both are no-ops for a plan of an unchecked unit. */
 void fault_reset(Context& ctx, const eg_plan_s& plan);
+/** @brief Read the fault cell after the work and refuse EG_FAULT naming the slot and index when a check fired (a no-op for an unchecked unit). */
 void fault_check(Context& ctx, const eg_plan_s& plan);
+/** @brief Set the fault cell to -1 before a launch, replay or run (a no-op for an unchecked unit). */
 void fault_reset(Context& ctx, const eg_runner_s& runner);
+/** @brief Read the fault cell after the work and refuse EG_FAULT naming the slot and index when a check fired (a no-op for an unchecked unit). */
 void fault_check(Context& ctx, const eg_runner_s& runner);
 /** @brief The five event calls on a host context (Context.cpp); a device context never reaches them (device_events_check). */
 void event_new(Context& ctx, eg_event** out);
+/** @brief Body of ``eg_event_free`` on a host context. */
 void event_free(Context& ctx, eg_event* event);
+/** @brief Body of ``eg_event_record`` on a host context. */
 void event_record(Context& ctx, eg_event* event);
+/** @brief Body of ``eg_event_wait`` on a host context. */
 void event_wait(Context& ctx, eg_event* event);
+/** @brief Body of ``eg_event_elapsed`` on a host context. */
 void event_elapsed(
     Context& ctx, const eg_event* start, const eg_event* stop, double* ms);
+/** @brief Body of ``eg_graph_launch`` on a host graph. */
 void graph_launch(Context& ctx, eg_graph_s* graph);
+/** @brief Body of ``eg_graph_free`` on a host graph. */
 void graph_free(Context& ctx, eg_graph_s* graph);
 /** @brief A reference to host graph @p graph for a runner that runs it per step, and its release (the last one frees the graph). */
 void graph_retain(eg_graph_s* graph);
+/** @brief Drop one reference to host graph @p graph; the last frees it. */
 void graph_release(Context& ctx, eg_graph_s* graph);
 /** @brief Hold and release a step graph, host or device (a graph freed by its caller lives until its last runner is freed). */
 void step_graph_retain(const Context& ctx, eg_graph_s* graph);
+/** @brief Release a step graph, host or device. */
 void step_graph_release(Context& ctx, eg_graph_s* graph);
 /** @brief Run the step's graphs and plans in step order: each graph of @p runner ahead of the plan it names, through @p run_graph and @p run_plan. */
 template <class GraphFn, class PlanFn>
@@ -1752,6 +1853,7 @@ void run_step(const eg_runner_s& runner, GraphFn run_graph, PlanFn run_plan) {
         if (p < runner.plans.size()) run_plan(runner.plans[p]);
     }
 }
+/** @brief Body of ``eg_graph_describe`` on a host graph. */
 void graph_describe(
     Context& ctx, const eg_graph_s* graph, eg_graph_description* out);
 class GraphShape;
@@ -1764,25 +1866,29 @@ void graph_node_switch(Context& ctx, eg_graph_s* graph, std::int32_t node,
 void graph_host_table(Context& ctx, eg_graph_s* graph, const void** table);
 /** @brief The shape of host graph @p graph (the recorded nodes' tree). */
 const GraphShape& graph_shape(Context& ctx, const eg_graph_s* graph);
+/** @brief Drop every recording and graph state the context holds (at close). */
 void record_drop_all(Context& ctx);
+/** @brief Whether @p op runs on device planes: the planes of @p ctx among @p planes are all device planes (true) or all host planes (false). A mix, a device plane on a host-only context, or device planes of two members (unless @p across_members) are refused. */
 bool device_planes(const Context& ctx, const char* op,
     std::initializer_list<const eg_plane_s*> planes,
     bool across_members = false);
 /** @brief Whether @p src and @p dst of @p ctx are one host plane and one device plane (eg_copy's only mixed case). */
 bool planes_cross_sides(
     const Context& ctx, const eg_plane_s* src, const eg_plane_s* dst);
+/** @brief Whether @p desc names a DEVICE plan (the runner then runs on the device). */
 bool device_plans(const Context& ctx, const eg_runner_desc* desc);
 /** @brief The derived units of an AUTO runner that chose PER_STEP: the caller's set without the K-step vjp. */
 struct KeptDerived {
-    std::vector<eg_derived_role> roles;
-    std::vector<eg_unit*> units;
+    std::vector<eg_derived_role> roles;  ///< the roles kept, one per entry of ``units``
+    std::vector<eg_unit*> units;  ///< the derived units kept
 };
+/** @brief Check runner request @p d on a @p device or host context; the derived units it keeps into @p kept. */
 void check_runner(
     Context& ctx, eg_runner_desc& d, bool device, KeptDerived& kept);
 /** @brief A plane the reorder moves: its first byte and element size. */
 struct Owned {
-    char* data;
-    std::size_t bytes;
+    char* data;  ///< the first byte
+    std::size_t bytes;  ///< the bytes of one element
 };
 /** @brief The per-sample planes a reorder of @p runner moves (the mask first, a (D, n) plane as D rows), each once. */
 std::vector<Owned> owned_planes(const eg_runner_s& runner);
@@ -1800,7 +1906,9 @@ void active_compact(ActiveState& a, const char* mask, std::size_t bytes);
 void active_reorder(ActiveState& a, const std::vector<Owned>& owned);
 /** @brief Put every plane of @p owned back in sample order and ``perm`` / ``inv`` to the identity. */
 void active_restore(ActiveState& a, const std::vector<Owned>& owned);
+/** @brief Refuse a NULL report or one of another size. */
 void check_report(const eg_run_report* report);
+/** @brief Write @p r into @p report. */
 void write_report(eg_run_report* report, eg_run_report r);
 
 /** @brief eg_runner_figures: fill @p out with the mode and the resolved launch of @p runner. */

@@ -44,6 +44,7 @@ namespace exec {
  *  (measured: faster by 5-20x at 64-1024 samples, break-even near 16k). */
 inline constexpr std::int64_t BRANCH_TASKS_MAX_SAMPLES = 4096;
 
+/** @brief How a stage's host nodes are parallelised: WorkShare splits each node's samples across the team; BranchTasks runs each independent branch as one task. */
 enum class Schedule { WorkShare, BranchTasks };
 
 /**
@@ -72,6 +73,7 @@ struct HostBranchNode {
     std::size_t stackBytes   = 0; ///< the stack a call into the entry takes
 };
 
+/** @brief The host nodes of one branch, in run order. */
 using HostBranch = std::vector<HostBranchNode>;
 
 namespace detail {

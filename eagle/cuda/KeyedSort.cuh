@@ -39,6 +39,7 @@ struct Shape {
     unsigned bins;     ///< ``1 << width``
 };
 
+/** @brief The Shape of a sort of `n` samples whose keys lie in [0, `bound`). */
 inline Shape shape_of(long long n, long long bound) {
     Shape s{ n, bound, 0, 0, 0, static_cast<int>((n + kTile - 1) / kTile), 1 };
     while ((1ll << s.bits) < bound) ++s.bits;
@@ -57,6 +58,7 @@ struct Layout {
     std::size_t key_a, idx_a, key_b, idx_b, digits, ticket, status, bytes;
 };
 
+/** @brief The Layout of the scratch for a sort of shape `s`; its `bytes` is the scratch size. */
 inline Layout layout_of(const Shape& s) {
     Layout l;
     const std::size_t samples = up16(static_cast<std::size_t>(s.n) * 4);
@@ -82,6 +84,7 @@ __device__ __forceinline__ unsigned match_digit(unsigned digit, unsigned width, 
     return same;
 }
 
+/** @brief Whether the key `v` lies outside [0, `bound`). */
 template <class Key>
 __device__ __forceinline__ bool outside(Key v, unsigned long long bound) {
     if constexpr (std::is_signed_v<Key>) return v < 0 || static_cast<unsigned long long>(v) >= bound;
@@ -337,6 +340,7 @@ __global__ void single_starts(long long n, std::uint32_t* starts) {
     starts[1] = static_cast<std::uint32_t>(n);
 }
 
+/** @brief The number of 256-thread blocks for `n` elements, at most 4 * 65535. */
 inline unsigned grid_of(long long n) { return static_cast<unsigned>(n / 256 + 1 < 65535ll * 4 ? n / 256 + 1 : 65535ll * 4); }
 
 /** @brief Queue the sort of the ``n`` (above 0) samples whose keys are ``typed`` into ``order`` and ``starts`` on ``stream``.

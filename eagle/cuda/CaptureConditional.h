@@ -18,6 +18,23 @@
 namespace eagle {
 namespace cuda {
 
+/** @brief The node form a ``CaptureConditional`` weaves. */
+enum class CondKind : unsigned char { If, IfElse, While, Switch };
+
+/** @brief The driver version from which IF/ELSE (two arms) and SWITCH
+ *  conditional nodes exist (CUDA 12.8). */
+inline constexpr int kConditionalArmsDriver = 12080;
+
+/** @brief Whether the installed driver provides IF/ELSE and SWITCH nodes.
+ *  The value reaches the driver as a plain enum, so the toolkit the caller
+ *  was built with does not matter. */
+inline bool conditionalArmsSupported()
+{
+    int version = 0;
+    return cudaDriverGetVersion(&version) == cudaSuccess
+        && version >= kConditionalArmsDriver;
+}
+
 /**
  * @brief Weave a device-evaluated conditional node -- an IF (skippable
  *        region) or a WHILE (device-side loop) -- into an in-flight stream
@@ -80,23 +97,6 @@ namespace cuda {
  *      same predicate, same node shape, non-capture assembly).
  * @see CaptureFork -- the sibling this class's lifecycle mirrors.
  */
-/** @brief The node form a ``CaptureConditional`` weaves. */
-enum class CondKind : unsigned char { If, IfElse, While, Switch };
-
-/** @brief The driver version from which IF/ELSE (two arms) and SWITCH
- *  conditional nodes exist (CUDA 12.8). */
-inline constexpr int kConditionalArmsDriver = 12080;
-
-/** @brief Whether the installed driver provides IF/ELSE and SWITCH nodes.
- *  The value reaches the driver as a plain enum, so the toolkit the caller
- *  was built with does not matter. */
-inline bool conditionalArmsSupported()
-{
-    int version = 0;
-    return cudaDriverGetVersion(&version) == cudaSuccess
-        && version >= kConditionalArmsDriver;
-}
-
 class CaptureConditional {
 public:
     /** @brief Create the arm streams for a later weave of @p kind.

@@ -23,6 +23,7 @@ struct HostClass {
     int vendor = 0, family = 0, model = 0;
 };
 
+/** @brief The class of the host, read from the processor; all zero on a non-x86 host. */
 inline HostClass host_class() {
     HostClass c;
 #if defined(__x86_64__) || defined(__i386__)
@@ -43,6 +44,7 @@ inline HostClass host_class() {
     return c;
 }
 
+/** @brief The first line of the file @p path, or an empty string when it cannot be read. */
 inline std::string read_line(const std::string& path) {
     std::ifstream in(path);
     std::string line;

@@ -23,6 +23,7 @@ constexpr int kBlock = 128;   ///< threads of a tile (a multiple of the warp, at
 constexpr int kGroup = 128;   ///< tiles per group; a group publishes the fold up to itself once, in group order
 constexpr int kWarp = 32;
 
+/** @brief The folds a scan can compute: sum, minimum or maximum. */
 enum Fold { kSum = 0, kMin = 1, kMax = 2 };
 
 /** @brief The fold ``F`` over ``T``: an integer sum wraps; a real minimum or maximum skips a NaN (``fmin``, ``fmax``). */
@@ -123,6 +124,7 @@ __device__ T fixed_fold(const void* cells, long long first, long long last) {
 template <class T>
 __host__ __device__ constexpr int items_of() { return sizeof(T) == 8 ? 8 : 12; }
 
+/** @brief The number of values one tile of `T` covers (kBlock threads times items_of<T>()). */
 template <class T>
 __host__ __device__ constexpr long long tile_values() { return static_cast<long long>(kBlock) * items_of<T>(); }
 

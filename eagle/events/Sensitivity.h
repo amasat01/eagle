@@ -78,6 +78,7 @@ inline void reverseSteps(std::int64_t* steps, const std::int8_t* status, idx_t n
 #ifdef __CUDACC__
 namespace device {
 
+/** @brief One thread per sample: apply kOpSeed or kOpSelect to that sample; any other `op` does nothing. */
 template <class T>
 __global__ void sensitivityKernel(EventPlanes<T> p, std::uint32_t op) {
     const idx_t i = static_cast<idx_t>(blockIdx.x) * blockDim.x + threadIdx.x;

@@ -62,6 +62,7 @@ struct Storage {
 /// Allocates ``bytes`` of ``place`` memory on ``stream`` as a Storage; the binding installs the backend's.
 using Allocator = std::function<std::shared_ptr<Storage>(Placement, std::size_t bytes, std::uint64_t stream)>;
 
+/// The process-wide allocator Array::empty uses. The default serves host memory (64-byte aligned) and refuses device placements with std::runtime_error until the backend installs its own; assign to the returned reference to install one.
 inline Allocator& allocator()
 {
     static Allocator a = [](Placement p, std::size_t bytes, std::uint64_t) {
@@ -80,6 +81,10 @@ inline Allocator& allocator()
     return a;
 }
 
+/// A runtime-typed strided view over shared storage: rank up to kMaxRank,
+/// int64 shape and element strides, and a dtype. Copies share the storage, which
+/// is released with the last view. Create with empty or borrow; slice, index,
+/// reshape, transpose and view_as return views and never copy.
 class Array {
 public:
     Array() = default;

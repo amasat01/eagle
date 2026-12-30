@@ -31,6 +31,9 @@ struct Busy : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+/** @brief A non-blocking guard that one method at a time holds on an object. A second
+ *  entry is refused with Busy (enter) or reported by a false return (tryEnter),
+ *  never queued. Not copyable. */
 class BusyGuard {
 public:
     /** @brief RAII ownership of the guard; leaves it on destruction. */

@@ -57,17 +57,17 @@ namespace eagle {
 namespace cuda {
 using namespace eagle::plugin;
 
-// A bound vector buffer: device pointer + sample count N (built into a GRef).
+/// A bound vector buffer: device pointer + sample count N (built into a GRef).
 struct VecBinding {
     double* data = nullptr;
     std::uint32_t n = 0;
 };
 
-// A bound matrix buffer: device pointer + sample count N + the caller's asserted
-// (rows, cols). A matrix binds through the SAME GRef mirror as a vector (a matrix
-// GRef is a width-R*C vector GRef, dim = r*C + c, sample-fastest) — (rows, cols) is
-// carried here purely so ``inject()`` can validate it against the sidecar's declared
-// shape before launch (the device mirror of ``host_registry.h``'s ``MB``).
+/// A bound matrix buffer: device pointer + sample count N + the caller's asserted
+/// (rows, cols). A matrix binds through the SAME GRef mirror as a vector (a matrix
+/// GRef is a width-R*C vector GRef, dim = r*C + c, sample-fastest) — (rows, cols) is
+/// carried here purely so ``inject()`` can validate it against the sidecar's declared
+/// shape before launch (the device mirror of ``host_registry.h``'s ``MB``).
 struct MatBinding {
     double* data = nullptr;
     std::uint32_t n = 0;
@@ -75,6 +75,10 @@ struct MatBinding {
     int cols = 0;
 };
 
+/// The device plugin registry: loads the plugins a manifest lists, one CUDA module
+/// each, binds buffers and uniforms by name, and launches them over a sample range
+/// or partition. It owns the consolidated-table device memory, so it is move-only.
+/// A current CUDA context must be set before loading.
 class PluginRegistry {
 public:
     struct Plugin {

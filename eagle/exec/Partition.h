@@ -119,6 +119,7 @@ inline ReduceOp op_from_string(const std::string& s) {
         "(supported: land, max, sum, times)");
 }
 
+/** @brief The wire spelling of `a` (as in the manifest's `exec_access`). */
 inline const char* to_string(Access a) {
     switch (a) {
         case Access::SampleLocal:      return "sample_local";
@@ -129,6 +130,7 @@ inline const char* to_string(Access a) {
     return "?";
 }
 
+/** @brief The wire spelling of `s` (as in the manifest's execution structure). */
 inline const char* to_string(Structure s) {
     switch (s) {
         case Structure::DeviceKernel:  return "device_kernel";

@@ -28,6 +28,7 @@ void child_launch(const std::string& who, std::uint64_t exec, std::uint64_t stre
 
 /** @brief Destroy a clone, or an instance (its queued launches run to their end); 0: nothing. */
 void child_graph_free(std::uint64_t graph) noexcept;
+/** @brief Destroy the instance @p exec of a child graph (its queued launches run to their end); 0: nothing. */
 void child_instance_free(std::uint64_t exec) noexcept;
 
 /** @brief Refuse with the driver's answer @p result to adding a clone as a child node: NOT_WRITTEN for a node the driver does not take

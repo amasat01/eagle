@@ -68,6 +68,10 @@ EAGLE_ARRAY_HD inline double decode_small_float(std::uint16_t b, int mant, int e
 
 }  // namespace detail
 
+/// A 16-bit floating-point type with `Mant` mantissa bits and `EBits` exponent
+/// bits, stored in `bits`. Construction from an arithmetic value is explicit and
+/// rounds; the conversion to float is implicit. Arithmetic and comparisons are
+/// carried out in float and rounded back.
 template <int Mant, int EBits>
 struct SmallFloat {
     std::uint16_t bits;
@@ -86,7 +90,9 @@ struct SmallFloat {
     EAGLE_ARRAY_HD friend bool operator>(SmallFloat a, SmallFloat b) { return static_cast<float>(a) > static_cast<float>(b); }
 };
 
+/// IEEE binary16: 10 mantissa bits, 5 exponent bits.
 using Half = SmallFloat<10, 5>;
+/// bfloat16: 7 mantissa bits, 8 exponent bits.
 using BFloat16 = SmallFloat<7, 8>;
 static_assert(sizeof(Half) == 2 && sizeof(BFloat16) == 2);
 

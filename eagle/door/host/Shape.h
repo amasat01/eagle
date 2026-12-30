@@ -20,45 +20,45 @@ namespace door {
 
 /** @brief One plane a node touches: through unit slot ``slot`` (-1 for a node that is not a launch), read, written or both. */
 struct PlaneUse {
-    eg_plane_s* plane = nullptr;
+    eg_plane_s* plane = nullptr;  ///< the plane
     int access = 0;                             ///< graph::PlaneRef access: 0 read, 1 write, 2 in place
-    int slot = -1;
+    int slot = -1;  ///< the unit slot it is touched through, -1 for a node that is not a launch
     std::string name;                           ///< the slot's name, for a refusal
 };
 
 /** @brief The arrays an ``eg_graph_description`` points into. */
 struct DescribeStore {
-    std::vector<eg_graph_node> nodes;
-    std::vector<std::vector<eg_plane*>> planes;
-    std::vector<std::vector<std::uint8_t>> access;
-    std::vector<std::vector<std::int32_t>> slot;
-    std::vector<std::vector<const char*>> names;
-    std::vector<std::vector<std::uint32_t>> dtype;
-    std::vector<std::vector<std::int32_t>> ndim;
-    std::vector<std::vector<const std::int64_t*>> shape;
-    std::vector<eg_graph_edge> edges;
+    std::vector<eg_graph_node> nodes;  ///< the nodes of the description
+    std::vector<std::vector<eg_plane*>> planes;  ///< per node: its planes
+    std::vector<std::vector<std::uint8_t>> access;  ///< per node: the access of each plane
+    std::vector<std::vector<std::int32_t>> slot;  ///< per node: the unit slot of each plane
+    std::vector<std::vector<const char*>> names;  ///< per node: the name of each plane
+    std::vector<std::vector<std::uint32_t>> dtype;  ///< per node: the element type of each plane
+    std::vector<std::vector<std::int32_t>> ndim;  ///< per node: the axes of each plane
+    std::vector<std::vector<const std::int64_t*>> shape;  ///< per node: the extents of each plane
+    std::vector<eg_graph_edge> edges;  ///< the edges of the description
 };
 
 /** @brief What a node reports beyond its planes: a conditional's test, a run's plan count. */
 struct NodeFacts {
-    std::uint32_t cond_flags = 0;
-    std::int32_t has_baseline = 0, n_plans = 0;
+    std::uint32_t cond_flags = 0;  ///< a conditional's ``eg_cond_desc.flags``
+    std::int32_t has_baseline = 0, n_plans = 0;  ///< 1 when a conditional compares with a baseline plane, and the plans of a run
     std::int64_t n_samples = 0;                 ///< a launch or run: the samples of its (first) plan
-    std::int64_t max_iters = 0, cell_index = 0;
+    std::int64_t max_iters = 0, cell_index = 0;  ///< a WHILE's cap, and the element of the cell the test reads
     bool has_brk = false;                       ///< WHILE: it holds a break plane
     eg_plane_s* counter = nullptr;              ///< WHILE: its counter plane, or null
 };
 
 /** @brief A conditional's test as the reverse needs it: which kind, and whether it is negated. One per test the forward can evaluate. */
 struct RTest {
-    int kind = EG_COND_IF;
-    bool negate = false;
+    int kind = EG_COND_IF;  ///< EG_COND_*
+    bool negate = false;  ///< whether the test is negated (EG_COND_NEGATE)
     std::vector<int> key;                       ///< the COND node's ordinal, then the iteration of each enclosing WHILE; a WHILE's own test adds its iteration
 };
 
 /** @brief The condition a leaf's run hangs on: test ``test`` took arm ``arm`` (a WHILE: its iteration ran). */
 struct RGate {
-    int test = 0, arm = 0;
+    int test = 0, arm = 0;  ///< the index of the test in ReversePlan::tests, and the arm it took
 };
 
 /** @brief A launch, copy, reduce, transform or product as the reverse sees it: one copy per unrolled WHILE iteration, with the gates of every conditional around it. */
@@ -81,20 +81,20 @@ struct RLoop {
 
 /** @brief The leaves of a recording in the order the forward runs them, its WHILE bodies unrolled ``max_iters`` times. */
 struct ReversePlan {
-    std::vector<RLeaf> leaves;
-    std::vector<RTest> tests;
-    std::vector<RLoop> loops;
+    std::vector<RLeaf> leaves;  ///< the leaves in forward order
+    std::vector<RTest> tests;  ///< the tests the forward can evaluate
+    std::vector<RLoop> loops;  ///< the windowed outermost WHILEs
     std::map<int, int> loop_of_cond;            ///< COND node ordinal -> index in ``loops``
     std::map<std::vector<int>, int> leaf_of, test_of;   ///< by key
 };
 
 /** @brief What a conditional test saw at its last replay (the cell and baseline values), or that it was not evaluated. */
 struct TestSave {
-    bool evaluated = false;
-    std::int32_t cell = 0, base = 0;
+    bool evaluated = false;  ///< whether the test ran at the last replay
+    std::int32_t cell = 0, base = 0;  ///< the value of the cell and of the baseline the test saw
 };
 
-/** @brief Whether leaf's gate @p g was taken by the saved test @p s of @p t. */
+/** @brief Whether the arm @p arm is the one the saved test @p s of @p t takes. */
 inline bool took(const RTest& t, const TestSave& s, int arm) {
     if (!s.evaluated) return false;
     if (t.kind == EG_COND_SWITCH) return s.cell == arm;
@@ -102,6 +102,8 @@ inline bool took(const RTest& t, const TestSave& s, int arm) {
     return t.kind == EG_COND_IF_ELSE ? arm == (truth ? 0 : 1) : (arm == 0 && truth);
 }
 
+/** @brief The shape of a recording: its nodes with their plane uses, the hazard edges between them, forks and conditionals;
+ *  ``eg_graph_describe`` reports it and the reverse plan is made from it. */
 class GraphShape {
 public:
     /** @brief A call recorded (a launch, run, reduce, copy, fft, gemm, host call or conditional test) into the current container; returns its ordinal. */
@@ -138,12 +140,12 @@ public:
 
 private:
     struct Node {
-        eg_gnode_kind kind;
-        int parent, arm;
+        eg_gnode_kind kind;  ///< what the node is
+        int parent, arm;  ///< the enclosing node, -1 at top level; and the arm index of an ARM
         int closes = -1;                        ///< a JOIN: the FORK it closes
-        std::string label, unit;
-        std::vector<PlaneUse> uses;
-        NodeFacts facts;
+        std::string label, unit;  ///< the words that name the node, and its unit's name
+        std::vector<PlaneUse> uses;  ///< the planes the node touches
+        NodeFacts facts;  ///< what the node reports beyond its planes
         int launch = -1;                        ///< a LAUNCH: its ordinal among the launches
         int other = -1;                         ///< a RUN, COPY, REDUCE, FFT, GEMM or HOST: its ordinal among those calls
         std::vector<graph::PlaneRef> refs;      ///< ``uses`` as hazard references; ``name`` is the index in ``uses``
@@ -152,11 +154,11 @@ private:
         int from, branch, since;                ///< the nodes of ``branch`` from ordinal ``since`` run after node ``from``
     };
     struct Frame {
-        bool fork = false;
+        bool fork = false;  ///< whether the frame is a fork (else a conditional)
         int node = -1;                          ///< the FORK or COND node
         std::vector<int> branches;              ///< a fork's BRANCH nodes; a conditional's ARM nodes
         std::size_t want = 0;                   ///< a conditional's arm count
-        std::vector<Order> ordered;
+        std::vector<Order> ordered;  ///< the nodes of the frame, in recording order
     };
     std::vector<Node> nodes_;
     std::vector<Frame> frames_;

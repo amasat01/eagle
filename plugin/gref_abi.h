@@ -50,39 +50,25 @@ namespace plugin {
 // garbage.
 #define EAGLE_AETHER_ABI_V2 "aether-abi/2"
 
-// The ONE binary-ABI gate every C++ door calls.
-//
-// ``aether_abi`` is a compatibility GATE, not a schema discriminant: it does not
-// select a variant, it certifies that the artifact's POD layout (GRefMirror /
-// ScalarHandle above) matches this host's. That is exactly the kind of fact
-// that must never be inferred leniently, so the check is PRESENCE-required —
-// an EMPTY tag is rejected too, not treated as "absent -> trust it". Every
-// launching entry point in the seven-door register (plugin/roles.h) that reads
-// a manifest or a sidecar routes its tag through here: four call sites, ONE
-// spelling, ONE message shape. An inline re-implementation at a new door would
-// be a second spelling that can drift out of step with this one — the failure
-// class this one-check architecture exists to prevent.
-//
-// ``what`` names the artifact and its level, e.g. "plugin manifest",
-// "plugin 'gravity' sidecar", "host plugin 'addvec': sidecar". The message
-// carries the shared substrings ``built for`` and ``aether_abi`` that the
-// conformance corpus and the C++ hardening tests check.
-// The ABI generation a tag names: 1 for `aether-abi/1`, 2 for `aether-abi/2`, and
-// 0 for anything else (absent, empty, or a version this build cannot speak). The
-// value DISPATCHES: a v2 plugin takes the partition triple and carries a layout
-// self-check symbol, a v1 one takes neither and may only ever be launched
-// whole-view (the legacy bridge).
+/// The ABI generation a tag names: 1 for `aether-abi/1`, 2 for `aether-abi/2`,
+/// 0 for anything else (absent, empty, or a version this build cannot speak).
+/// A version 2 plugin takes the partition triple and carries a layout self-check
+/// symbol; a version 1 plugin takes neither and is launched whole-view only.
 inline int abi_version_of(const std::string& tag) {
     if (tag == EAGLE_AETHER_ABI) return 1;
     if (tag == EAGLE_AETHER_ABI_V2) return 2;
     return 0;
 }
 
-// A "'aether-abi/1', 'aether-abi/2'" rendering of the tags this build speaks.
+/// The tags this build speaks, rendered "'aether-abi/1', 'aether-abi/2'" for an error message.
 inline std::string aether_abi_tags_joined() {
     return "'" EAGLE_AETHER_ABI "', '" EAGLE_AETHER_ABI_V2 "'";
 }
 
+/// Refuse an artifact whose binary-ABI tag this build cannot speak.
+/// The tag is required: an empty tag is rejected as well. `what` names the
+/// artifact and its level (for example "plugin manifest"). Throws
+/// std::runtime_error whose text contains "built for" and "aether_abi".
 inline void check_aether_abi(const std::string& tag, const std::string& what) {
     // BOTH generations load: v1 is today's whole-view,
     // single-device behaviour byte for byte, v2 the partitioned contract. The
@@ -95,7 +81,7 @@ inline void check_aether_abi(const std::string& tag, const std::string& what) {
             "; rebuild the plugin");
 }
 
-// The human name of field @p i — what a refusal says instead of an index.
+/// The name of layout field `i`, used by a refusal instead of an index.
 inline const char* layout_field_name(std::size_t i) {
     switch (i) {
         case 0: return "sizeof(GRefMirror)";
@@ -107,8 +93,7 @@ inline const char* layout_field_name(std::size_t i) {
     }
 }
 
-// This build's own layout sizes, in the array's field order (`gref_layout.h`'s
-// `kEagleLayoutFieldCount`/`kEagleLayoutSymbol`).
+/// Write this build's layout sizes into `out`, in the order of the layout self-check array (kEagleLayoutFieldCount entries).
 inline void expected_layout_sizes(std::uint64_t out[kEagleLayoutFieldCount]) {
     out[0] = sizeof(GRefMirror);
     out[1] = sizeof(ScalarHandle);
@@ -117,11 +102,11 @@ inline void expected_layout_sizes(std::uint64_t out[kEagleLayoutFieldCount]) {
     out[4] = sizeof(PartitionTriple);
 }
 
-// Compare an artifact's exported sizes against this host's, refusing the FIRST
-// disagreement by name. `what` names the artifact and its level, exactly like
-// `check_aether_abi`'s. The index field is compared with `index_bytes`: the
-// artifact's own address width where the loader serves both widths (the run
-// door passes the unit's), else this build's.
+/// Compare the layout sizes an artifact exports against this build's and throw
+/// std::runtime_error naming the first field that disagrees. `what` names the
+/// artifact and its level, as for check_aether_abi. The index field is compared
+/// with `index_bytes`, the artifact's own index width where the loader serves
+/// both widths, else this build's.
 inline void check_layout_sizes(const std::uint64_t* got, const std::string& what,
                                std::uint64_t index_bytes = sizeof(EAGLE_ABI_INDEX_T)) {
     if (got == nullptr)

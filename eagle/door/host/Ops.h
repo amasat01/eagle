@@ -17,22 +17,25 @@ namespace host {
 
 /** @brief A checked reduce: the planes, the op and the shape (columns, n samples-last). */
 struct ReduceOp {
-    eg_plane_s* in = nullptr;
-    eg_plane_s* out = nullptr;
+    eg_plane_s* in = nullptr;  ///< the plane folded
+    eg_plane_s* out = nullptr;  ///< the result
     eg_plane_s* comp = nullptr;   ///< input companion, or (with ``pair``) the output compensation
     eg_plane_s* index = nullptr;  ///< min and max only: receives the index of each column's winner, or nullptr
     eg_plane_s* winners = nullptr;  ///< min and max over the rows of a cell: the index of the sample that won each row (same type as ``in``), or nullptr
     bool position = false;        ///< with ``winners``: the cell takes the index of the overall winner instead of its value
     std::int64_t samples = 0;     ///< with ``winners``: the sample count, the index of "no winner"
-    eg_reduce_op op = EG_REDUCE_SUM;
-    bool pair = false;
+    eg_reduce_op op = EG_REDUCE_SUM;  ///< how the samples are folded
+    bool pair = false;  ///< write the (sum, compensation) pair (EG_REDUCE_PAIR)
     std::int32_t code = 0;        ///< the element type, see Ops.cpp
-    std::int64_t n = 0, cols = 0;
+    std::int64_t n = 0, cols = 0;  ///< samples per column, and the columns
     std::int64_t first = 0;       ///< a one-column reduce reads the samples [first, first + n) of ``in`` (and ``comp``)
 };
 
+/** @brief Check @p desc against @p ctx's planes and make the reduce op; refuses as eg_reduce states. */
 ReduceOp reduce_check(const Context& ctx, const eg_reduce_desc& desc);
+/** @brief Check a reduce over planes that are known handles (the caller's, checked, or a plan's own); refuses as eg_reduce states. */
 ReduceOp reduce_of(const eg_reduce_desc& desc);
+/** @brief Run a checked reduce on at most @p threads threads: each column's canonical tree into ``out[column]``. */
 void reduce_exec(const ReduceOp& r, int threads);
 
 /** @brief Check the fold of the rows of a cell: ``desc.comp`` holds the compensation rows of a sum, or the rows of the winners' indices (@p winners
@@ -43,15 +46,16 @@ ReduceOp cell_reduce_check(eg_reduce_desc desc,
 
 /** @brief A checked scan: the two planes, the op, the form and the element type (see Ops.cpp). */
 struct ScanOp {
-    eg_plane_s* in = nullptr;
-    eg_plane_s* out = nullptr;
+    eg_plane_s* in = nullptr;  ///< the plane scanned
+    eg_plane_s* out = nullptr;  ///< the running fold, same extent
     eg_plane_s* index = nullptr; ///< the running winner's index, or none
-    eg_scan_op op = EG_SCAN_SUM;
-    bool exclusive = false;
-    std::int32_t code = 0;
-    std::int64_t n = 0;
+    eg_scan_op op = EG_SCAN_SUM;  ///< what is folded
+    bool exclusive = false;  ///< whether ``out[i]`` folds ``in[0..i-1]`` (EG_SCAN_EXCLUSIVE)
+    std::int32_t code = 0;  ///< the element type, see Ops.cpp
+    std::int64_t n = 0;  ///< the extent
 };
 
+/** @brief Check @p desc against @p ctx's planes and make the scan op; refuses as eg_scan states. */
 ScanOp scan_check(const Context& ctx, const eg_scan_desc& desc);
 /** @brief Run the checked scan @p s on at most @p threads threads: the blocks and the order of their totals depend on
  *  the extent alone, so every result is the same bits at any thread count. */
@@ -70,26 +74,30 @@ void scan_pullback(const ScanOp& s, const char* in, const char* dy, char* bar,
 
 /** @brief A checked compaction: the three planes and the extent. */
 struct CompactOp {
-    eg_plane_s* keep = nullptr;
-    eg_plane_s* kept = nullptr;
-    eg_plane_s* count = nullptr;
-    std::int64_t n = 0;
+    eg_plane_s* keep = nullptr;  ///< the mask of samples to keep
+    eg_plane_s* kept = nullptr;  ///< receives the indices of the kept samples
+    eg_plane_s* count = nullptr;  ///< receives the number kept
+    std::int64_t n = 0;  ///< the extent
 };
 
+/** @brief Check @p desc against @p ctx's planes and make the compaction op; refuses as eg_compact states. */
 CompactOp compact_check(const Context& ctx, const eg_compact_desc& desc);
+/** @brief Run a checked compaction on at most @p threads threads. */
 void compact_exec(const CompactOp& c, int threads);
 
 /** @brief A checked sort by key: the three planes, the key bound and the
  * extent. */
 struct OrderOp {
-    eg_plane_s* keys   = nullptr;
-    eg_plane_s* order  = nullptr;
-    eg_plane_s* starts = nullptr;
-    std::int64_t bound = 0;
-    std::int64_t n     = 0;
+    eg_plane_s* keys   = nullptr;  ///< the keys, each in [0, ``bound``)
+    eg_plane_s* order  = nullptr;  ///< receives the stable permutation
+    eg_plane_s* starts = nullptr;  ///< receives where each key's run begins
+    std::int64_t bound = 0;  ///< the key bound
+    std::int64_t n     = 0;  ///< the extent
 };
 
+/** @brief Check @p desc against @p ctx's planes and make the sort op; refuses as eg_order_by_key states. */
 OrderOp order_check(const Context& ctx, const eg_order_desc& desc);
+/** @brief Check a sort over planes that are known handles (the caller's, checked, or a plan's own); refuses as eg_order_by_key states. */
 OrderOp order_of(const eg_order_desc& desc);
 /** @brief Run the checked sort @p o on at most @p threads threads: the stable
  * permutation is one value, so every thread count gives the same bits. Refuses
@@ -111,11 +119,12 @@ std::string dropped_adds(const eg_plan_s& plan, const StageFacts& st,
 
 /** @brief A checked reorder: the planes to move, the order and the extent. */
 struct ReorderOp {
-    std::vector<eg_plane_s*> planes;
-    eg_plane_s* order = nullptr;
-    std::int64_t n    = 0;
+    std::vector<eg_plane_s*> planes;  ///< the planes moved in place
+    eg_plane_s* order = nullptr;  ///< the permutation
+    std::int64_t n    = 0;  ///< the extent
 };
 
+/** @brief Check @p desc against @p ctx's planes and make the reorder op; refuses as eg_reorder states. */
 ReorderOp reorder_check(const Context& ctx, const eg_reorder_desc& desc);
 /** @brief Run the checked reorder @p r on at most @p threads threads:
  * afterwards ``p[j]`` holds what ``p[order[j]]`` held, the same bytes at any
@@ -154,7 +163,9 @@ bool overlaps(const DLTensor& a, const DLTensor& b);
 /** @brief Refuse @p plane unless it is compact and (when @p write) writable; @p what names it in the reason. */
 void check_access(const eg_plane_s& plane, bool write, const char* what);
 
+/** @brief Check a copy request against @p ctx's planes; refuses as eg_copy states. */
 void copy_check(const Context& ctx, eg_plane_s* src, eg_plane_s* dst);
+/** @brief Run a checked copy (nothing when both planes are one range of memory). */
 void copy_exec(const eg_plane_s& src, const eg_plane_s& dst);
 
 /** @brief Run the checked transform @p plan once, @p in -> @p out, on at most @p threads threads (host/Fft.cpp):
