@@ -74,12 +74,11 @@ breathe_default_members = ('members',)
 # share a name with a function parse.
 breathe_domain_by_file_pattern = {'*/door/eg_door.h': 'c'}
 
-# Templates and exclusions
-templates_path = ['_templates']
+# Exclusions
 # content/_generated/*.md (gen_perf_pages.py's output) are {include}-d by
 # performance.md, never toctree'd on their own -- excluded so a strict build
 # does not warn about an orphan document.
-exclude_patterns = ['_templates', '_build', '_doxybuild', '_tools', 'README.md',
+exclude_patterns = ['_build', '_doxybuild', '_tools', 'README.md',
                      'Thumbs.db', '.DS_Store', 'content/_generated']
 
 # -----------------------------------------------------------------------------
