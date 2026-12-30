@@ -69,7 +69,8 @@ using HostEntryV2 = eagle::exec::HostEntryV2;
  * by-name buffers from host memory the caller already owns (no device upload —
  * the data is already where the kernel reads it), then ``run(n)`` packs each
  * plugin's args in ``arg_spec`` order and calls its host entry. Move-only; the
- * destructor ``dlclose``s every loaded object.
+ * destructor ``dlclose``s every loaded object, which releases the handle and leaves the object mapped: a
+ * plugin stays in the process until it ends, so a rebuilt plugin at the same path is not read again.
  *
  * A plugin states no stack. Its host entry runs with the stack its thread has: the check that refuses a
  * compiled kernel on a thread with too little stack does not cover an entry loaded here.
@@ -193,7 +194,9 @@ public:
         // signature (v2 takes the partition triple) and whether the layout
         // self-check symbol is required.
         p.abi_version = abi_version_of(sc.aether_abi);
-        p.handle  = dlopen(so_path.c_str(), RTLD_NOW | RTLD_LOCAL);
+        // RTLD_NODELETE: a plugin may be the only object holding a threading runtime whose idle workers are still
+        // inside it; unmapping the plugin at dlclose would unmap that runtime under them.
+        p.handle = dlopen(so_path.c_str(), RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE);
         if (!p.handle) {
             const char* dl_err = dlerror();
             throw std::runtime_error("host plugin '" + sc.kernel + "': dlopen('"

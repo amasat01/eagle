@@ -574,6 +574,21 @@ if(EAGLE_CPP_MODE)
   target_compile_definitions(eagle_tests PRIVATE
     HOST_PLUGIN_ADDVEC_SO="$<TARGET_FILE:host_plugin_addvec>")
 
+  # host_plugin_close_probe links no OpenMP runtime of its own, and on Linux drops every library it does not use, so
+  # the plugin it loads is the only holder of that runtime. A row of test_HostPlugin.cpp runs it as a child process.
+  add_executable(host_plugin_close_probe ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/host_plugin_close_probe.cpp)
+  target_include_directories(host_plugin_close_probe PRIVATE ../)
+  target_compile_features(host_plugin_close_probe PRIVATE cxx_std_23)
+  target_compile_options(host_plugin_close_probe PRIVATE -Wall -Wextra -Wpedantic -include raptor_facts.h)
+  target_include_directories(host_plugin_close_probe SYSTEM PRIVATE $<TARGET_PROPERTY:aether::aether,INTERFACE_INCLUDE_DIRECTORIES>)
+  target_compile_definitions(host_plugin_close_probe PRIVATE $<TARGET_PROPERTY:aether::aether,INTERFACE_COMPILE_DEFINITIONS>)
+  target_link_libraries(host_plugin_close_probe PRIVATE ${CMAKE_DL_LIBS})
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_link_options(host_plugin_close_probe PRIVATE -Wl,--as-needed)
+  endif()
+  add_dependencies(eagle_tests host_plugin_close_probe)
+  target_compile_definitions(eagle_tests PRIVATE HOST_PLUGIN_CLOSE_PROBE="$<TARGET_FILE:host_plugin_close_probe>")
+
   # Matrix host parity: a hand-written matrix-input plugin `.so`
   # (ABI-only) that test_HostPlugin.cpp dlopen's to prove the registry packs a
   # `mat_in` GRef mirror. Same recipe as host_plugin_addvec.
