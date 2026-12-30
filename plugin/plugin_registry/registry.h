@@ -87,6 +87,7 @@ struct MatBinding {
 /// A current CUDA context must be set before loading.
 class PluginRegistry {
 public:
+    /** @brief One loaded plugin: its module, entry points and binding state. */
     struct Plugin {
         /// Plugin id of the manifest entry.
         std::string id;
@@ -106,7 +107,7 @@ public:
         int abi_version = 1;
     };
 
-    // One plugin's packed by-value arguments, in ``arg_spec`` order.
+    /** @brief One plugin's packed by-value arguments, in ``arg_spec`` order. */
     //
     // The per-kind vectors are STORAGE (reserved, never resized, so the addresses
     // in ``params`` stay valid); ``params`` is what a launch hands the driver. It

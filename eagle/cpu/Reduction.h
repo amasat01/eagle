@@ -34,7 +34,7 @@ struct Reduction {
     /** @brief The reduction type itself. */
     using Self = Reduction;
 
-    /* Avoid false sharing by padding each thread's local value */
+    /** @brief One thread's local value, padded to its own cache line to avoid false sharing. */
     struct alignas(64) PaddedT {
         /**
          * @brief The thread's local value, padded to a cache line of its

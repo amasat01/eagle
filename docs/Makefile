@@ -23,6 +23,7 @@ help:
 doxygen:
 	@EAGLE_VERSION=$$(python3 -c "import setuptools_scm; print(setuptools_scm.get_version(root='..', fallback_version='0.0.0'))") && \
 	EAGLE_VERSION="$$EAGLE_VERSION" doxygen Doxyfile.in
+	python3 _tools/ref_index.py $(DOXYBUILDDIR)/xml $(BUILDDIR)/html/reference.jsonl --root ..
 
 # Compile and run every docs example in its supported mode(s) and diff the
 # output against the committed expectations. This is the "tested C++ cells"

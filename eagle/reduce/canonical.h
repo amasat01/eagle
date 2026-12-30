@@ -199,8 +199,10 @@ struct Partial<T, OP, true> {
  * Infinities and NaN set sticky flags and the value follows IEEE.
  */
 struct FixedPartial {
+    /// @cond
     __extension__ typedef __int128 I;
     __extension__ typedef unsigned __int128 U;
+    /// @endcond
     /** @brief The unit exponent of a partial that has seen no term. */
     static constexpr std::int32_t empty = -100000; // the unit of a partial that saw no term
     static constexpr std::int32_t posInf = 1, /**< flag bit: a +infinity term is seen */
