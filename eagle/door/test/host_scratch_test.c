@@ -451,6 +451,9 @@ int main(int argc, char** argv)
         EAGLE_HOST_TABLE_NO_SCRATCH, NULL);
     check_table(ctx, argv[1], "axpb_stack_large", 0x63, 128 * 1024,
         EAGLE_HOST_TABLE_THREAD_STACK, NULL);
+    /* 288 KiB holds the stated 256 KiB but not the reserve beside it */
+    check_table(ctx, argv[1], "axpb_stack_large", 0x63, 288 * 1024,
+        EAGLE_HOST_TABLE_THREAD_STACK, NULL);
     check_table(ctx, argv[1], "axpb_stack_large", 0x63, (size_t)8 << 20,
         EAGLE_HOST_TABLE_OK, y_main);
     eg_ctx_free(ctx);

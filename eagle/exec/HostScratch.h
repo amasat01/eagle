@@ -106,7 +106,20 @@ inline const HostThreadStack& hostThreadStack()
  *  (bytes). 0 means it could not be measured: the system did not say where
  *  the thread's stack lies, or the frame is outside it (a signal handler on an
  *  alternate stack, a context on a block of its own). A frame that runs on its
- *  thread's stack always has some left, so 0 is never a measure. */
+ *  thread's stack always has some left, so 0 is never a measure. The thread's
+ *  bounds are asked of the system once, at its first measure; after that an
+ *  answer makes no system call.
+ *
+ *  Three callers are outside this promise: their answer can be far above the
+ *  stack they really have, so a launch they make may run short of stack
+ *  instead of being refused.
+ *  - A signal handler running on an alternate signal stack that lies inside
+ *    the thread's own stack (for example a local array of the thread).
+ *  - A context switched to (`swapcontext`) on a block that lies inside the
+ *    thread's own stack.
+ *  - The main thread, after the process lowers its stack limit
+ *    (`setrlimit(RLIMIT_STACK)`) below what it was at the thread's first
+ *    measure (its first host launch). */
 inline std::size_t hostStackLeft()
 {
     const auto here
