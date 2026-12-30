@@ -16,6 +16,8 @@
  *
  * Usage: host_scratch_test <fixture_unit library>
  */
+#define _POSIX_C_SOURCE 200809L
+
 #include "row_util.h"
 
 #include "eagle/exec/HostTableAbi.h"
