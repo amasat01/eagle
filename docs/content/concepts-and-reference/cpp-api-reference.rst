@@ -69,6 +69,10 @@ The host side: the OpenMP and SIMD dispatcher, the host graph, the host scan and
    :project: EAGLE
    :members: launch, launchIf, launchIfNot, packetLaunch, packetLaunchIfNot, dispatchMasked, applyTail
 
+.. doxygenclass:: eagle::cpu::Graph
+   :project: EAGLE
+   :members:
+
 .. doxygenstruct:: eagle::cpu::Reduction
    :project: EAGLE
    :members:
@@ -86,6 +90,12 @@ How host stages run: the thread budget, the two schedules, partitions and tiles.
    :project: EAGLE
 
 .. doxygenvariable:: eagle::exec::BRANCH_TASKS_MAX_SAMPLES
+   :project: EAGLE
+
+.. doxygenfunction:: eagle::exec::host_max_threads
+   :project: EAGLE
+
+.. doxygenfunction:: eagle::exec::host_threads_setting
    :project: EAGLE
 
 .. doxygenfunction:: eagle::exec::resolve

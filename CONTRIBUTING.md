@@ -38,7 +38,7 @@ The door (`eagle/door/`): `cmake -S . -B build -DEAGLE_BUILD_DOOR=ON ...`, then 
 
 The tool scripts under `benchmarks/` and `tools/`: `make gate-tools`.
 
-Docs: `cd docs && make strict` (zero warnings), `make linkcheck` for links. Toolchain and docstring style: [Documentation guide](https://amasat01.github.io/eagle/content/devguide/docs_guide.html).
+Docs: `cd docs && make strict` (zero warnings), `make linkcheck` for links.
 
 ## Where things live
 

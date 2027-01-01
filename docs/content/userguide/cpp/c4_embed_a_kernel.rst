@@ -35,9 +35,8 @@ graph opening, proving two capabilities together:
 
 See ``examples/cpp_embed_plugin/README.rst`` for the full
 walkthrough (why it is a separate directory from ``plugin/``'s three
-Driver-API demos, build/run instructions, expected output) and
-:doc:`../../devguide/plugin_schema` for the ``mat_in`` role and the
-``derivative`` block's schema.
+Driver-API demos, build/run instructions, expected output) and the
+``mat_in`` role and the ``derivative`` block's schema.
 
 .. dropdown:: embedding_demo.cu
    :icon: code
@@ -105,5 +104,4 @@ Next
 
 :doc:`../tutorials` — the three smaller C++ patterns (capture/replay, host
 dispatch, reduction) this example builds on. deeper:
-:doc:`../../devguide/plugin_schema` — the full manifest and description schema
-``embedding_demo.cu`` reads.
+:doc:`/content/concepts-and-reference/c-door-reference` — the C entries of the run layer.

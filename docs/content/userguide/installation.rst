@@ -91,6 +91,18 @@ Building and installing eagle
          .
    cmake --install build
 
+For a build with no CUDA (after the CPU-only aether build above), add the mode flag:
+
+.. code-block:: bash
+
+   cd eagle
+   cmake -B build \
+         -DEAGLE_CPP_MODE=ON \
+         -DCMAKE_PREFIX_PATH=${CONDA_PREFIX} \
+         -DCMAKE_INSTALL_PREFIX=${CONDA_PREFIX} \
+         .
+   cmake --install build
+
 See :doc:`build_options` for all available CMake options.
 
 Using eagle in your project

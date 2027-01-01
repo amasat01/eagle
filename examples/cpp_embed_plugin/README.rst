@@ -130,9 +130,6 @@ independent central-difference reference (``h = 1e-6``, tolerance ``1e-5``).
 See also
 --------
 
-* ``docs/content/devguide/plugin_schema.rst`` -- the full schema-v1
-  ``arg_spec`` role vocabulary and the C++ reference-consumer scope boundary
-  (what the device/host registries do and do not read from a sidecar).
 * ``plugin/plugin_registry/registry.h`` -- ``eagle::cuda::PluginRegistry``,
   including ``bind_matrix``.
 * ``plugin/host_registry.h`` -- the CPU twin (``bind_matrix`` landed there

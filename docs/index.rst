@@ -35,7 +35,7 @@ compare on speed and fit is on the `family site <https://amasat01.github.io/wher
    :gutter: 2
 
    .. grid-item-card:: :octicon:`terminal` C++ users start here
-      :link: content/userguide/foundations
+      :link: content/concepts-and-reference/graphs-host-dispatch-threads
       :link-type: doc
 
       eagle is a header-only C++23 library: capture a CUDA graph, dispatch the same work on the CPU
@@ -110,7 +110,6 @@ which lays out the arrays eagle launches over. Python users reach eagle through
    :caption: Explanation
    :hidden:
 
-   content/userguide/concepts
    content/concepts-and-reference/graphs-host-dispatch-threads
 
 .. toctree::
@@ -128,7 +127,6 @@ which lays out the arrays eagle launches over. Python users reach eagle through
    content/concepts-and-reference/cpp-api-reference
    content/concepts-and-reference/c-door-reference
    content/userguide/build_options
-   content/devguide/plugin_schema
    content/glossary
 
 .. toctree::

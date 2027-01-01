@@ -43,7 +43,7 @@ strict: doxygen
 
 # Crawl every link (internal + external). External links under
 # amasat01.github.io/* 404 until the family's GitHub Pages flip — expected,
-# not a failure; see docs/content/devguide/docs_guide.rst.
+# not a failure.
 linkcheck: doxygen
 	@$(SPHINXBUILD) -b linkcheck "$(SOURCEDIR)" "$(BUILDDIR)/linkcheck" $(SPHINXOPTS) $(O)
 

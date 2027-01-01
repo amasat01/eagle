@@ -14,7 +14,7 @@ output shown -- there are no illustrative-but-untested snippets here.
 
 C1 is CUDA-only -- graph capture has no pure-C++ analogue. C2 and C3 are
 **dual-mode**: the same source file compiles both against CUDA and against
-plain C++/OpenMP, with no changes (see :doc:`foundations` for the full
+plain C++/OpenMP, with no changes (see :doc:`/content/concepts-and-reference/graphs-host-dispatch-threads` for the full
 picture). They also work with **SoA** (structure-of-arrays) data: instead of
 one array of per-sample structs, each field (position, velocity, ...) lives in
 its own contiguous array, which is what lets both the GPU and the OpenMP/SIMD

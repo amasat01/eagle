@@ -64,6 +64,11 @@ for src in "$DIR"/[0-9]*.cpp; do
     else echo "FAIL  C++  ${name} (compile)"; sed 's/^/    /' "$WORK/${name}_cpp.log"; fail=1; fi
 done
 
+# The quickstart's pure-C++ program (eagle_demo.cpp at the repository root), shown on the quickstart page.
+if "${GXX[@]}" "$DIR/../../eagle_demo.cpp" -o "$WORK/eagle_demo_cpp" 2> "$WORK/eagle_demo_cpp.log"; then
+    run_and_check "C++  eagle_demo (quickstart)" "$WORK/eagle_demo_cpp" "$DIR/eagle_demo.cpp.expected.txt"
+else echo "FAIL  C++  eagle_demo (compile)"; sed 's/^/    /' "$WORK/eagle_demo_cpp.log"; fail=1; fi
+
 # The C4 embedding example, CPU arm only (no CUDA needed): host plugins loaded through
 # eagle::cpu::PluginRegistry. It prints PASS and exits 0 when every check holds.
 EMBED_SRC="$DIR/../../examples/cpp_embed_plugin"

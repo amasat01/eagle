@@ -16,5 +16,6 @@ C5 Print a graph
 
 ``describe`` read the four nodes and their dependencies; ``layout`` put the two
 siblings on one stage; ``ascii`` drew the boxes. The full story, including
-Mermaid, DOT and finding edges from raw memory ranges, is
-:doc:`../graph_view`.
+Mermaid, DOT and finding edges from raw memory ranges, is the
+"Seeing a graph" section of
+:doc:`/content/concepts-and-reference/graphs-host-dispatch-threads`.

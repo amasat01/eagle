@@ -215,8 +215,7 @@ TEST(SchemaHardeningTest, NewerSchemaVersionIsRejectedNamingTheUpgradeRule)
 // read to launch a kernel safely, bumps schema_version
 // (plugin/roles.h::kPluginSchemaVersion / eagle.roles.SCHEMA_VERSION,
 // single-sourced). A purely additive OPTIONAL hint (e.g. the reserved
-// `launch` block) does not need one — see plugin_schema.rst
-// "Compatibility policy".
+// `launch` block) does not need one.
 //
 // `pattern` here is the MANIFEST-level field. It is forward-strict
 // (unrecognized value rejected) in every loader: Python's
@@ -225,8 +224,7 @@ TEST(SchemaHardeningTest, NewerSchemaVersionIsRejectedNamingTheUpgradeRule)
 // C++ manifest PARSER (plugin/plugin_registry/manifest.h) still never
 // validates it, exactly like it never validates aether_abi or schema_version —
 // parsers stay validation-free by design; the check lives at registry level.
-// See plugin_schema.rst's "Compatibility policy" for the remaining, narrower
-// asymmetry this does NOT close: Python's manifest-level `pattern` is
+// The remaining, narrower asymmetry this does NOT close: Python's manifest-level `pattern` is
 // additionally absence-STRICT (dispatch needs it to pick a Loaded* class);
 // the C++ registries stay absence-lenient (pre-freeze manifests never
 // stamped one, and neither registry dispatches on it).
@@ -274,8 +272,7 @@ TEST(SchemaHardeningTest, FrozenStrictFieldListIsExactlyFifteen)
            "change the meaning/requiredness of an existing field, or add a "
            "new field a consumer must read to launch safely? If yes, bump "
            "schema_version (plugin/roles.h::kPluginSchemaVersion). A purely "
-           "additive optional hint does not need one. See "
-           "plugin_schema.rst 'Compatibility policy'.";
+           "additive optional hint does not need one.";
     const std::set<std::string> want = {
         "schema_version", "kernel", "pattern", "aether_abi", "arg_spec role",
         "scalar_type", "buffer kind", "derivative.kind", "format",

@@ -129,9 +129,3 @@ is the top heading of ``CHANGELOG.md`` (``## X.Y.Z (date)``, or ``## Unreleased`
 build), and the gate checks it against the latest ``vX.Y.Z`` tag and the label. The pull request
 description is the release note. ``tools/release_gate.sh`` checks that the label, the diff, the
 description and the tag agree.
-
-.. toctree::
-   :maxdepth: 1
-   :hidden:
-
-   ../devguide/docs_guide
