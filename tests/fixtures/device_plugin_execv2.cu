@@ -27,7 +27,7 @@ extern "C" __device__ unsigned long long eagle_layout_sizes[5] = {
     sizeof(EAGLE_ABI_INDEX_T), sizeof(PartitionTriple),
 };
 
-static constexpr long long kLanes = 4;
+static constexpr long long kSamples = 4;
 
 // The ONE index seam: a flat thread index, an early-out on the partition's
 // own `count`, and a global sample index of `base + flat`.
@@ -69,10 +69,10 @@ extern "C" __global__ void exec_scatter(ScalarHandle acc, ScalarHandle x,
 {
     long long i;
     if (!sample_index(base, count, i)) return;
-    // cross_sample_write: the target lane is NOT this sample's own column. On the
+    // cross_sample_write: the target sample is NOT this sample's own column. On the
     // device that means an atomic, which is exactly why L3 places this class on
     // single-device structures only until a partial-accum combine is ruled.
-    atomicAdd(static_cast<double*>(acc.data) + (i % kLanes),
+    atomicAdd(static_cast<double*>(acc.data) + (i % kSamples),
               static_cast<const double*>(x.data)[i]);
 }
 

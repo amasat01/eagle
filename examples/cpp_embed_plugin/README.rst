@@ -48,16 +48,8 @@ Why this lives here and not in ``plugin/``
 ``plugin_host.cpp`` (a pure Driver-API loader, no nvcc needed to build it),
 ``plugin/graph_inject/inject_demo.cu`` (multi-plugin injection into a
 host-owned graph opening), and
-``plugin/pure_inject/pure_inject_demo.cu`` (the pure/Mutable RMW twin) -- all
-built exclusively by ``eagle/python/tests/cpp_demo.py::build()``, which every
-pytest in ``test_cpp_host.py`` / ``test_plugin_registry.py`` /
-``test_gref_layout.py`` / ``test_handle_layout.py`` depends on for a fresh
-``cmake -S/-B`` per run, and which ``test_reserved_words.py`` documents by
-path. Relocating those three into ``examples/`` would have meant updating
-every one of those references (plus ``tests/CMakeLists.txt``'s own
-``plugin/plugin_registry/registry.h`` / ``plugin/host_registry.h`` includes and
-the generated Doxygen cross-refs) for a cosmetic move, with real risk of
-breaking that live test infrastructure for no functional gain. So this
+``plugin/pure_inject/pure_inject_demo.cu`` (the pure/Mutable RMW twin),
+each built with its own ``cmake -S/-B``. This
 directory **packages new content here and cross-references the existing three without
 moving them** -- this directory adds capability (matrix + derivative), it does
 not relocate or duplicate what ``plugin/`` already demonstrates.
@@ -92,14 +84,31 @@ shared object), on the same inputs and against the same references
 
 .. code-block:: bash
 
-   cmake -S examples/cpp_embed_plugin -B /tmp/embed_cpu -DEMBED_CPU_ONLY=ON
+   cmake -S examples/cpp_embed_plugin -B /tmp/embed_cpu -DEMBED_CPU_ONLY=ON \
+         -DCMAKE_CXX_FLAGS="-I$CONDA_PREFIX/include"
    cmake --build /tmp/embed_cpu
    /tmp/embed_cpu/embedding_demo_cpu               # ends with PASS
 
+``$CONDA_PREFIX`` is the prefix where aether is installed: the plugin headers include its
+``raptor_integers.h``. The compiler must support OpenMP; on macOS add
+``-DCMAKE_CXX_COMPILER=<a Homebrew LLVM clang++>``. The CPU arm prints:
+
+::
+
+   N_PLUGINS=3
+   ACTIVE=3
+   LAUNCHED=3
+   MATTRACE_MAX_REL=0.000e+00
+   PRIMAL_MAX_REL=<< 1e-12
+   VJP_X_MAX_REL_VS_FD=<< 1e-5
+   VJP_P_MAX_REL_VS_FD=<< 1e-5
+   F32_PRIMAL_MAX_REL=<< 1e-5
+   PASS
+
 ``docs/examples/run_examples.sh`` builds and runs this arm.
 
-Expected output
-----------------
+Expected output (CUDA arm)
+--------------------------
 
 ::
 
@@ -116,16 +125,11 @@ Expected output
 ``MATTRACE_MAX_REL`` / ``PRIMAL_MAX_REL`` compare the device kernels' output
 against exact host closed-form arithmetic (tolerance ``1e-12``);
 ``VJP_*_MAX_REL_VS_FD`` compares the custom VJP's output against an
-independent central-difference reference (``h = 1e-6``, tolerance ``1e-5`` --
-the same house tolerance ``test_downstream_toy_extension_deploy.py`` uses for
-its numpy finite-difference check).
+independent central-difference reference (``h = 1e-6``, tolerance ``1e-5``).
 
 See also
 --------
 
-* ``docs/content/devguide/plugin_schema.rst`` -- the full schema-v1
-  ``arg_spec`` role vocabulary and the C++ reference-consumer scope boundary
-  (what the device/host registries do and do not read from a sidecar).
 * ``plugin/plugin_registry/registry.h`` -- ``eagle::cuda::PluginRegistry``,
   including ``bind_matrix``.
 * ``plugin/host_registry.h`` -- the CPU twin (``bind_matrix`` landed there

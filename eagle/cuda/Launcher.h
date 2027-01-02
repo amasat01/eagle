@@ -51,6 +51,9 @@ public:
 
     /** @brief Copy constructor is forbidden */
     Launcher(Launcher& other)       = delete;
+    /**
+     * @brief Copying is forbidden: a launcher owns one instantiated graph.
+     */
     Launcher(const Launcher& other) = delete;
 
     /** @brief Move constructor */
@@ -69,6 +72,10 @@ public:
 
     /** @brief Copy assignment is forbidden */
     Self& operator=(Launcher& other)       = delete;
+    /**
+     * @brief Copy assignment is forbidden: a launcher owns one instantiated
+     *        graph.
+     */
     Self& operator=(const Launcher& other) = delete;
 
     /** @brief Move assignment */
@@ -324,8 +331,10 @@ private:
      *  captured (the pointers address the source graph's own storage, alive
      *  with ``storage_``). */
     struct KernelSnapshot {
+        /** @brief The kernel node's driver parameters. */
         CUDA_KERNEL_NODE_PARAMS params;
         std::vector<std::vector<char>> values;    //!< the captured argument values, owned
+        /** @brief One pointer per argument, into the matching entry of values. */
         std::vector<void*> args;
     };
 

@@ -30,7 +30,11 @@ namespace launch {
  *  trait *shape* is single-sourced while the values stay per-kernel. */
 template <idx_t MaxBlockSize, idx_t MinBlocksPerSM>
 struct Traits {
+    /** @brief The largest block size, in threads, a kernel is compiled for. */
     static constexpr idx_t maxBlockSize   = MaxBlockSize;
+    /**
+     * @brief The fewest blocks per SM a kernel is compiled to keep resident.
+     */
     static constexpr idx_t minBlocksPerSM = MinBlocksPerSM;
 };
 

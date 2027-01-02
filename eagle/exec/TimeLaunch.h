@@ -34,10 +34,13 @@ std::vector<double> timeRepetitions(int reps, Run&& run) {
     return seconds;
 }
 
-/** @brief Seconds of each of @p reps host team runs of @p entry over @p part. */
-inline std::vector<double> timeHostLaunch(HostEntryV2 entry, void* const* args, const Partition& part,
-                                          int reps) {
-    return timeRepetitions(reps, [&] { HostTeam::run(entry, args, part); });
+/** @brief Seconds of each of @p reps host team runs of @p entry over @p part,
+ * each thread with @p scratchBytes of scratch. */
+inline std::vector<double> timeHostLaunch(HostBody entry, void* const* args,
+    const Partition& part, std::size_t scratchBytes, int reps)
+{
+    return timeRepetitions(
+        reps, [&] { HostTeam::run(entry, args, part, 0, scratchBytes); });
 }
 
 }  // namespace exec

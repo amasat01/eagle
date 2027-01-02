@@ -7,7 +7,9 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <string>
+#include <sys/wait.h>
 #include <vector>
 
 using namespace eagle::plugin;  // the ABI protocol PODs (Sidecar / ArgEntry / handles)
@@ -61,6 +63,18 @@ TEST(HostPluginTest, DlopenBindRunAddsVectors)
 }
 
 // A disabled registry launches nothing (the enable flag mirrors the device path).
+// A program that links no OpenMP runtime loads the plugin, runs its OpenMP loop and destroys the registry: the plugin
+// is the only holder of the runtime, whose idle workers must outlive the close (host_plugin_close_probe.cpp).
+TEST(HostPluginTest, ClosingAPluginLeavesItsThreadingRuntimeMapped)
+{
+    const std::string command = std::string("\"") + HOST_PLUGIN_CLOSE_PROBE + "\" \"" + HOST_PLUGIN_ADDVEC_SO + "\"";
+    for (int round = 0; round < 10; ++round) {
+        const int status = std::system(command.c_str());
+        ASSERT_TRUE(WIFEXITED(status)) << "round " << round;
+        ASSERT_EQ(WEXITSTATUS(status), 0) << "round " << round;
+    }
+}
+
 TEST(HostPluginTest, DisabledLaunchesNothing)
 {
     const std::int32_t n = 16;
@@ -242,7 +256,7 @@ TEST(HostPluginTest, DlopenConsolidateRunLookup)
 }
 
 // A lookup's handle carries the table's OWN element count, not the run's n: the fixture
-// reads its K off the handle, so a run of 40 lanes over a 16-entry table gathers tab[i % 16].
+// reads its K off the handle, so a run of 40 samples over a 16-entry table gathers tab[i % 16].
 TEST(HostPluginTest, LookupHandleCarriesTheTableCount)
 {
     const std::int32_t n = 40;

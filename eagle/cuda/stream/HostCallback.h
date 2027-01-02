@@ -17,7 +17,12 @@ namespace cuda {
 class HostCallback {
     /** @brief Handle struct to manage the lambda-based initialization */
     struct HostLambdaWrapper {
+        /** @brief The callable to run. */
         std::function<void()> fn;
+        /**
+         * @brief The function CUDA calls: runs the callable of the wrapper @p
+         *        data points to.
+         */
         static void CUDART_CB trampoline(void* data)
         {
             auto* wrapper = static_cast<HostLambdaWrapper*>(data);
@@ -39,6 +44,7 @@ public:
         EAGLE_CHECK_ALWAYS(cudaLaunchHostFunc(
             stream.cuda(), HostLambdaWrapper::trampoline, wrapper_.get()));
     }
+    /** @brief Enqueue the callback in the given raw CUDA stream. */
     void launch(const cudaStream_t& stream)
     {
         EAGLE_CHECK_ALWAYS(cudaLaunchHostFunc(

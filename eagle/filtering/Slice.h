@@ -24,6 +24,7 @@ class RefSlice : public util::RefSlice<typename SliceT::ParentT> {
     using Self    = RefSlice;
 
 public:
+    /** @brief Stream handle type of the backend. */
     using StreamT = typename ParentT::StreamT;
     /** @brief Expose element access operator */
     using ParentT::operator[];
@@ -44,6 +45,7 @@ public:
 
     /** @brief Expose the scanner */
     AETHER_DEVICEHOST() ScannerT& scanner() { return scanner_; }
+    /** @brief The scanner reference, read-only. */
     AETHER_DEVICEHOST() const ScannerT& scanner() const { return scanner_; }
 
     /** @brief Clone this reference object */
@@ -60,7 +62,9 @@ class FilteringSlice : public util::Slice<MyClass> {
     using Self = FilteringSlice;
 
 public:
+    /** @brief The slice type this class extends. */
     using ParentT = util::Slice<MyClass>;
+    /** @brief Stream handle type of the backend. */
     using StreamT = typename ParentT::StreamT;
     /** @brief Expose the scanner type */
     using ScannerT = Scanner<idx_t, aether::SumOp<idx_t>, false>;
@@ -95,6 +99,7 @@ public:
 
     /** @brief Copy constructor is forbidden */
     FilteringSlice(FilteringSlice& other)       = delete;
+    /** @brief Copying is forbidden: a slice owns its index arrays. */
     FilteringSlice(const FilteringSlice& other) = delete;
 
     /** @brief Move constructor */
@@ -106,6 +111,7 @@ public:
 
     /** @brief Copy assignment is forbidden */
     FilteringSlice& operator=(FilteringSlice& other)       = delete;
+    /** @brief Copy assignment is forbidden: a slice owns its index arrays. */
     FilteringSlice& operator=(const FilteringSlice& other) = delete;
 
     /** @brief Move assignment operator */
@@ -118,13 +124,14 @@ public:
 
     /** @brief Expose the scanner */
     ScannerT& scanner() { return scanner_; }
+    /** @brief The scanner, read-only. */
     const ScannerT& scanner() const { return scanner_; }
 
     /** @brief Run the scan and scatter on host */
     void hostUpdate()
     {
         ensureExtractedRefs_();
-        scanner_.hostRun();
+        scanHost_();
         util::slice::OMPscatter<ParentT, ScannerT>(ref_, scannerRef_);
     }
 
@@ -133,6 +140,9 @@ public:
     {
         return GRef::make(ParentT::hostRef(), scanner_.hostRef());
     }
+    /**
+     * @brief A non-owning reference to the host copy; the same as hostRef().
+     */
     GRef ref() const { return hostRef(); }
 
 #ifndef EAGLE_CPU_ONLY
@@ -254,6 +264,21 @@ protected:
         return std::vector<idx_t>(kernelCount, cuda::kFixedSize);
     }
 #endif
+
+    /** @brief Run the host scan.
+     *
+     *  Called from inside a parallel region on a shared slice (every thread of the region calls it), the scan runs
+     *  once, on one thread under ``omp single``: it prefixes its block sums in place, so a second run over the same
+     *  buffers would corrupt them. The block's barrier publishes the results to the scatter that follows. */
+    void scanHost_()
+    {
+        if (omp_in_parallel()) {
+#pragma omp single
+            scanner_.hostRun();
+        } else {
+            scanner_.hostRun();
+        }
+    }
 
     /** @brief Ensure that the references are extracted.
      *

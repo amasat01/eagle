@@ -73,7 +73,7 @@
     "jump"
    ]
   },
-  "linalg_lane": {
+  "linalg_sample": {
    "arms": [
     "hawk",
     "cupy",
@@ -143,7 +143,7 @@
    ],
    "host_arms": []
   },
-  "lane_set": {
+  "sample_set": {
    "arms": [
     "dense",
     "map",

@@ -55,22 +55,28 @@ using aether::interop::BufferView;
 using aether::interop::Requirements;
 
 // The DLPack stream codes with a fixed meaning.
+/// DLPack stream code for the legacy default stream.
 inline constexpr std::intptr_t kStreamLegacy    = 1;
+/// DLPack stream code for the per-thread default stream.
 inline constexpr std::intptr_t kStreamPerThread = 2;
+/// DLPack stream code requesting no ordering.
 inline constexpr std::intptr_t kStreamNoOrder   = -1;
 
-// The error every refusal of this layer raises.
+/// The error every refusal of this layer raises.
 struct InteropError : std::invalid_argument {
     using std::invalid_argument::invalid_argument;
 };
 
-// A stream argument resolved against the DLPack codes.
+/// A stream argument resolved against the DLPack codes.
 struct ResolvedStream {
+    /// Whether ordering is requested; false for code -1.
     bool order = true;            // false for -1: no ordering requested
+    /// The DLPack stream code (1 or 2) or the stream handle value; 0 when
+    /// `order` is false.
     std::intptr_t handle = 0;     // the raw cudaStream_t value (when `order`)
 };
 
-// Resolve a DLPack stream argument for a CUDA buffer. `0` is refused.
+/// Resolve a DLPack stream argument for a CUDA buffer. `0` is refused.
 inline ResolvedStream resolve_stream(std::optional<std::intptr_t> stream)
 {
     const std::intptr_t code = stream.value_or(kStreamLegacy);
@@ -84,7 +90,7 @@ inline ResolvedStream resolve_stream(std::optional<std::intptr_t> stream)
     return ResolvedStream{ true, code };
 }
 
-// Refuse a stream argument for a CPU buffer.
+/// Refuse a stream argument for a CPU buffer.
 inline void check_host_stream(std::optional<std::intptr_t> stream)
 {
     if (stream.has_value())
@@ -129,11 +135,12 @@ private:
 
 } // namespace detail
 
-// A per-device pool of timing-free events. Its events are never destroyed:
-// the pool lives for the whole process and destroying an event after the
-// CUDA context is gone is an error.
+/// A per-device pool of timing-free events. Its events are never destroyed:
+/// the pool lives for the whole process and destroying an event after the
+/// CUDA context is gone is an error.
 class EventPool {
 public:
+    /// The process-wide pool, created on first use and never destroyed.
     static EventPool& instance()
     {
         static EventPool* pool = new EventPool();
@@ -141,6 +148,8 @@ public:
     }
 
     // An event of the current device (created only when the pool is empty).
+    /// Returns a pooled event for `device`, creating one only when that device
+    /// has none free.
     cudaEvent_t acquire(int device)
     {
         {
@@ -158,6 +167,7 @@ public:
         return ev;
     }
 
+    /// Returns `ev` to the free list of `device`.
     void release(int device, cudaEvent_t ev)
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -165,6 +175,7 @@ public:
     }
 
     // How many events the pool has created so far.
+    /// Number of events the pool has created so far.
     std::size_t created() const
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -178,10 +189,10 @@ private:
     std::size_t created_ = 0;
 };
 
-// Order everything queued so far on `producer` before anything queued later
-// on `consumer` (both DLPack stream arguments, see the codes above), on
-// `device`. A no-op when either side is -1 or when both name the same
-// stream. Never blocks the host.
+/// Order everything queued so far on `producer` before anything queued later
+/// on `consumer` (both DLPack stream arguments, see the codes above), on
+/// `device`. A no-op when either side is -1 or when both name the same
+/// stream. Never blocks the host.
 inline void fence(std::optional<std::intptr_t> producer, std::optional<std::intptr_t> consumer, int device)
 {
     const ResolvedStream p = resolve_stream(producer);
@@ -200,18 +211,21 @@ inline void fence(std::optional<std::intptr_t> producer, std::optional<std::intp
 
 #endif // EAGLE_CPU_ONLY
 
-// A buffer plus the stream its contents are ordered on: the producer side of
-// every later export and re-fence. `stream` is empty for a CPU buffer.
+/// A buffer plus the stream its contents are ordered on: the producer side of
+/// every later export and re-fence. `stream` is empty for a CPU buffer.
 struct OrderedBuffer {
+    /// The buffer being ordered.
     BufferView buffer;
+    /// DLPack stream argument the contents are ordered on; empty for a CPU
+    /// buffer.
     std::optional<std::intptr_t> stream;
 };
 
-// A fence implemented outside this build, per DLPack device type: a pure C++
-// build (EAGLE_CPU_ONLY) that reaches a device runtime through a separately
-// loaded backend installs one here for each device type it can route. It orders
-// `producer` before `consumer` (DLPack stream arguments, empty = none given) on
-// device (`dl_device_type`, `device_id`) and throws on failure.
+/// A fence implemented outside this build, per DLPack device type: a pure C++
+/// build (EAGLE_CPU_ONLY) that reaches a device runtime through a separately
+/// loaded backend installs one here for each device type it can route. It orders
+/// `producer` before `consumer` (DLPack stream arguments, empty = none given) on
+/// device (`dl_device_type`, `device_id`) and throws on failure.
 using FenceProvider = void (*)(std::int32_t dl_device_type, std::int32_t device_id,
     std::optional<std::intptr_t> producer, std::optional<std::intptr_t> consumer);
 
@@ -223,8 +237,8 @@ inline FenceProvider* fence_providers()
 }
 } // namespace detail
 
-// Install (or, with nullptr, remove) the fence provider of DLPack device type
-// `dl_device_type`. Install before any buffer of that type is re-fenced.
+/// Install (or, with nullptr, remove) the fence provider of DLPack device type
+/// `dl_device_type`. Install before any buffer of that type is re-fenced.
 inline void set_fence_provider(std::int32_t dl_device_type, FenceProvider provider)
 {
     if (dl_device_type < 0 || dl_device_type >= 64)
@@ -232,7 +246,7 @@ inline void set_fence_provider(std::int32_t dl_device_type, FenceProvider provid
     detail::fence_providers()[dl_device_type] = provider;
 }
 
-// The fence provider of `dl_device_type`, or nullptr.
+/// The fence provider of `dl_device_type`, or nullptr.
 inline FenceProvider fence_provider(std::int32_t dl_device_type)
 {
     if (dl_device_type < 0 || dl_device_type >= 64)
@@ -240,9 +254,9 @@ inline FenceProvider fence_provider(std::int32_t dl_device_type)
     return detail::fence_providers()[dl_device_type];
 }
 
-// Re-fence before a launch that reads `b` on `consumer`: for producers that
-// keep writing between launches on the stream the buffer was ordered on. A
-// no-op for a CPU buffer (which takes no consumer stream).
+/// Re-fence before a launch that reads `b` on `consumer`: for producers that
+/// keep writing between launches on the stream the buffer was ordered on. A
+/// no-op for a CPU buffer (which takes no consumer stream).
 inline void refence(const OrderedBuffer& b, std::optional<std::intptr_t> consumer)
 {
     if (b.buffer.view.device.type() == kDLCPU) {
@@ -261,27 +275,27 @@ inline void refence(const OrderedBuffer& b, std::optional<std::intptr_t> consume
 #endif
 }
 
-// Export `b` as a versioned DLPack tensor for a consumer that will use it on
-// `consumer` (a DLPack stream argument). CUDA: fences the buffer's stream
-// onto `consumer` first. CPU: `consumer` must be empty. Zero-copy; the
-// read-only flag follows `BufferView::writable()`.
+/// Export `b` as a versioned DLPack tensor for a consumer that will use it on
+/// `consumer` (a DLPack stream argument). CUDA: fences the buffer's stream
+/// onto `consumer` first. CPU: `consumer` must be empty. Zero-copy; the
+/// read-only flag follows `BufferView::writable()`.
 inline DLManagedTensorVersioned* export_versioned(const OrderedBuffer& b, std::optional<std::intptr_t> consumer)
 {
     refence(b, consumer);
     return aether::interop::exportDLPack(b.buffer);
 }
 
-// The legacy-struct twin of `export_versioned` (refuses a read-only buffer,
-// see `aether::interop::exportDLPackLegacy`).
+/// The legacy-struct twin of `export_versioned` (refuses a read-only buffer,
+/// see `aether::interop::exportDLPackLegacy`).
 inline DLManagedTensor* export_legacy(const OrderedBuffer& b, std::optional<std::intptr_t> consumer)
 {
     refence(b, consumer);
     return aether::interop::exportDLPackLegacy(b.buffer);
 }
 
-// The plugin mirror of a validated (W, N) float64 buffer: C-contiguous,
-// 8-byte aligned, CPU or CUDA. Writable when `writable` is set (a `Mutable`
-// role); any access otherwise (a `lookup` role reads only).
+/// The plugin mirror of a validated (W, N) float64 buffer: C-contiguous,
+/// 8-byte aligned, CPU or CUDA. Writable when `writable` is set (a `Mutable`
+/// role); any access otherwise (a `lookup` role reads only).
 inline plugin::GRefMirror gref_from_buffer(const BufferView& b, std::int64_t width, bool writable)
 {
     Requirements req;

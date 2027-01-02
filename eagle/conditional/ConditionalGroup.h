@@ -54,9 +54,22 @@ namespace conditional {
  *   replay and the tail stops the loop once it is nonzero.
  */
 struct LoopTerms {
+    /**
+     * @brief Iterations allowed per replay, at least 1; kLoopUncapped for an
+     *        uncapped loop.
+     */
     unsigned int cap            = 0;
+    /** @brief The caller-owned device cell [remaining, ran]; never null. */
     unsigned int* counter       = nullptr;
+    /**
+     * @brief Device cell with a runtime trip count; null when the loop has
+     *        none.
+     */
     const unsigned int* limit   = nullptr;
+    /**
+     * @brief Device break cell the body may set; null when the loop has
+     *        none.
+     */
     unsigned int* brk           = nullptr;
 };
 
@@ -257,6 +270,10 @@ inline cudaGraphNode_t addSetCondKernelNode(cudaGraph_t graph,
  */
 class ConditionalGroup {
 public:
+    /**
+     * @brief Builds a group whose body graph is empty and whose condition is
+     *        @p guard.
+     */
     explicit ConditionalGroup(CountGuard guard)
         : guard_{ guard }
 #ifndef EAGLE_CPU_ONLY

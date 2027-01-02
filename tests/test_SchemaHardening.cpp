@@ -21,9 +21,7 @@
 //      schema_version is a clean reject naming the upgrade rule;
 //   3. the frozen forward-strict field list;
 //   4. the scalar_type asymmetry fix — C++ now rejects an unrecognized
-//      scalar_type, mirroring Python's SCALAR_TYPES enum check.
-// Companion: eagle/python/tests/test_schema_hardening.py (same six-item
-// split, same FROZEN_STRICT_FIELDS membership).
+//      scalar_type.
 //
 // `pattern` is a schema DISCRIMINANT, so both C++ registries reject an
 // unrecognized manifest `pattern` at load (registry level, not the parser —
@@ -211,17 +209,13 @@ TEST(SchemaHardeningTest, NewerSchemaVersionIsRejectedNamingTheUpgradeRule)
 // ----------------------------------------------------------------------- //
 // Item 3 — the frozen forward-strict field list.
 //
-// KEEP IN SYNC with the Python mirror,
-// eagle/python/tests/test_schema_hardening.py::FROZEN_STRICT_FIELDS.
-//
 // If you are touching kFrozenStrictFields because you added or removed a
 // strict field: first make the version-bump call. Any change to the MEANING
 // or REQUIREDNESS of an EXISTING field, or any NEW field a consumer must
 // read to launch a kernel safely, bumps schema_version
 // (plugin/roles.h::kPluginSchemaVersion / eagle.roles.SCHEMA_VERSION,
 // single-sourced). A purely additive OPTIONAL hint (e.g. the reserved
-// `launch` block) does not need one — see plugin_schema.rst
-// "Compatibility policy".
+// `launch` block) does not need one.
 //
 // `pattern` here is the MANIFEST-level field. It is forward-strict
 // (unrecognized value rejected) in every loader: Python's
@@ -230,8 +224,7 @@ TEST(SchemaHardeningTest, NewerSchemaVersionIsRejectedNamingTheUpgradeRule)
 // C++ manifest PARSER (plugin/plugin_registry/manifest.h) still never
 // validates it, exactly like it never validates aether_abi or schema_version —
 // parsers stay validation-free by design; the check lives at registry level.
-// See plugin_schema.rst's "Compatibility policy" for the remaining, narrower
-// asymmetry this does NOT close: Python's manifest-level `pattern` is
+// The remaining, narrower asymmetry this does NOT close: Python's manifest-level `pattern` is
 // additionally absence-STRICT (dispatch needs it to pick a Loaded* class);
 // the C++ registries stay absence-lenient (pre-freeze manifests never
 // stamped one, and neither registry dispatches on it).
@@ -279,8 +272,7 @@ TEST(SchemaHardeningTest, FrozenStrictFieldListIsExactlyFifteen)
            "change the meaning/requiredness of an existing field, or add a "
            "new field a consumer must read to launch safely? If yes, bump "
            "schema_version (plugin/roles.h::kPluginSchemaVersion). A purely "
-           "additive optional hint does not need one. See "
-           "plugin_schema.rst 'Compatibility policy'.";
+           "additive optional hint does not need one.";
     const std::set<std::string> want = {
         "schema_version", "kernel", "pattern", "aether_abi", "arg_spec role",
         "scalar_type", "buffer kind", "derivative.kind", "format",
@@ -550,8 +542,7 @@ TEST(SchemaHardeningTest, HostAddPluginRejectsUnrecognizedSidecarPattern)
 // in this build binds or runs a descriptor. NO "upgrade eagle": a newer eagle is
 // not the remedy, and saying so would send the caller down a road that does not
 // exist. This test is the C++ half of what conformance row 1 pins at the shared
-// corpus level; door #7's identical substring is pinned by the named subprocess
-// tests in python/tests/test_cpp_host.py.
+// corpus level.
 TEST(SchemaHardeningTest, HostAddPluginRejectsRecognizedButUnlaunchableGraphBlock)
 {
     const Sidecar sc = parse_sidecar(
@@ -691,8 +682,7 @@ TEST(SchemaHardeningTest, HostLoadRejectsMissingAetherAbi)
 // entry with no behavioural check backing it is just as mute as a check
 // with no register entry.
 //
-// Companion: python/tests/test_schema_hardening.py's identical block, and
-// conformance rows 1 / 1b / 5 which drive BOTH languages off one fixture.
+// Conformance rows 1 / 1b / 5 drive the same fixtures.
 // ----------------------------------------------------------------------- //
 
 // The golden with the line declaring `field` deleted (one key per line, by

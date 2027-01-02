@@ -1,51 +1,70 @@
 // Copyright 2026 Alessandro Masat
 // SPDX-License-Identifier: Apache-2.0
 
-// `eagle::exec::detail::HostPool` -- the host threads eagle owns, and the process-wide
-// thread budget they follow.
+// `eagle::exec::detail::HostPool` -- the host threads eagle owns, and the
+// process-wide thread budget they follow.
 //
-// One pool per process. Its workers are plain `std::thread`s that spin for at most
-// `HOST_SPIN_US` after a launch, then sleep in `std::atomic::wait`: back-to-back
-// launches find them awake, and on a shared machine an idle worker gives its core
-// back instead of holding it for an OS time slice.
+// One pool per process. Its workers are detached POSIX threads of a stated
+// stack, `kHostWorkerStackBytes`, which holds the stack of any host unit a
+// unit may state (a host body keeps its working rows in the scratch the runtime
+// hands it, its stack holds the functions' frames alone); they spin for at most
+// `HOST_SPIN_US` after a launch, then sleep in `std::atomic::wait`:
+// back-to-back launches find them awake, and on a shared machine an idle worker
+// gives its core back instead of holding it for an OS time slice.
 //
-// On Linux each worker is pinned to the sibling set of one physical core (the caller's core is left alone),
-// so a team never doubles up on a core while another sits idle.
+// On Linux each worker is pinned to the sibling set of one physical core (the
+// caller's core is left alone), so a team never doubles up on a core while
+// another sits idle.
 //
-// A JOB is a list of lanes in phases. Lanes of one phase run in any order, on any
-// thread, each lane as a whole on one thread; a phase starts when every lane of the
-// phases before it is done. The caller runs lanes too. Lanes are handed out by one
-// counter, so a late or descheduled worker simply takes fewer of them: the launch
-// waits only for the lanes and for the workers that actually joined it.
+// A JOB is a list of lanes in phases. Lanes of one phase run in any order, on
+// any thread, each lane as a whole on one thread; a phase starts when every
+// lane of the phases before it is done. The caller runs lanes too. Lanes are
+// handed out by one counter, so a late or descheduled worker simply takes fewer
+// of them: the launch waits only for the lanes and for the workers that
+// actually joined it.
 //
 // Safety rules (each one is a hang or a corrupted counter otherwise):
 //  - the pool is created at the first team launch and never destroyed; its
 //    workers are detached, so process exit never joins a thread;
 //  - a launch in a forked child sees another pid and builds a fresh pool;
 //  - one launch at a time: a launch that cannot take the pool (another thread
-//    holds it, or it is issued from inside a lane or a worker) runs in place on its
-//    own thread;
+//    holds it, or it is issued from inside a lane or a worker) runs in place on
+//    its own thread;
 //  - the launch waits on the count of FINISHED lanes and of workers that LEFT,
-//    never on the count of lanes handed out.
+//    never on the count of lanes handed out;
+//  - every lane gets the scratch of the thread that runs it (HostScratch.h):
+//    the caller's is the depth its launch opens on its own thread, a worker's
+//    is its slot's, which the launcher grows before it opens the door, so a
+//    worker that joins (woken or still spinning) holds the job's bytes. The
+//    team stops at the first slot that could not grow.
 #pragma once
+
+#include "eagle/exec/HostScratch.h"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <deque>
 #include <fstream>
+#include <memory>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
 #include <vector>
 
+#if defined(_OPENMP)
+#include <omp.h>
+#endif
 #if defined(__linux__)
 #include <sched.h>
 #endif
+#include <pthread.h>
 #if defined(__unix__) || defined(__APPLE__)
 #include <unistd.h>
 #endif
@@ -87,13 +106,19 @@ inline int cgroup_cpu_cap() {
     return std::getline(max, text) ? cgroup_cpu_cap(text) : 0;
 }
 
-/** @brief The first value of `OMP_NUM_THREADS` when it is a positive integer, else 0. */
-inline int omp_num_threads_env() {
-    const char* env = std::getenv("OMP_NUM_THREADS");
-    if (env == nullptr) return 0;
+/** @brief The first value of an `OMP_NUM_THREADS` text when it is a positive integer, else 0 (also for NULL). */
+inline int omp_num_threads_value(const char* text) {
+    if (text == nullptr) return 0;
     char* end = nullptr;
-    const long v = std::strtol(env, &end, 10);
-    return (end != env && v > 0 && v < (1 << 15)) ? static_cast<int>(v) : 0;
+    const long v = std::strtol(text, &end, 10);
+    return (end != text && v > 0 && v < (1 << 15)) ? static_cast<int>(v) : 0;
+}
+
+/** @brief omp_num_threads_value of `OMP_NUM_THREADS`, read once per process, so a launch never searches the
+ *  environment and never races a caller's setenv. */
+inline int omp_num_threads_env() {
+    static const int threads = omp_num_threads_value(std::getenv("OMP_NUM_THREADS"));
+    return threads;
 }
 
 inline void cpu_relax() {
@@ -192,13 +217,18 @@ inline int& host_thread_team() {
 
 }  // namespace detail
 
-/** @brief The most threads a host launch uses now: the process-wide setting, else this
- *  thread's team, else `OMP_NUM_THREADS` (read by eagle once), else the default budget. */
+/** @brief The most threads a host launch uses now: one from inside an OpenMP region (a region
+ *  of one thread means its caller chose no team; a team of k keeps every thread on its own, as a
+ *  nested region does), else the process-wide setting, else this thread's team, else
+ *  `OMP_NUM_THREADS` (read by eagle once), else the default budget. */
 inline int host_max_threads() {
+#if defined(_OPENMP)
+    if (omp_get_level() > 0) return 1;
+#endif
     const int set = host_threads_setting().load(std::memory_order_relaxed);
     if (set > 0) return set;
     if (detail::host_thread_team() > 0) return detail::host_thread_team();
-    static const int env = detail::omp_num_threads_env();
+    const int env = detail::omp_num_threads_env();
     return env > 0 ? env : detail::host_default_threads();
 }
 
@@ -206,13 +236,17 @@ namespace detail {
 
 class HostPool {
 public:
-    /** @brief A job: `lanes` lanes; lane `i` may start once `gate[i]` lanes are done
-     *  (its phase's first index; no `gate` = one phase); `run(ctx, i)` runs lane `i`. */
+    /** @brief A job: `lanes` lanes; lane `i` may start once `gate[i]` lanes are
+     * done (its phase's first index; no `gate` = one phase); `run(ctx, i,
+     * scratch)` runs lane `i` with the scratch of its thread, at least
+     * `scratch_bytes` long. */
     struct Job {
         std::uint32_t lanes = 0;
         const std::uint32_t* gate = nullptr;
-        void (*run)(const void* ctx, std::uint32_t lane) = nullptr;
+        void (*run)(const void* ctx, std::uint32_t lane, void* scratch)
+            = nullptr;
         const void* ctx = nullptr;
+        std::size_t scratch_bytes = 0;
     };
 
     /** @brief The pool of this process, created on first use (again in a forked child). */
@@ -236,41 +270,29 @@ public:
         return flag;
     }
 
-    /** @brief Run @p job on at most @p team threads, the caller included. In place, in
-     *  lane order, when the team is one, the pool is busy, or the caller is a worker,
-     *  or inside a lane. Lane bodies must not throw. */
+    /** @brief Run @p job on at most @p team threads, the caller included. In
+     * place, in job order, when the team is one, the pool is busy, or the
+     * caller is a worker, or inside a lane. Lane bodies must not throw. Throws
+     * `HostScratchShort` before any lane runs when the calling thread cannot
+     * reserve the job's scratch; a worker that cannot runs none of its lanes.
+     */
     void run(const Job& job, int team) {
+        const HostScratchDepth scratch(job.scratch_bytes);
         team = static_cast<int>(std::min<std::int64_t>(team, job.lanes));
         bool idle = false;
         if (team <= 1 || in_worker() ||
             !busy_.compare_exchange_strong(idle, true, std::memory_order_acquire)) {
-            run_in_place(job);
+            run_here(job, scratch.base());
             return;
         }
-        team = std::min(team, MAX_TEAM);
-        if (workers_ == 0) plan_pins();
-        while (workers_ < team - 1) {
-            Slot& slot = slots_.emplace_back();
-            std::thread([this, &slot, k = workers_] { pin(k); work(k, slot); }).detach();
-            ++workers_;
-        }
-        job_ = &job;
-        next_.store(0, std::memory_order_relaxed);
-        done_.store(0, std::memory_order_relaxed);
-        left_.store(0, std::memory_order_relaxed);
-        const std::uint32_t gen = start_.load(std::memory_order_relaxed) + 1;
-        door_.store((std::uint64_t{ gen } << 32) | OPEN |
-                    (static_cast<std::uint64_t>(team - 1) << CAP_SHIFT), std::memory_order_release);
-        start_.store(gen, std::memory_order_seq_cst);
-        for (int k = 0; k < team - 1; ++k)   // only the team's sleepers wake; the others stay asleep
-            slots_[k].wake();
+        launch(job, std::min(team, MAX_TEAM) - 1, scratch.base());
+    }
 
-        drain(job);
-        await(done_, job.lanes);
-        const std::uint64_t closed = door_.fetch_and(~OPEN, std::memory_order_acq_rel);
-        await(left_, static_cast<std::uint32_t>(closed & JOINED_MASK));
-        job_ = nullptr;
-        busy_.store(false, std::memory_order_release);
+    /** @brief Whether every worker slot has its worker (read while no launch
+     * runs): a slot without one would take the wake-ups meant for the next. */
+    bool slots_match_workers() const
+    {
+        return slots_.size() == static_cast<std::size_t>(workers_);
     }
 
     /** @brief How many times worker @p k woke from sleep (0 for a worker that does not exist). */
@@ -278,14 +300,29 @@ public:
         return static_cast<std::size_t>(k) < slots_.size() ? slots_[k].wakeups.load(std::memory_order_relaxed) : 0;
     }
 
-    /** @brief Run every lane of @p job on the calling thread, in order. */
+    /** @brief Run every lane of @p job on the calling thread, in order, with
+     *  the scratch of a launch depth it opens (throws `HostScratchShort` before
+     *  any lane when it cannot reserve it). */
     static void run_in_place(const Job& job) {
-        for (std::uint32_t i = 0; i < job.lanes; ++i) job.run(job.ctx, i);
+        const HostScratchDepth scratch(job.scratch_bytes);
+        run_here(job, scratch.base());
+    }
+
+    /** @brief The bytes of scratch worker @p k holds (0 for a worker that does
+     * not exist). */
+    std::size_t scratch_bytes(int k) const
+    {
+        return static_cast<std::size_t>(k) < slots_.size()
+            ? slots_[k].scratch.bytes()
+            : 0;
     }
 
 private:
-    /// One worker's private sleep word: the pool wakes exactly the sleepers a job has a place for.
+    /// One worker's private sleep word: the pool wakes exactly the sleepers a
+    /// job has a place for. The worker's scratch for the lanes it joins, grown
+    /// by the launcher while the door is shut.
     struct Slot {
+        HostScratchBuffer scratch;
         std::atomic<std::uint32_t> word{ 0 };
         std::atomic<int> sleeping{ 0 };
         std::atomic<std::uint64_t> wakeups{ 0 };
@@ -302,6 +339,99 @@ private:
     static constexpr int MAX_TEAM = 1 << 14;
 
     explicit HostPool(long pid) : owner_(pid) {}
+
+    static void run_here(const Job& job, void* scratch)
+    {
+        for (std::uint32_t i = 0; i < job.lanes; ++i)
+            job.run(job.ctx, i, scratch);
+    }
+
+    // Runs @p job on up to @p helpers workers and on the caller, which holds
+    // busy_ and runs its lanes with @p callerScratch.
+    void launch(const Job& job, int helpers, void* callerScratch)
+    {
+        // Every exit frees the pool, a failed allocation included. A lane does
+        // not throw, so no exit leaves a published job running.
+        struct Release {
+            std::atomic<bool>& busy;
+            ~Release() { busy.store(false, std::memory_order_release); }
+        } const release{ busy_ };
+        if (workers_ == 0)
+            plan_pins();
+        while (workers_ < helpers && start_worker(workers_))
+            ++workers_;
+        helpers = std::min(helpers, workers_);
+        // No worker runs while the door is shut, so its scratch may be
+        // remapped. The cap is the first slot that could not grow: a worker
+        // below it, woken or spinning, holds the job's bytes.
+        int ready = 0;
+        while (
+            ready < helpers && slots_[ready].scratch.reserve(job.scratch_bytes))
+            ++ready;
+        helpers = ready;
+        job_    = &job;
+        next_.store(0, std::memory_order_relaxed);
+        done_.store(0, std::memory_order_relaxed);
+        left_.store(0, std::memory_order_relaxed);
+        const std::uint32_t gen = start_.load(std::memory_order_relaxed) + 1;
+        door_.store((std::uint64_t{ gen } << 32) | OPEN
+                | (static_cast<std::uint64_t>(helpers) << CAP_SHIFT),
+            std::memory_order_release);
+        start_.store(gen, std::memory_order_seq_cst);
+        for (int k = 0; k < helpers;
+            ++k) // only the team's sleepers wake; the others stay asleep
+            slots_[k].wake();
+
+        drain(job, callerScratch);
+        await(done_, job.lanes);
+        const std::uint64_t closed
+            = door_.fetch_and(~OPEN, std::memory_order_acq_rel);
+        await(left_, static_cast<std::uint32_t>(closed & JOINED_MASK));
+        job_ = nullptr;
+    }
+
+    // Starts worker k on a detached thread of `kHostWorkerStackBytes` of stack
+    // (`std::thread` reports a failure only by throwing). False when the system
+    // will not start it: the launch goes on with the workers it has.
+    bool start_worker(int k)
+    {
+        struct Start {
+            HostPool* pool;
+            Slot* slot;
+            int k;
+        };
+        // allocated before the slot, so a failed allocation leaves no slot
+        // without a worker
+        auto start  = std::make_unique<Start>(Start{ this, nullptr, k });
+        start->slot = &slots_.emplace_back();
+        pthread_attr_t attr;
+        int rc = pthread_attr_init(&attr);
+        if (rc == 0) {
+            rc = pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+            if (rc == 0)
+                rc = pthread_attr_setstacksize(&attr, kHostWorkerStackBytes);
+            pthread_t thread;
+            if (rc == 0)
+                rc = pthread_create(
+                    &thread, &attr,
+                    [](void* arg) -> void* {
+                        // freed at once: work() never returns
+                        const Start s = *std::unique_ptr<Start>(
+                            static_cast<Start*>(arg));
+                        s.pool->pin(s.k);
+                        s.pool->work(s.k, *s.slot);
+                        return nullptr;
+                    },
+                    start.get());
+            pthread_attr_destroy(&attr);
+        }
+        if (rc != 0) {
+            slots_.pop_back();
+            return false;
+        }
+        start.release();
+        return true;
+    }
 
     // One worker per physical core: lane 0 is the caller's core (never re-pinned), worker k takes the
     // sibling set of the k-th other core, and workers past the cores keep the whole mask. Off Linux, or
@@ -358,12 +488,13 @@ private:
         if (sync_sleepers_.load(std::memory_order_seq_cst) > 0) count.notify_all();
     }
 
-    void drain(const Job& job) {
+    void drain(const Job& job, void* scratch)
+    {
         for (;;) {
             const std::uint32_t lane = next_.fetch_add(1, std::memory_order_relaxed);
             if (lane >= job.lanes) return;
             if (job.gate != nullptr) await(done_, job.gate[lane]);   // the phases before this one are done
-            job.run(job.ctx, lane);
+            job.run(job.ctx, lane, scratch);
             bump(done_);
         }
     }
@@ -401,7 +532,7 @@ private:
             }
             seen = start_.load(std::memory_order_acquire);
             if (!join(seen, k)) continue;
-            drain(*job_);
+            drain(*job_, slot.scratch.base());
             bump(left_);
         }
     }
@@ -420,5 +551,42 @@ private:
 };
 
 }  // namespace detail
+
+/**
+ * @brief Run ``body(i)`` for ``i`` in ``[0, count)`` on eagle's host pool with at most ``team`` threads, the caller
+ *        included: the range is cut into contiguous blocks, a few per thread so a late thread takes fewer of them.
+ *        ``body`` must not throw. With a team of one the loop runs directly on the caller and never enters the pool.
+ *        In place, as one block on the calling thread, when the pool
+ *        is serving another call, and when the caller is a pool worker or inside a lane (a nested loop has a team of
+ *        one, as a nested OpenMP region does): the pool's lanes are never used twice at once. Each ``i`` runs once,
+ *        so a body that writes only its own element gives the same bits for every team.
+ */
+template <class F>
+inline void hostFor(std::int64_t count, int team, const F& body) {
+    if (count <= 0) return;
+    if (team <= 1) {
+        for (std::int64_t i = 0; i < count; ++i) body(i);
+        return;
+    }
+    const std::int64_t lanes = std::min<std::int64_t>(count, std::int64_t(std::max(team, 1)) * 4);
+    const std::int64_t block = (count + lanes - 1) / lanes;
+    struct Range {
+        const F* body;
+        std::int64_t count, block;
+    } range{ &body, count, block };
+    detail::HostPool::instance().run(
+        { static_cast<std::uint32_t>(lanes), nullptr,
+            [](const void* ctx, std::uint32_t lane, void*) {
+                const Range& r = *static_cast<const Range*>(ctx);
+                const std::int64_t end
+                    = std::min(r.count, (std::int64_t(lane) + 1) * r.block);
+                for (std::int64_t i = std::int64_t(lane) * r.block; i < end;
+                    ++i)
+                    (*r.body)(i);
+            },
+            &range },
+        team);
+}
+
 }  // namespace exec
 }  // namespace eagle

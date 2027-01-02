@@ -78,7 +78,9 @@ inline DeviceScratch allocateDeviceScratch(std::size_t bytes)
  * from it still holds a ``shared_ptr<Graph::Storage>``.
  */
 struct KernelNodeRecord {
+    /** @brief The kernel node of the source graph that the record describes. */
     cudaGraphNode_t node;
+    /** @brief The kernel parameters recorded at capture. */
     cudaKernelNodeParams capturedParams;
     /** @brief Caller-supplied per-kernel cap (``maxBlockSize``).
      *  ``0`` = grid-only mutation (keep captured blockDim, derive
@@ -96,6 +98,10 @@ struct KernelNodeRecord {
      *  parameters live in ``driverParams`` and ``capturedParams`` is unused. */
     bool driverLaunched = false;
 #ifndef EAGLE_CPU_ONLY
+    /**
+     * @brief The kernel parameters of a driver launch; used in place of
+     *        capturedParams when driverLaunched is true.
+     */
     CUDA_KERNEL_NODE_PARAMS driverParams {};
 #endif
 };
@@ -155,18 +161,40 @@ class Graph {
      *  prior implementation, which destroyed only ``graph`` and
      *  never the captured-child originals stored in ``childGraphs``. */
     struct Storage {
+        /**
+         * @brief The CUDA graph that is shared by the graph and its launchers.
+         */
         cudaGraph_t graph = nullptr;
+        /** @brief True when this storage creates and destroys @c graph. */
         bool created      = false;
 
+        /** @brief Parameters of the kernel nodes, kept alive with the graph. */
         std::vector<cudaKernelNodeParams> kernelNodeParams;
+        /**
+         * @brief Parameters of the generic nodes, kept alive with the graph.
+         */
         std::vector<cudaGraphNodeParams> genericNodeParams;
+        /**
+         * @brief Host callbacks of the host nodes, kept alive with the graph.
+         */
         std::vector<std::unique_ptr<HostCallback>> hostNodeData;
+        /** @brief Callables of the host nodes, kept alive with the graph. */
         std::vector<std::function<void()>> hostNodeLambdas;
 
+        /** @brief An empty storage that owns no graph. */
         Storage()                          = default;
+        /** @brief Copying is forbidden: the storage owns the graph. */
         Storage(const Storage&)            = delete;
+        /** @brief Copy assignment is forbidden: the storage owns the graph. */
         Storage& operator=(const Storage&) = delete;
+        /**
+         * @brief Moving is forbidden: launchers share the storage by pointer.
+         */
         Storage(Storage&&)                 = delete;
+        /**
+         * @brief Move assignment is forbidden: launchers share the storage by
+         *        pointer.
+         */
         Storage& operator=(Storage&&)      = delete;
 
         /** @brief STOP-THE-LINE fix: deferred-if-capturing release, same
@@ -219,6 +247,7 @@ public:
 
     /** @brief Copy constructor is forbidden */
     Graph(Graph& other)       = delete;
+    /** @brief Copying is forbidden: a graph owns its storage. */
     Graph(const Graph& other) = delete;
 
     /** @brief Move constructor — defaulted; transfers the shared_ptr
@@ -227,6 +256,7 @@ public:
 
     /** @brief Copy assignment is forbidden */
     Self& operator=(Graph& other)       = delete;
+    /** @brief Copy assignment is forbidden: a graph owns its storage. */
     Self& operator=(const Graph& other) = delete;
 
     /** @brief Move assignment — defaulted. */
@@ -479,6 +509,7 @@ public:
     /** @brief The graph's scratch arena; a native node resolves its reserved
      *  handles through it inside ``buildInto``. */
     ScratchArena& scratchArena() { return arena_; }
+    /** @brief The scratch arena of the graph, read-only. */
     const ScratchArena& scratchArena() const { return arena_; }
 
     /** @brief Expose the source graph (lifetime tied to ``storage_``). */

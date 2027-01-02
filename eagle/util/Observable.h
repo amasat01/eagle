@@ -13,6 +13,7 @@ template<typename ChildT>
 struct Observable {
     /** @brief Declare observer type */
     using Self      = ChildT;
+    /** @brief The observer type that registers with this class. */
     using ObserverT = Observer<Self>;
 
     /** @brief Register a new observer */
@@ -44,6 +45,7 @@ struct Observable {
 
     /** @brief Expose the observers */
     std::vector<ObserverT*>& observers() { return observers_; }
+    /** @brief The registered observers, read-only. */
     const std::vector<ObserverT*>& observers() const { return observers_; }
 
     /** @brief Handle to perform a full move */

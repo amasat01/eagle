@@ -12,7 +12,7 @@ from hawk.ext import IndexSet, Kind
 
 
 def solve_eigh(n):
-    """Per lane: ``A x = b`` and the eigenvalues of ``A`` (one thread per lane for n <= 32)."""
+    """Per sample: ``A x = b`` and the eigenvalues of ``A`` (one thread per sample for n <= 32)."""
     @hawk.kernel
     def kernel(A: Matrix[n, n], b: Vector[n], x: Mutable[Vector[n]], w: Mutable[Vector[n]], info: Mutable[Int32]):
         x, info = m.solve(A, b)
@@ -21,7 +21,7 @@ def solve_eigh(n):
 
 
 def solve_only(n):
-    """Per lane ``A x = b``; past n = 32 hawk runs a team of threads on each matrix."""
+    """Per sample ``A x = b``; past n = 32 hawk runs a team of threads on each matrix."""
     @hawk.kernel
     def kernel(A: Matrix[n, n], b: Vector[n], x: Mutable[Vector[n]], info: Mutable[Int32]):
         x, info = m.solve(A, b)
@@ -61,19 +61,19 @@ def keyed_sum(key: Index, v: Scalar, rs: Mutable["node"]):
 
 @hawk.kernel
 def or_mask(word: Index, bit: UInt32, mask: Mutable[UInt32]):
-    hawk.scatter(mask, policy="or")[word] |= bit
+    hawk.scatter(mask)[word] |= bit
 
 
 @hawk.kernel
 def ordered_sum(key: Index, v: Scalar, rs: Mutable["node"]):
-    hawk.scatter(rs, policy="ordered")[key] += v
+    hawk.scatter(rs, contract="ordered")[key] += v
 
 
 def total(policy, samples):
-    """The sum of ``samples`` lanes under ``policy`` (auto, ordered or compensated), one key."""
+    """The sum of ``samples`` values under ``policy`` (auto, ordered or compensated), one key."""
     @hawk.kernel
-    def kernel(lane: Grid["key", "sample":samples], x: Scalar) -> Scalar:
-        return hawk.sum(x, over="sample", policy=policy)
+    def kernel(sample: Grid["key", "sample":samples], x: Scalar) -> Scalar:
+        return hawk.sum(x, over="sample", contract=policy)
     return kernel
 
 
@@ -81,12 +81,12 @@ def total_cell(policy, samples):
     """The cell form of the same sum: ``t = hawk.sum(x)`` into a ``Mutable[Scalar]`` (one row of 32 samples per warp, folded by eagle)."""
     @hawk.kernel
     def kernel(x: Scalar, t: Mutable[Scalar]):
-        t = hawk.sum(x, policy=policy)
+        t = hawk.sum(x, contract=policy)
     return kernel
 
 
 # The contraction of the thread box: y[sample, unit] = sum over row of w[row, unit] * f[row, sample], 64 x 64 tables.
-ROWS, UNITS, SAMPLES = 64, 64, 1024        # 65536 lanes
+ROWS, UNITS, SAMPLES = 64, 64, 1024        # 65536 samples
 
 
 @hawk.kernel
@@ -122,7 +122,7 @@ def _step(v, k):
 
 def _step_dispatched(v, k):
     """The same step with the bias chosen by a dispatch on ``k``: hawk splits it into one unit per branch."""
-    return m.sin(v) * 0.5 + v * 0.5 + 0.01 + m.dispatch(k, [0.0, 1.0, 2.0], policy="auto") * 1e-3
+    return m.sin(v) * 0.5 + v * 0.5 + 0.01 + m.dispatch(k, [0.0, 1.0, 2.0], strategy="auto") * 1e-3
 
 
 @hawk.kernel
@@ -162,7 +162,7 @@ def loop_segmented(k: Mutable[Index], count: Scalar, v: Mutable[Scalar], termina
 
 
 def loop_want(v, n, k, jump=False):
-    """The reference after ``n`` steps of each lane (NumPy)."""
+    """The reference after ``n`` steps of each sample (NumPy)."""
     import numpy as np
 
     a, bias = v.astype(np.float64).copy(), np.asarray([0.0, 1.0, 2.0])[k] * 1e-3

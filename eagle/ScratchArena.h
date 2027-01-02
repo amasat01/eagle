@@ -20,7 +20,9 @@ namespace eagle {
  * turns it into a pointer into the arena's backing once the arena is committed.
  */
 struct ScratchHandle {
+    /** @brief Index of the arena slot the region lives in. */
     idx_t slot        = 0;
+    /** @brief Size of the region in bytes. */
     std::size_t bytes = 0;
 };
 
@@ -58,10 +60,24 @@ struct ScratchHandle {
  */
 class ScratchArena {
 public:
+    /** @brief An arena with no slots and no regions reserved. */
     ScratchArena()                               = default;
+    /** @brief Copying is forbidden: one arena describes one attached buffer. */
     ScratchArena(const ScratchArena&)            = delete;
+    /**
+     * @brief Copy assignment is forbidden: one arena describes one attached
+     *        buffer.
+     */
     ScratchArena& operator=(const ScratchArena&) = delete;
+    /**
+     * @brief Defaulted: a move transfers the slots and the view of the
+     *        attached buffer.
+     */
     ScratchArena(ScratchArena&&) noexcept            = default;
+    /**
+     * @brief Defaulted: a move transfers the slots and the view of the
+     *        attached buffer.
+     */
     ScratchArena& operator=(ScratchArena&&) noexcept = default;
 
     /** @brief Open a reserve context for the native node @p nodeId whose
@@ -151,8 +167,11 @@ public:
 
 private:
     struct Slot {
+        /** @brief Index of the slot in the arena. */
         idx_t index       = 0;
+        /** @brief Id of the last node that claimed the slot. */
         idx_t owner       = 0;  // the last node that claimed this slot
+        /** @brief Size of the slot in bytes: that of its largest user. */
         std::size_t bytes = 0;  // grown to the largest user
     };
 

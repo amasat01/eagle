@@ -33,6 +33,8 @@
  * twin uses, @c t0 + k*h, plus @c tau.
  */
 
+#include "eagle/exec/HostPool.h"
+
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -48,6 +50,7 @@
 namespace eagle {
 namespace events {
 
+/** @brief Signed 64-bit index and count type. */
 using idx_t = std::int64_t;
 
 /** @brief Per-sample event status (the ``event_status`` plane, int8). */
@@ -103,6 +106,7 @@ EAGLE_EVENTS_HD inline T spacing(T x) {
  */
 template <class T>
 struct EventPlanes {
+    /// Number of samples; every plane holds one entry per sample.
     idx_t n = 0;
     int guards = 0;                       ///< stop rules
     int components = 0;                   ///< extended-state rows in a/b/c
@@ -110,17 +114,31 @@ struct EventPlanes {
     const T* dg[kMaxGuards] = {};         ///< dG_j/dtau at the current tau
     T* gbar[kMaxGuards] = {};             ///< the IFT seed of each guard (Sensitivity.h)
     T* a[kMaxComponents] = {};            ///< op-specific component rows
+    /// Component rows read by the operation: the refined state (commit), the
+    /// guard gradient g_x (graze), the adjoint xbar (seed) or the end-state
+    /// adjoint (select).
     const T* b[kMaxComponents] = {};
+    /// Component rows read by the operation: the time derivative Phi_tau of the
+    /// extended state (graze, seed) or the refined step's input adjoint (select).
     const T* c[kMaxComponents] = {};
+    /// Per sample: nonzero when the run stopped; a sample that did not stop has
+    /// no event.
     const std::uint8_t* terminated = nullptr;
     const std::int64_t* applied = nullptr;   ///< steps applied, the stop step included
+    /// Time at the start of the run, per sample.
     const T* t0 = nullptr;
     const T* h = nullptr;                    ///< the grid step, per sample
+    /// Event status per sample, one of the Status values.
     std::int8_t* status = nullptr;
     std::int8_t* which = nullptr;            ///< the crossing guard
+    /// Time offset of the event from the start of the stop step, per sample.
     T* tau = nullptr;
+    /// Lower end of the bracket of tau, per sample.
     T* lo = nullptr;
+    /// Upper end of the bracket of tau, per sample.
     T* hi = nullptr;
+    /// Time at which the sample stops, per sample (the event time of a
+    /// located sample).
     T* tStop = nullptr;
 };
 
@@ -259,13 +277,10 @@ enum Op : std::uint32_t {
     kOpSelect = 6,   ///< Sensitivity.h
 };
 
-/** @brief Apply per-sample operation @p f to every sample on the host. */
+/** @brief Apply per-sample operation @p f to every sample on the host, on at most @p team threads when there are many. */
 template <class T, class F>
-void forEachSample(const EventPlanes<T>& p, F&& f) {
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) if (p.n > 65536)
-#endif
-    for (idx_t i = 0; i < p.n; ++i) f(p, i);
+void forEachSample(const EventPlanes<T>& p, F&& f, int team) {
+    exec::hostFor(p.n, p.n > 65536 ? team : 1, [&](std::int64_t i) { f(p, i); });
 }
 
 /** @brief Whether any sample is still pending (the host loop's early exit). */
@@ -303,6 +318,7 @@ int refineLoop(Evaluate&& evaluate, Update&& update, Pending&& pending) {
 #ifdef __CUDACC__
 namespace device {
 
+/** @brief One thread per sample: apply the refinement step `op` (a `kOp*` code from kOpClassify to kOpCommit) to that sample. */
 template <class T>
 __global__ void refineKernel(EventPlanes<T> p, std::uint32_t op) {
     const idx_t i = static_cast<idx_t>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -329,13 +345,13 @@ void refine(const EventPlanes<T>& p, std::uint32_t op, cudaStream_t stream) {
 
 /** @brief Apply a forward event operation (kOpClassify..kOpCommit) on the host. */
 template <class T>
-void refineHost(const EventPlanes<T>& p, std::uint32_t op) {
+void refineHost(const EventPlanes<T>& p, std::uint32_t op, int team = exec::host_max_threads()) {
     switch (op) {
-    case kOpClassify: forEachSample(p, [](const EventPlanes<T>& q, idx_t i) { classify(q, i); }); break;
-    case kOpNewton: forEachSample(p, [](const EventPlanes<T>& q, idx_t i) { newton(q, i); }); break;
-    case kOpSettle: forEachSample(p, [](const EventPlanes<T>& q, idx_t i) { settle(q, i); }); break;
-    case kOpGraze: forEachSample(p, [](const EventPlanes<T>& q, idx_t i) { graze(q, i); }); break;
-    case kOpCommit: forEachSample(p, [](const EventPlanes<T>& q, idx_t i) { commit(q, i); }); break;
+    case kOpClassify: forEachSample(p, [](const EventPlanes<T>& q, idx_t i) { classify(q, i); }, team); break;
+    case kOpNewton: forEachSample(p, [](const EventPlanes<T>& q, idx_t i) { newton(q, i); }, team); break;
+    case kOpSettle: forEachSample(p, [](const EventPlanes<T>& q, idx_t i) { settle(q, i); }, team); break;
+    case kOpGraze: forEachSample(p, [](const EventPlanes<T>& q, idx_t i) { graze(q, i); }, team); break;
+    case kOpCommit: forEachSample(p, [](const EventPlanes<T>& q, idx_t i) { commit(q, i); }, team); break;
     default: break;
     }
 }

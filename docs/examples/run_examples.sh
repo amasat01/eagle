@@ -8,11 +8,12 @@
 # is literalinclude'd from these exact files, and this script proves they still
 # compile and produce the documented output. CUDA-only examples (graph capture)
 # are built with nvcc; dual-mode examples are built with BOTH nvcc (CUDA mode)
-# and g++ (pure-C++/OpenMP mode).
+# and a C++ compiler with OpenMP (pure-C++ mode).
 #
-#   CONDA_PREFIX=<env-with-eagle+aether>  ./run_examples.sh
+#   CONDA_PREFIX=<prefix-with-eagle+aether>  ./run_examples.sh
 #
-# Optional: EAGLE_SM_ARCH (default sm_61) to target another GPU.
+# Optional: EAGLE_SM_ARCH (default sm_61) to target another GPU; CXX (default g++)
+# to name the C++ compiler, which must support OpenMP (on macOS, a Homebrew LLVM clang++).
 set -uo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -24,10 +25,13 @@ INC="-I${PREFIX}/include"
 # it itself or every aether CUDA-only symbol (Stream, copyAsync, Array::upload/
 # download(stream)) is invisible to the TU.
 CUDA_DEF="-DAETHER_HAS_CUDA=1 -DEAGLE_BLOCKSIZE=256 -DCUDA_API_PER_THREAD_DEFAULT_STREAM=1 -DNDEBUG"
-CPP_DEF="-DEAGLE_CPU_ONLY=1 -DEAGLE_BLOCKSIZE=256 -DNDEBUG"
+# The pure-C++ definitions are the ones the installed aether::aether and eagle::eagle
+# targets carry; raw compiler lines must supply them, with the installed facts header.
+CPP_DEF="-DEAGLE_CPU_ONLY=1 -DEAGLE_BLOCKSIZE=256 -DNDEBUG -DAETHER_CPP_MODE=1 -DAETHER_WARP_SIZE=32 -include raptor_facts.h"
+CXX_BIN="${CXX:-g++}"
 ARCH="${EAGLE_SM_ARCH:-sm_61}"
 NVCC=(nvcc -std=c++20 -arch="${ARCH}" -Wno-deprecated-gpu-targets ${INC} ${CUDA_DEF} -Xcompiler -fPIE -Xcompiler -fopenmp)
-GXX=(g++ -std=c++23 -fopenmp -O2 ${INC} ${CPP_DEF})
+GXX=("${CXX_BIN}" -std=c++23 -fopenmp -O2 ${INC} ${CPP_DEF})
 
 WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
 fail=0
@@ -60,10 +64,16 @@ for src in "$DIR"/[0-9]*.cpp; do
     else echo "FAIL  C++  ${name} (compile)"; sed 's/^/    /' "$WORK/${name}_cpp.log"; fail=1; fi
 done
 
+# The quickstart's pure-C++ program (eagle_demo.cpp at the repository root), shown on the quickstart page.
+if "${GXX[@]}" "$DIR/../../eagle_demo.cpp" -o "$WORK/eagle_demo_cpp" 2> "$WORK/eagle_demo_cpp.log"; then
+    run_and_check "C++  eagle_demo (quickstart)" "$WORK/eagle_demo_cpp" "$DIR/eagle_demo.cpp.expected.txt"
+else echo "FAIL  C++  eagle_demo (compile)"; sed 's/^/    /' "$WORK/eagle_demo_cpp.log"; fail=1; fi
+
 # The C4 embedding example, CPU arm only (no CUDA needed): host plugins loaded through
 # eagle::cpu::PluginRegistry. It prints PASS and exits 0 when every check holds.
 EMBED_SRC="$DIR/../../examples/cpp_embed_plugin"
 if cmake -S "$EMBED_SRC" -B "$WORK/embed_cpu" -DEMBED_CPU_ONLY=ON -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_CXX_COMPILER="${CXX_BIN}" -DCMAKE_CXX_FLAGS="${INC}" \
         > "$WORK/embed_cpu.log" 2>&1 \
    && cmake --build "$WORK/embed_cpu" >> "$WORK/embed_cpu.log" 2>&1; then
     run_and_check "C++  cpp_embed_plugin (CPU)" "$WORK/embed_cpu/embedding_demo_cpu" ""

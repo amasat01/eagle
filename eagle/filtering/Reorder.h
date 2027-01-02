@@ -495,6 +495,33 @@ inline void restorePlaneDevice(void* data, void* stage, const std::int32_t* perm
     EAGLE_CHECK_ALWAYS(cudaGetLastError());
 }
 
+/** @brief ``*outside`` += the entries of ``order`` that lie outside ``[0, n)`` (read as unsigned, so a negative one is above ``n``). */
+template<typename WordT>
+AETHER_KERNEL()
+__launch_bounds__(256, 4) void permuteOutside(const WordT* order, WordT* outside, std::int64_t n)
+{
+    WordT mine = 0;
+    for (std::int64_t j = reorderThread(); j < n; j += reorderStride())
+        mine += std::int64_t(order[j]) >= n;
+    for (int offset = 16; offset > 0; offset >>= 1)
+        mine += __shfl_down_sync(0xffffffffu, mine, offset);
+    if ((threadIdx.x & 31) == 0 && mine != 0)
+        atomicAdd(outside, mine);
+}
+
+/** @brief ``plane[j] = stage[order[j]]`` over ``[0, n)``, and nothing at all while ``*outside`` is not 0. */
+template<typename T>
+AETHER_KERNEL()
+__launch_bounds__(256, 4) void permuteGather(const T* stage, T* plane, const std::uint32_t* order,
+    const std::uint32_t* outside, std::int64_t n)
+{
+    if (*outside != 0u)
+        return;
+    const std::int64_t j = reorderThread();
+    if (j < n)
+        plane[j] = stage[order[j]];
+}
+
 #endif // EAGLE_CPU_ONLY
 
 /** @brief Call ``f.template operator()<T>()`` with the element type of @p bytes. */
@@ -629,6 +656,38 @@ inline void restoreDevice(const ReorderPlane* planes, std::uint32_t nPlanes,
 }
 
 /**
+ * @brief Permute @p planes in place by @p order on @p stream (device memory):
+ *        afterwards ``p[j]`` holds what ``p[order[j]]`` held, as ``permuteHost``.
+ *
+ * Kernels only, legal while ``stream`` is being captured. The entries of @p order
+ * outside ``[0, n)`` are counted first into the word @p outside (set to 0 here);
+ * while it is not 0 no plane changes, so the caller reads it after the stream
+ * has run. @p stage holds ``permuteStageBytes(n, widest element)`` bytes.
+ */
+inline void permuteDevice(const ReorderPlane* planes, std::uint32_t nPlanes, const std::uint32_t* order,
+    std::uint32_t* outside, void* stage, std::int64_t n, cudaStream_t stream)
+{
+    detail::checkCompact(n);
+    err::detail::clearStaleLastError();  // check only our own launches below
+    EAGLE_CHECK_ALWAYS(cudaMemsetAsync(outside, 0, sizeof(std::uint32_t), stream));
+    if (n == 0)
+        return;
+    const unsigned nb = unsigned((n + 255) / 256);
+    detail::permuteOutside<std::uint32_t><<<nb < 1024u ? nb : 1024u, 256, 0, stream>>>(order, outside, n);
+    EAGLE_CHECK_ALWAYS(cudaGetLastError());
+    for (std::uint32_t p = 0; p < nPlanes; ++p) {
+        detail::withElem(planes[p].elemBytes, [&]<typename T>() {
+            T* plane = static_cast<T*>(planes[p].data);
+            T* staged = static_cast<T*>(stage);
+            detail::reorderStage<T><<<nb, 256, 0, stream>>>(plane, staged, nullptr, nullptr, n);
+            EAGLE_CHECK_ALWAYS(cudaGetLastError());
+            detail::permuteGather<T><<<nb, 256, 0, stream>>>(staged, plane, order, outside, n);
+            EAGLE_CHECK_ALWAYS(cudaGetLastError());
+        });
+    }
+}
+
+/**
  * @brief Enqueue the reset of @p n samples on @p stream (device memory): one
  *        kernel gives ``perm``, ``inv`` and (when non-null) ``indexMap`` the
  *        identity ``0..n-1`` and sets ``*count = *span = n``.
@@ -655,7 +714,7 @@ namespace detail {
  *  device kernel pair: every plane is copied to its staging slice first, then
  *  scattered back to its reordered slots. */
 inline void reorderGroupHost(const ReorderGroup& g, void* stage, const idx_t* keep,
-    const idx_t* incl, std::int64_t sp)
+    const idx_t* incl, std::int64_t sp, int team)
 {
     if (sp == 0)
         return;
@@ -669,35 +728,31 @@ inline void reorderGroupHost(const ReorderGroup& g, void* stage, const idx_t* ke
         withElem(g.elemBytes[j], [&]<typename T>() {
             const T* in = reinterpret_cast<const T*>(src);
             T* out      = static_cast<T*>(g.data[j]);
-#pragma omp parallel for schedule(static)
-            for (std::int64_t i = 0; i < sp; ++i)
+            exec::hostFor(sp, team, [&](std::int64_t i) {
                 out[reorderDst(keep[i] != 0, i, std::int64_t(incl[i]), cnt)] = in[i];
+            });
         });
     }
 }
 
 template<typename T>
-inline void restorePlaneHost(void* data, void* stage, const std::int32_t* perm, std::int64_t n)
+inline void restorePlaneHost(void* data, void* stage, const std::int32_t* perm, std::int64_t n, int team)
 {
     T* plane = static_cast<T*>(data);
     T* st    = static_cast<T*>(stage);
-#pragma omp parallel for schedule(static)
-    for (std::int64_t i = 0; i < n; ++i)
-        st[i] = plane[i];
-#pragma omp parallel for schedule(static)
-    for (std::int64_t s = 0; s < n; ++s)
-        plane[perm[s]] = st[s];
+    exec::hostFor(n, team, [&](std::int64_t i) { st[i] = plane[i]; });
+    exec::hostFor(n, team, [&](std::int64_t s) { plane[perm[s]] = st[s]; });
 }
 
 } // namespace detail
 
-/** @brief The host face of ``reorderDevice`` over host memory (OpenMP);
+/** @brief The host face of ``reorderDevice`` over host memory, on at most ``team`` host threads;
  *  the same moves in the same groups, so the two faces agree to the bit. */
 inline void reorderHost(const ReorderPlane* planes, std::uint32_t nPlanes,
     const std::uint8_t* mask, std::uint32_t flags, std::int32_t* perm,
     std::int32_t* inv, std::int32_t* indexMap, std::uint32_t* count,
     std::uint32_t* span, std::uint32_t* fire, void* scratch, std::int64_t n,
-    std::uint32_t stageBytesPerSample = 0)
+    std::uint32_t stageBytesPerSample = 0, int team = exec::host_max_threads())
 {
     detail::checkReorder(planes, nPlanes, mask, n, true);
     if (fire != nullptr && *fire == 0u)
@@ -716,12 +771,11 @@ inline void reorderHost(const ReorderPlane* planes, std::uint32_t nPlanes,
     auto blockSums  = spanView<idx_t>(base + 2 * std::size_t(N), N, hostDevice());
     void* stage     = static_cast<char*>(scratch) + detail::reorderStageOffset(n);
     const bool drop = (flags & kCompactMaskIsDrop) != 0;
-#pragma omp parallel for schedule(static)
-    for (std::int64_t i = 0; i < n; ++i) {
+    exec::hostFor(n, team, [&](std::int64_t i) {
         const bool set = mask[i] != 0;
         base[i]        = idx_t(drop ? !set : set);
-    }
-    cpu::Scan::scan<idx_t, aether::SumOp<idx_t>, true>(keep.as_const(), inclusive, blockSums);
+    });
+    cpu::Scan::scan<idx_t, aether::SumOp<idx_t>, true>(keep.as_const(), inclusive, blockSums, idx_t(0), team);
     const idx_t* k        = base;
     const idx_t* c        = base + N;
     const std::int64_t sp = std::int64_t(*span) < n ? std::int64_t(*span) : n;
@@ -730,24 +784,21 @@ inline void reorderHost(const ReorderPlane* planes, std::uint32_t nPlanes,
     ReorderGroup group;
     for (std::uint32_t q = 0; q < nPlanes + 1u;) {
         q = detail::nextReorderGroup(planes, nPlanes, perm, q, n, budget, group);
-        detail::reorderGroupHost(group, stage, k, c, sp);
+        detail::reorderGroupHost(group, stage, k, c, sp, team);
     }
-#pragma omp parallel for schedule(static)
-    for (std::int64_t s = 0; s < sp; ++s)
-        inv[perm[s]] = std::int32_t(s);
+    exec::hostFor(sp, team, [&](std::int64_t s) { inv[perm[s]] = std::int32_t(s); });
     const std::int64_t cnt = sp == 0 ? 0 : std::int64_t(c[sp - 1]);
-#pragma omp parallel for schedule(static)
-    for (std::int64_t t = 0; t < cnt; ++t)
-        indexMap[t] = std::int32_t(t);
+    exec::hostFor(cnt, team, [&](std::int64_t t) { indexMap[t] = std::int32_t(t); });
     *count = std::uint32_t(cnt);
     *span  = std::uint32_t(cnt);
     if (fire != nullptr)
         *fire = 0u;
 }
 
-/** @brief The host face of ``restoreDevice`` over host memory (OpenMP). */
+/** @brief The host face of ``restoreDevice`` over host memory, on at most ``team`` host threads. */
 inline void restoreHost(const ReorderPlane* planes, std::uint32_t nPlanes,
-    std::int32_t* perm, std::int32_t* inv, void* scratch, std::int64_t n)
+    std::int32_t* perm, std::int32_t* inv, void* scratch, std::int64_t n,
+    int team = exec::host_max_threads())
 {
     detail::checkReorder(planes, nPlanes, nullptr, n, false);
     if (n == 0)
@@ -755,29 +806,74 @@ inline void restoreHost(const ReorderPlane* planes, std::uint32_t nPlanes,
     void* stage = static_cast<char*>(scratch) + detail::reorderStageOffset(n);
     for (std::uint32_t p = 0; p < nPlanes; ++p) {
         detail::withElem(planes[p].elemBytes, [&]<typename T>() {
-            detail::restorePlaneHost<T>(planes[p].data, stage, perm, n);
+            detail::restorePlaneHost<T>(planes[p].data, stage, perm, n, team);
         });
     }
-#pragma omp parallel for schedule(static)
-    for (std::int64_t i = 0; i < n; ++i) {
+    exec::hostFor(n, team, [&](std::int64_t i) {
         perm[i] = std::int32_t(i);
         inv[i]  = std::int32_t(i);
+    });
+}
+
+/** @brief Bytes of staging ``permuteHost`` needs for @p n samples of planes
+ *  whose widest element is @p maxElemBytes. */
+inline std::size_t permuteStageBytes(std::int64_t n, std::uint32_t maxElemBytes)
+{
+    return std::size_t(n > 0 ? n : 0) * maxElemBytes;
+}
+
+/**
+ * @brief Permute @p planes in place by @p order: afterwards ``p[j]`` holds
+ *        what ``p[order[j]]`` held, on at most ``team`` host threads.
+ *
+ * ``reorderHost`` moves by a keep mask (a stable partition) and cannot apply
+ * a given order, so this is the gather it stages for. Each plane is copied
+ * to ``stage`` (``permuteStageBytes``) and gathered back, so addresses never
+ * change; every entry of @p order must already lie in ``[0, n)`` (the caller
+ * checks, nothing here does). Elements are 1, 2, 4, 8 or 16 bytes. Each
+ * output slot has one writer, so the bytes are the same at any @p team.
+ */
+inline void permuteHost(const ReorderPlane* planes, std::uint32_t nPlanes,
+    const std::uint32_t* order, void* stage, std::int64_t n,
+    int team = exec::host_max_threads())
+{
+    detail::checkCompact(n);
+    for (std::uint32_t p = 0; p < nPlanes; ++p) {
+        if (!detail::supportedElem(planes[p].elemBytes))
+            EAGLE_THROW(std::invalid_argument,
+                "reorder: plane " + std::to_string(p) + " has "
+                    + std::to_string(planes[p].elemBytes)
+                    + "-byte elements; supported are 1, 2, 4, 8 and 16");
+        detail::withElem(planes[p].elemBytes, [&]<typename T>() {
+            // Byte copies keep the plane's own alignment, which may be below
+            // the element size (a vector value is several lanes wide).
+            char* data      = static_cast<char*>(planes[p].data);
+            char* staged    = static_cast<char*>(stage);
+            const auto size = std::int64_t(sizeof(T));
+            exec::hostFor(n, team, [&](std::int64_t i) {
+                std::memcpy(staged + i * size, data + i * size, sizeof(T));
+            });
+            exec::hostFor(n, team, [&](std::int64_t j) {
+                std::memcpy(data + j * size,
+                    staged + std::int64_t(order[j]) * size, sizeof(T));
+            });
+        });
     }
 }
 
-/** @brief The host face of ``resetDevice`` over host memory (OpenMP). */
+/** @brief The host face of ``resetDevice`` over host memory, on at most ``team`` host threads. */
 inline void resetHost(std::int32_t* perm, std::int32_t* inv, std::int32_t* indexMap,
-    std::uint32_t* count, std::uint32_t* span, std::int64_t n)
+    std::uint32_t* count, std::uint32_t* span, std::int64_t n,
+    int team = exec::host_max_threads())
 {
     if (n < 0 || n > kCompactMaxSamples)
         EAGLE_THROW(std::invalid_argument, "reset: n must be in [0, 2^31 - 1]");
-#pragma omp parallel for schedule(static)
-    for (std::int64_t i = 0; i < n; ++i) {
+    exec::hostFor(n, team, [&](std::int64_t i) {
         perm[i] = std::int32_t(i);
         inv[i]  = std::int32_t(i);
         if (indexMap != nullptr)
             indexMap[i] = std::int32_t(i);
-    }
+    });
     *count = std::uint32_t(n);
     *span  = std::uint32_t(n);
 }

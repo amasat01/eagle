@@ -17,7 +17,7 @@
 // The three declared ACCESS CLASSES of the contract (L3) each get a body:
 //   `exec_local`      sample_local        y[i] = a*x[i] + b
 //   `exec_mapreduce`  mapreduce(sum)      partial[i] = x[i]   (eagle folds)
-//   `exec_scatter`    cross_sample_write  acc[i % kLanes] += x[i]
+//   `exec_scatter`    cross_sample_write  acc[i % kSamples] += x[i]
 // plus `exec_wide` (all three wide roles at once), `exec_triple` (the triple made
 // observable) and `exec_legacy` (a v1 entry, for the legacy bridge).
 #include "plugin/gref_abi.h"
@@ -39,9 +39,9 @@ extern "C" const std::uint64_t eagle_layout_sizes[5] = {
     sizeof(EAGLE_ABI_INDEX_T), sizeof(PartitionTriple),
 };
 
-// The number of accumulate lanes exec_scatter writes into — a cross-sample write:
-// every sample contributes to a lane that is NOT its own column.
-static constexpr std::int64_t kLanes = 4;
+// The number of samples exec_scatter accumulates into — a cross-sample write:
+// every sample adds to a sample that is NOT its own column.
+static constexpr std::int64_t kSamples = 4;
 
 static inline double* handle_data(void* const* params, int i)
 {
@@ -88,7 +88,7 @@ extern "C" void exec_scatter_host(void* const* params, std::int64_t base,
     double* acc     = handle_data(params, 0);
     const double* x = const_handle_data(params, 1);
     for (std::int64_t i = base; i < base + count; ++i)
-        acc[i % kLanes] += x[i];
+        acc[i % kSamples] += x[i];
 }
 
 // arg_spec: [wide_out wout, wide_in win, accum_out aout, nsamples]

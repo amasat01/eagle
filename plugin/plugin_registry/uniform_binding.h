@@ -22,8 +22,7 @@
 // an 8-byte SIGNED value. That is the width these registries must pack, and it is
 // corroborated end to end by every other int-typed slot in the stack: an int
 // ``Mutable`` handle is the code generator's own 64-bit integer array
-// handle (the code generator's pure path), eagle's device marshal fills ``cp.int64``
-// (eagle/python/eagle/marshal.py), and the code generator's host provider fills ``np.int64``
+// handle (the code generator's pure path), a caller's device marshal fills a 64-bit integer, and the code generator's host provider fills ``np.int64``
 // (the code generator's host provider).
 //
 // aether has no ``Int`` typedef — the near-miss names are aether's own
@@ -52,8 +51,7 @@
 // both directions.
 //
 // The remaining seam, stated rather than hidden: once the sidecar's ``params`` block
-// becomes decl-carrying ``{name, dtype}`` (the Python
-// consumers window) and ``parse_sidecar`` grows a reader for it, the registries can
+// becomes decl-carrying ``{name, dtype}`` (the consumers' window) and ``parse_sidecar`` grows a reader for it, the registries can
 // additionally cross-check the CALLER's choice against the ARTIFACT's declaration —
 // the ``mutable`` role's ``sidecar.mutables`` name->dtype lookup is the pattern to
 // copy, and this file is where that check belongs. That is a sidecar.h change and is

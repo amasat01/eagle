@@ -26,6 +26,9 @@ inline bool mayOpenTeam()
 #endif
 }
 
+/** @brief Host launch helpers over aether packets: masked packet loads and stores and
+ *  the launch wrappers that run a kernel over samples one packet at a time on
+ *  an OpenMP team. All members are static; see mayOpenTeam for when a team opens. */
 struct Host {
 
     /** @brief Safe scalar packet load — uses masked load for tail packets. */
@@ -135,7 +138,7 @@ struct Host {
      *  Templated on `DataT` like `packetLoad`/`packetStore`/`loadMask` --
      *  this was previously the one function in the file hard-typed to
      *  `Real` (double), so it could not accept a mask built over any other
-     *  `DataT` (e.g. banded). `DataT` is deduced from `mask` rather
+     *  `DataT` (e.g. an emulated cell). `DataT` is deduced from `mask` rather
      *  than listed before `W` so every existing call site
      *  (`applyTail<W>(...)` in `launchIfNot`/`launchIf`/
      *  `packetLaunchIfNot` below, and `eagle/util/Slice.h`'s

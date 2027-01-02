@@ -92,6 +92,7 @@ inline int fp64Ratio(int ccMajor, int ccMinor)
 struct DeviceProps {
     // -- raw fields (cudaDeviceProp-derived; eagle::cpu::deviceProps()
     // documents its own host-analogue value for each, field-by-field) ------
+    /// Device name: the driver's name for a GPU, "cpu (OpenMP host)" for the host.
     std::string name;
     int cc_major              = 0; ///< ``cudaDeviceProp::major``
     int cc_minor               = 0; ///< ``cudaDeviceProp::minor``

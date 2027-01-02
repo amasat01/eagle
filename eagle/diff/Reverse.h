@@ -25,6 +25,7 @@
  */
 
 #include "eagle/diff/Window.h"
+#include "eagle/exec/HostPool.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -104,6 +105,11 @@ struct AdjointChain {
     idx_t start = 0;       ///< first step of the current window.
     idx_t len = 0;         ///< its length.
 
+    /**
+     * @brief Sets the plane the first launch reads from the number of @p
+     *        steps, the @p window length and the fused window size @p
+     *        fusedKSteps.
+     */
     AdjointChain(idx_t steps, idx_t window, idx_t fusedKSteps) : fusedK(fusedKSteps) {
         idx_t flips = steps;
         if (fusedK > 0) {
@@ -120,20 +126,20 @@ struct AdjointChain {
         len = length;
         return fused();
     }
+    /** @brief True when the current window is exactly one fused launch. */
     bool fused() const { return fusedK > 0 && len == fusedK; }
     /** @brief The one step of a fused window that issues the launch. */
     idx_t top() const { return start + len - 1; }
+    /** @brief Switches to the other adjoint plane. */
     void flip() { cur ^= 1; }
 };
 
 /** @brief acc[s] += g[s] for s < @p count: one step's share of a gradient
- *  that sums over steps (a parameter, a read-only input), in step order. */
+ *  that sums over steps (a parameter, a read-only input), in step order; on
+ *  at most @p team host threads when the range is long. */
 template <class T>
-void accumulatePrefix(T* acc, const T* g, idx_t count) {
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) if (count > 65536)
-#endif
-    for (idx_t s = 0; s < count; ++s) acc[s] += g[s];
+void accumulatePrefix(T* acc, const T* g, idx_t count, int team = exec::host_max_threads()) {
+    exec::hostFor(count, count > 65536 ? team : 1, [&](std::int64_t s) { acc[s] += g[s]; });
 }
 
 /** @brief plane[s] = value for s < @p count: the step index a time-indexed
@@ -149,6 +155,7 @@ void fillPrefix(T* plane, T value, idx_t count) {
 ///@{
 namespace device {
 
+/** @brief One thread per element: copy column `index[c]` of `src` into column `c` of `dst` for `count` columns of `rows` rows (leading dimensions `srcLd`, `dstLd`). */
 template <class T>
 __global__ void gatherColumnsKernel(T* dst, idx_t dstLd, const T* src, idx_t srcLd, const idx_t* index,
                                     idx_t count, idx_t rows) {
@@ -158,6 +165,7 @@ __global__ void gatherColumnsKernel(T* dst, idx_t dstLd, const T* src, idx_t src
     dst[r * dstLd + c] = src[r * srcLd + index[c]];
 }
 
+/** @brief One thread per element: add the first `count` columns of `g` into `acc` over `rows` rows (leading dimension `ld`). */
 template <class T>
 __global__ void accumulateKernel(T* acc, const T* g, idx_t ld, idx_t count, idx_t rows) {
     const idx_t i = static_cast<idx_t>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -166,14 +174,17 @@ __global__ void accumulateKernel(T* acc, const T* g, idx_t ld, idx_t count, idx_
     acc[r * ld + c] += g[r * ld + c];
 }
 
+/** @brief One thread per element: set the first `count` elements of `plane` to `value`. */
 template <class T>
 __global__ void fillKernel(T* plane, T value, idx_t count) {
     const idx_t i = static_cast<idx_t>(blockIdx.x) * blockDim.x + threadIdx.x;
     if (i < count) plane[i] = value;
 }
 
+/** @brief The number of 256-thread blocks that cover `work` elements. */
 inline unsigned gridFor(idx_t work) { return static_cast<unsigned>((work + 255) / 256); }
 
+/** @brief Enqueue gatherColumnsKernel on `stream`; nothing when there is no element. */
 template <class T>
 void gatherColumns(void* dst, idx_t dstLd, const void* src, idx_t srcLd, const idx_t* index, idx_t count,
                    idx_t rows, cudaStream_t stream) {
@@ -182,12 +193,14 @@ void gatherColumns(void* dst, idx_t dstLd, const void* src, idx_t srcLd, const i
         static_cast<T*>(dst), dstLd, static_cast<const T*>(src), srcLd, index, count, rows);
 }
 
+/** @brief Enqueue accumulateKernel on `stream`; nothing when there is no element. */
 template <class T>
 void accumulatePrefix(T* acc, const T* g, idx_t ld, idx_t count, idx_t rows, cudaStream_t stream) {
     if (count * rows == 0) return;
     accumulateKernel<T><<<gridFor(count * rows), 256, 0, stream>>>(acc, g, ld, count, rows);
 }
 
+/** @brief Enqueue fillKernel on `stream`; nothing when `count` is 0. */
 template <class T>
 void fillPrefix(T* plane, T value, idx_t count, cudaStream_t stream) {
     if (count == 0) return;

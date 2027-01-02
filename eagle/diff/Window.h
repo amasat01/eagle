@@ -23,6 +23,7 @@
 namespace eagle {
 namespace diff {
 
+/** @brief Signed 64-bit index and count type. */
 using idx_t = std::int64_t;
 
 /** @brief The smallest @c r with r*r >= @p s (exact for every int64 input). */
@@ -43,7 +44,9 @@ inline idx_t defaultWindow(idx_t S) {
 /** @brief Windows of @c window steps over a run of up to @c steps steps,
  *  aligned to multiples of @c window from step 0. */
 struct WindowPlan {
+    /** @brief Number of steps of the run. */
     idx_t steps = 0;
+    /** @brief Number of steps in a window; the last window may be shorter. */
     idx_t window = 1;
 
     /** @brief How many windows cover @c steps (0 for an empty run). */

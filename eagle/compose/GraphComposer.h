@@ -64,13 +64,14 @@ namespace compose {
  */
 class MemberEngine {
 public:
+    /** @brief Destroys the engine through a pointer to this interface. */
     virtual ~MemberEngine() = default;
     /** @brief Replay this member ``n`` times, host-blocking (synchronize
      *  before returning if it owns a stream). */
     virtual void replayBlocking(idx_t n) = 0;
     /** @brief Eligible for the cross-member overlap group (``mode=
      *  "sequenced"``, CUDA only -- always ``false`` on the CPU face and for
-     *  a plain callable on either face, matching Python's semantics). */
+     *  a plain callable on either face, matching the CPU face). */
     virtual bool ownsStream() const = 0;
     /** @brief Enqueue ``n`` replays WITHOUT synchronizing. Only called when
      *  @ref ownsStream is true. */
@@ -90,6 +91,7 @@ public:
  */
 class FlatCaptureEngine {
 public:
+    /** @brief Destroys the engine through a pointer to this interface. */
     virtual ~FlatCaptureEngine() = default;
     /** @brief Register one more raw, kernel-issuing member (its target
      *  stream crosses as a ``uintptr_t`` so this interface stays CUDA-type-
@@ -148,8 +150,8 @@ private:
 
 /** @brief CUDA face: a raw, kernel-issuing callable under mode="sequenced"
  *  -- owns a private, non-blocking stream to issue its own kernels onto.
- *  Never overlap-eligible (matches Python: a plain callable member has no
- *  ``_launch_handles``, so it is always dispatched blocking). */
+ *  Never overlap-eligible: a plain callable member has no launch
+ *  handles, so it is always dispatched blocking. */
 class CudaCallableEngine : public MemberEngine {
 public:
     explicit CudaCallableEngine(std::function<void(cudaStream_t)> step)
@@ -177,8 +179,8 @@ private:
  *  attributing each member's contributed node set via
  *  ``eagle::cuda::captureSnapshotNodes`` snapshots taken immediately
  *  before/after that member's own callable call on its own branch stream
- *  -- the exact mechanism ``GraphPipeline.build()``
- *  (``eagle/python/eagle/pipeline.py``) uses, ported to C++ directly. */
+ *  -- the mechanism that gives a member its own
+ *  captured nodes. */
 class CudaFlatCaptureEngine : public FlatCaptureEngine {
 public:
     idx_t addRawMember(std::function<void(std::uintptr_t)> step) override
@@ -345,7 +347,7 @@ private:
 /**
  * @brief Compose N already-built launchables into ONE launch list.
  *
- * @par The pitch (for a reader who knows Python + a little GPU, not CUDA
+ * @par The pitch (for a reader who knows a little GPU, not CUDA
  *      internals)
  * A ``GraphComposer`` does not know or care what its members compute. The
  * motivating shape is an ENSEMBLE of independently-captured launchables that
@@ -353,9 +355,6 @@ private:
  * replays without re-capturing everything from scratch -- e.g. a batch of
  * independent spacecraft-trajectory propagation pipelines,
  * where "which trajectories are still active this step" changes over time.
- * This is the C++-native engine behind ``eagle.compose.GraphComposer``
- * (Python) -- landed C++-native so a C++ consumer gets
- * it for free.
  *
  * @par The three modes this build supports (``mode=`` at construction)
  * - ``"sequenced"`` (DEFAULT, CORE): every member keeps its own private
@@ -379,9 +378,8 @@ private:
  * no node-enable/recapture concept is invented on this face.
  *
  * @par Deferred: ``mode="conditional"``
- * Python's device-paced fourth mode is NOT implemented on this face this
- * package (pre-declared deferral, not an oversight) -- it remains available
- * in ``eagle.compose.GraphComposer`` (Python).
+ * A device-paced fourth mode is NOT implemented on this face
+ * (a declared deferral, not an oversight).
  *
  * @par The RECURSION LOCK
  * A built ``mode="sequenced"`` ``GraphComposer`` is itself a valid member of
@@ -398,45 +396,26 @@ private:
  * (@ref MemberEngine::ownsStream) is eligible for the cross-member OVERLAP
  * GROUP: every eligible active member's replay(s) are enqueued FIRST, on
  * its own stream, and only THEN is every stream synchronized, in a second
- * pass -- mirroring ``compose.py``'s ``_async_launch_group`` enqueue-all-
- * then-join-all ordering. Everything else (a plain callable, a nested
+ * pass -- in an enqueue-all-then-join-all ordering. Everything else (a plain callable, a nested
  * composer -- always opaque and blocking, since its own ``launch()``
  * already owns its internal join) runs BLOCKING, in registration order,
  * first. On the CPU face NOTHING ever owns a stream, so this group is
  * always empty there -- the same code degenerates to pure ordered
  * dispatch automatically.
  *
- * @note DEVIATION from ``compose.py``: the Python overlap seam also
- *       brackets replay with a cupy event wait, ordering replay after
- *       the CALLER'S ambient current stream -- necessary there because
- *       cupy gives every kernel call an IMPLICIT current-stream target.
- *       Raw CUDA C++ has no such ambient concept, so there is nothing
- *       implicit to race against here; a caller sequencing device work
- *       against a composer's replay does so with its own explicit
- *       stream/event wait before calling @ref launch.
- * @note DEVIATION: a raw callable member has no ambient "current stream"
- *       to issue kernels onto (unlike Python) -- its signature takes the
+ * @note A caller sequencing device work against a composer's replay does so with its own explicit
+ *       stream/event wait before calling @ref launch, because raw CUDA C++ has no ambient current
+ *       stream.
+ * @note A raw callable member has no ambient "current stream"
+ *       to issue kernels onto -- its signature takes the
  *       target stream explicitly (as a ``uintptr_t`` at the type-erasure
  *       seam; ``cudaStream_t`` at the public @ref registerCallable API).
- *
- * @note Binding note: inherits ``std::enable_shared_from_this`` purely for
- *       the nanobind ``shared_ptr<GraphComposer>`` interop @ref
- *       registerNested's Python binding relies on (the RECURSION LOCK
- *       passes a Python-owned composer into this same-typed C++ argument).
- *       Without it, nanobind's ``shared_ptr<T>`` type caster manufactures a
- *       fresh, Python-refcount-backed bridge for every conversion instead
- *       of reusing this object's own control block once one exists, and
- *       skips the ``keep_shared_from_this_alive`` safety net nanobind
- *       installs specifically for types that support it -- confirmed via
- *       ``nanobind/stl/shared_ptr.h`` and ``nb_class.h`` (both read
- *       directly). Purely additive: no public member, no size-sensitive
- *       layout change relative to itself across the two build faces (both
- *       compile this same base uniformly), no behavior change outside the
- *       binding's shared_ptr conversions.
  */
-class GraphComposer : public std::enable_shared_from_this<GraphComposer> {
+class GraphComposer {
 public:
+    /** @brief The composer type itself. */
     using Self         = GraphComposer;
+    /** @brief A callable run before each launch of a member. */
     using PreLaunchFn  = std::function<void()>;
 
 #ifndef EAGLE_CPU_ONLY
@@ -461,8 +440,7 @@ public:
         if (mode_ != "sequenced" && mode_ != "enabled" && mode_ != "rebuild") {
             const std::string extra = (mode_ == "conditional")
                 ? " -- \"conditional\" (device-paced, per-member IF node) is "
-                  "DEFERRED on this C++-native engine; it remains available "
-                  "in eagle.compose.GraphComposer (Python)"
+                  "DEFERRED on this engine"
                 : "";
             EAGLE_THROW(std::invalid_argument,
                 "GraphComposer: mode must be one of {\"sequenced\", "
@@ -471,9 +449,16 @@ public:
         }
     }
 
+    /** @brief Copying is forbidden: a composer owns its members and engines. */
     GraphComposer(const GraphComposer&)            = delete;
+    /**
+     * @brief Copy assignment is forbidden: a composer owns its members and
+     *        engines.
+     */
     GraphComposer& operator=(const GraphComposer&) = delete;
+    /** @brief Defaulted: a move transfers the members and engines. */
     GraphComposer(GraphComposer&&)                 = default;
+    /** @brief Defaulted: a move transfers the members and engines. */
     GraphComposer& operator=(GraphComposer&&)      = default;
 
     // ------------------------------------------------------------ registration
@@ -721,7 +706,12 @@ public:
 
     // ------------------------------------------------------------ introspection
 
+    /**
+     * @brief The mode given at construction: "sequenced", "enabled" or
+     *        "rebuild".
+     */
     const std::string& mode() const { return mode_; }
+    /** @brief Number of registered members. */
     idx_t numMembers() const { return idx_t(members_.size()); }
 
     /** @brief Registration-order member names (empty string for an
@@ -742,14 +732,25 @@ public:
         return firedHistory_;
     }
 
+    /** @brief Empties the record of fired members that firedHistory returns. */
     void resetFiredHistory() { firedHistory_.clear(); }
 
 private:
     struct Member {
-        enum class Kind { Engine, Nested, FlatCaptured } kind = Kind::Engine;
+        /**
+         * @brief How a member runs: through an engine, as a nested composer, or
+         *        inside the flat capture.
+         */
+        enum class Kind { Engine, Nested, FlatCaptured } kind = Kind::Engine;  ///< how this member runs
+        /** @brief Name of the member; may be empty. */
         std::string name;
+        /**
+         * @brief Callable run before each launch of the member; may be empty.
+         */
         PreLaunchFn preLaunch;
+        /** @brief The engine of a Kind::Engine member. */
         std::shared_ptr<MemberEngine> engine;   // Kind::Engine
+        /** @brief The composer of a Kind::Nested member. */
         std::shared_ptr<GraphComposer> nested;  // Kind::Nested
         // Kind::FlatCaptured members carry no per-member state here at all
         // -- their replay logic lives entirely inside flatCapture_, and

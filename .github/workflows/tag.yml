@@ -1,9 +1,13 @@
 # Copyright 2026 Alessandro Masat
 # SPDX-License-Identifier: Apache-2.0
 #
-# A merge to main whose pull request carries a release label gets the annotated tag vX.Y.Z on the merged commit
-# (X.Y.Z from the top heading of CHANGELOG.md, which the label must agree with), then publish.yml is started on that tag. (A tag pushed with GITHUB_TOKEN
-# starts no workflow, hence the dispatch.) release:none (docs-only) tags nothing.
+# A merge to main whose pull request carries a release label gets the annotated tag vX.Y.Z on the merged commit (X.Y.Z from
+# the top heading of CHANGELOG.md, which the label must agree with) and a GitHub release whose notes are the pull request
+# body. release:none (docs-only) tags nothing. This repository publishes no package: the tag is the release, and the
+# backend repository builds from it (its ci/siblings.lock names the tag).
+#
+# Before tagging, the tree must have passed release.yml on its pull request: the site artifact of that run, named by the
+# git tree hash, exists and carries the heading's version. A source-only release has no files to attach or attest.
 
 name: Tag
 
@@ -13,7 +17,7 @@ on:
 
 permissions:
   contents: write
-  actions: write
+  actions: read
   pull-requests: read
 
 concurrency:
@@ -30,7 +34,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Tag the new version and start publish
+      - name: Tag the new version and create its GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -42,17 +46,18 @@ jobs:
             echo "no release heading: nothing to tag"; exit 0
           fi
           L=$(python tools/next_version.py "$labels")
-          [ "$L" = "$V" ] || { echo "::error::CHANGELOG.md is headed $V, the label gives '${L:-nothing}': not publishing"; exit 1; }
+          [ "$L" = "$V" ] || { echo "::error::CHANGELOG.md is headed $V, the label gives '${L:-nothing}': not releasing"; exit 1; }
           if [ -n "$(git ls-remote --tags origin "refs/tags/v$V")" ]; then
             echo "::error::tag v$V already exists"
             exit 1
           fi
-          # The artifact must carry the version being tagged.
-          bash tools/ci_fetch_artifact.sh dist "$(git rev-parse 'HEAD^{tree}')" dist
-          built=$(basename dist/*.tar.gz .tar.gz); built=${built##*-}
-          [ "$built" = "$V" ] || { echo "::error::the artifact is version $built, the heading gives $V"; exit 1; }
+          # release.yml must have passed on this exact tree, and its site must have been built at the version being tagged.
+          bash tools/ci_fetch_artifact.sh site "$(git rev-parse 'HEAD^{tree}')" site
+          built=$(sed -n "s/.*VERSION: *'\([^']*\)'.*/\1/p" site/_static/documentation_options.js | head -1)
+          [ "$built" = "$V" ] || { echo "::error::the site was built as version '$built', the heading gives $V"; exit 1; }
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -a "v$V" -m "v$V" "$GITHUB_SHA"
           git push origin "v$V"
-          gh workflow run publish.yml --ref "v$V"
+          gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq '.[0].body' > notes.md
+          gh release create "v$V" --title "${GITHUB_REPOSITORY#*/} $V" --notes-file notes.md --verify-tag

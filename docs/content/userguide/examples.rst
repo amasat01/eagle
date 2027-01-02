@@ -2,9 +2,9 @@ C++ examples
 ============
 
 A gallery of complete, self-contained eagle programs. Each lives under
-``docs/examples/`` and is compiled and run by the ``exampletest`` gate
-(``docs/examples/run_examples.sh``) in every mode it supports, so the sources
-here are guaranteed to build and produce the output the :doc:`tutorials` show.
+``docs/examples/`` and is compiled and run by ``docs/examples/run_examples.sh`` in every mode it
+supports. The ``docs-check`` CI job runs it in pure-C++ mode, so the C++ sources
+here build and produce the output the :doc:`tutorials` show.
 
 .. list-table::
    :header-rows: 1

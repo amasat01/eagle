@@ -43,19 +43,21 @@ static_assert(static_cast<int>(kDLCUDA) == 2,
 static_assert(kEagleAbiDeviceCUDA == static_cast<int>(kDLCUDA),
     "gref_abi.h's device code must be DLPack's");
 
-// The access a DLPack tensor declares: versioned tensors carry the read-only
-// flag, the legacy struct carries none. Same spelling as the generic layer
-// (aether/interop/Buffer.h, eagle/plugin/interop.h), which this header cannot
-// include: it stays C++17 and free of aether for the precompiled host.
+/// The access a DLPack tensor declares: ReadOnly or ReadWrite for a versioned
+/// tensor (it carries a read-only flag), Unknown for the legacy struct (it
+/// carries none). Spelled like the generic interop layer's access, which this
+/// header cannot include.
 enum class BridgeAccess { ReadWrite, ReadOnly, Unknown };
 
 namespace bridge_detail {
 
+/// Throw std::runtime_error naming the failed check, what it required and what it got.
 [[noreturn]] inline void refuse(const std::string& check, const std::string& want, const std::string& got)
 {
     throw std::runtime_error("DLPack: " + check + ": required " + want + ", got " + got);
 }
 
+/// The dtype spelled for a message: `float64`, `int32`, `uint8`, or a code/bits/lanes triple for any other.
 inline std::string dtype_text(DLDataType d)
 {
     if (d.lanes == 1 && d.code == kDLFloat)
@@ -68,6 +70,7 @@ inline std::string dtype_text(DLDataType d)
         + ", lanes=" + std::to_string(d.lanes) + ")";
 }
 
+/// The device type spelled for a message: `cpu`, `cuda`, or the numeric device type.
 inline std::string device_text(DLDeviceType t)
 {
     if (t == kDLCPU)
@@ -77,9 +80,9 @@ inline std::string device_text(DLDeviceType t)
     return "device_type " + std::to_string(static_cast<int>(t));
 }
 
-// The checks of the generic layer's Requirements that a (W, N) mirror needs:
-// rank 2, float64, C-contiguous, 8-byte aligned, CPU or CUDA. Each refusal
-// names its check and both values.
+/// The mirror of a (W, N) tensor view, checking rank 2, float64, C-contiguous,
+/// 8-byte alignment and a CPU or CUDA device. Throws std::runtime_error naming
+/// the failed check with the required and the actual value.
 inline GRefMirror mirror_of(const DLTensor& t)
 {
     if (t.device.device_type != kDLCUDA && t.device.device_type != kDLCPU)
@@ -110,20 +113,20 @@ inline GRefMirror mirror_of(const DLTensor& t)
 
 } // namespace bridge_detail
 
-// The access a versioned tensor declares (its read-only flag).
+/// The access a versioned tensor declares: ReadOnly when its read-only flag is set, else ReadWrite.
 inline BridgeAccess access_of(const DLManagedTensorVersioned* mt)
 {
     return (mt->flags & DLPACK_FLAG_BITMASK_READ_ONLY) != 0 ? BridgeAccess::ReadOnly : BridgeAccess::ReadWrite;
 }
 
-// The legacy struct carries no access flag.
+/// The access of a legacy tensor: always Unknown, the struct carries no access flag.
 inline BridgeAccess access_of(const DLManagedTensor*) { return BridgeAccess::Unknown; }
 
-// Build a GRefMirror from a DLPack tensor describing a contiguous (W, N)
-// float64 array (SoA) on a CPU or CUDA device. nVecs_ == dimOffset_ == N (the
-// sample count, shape[1]); the vector width W (shape[0]) only affects
-// in-kernel indexing, not the view. `byte_offset` is folded into the pointer.
-// The caller decides what access it needs (see access_of).
+/// Build a GRefMirror from a versioned DLPack tensor holding a contiguous (W, N)
+/// float64 array on a CPU or CUDA device. The sample count is shape[1]; the
+/// tensor's byte offset is folded into the pointer. The caller decides what
+/// access it needs (see access_of).
+/// Throws std::runtime_error on a major-version mismatch or a failed layout check.
 inline GRefMirror gref_from_dlpack(const DLManagedTensorVersioned* mt)
 {
     if (mt->version.major != DLPACK_MAJOR_VERSION)
@@ -132,18 +135,18 @@ inline GRefMirror gref_from_dlpack(const DLManagedTensorVersioned* mt)
     return bridge_detail::mirror_of(mt->dl_tensor);
 }
 
-// The legacy-struct overload of gref_from_dlpack (same checks).
+/// The legacy-struct overload of gref_from_dlpack, with the same layout checks
+/// (the legacy struct has no version field to check).
 inline GRefMirror gref_from_dlpack(const DLManagedTensor* mt)
 {
     return bridge_detail::mirror_of(mt->dl_tensor);
 }
 
-// Fill a DLPack tensor view of a (W, N) mirror. ``shape`` is caller-owned
-// storage (int64_t[2]) that must outlive any consumer of the tensor; strides
-// are left NULL (row-major contiguous). No ownership transfer — deleter is
-// null, and the view aliases the GRef's own memory rather than copying it.
-// The read-only flag is set iff ``read_only`` (a `lookup` role's buffer); the
-// device follows the mirror's own device code.
+/// Fill a DLPack tensor view of a (W, N) mirror. `shape` is caller-owned storage
+/// (int64_t[2]) that must outlive every consumer of the tensor. Strides are left
+/// null (row-major contiguous), the deleter is null and the view aliases the
+/// mirror's memory. The read-only flag is set when `read_only` is true. Throws
+/// std::runtime_error for a mirror that is not C-contiguous.
 inline DLManagedTensorVersioned dlpack_from_gref(
     const GRefMirror& g, int64_t width, int64_t shape[2], bool read_only = false)
 {

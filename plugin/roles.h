@@ -5,13 +5,9 @@
 //
 // The sidecar ``arg_spec`` is an ordered list of ``[role, name]`` pairs; ``role``
 // is one of the fixed strings below. This header is the C++ half of the schema-v1
-// plugin protocol's role vocabulary; the Python half is
-// ``eagle/python/eagle/roles.py`` and a cross-check test
-// (``python/tests/test_roles_vocab.py``) asserts the two lists are identical
-// (order-independent). Every loader validates each arg_spec role against this set
+// plugin protocol's role vocabulary and its single source. Every loader validates each arg_spec role against this set
 // at LOAD time (forward-strict: an unknown role is rejected before any launch),
-// so the C++ ``PluginRegistry`` and the Python ``Loaded*`` accept exactly the same
-// vocabulary.
+// so every loader accepts exactly the same vocabulary.
 //
 // NOTE on ``mat_in``: it is a valid schema-v1 role (a pure kernel's matrix input)
 // recognized by every loader. A matrix binds through the SAME 32-byte GRef mirror as a
@@ -30,14 +26,11 @@
 namespace eagle {
 namespace plugin {
 
-// The 12 canonical arg-spec roles. KEEP IN SYNC with
-// ``eagle/python/eagle/roles.py::ROLES`` (order-independent; the cross-check test
-// enforces set equality). Per-kind subsets (vector=6, pure=8) union to exactly this
+// The 12 canonical arg-spec roles. Per-kind subsets (vector=6, pure=8) union to exactly this
 // set -- see the ``*_arg_spec`` producers in the code generator. ``wide_in``/``wide_out``
 // (the code generator's wide-buffer vocabulary role + its VJP
 // scatter gradient) are ADDITIVE (schema v1, not a version bump): both ride the
-// SAME plain scalar-handle ABI as ``per_sample``/``lookup``/``mutable`` (see
-// ``eagle/python/eagle/roles.py::classify_arg``'s ``WIDE_IN``/``WIDE_OUT`` tags).
+// SAME plain scalar-handle ABI as ``per_sample``/``lookup``/``mutable``.
 //
 // ``accum_out`` is the TWELFTH role and it closes a live DISAGREEMENT, not a gap
 // The code generator's real
@@ -46,18 +39,19 @@ namespace plugin {
 // never heard of accum_out") because this register did not carry it — so the
 // register and its own producer described different vocabularies. Its ABI is the
 // same plain scalar handle ``wide_in``/``wide_out`` ride; what it NAMES is the
-// cross-sample accumulate plane (``AccumWrite``), which is exactly the surface
+// cross-sample accumulate plane (an ``Update`` of the operation ``add``), which is exactly the surface
 // This classifies and places, so it must be nameable.
 //
 // The same finding's other half: ``wide_in``/``wide_out`` were in this register but
 // NEITHER C++ registry could launch them (seven role arms, then throw). All three
 // are launchable arms now, in both registries.
+/// The canonical arg_spec role names.
 inline constexpr const char* const kPluginArgRoles[] = {
     "out", "vec_in", "mat_in", "per_sample", "lookup", "mutable",
     "terminated", "uniform", "nsamples", "wide_in", "wide_out", "accum_out",
 };
 
-// Is ``role`` one of the canonical schema-v1 arg-spec roles?
+/// Is ``role`` one of the canonical schema-v1 arg-spec roles?
 inline bool is_valid_role(const std::string& role) {
     for (const char* r : kPluginArgRoles)
         if (role == r) return true;
@@ -69,6 +63,8 @@ inline bool is_valid_role(const std::string& role) {
 // untagged artifact (``schema_version`` absent, parsed as 0) is treated as v1
 // (backward-lenient — pre-freeze artifacts stay loadable). This is orthogonal to
 // the ``"aether-abi/1"`` tag, which is the ABI-stable binary-layout contract.
+/// The base plugin-schema version; an artifact without `schema_version` reads
+/// as this.
 inline constexpr int kPluginSchemaVersion = 1;
 
 // The HIGHEST ``schema_version`` this build ACCEPTS -- the
@@ -76,13 +72,14 @@ inline constexpr int kPluginSchemaVersion = 1;
 // not. Deliberately a SEPARATE constant from ``kPluginSchemaVersion`` rather than a
 // bump of it, mirroring raptor's own split (``raptor/schema/manifest.py``'s
 // ``SCHEMA_VERSION`` vs ``MAX_SCHEMA_VERSION``): ``kPluginSchemaVersion`` is the
-// A cross-repo constant (raptor / eagle-Python / this header / the code generator's sanctioned
+// A cross-repo constant (raptor / this header / the code generator's sanctioned
 // literal copy) and moving it would break agreement across the other repos
 // does not own, while the loader ceiling is a per-build property that must move
 // with the loader. A schema-v2 document additionally carries the FLAT execution
 // keys (``exec_targets`` / ``exec_access`` / ``exec_op``) and is refused
 // without them; a v1 document must carry NONE of them. Schema v3 is v2 with
 // ``cells`` replacing ``sample_sums``; it carries the same axis and tag.
+/// The highest `schema_version` a loader accepts; a higher value is refused.
 inline constexpr int kPluginMaxSchemaVersion = 3;
 
 // The plugin FAMILIES a manifest/sidecar ``pattern`` may name (schema v1): the
@@ -150,54 +147,40 @@ inline constexpr int kPluginMaxSchemaVersion = 3;
 //      validator, which is precisely why the atomicity clause exists), then
 //      ``check_aether_abi`` and the float64-only policy.   Launch set:
 //      LAUNCH-CERTIFIED.
-//   #4 eagle/python/eagle/loaded.py ``LoadedVector`` / ``LoadedPure``. Gates:
-//      shared ``validate_sidecar`` via ``LoadedKernel``, then ``_require_pattern``
-//      — a hardcoded literal per class, retained DISPATCH (each class binds
-//      exactly one family, so the literal is what it means; a ``graph_block``
-//      descriptor is refused there as "not a vector/pure plugin").   Launch
-//      set: the one family each class names (``vector`` / ``pure``).
-//   #5 eagle/python/eagle/host_launch.py ``HostPluginLibrary`` — the Python
-//      mirror of #3 (a ``.so`` + sidecar, no manifest). Gates: as #3, through
-//      ``eagle.roles.check_launch_certified_pattern``.   Launch set:
-//      LAUNCH-CERTIFIED.
-//   #6 eagle/python/eagle/registry.py ``load_manifest`` — dispatches on
-//      ``pattern`` through a ``loaders`` dict whose keys ARE the gate (an
-//      unlisted family raises). Source-text-pinned equal to the Python
-//      launch-certified set by python/tests/test_roles_vocab.py.   Launch set:
-//      LAUNCH-CERTIFIED.
+//   #4 to #6 were the Python loaders of the removed package (``Loaded*``, ``HostPluginLibrary``, ``load_manifest``); they are
+//      no longer doors.
 //   #7 plugin/plugin_host.cpp — the standalone Driver-API host; the only
 //      launching executable in the tree with no registry behind it. Gates:
 //      shared ``validate_sidecar``, family dispatch, then
 //      ``check_aether_abi``, all before ``cuInit`` so a refusal never touches the
 //      GPU.   Launch set: ``vector`` only (it binds vector-shaped role sets).
 //
-// KEEP IN SYNC with ``eagle/python/eagle/roles.py``'s ``RECOGNIZED_PATTERNS`` /
-// ``LAUNCH_CERTIFIED_PATTERNS`` (order-independent), and with the Python ``loaders``
-// dict in ``eagle/python/eagle/registry.py::load_manifest`` (door #6, so its keys
-// are the launch-certified set).
+/// The plugin families a `pattern` may name: `vector`, `pure` and
+/// `graph_block`.
 inline constexpr const char* const kRecognizedPatterns[] = {
     "vector", "pure", "graph_block",
 };
 
 // The families a launching loader will bind and run (subset of the recognized set).
+/// The families the two C++ registries launch: `vector` and `pure`.
 inline constexpr const char* const kLaunchCertifiedPatterns[] = { "vector", "pure" };
 
-// Is ``pattern`` a family the shared sidecar validator can structurally validate?
+/// Is ``pattern`` a family the shared sidecar validator can structurally validate?
 inline bool is_recognized_pattern(const std::string& pattern) {
     for (const char* p : kRecognizedPatterns)
         if (pattern == p) return true;
     return false;
 }
 
-// Is ``pattern`` a family this build's launching loaders will bind and run?
+/// Is ``pattern`` a family this build's launching loaders will bind and run?
 inline bool is_launch_certified_pattern(const std::string& pattern) {
     for (const char* p : kLaunchCertifiedPatterns)
         if (pattern == p) return true;
     return false;
 }
 
-// A human-readable "vector, pure" rendering of ``kRecognizedPatterns``, for an error
-// message naming the supported set.
+/// A human-readable "vector, pure, graph_block" rendering of ``kRecognizedPatterns``, for an error
+/// message naming the supported set.
 inline std::string recognized_patterns_joined() {
     std::string s;
     for (std::size_t i = 0;
@@ -208,7 +191,7 @@ inline std::string recognized_patterns_joined() {
     return s;
 }
 
-// The same rendering for ``kLaunchCertifiedPatterns`` (the launching loaders' gate).
+/// The same rendering for ``kLaunchCertifiedPatterns`` (the launching loaders' gate).
 inline std::string launch_certified_patterns_joined() {
     std::string s;
     for (std::size_t i = 0;
@@ -220,20 +203,13 @@ inline std::string launch_certified_patterns_joined() {
     return s;
 }
 
-// Refuse ``pattern`` at a LAUNCHING door, with the two-branch message this
-// function locks. THE ONE SPELLING: every launching door that gates on the certified set
-// calls this rather than re-writing the compare and the wording (the ``check_aether_abi``
-// architecture — a fourth inline copy is a fourth spelling).
-//
-// ``subject`` names the artifact and is followed directly by " pattern '<value>'",
-// so callers pass e.g. "plugin manifest", "host manifest", or "host plugin 'k':".
-// An EMPTY pattern is lenient (a pre-freeze artifact never stamped one, and no
-// caller of this helper dispatches on the value).
-//
-// Door #7 (plugin_host.cpp) deliberately does NOT call this: its launch set is
-// ``vector`` alone rather than the certified set, so it spells its own dispatch —
-// but it emits the SAME "recognized but not launchable by this loader" substring,
-// which is what the conformance corpus and the named host tests check.
+/// Refuse a plugin family that a launching loader will not run. An empty
+/// pattern is accepted. `subject` names the artifact and is followed by " pattern
+/// '<value>'" in the message (for example "plugin manifest"). Throws
+/// std::runtime_error: "not a supported plugin family" for an unknown value,
+/// "recognized but not launchable by this loader" for a known family outside the
+/// launch set. The plugin host entry has its own launch set but uses the same
+/// second wording.
 inline void check_launch_certified_pattern(const std::string& pattern,
                                            const std::string& subject) {
     if (pattern.empty() || is_launch_certified_pattern(pattern)) return;
@@ -255,15 +231,14 @@ inline void check_launch_certified_pattern(const std::string& pattern,
 // A ``graph_block`` sidecar is a DESCRIPTOR, not a kernel: it carries no arg_spec,
 // no artifact of its own, and nothing launches it. It names the kernels that
 // implement it through ``*_exec`` references; those are ordinary ``pure`` artifacts
-// that load through the normal doors. Everything below is single-sourced here and
-// mirrored in ``eagle/python/eagle/roles.py``, with set-equality parity tests in
-// python/tests/test_roles_vocab.py.
+// that load through the normal doors. Everything below is single-sourced here.
 
 // The ``kind`` discriminant of an exec reference (``{"kind": ..., "kernel": ...}``).
 // One value in v1: the referenced artifact is a plain plugin kernel. A future
 // aggregate/plan-bundle kind RESHAPES the object (a digest payload alongside
 // ``kind``), which is a meaning change and therefore a ``schema_version`` bump
 // (an additive change). KEEP IN SYNC with ``EXEC_REF_KINDS``.
+/// The values an exec reference's `kind` may take: `kernel`.
 inline constexpr const char* const kExecRefKinds[] = { "kernel" };
 
 // The declared TERMINAL-WRITE CONTRACT of a block's scatter.
@@ -285,6 +260,8 @@ inline constexpr const char* const kExecRefKinds[] = { "kernel" };
 // this work: the value here landed first (GPU-free); the executor is
 // package 2/3's (ForwardPipeline::commit's accumulate variant).
 // KEEP IN SYNC with ``SCATTER_POLICIES``.
+/// The terminal-write contracts a `scatter_policy` may name: `unique_write` and
+/// `accumulate`.
 inline constexpr const char* const kScatterPolicies[] = { "unique_write", "accumulate" };
 
 // The fields a ``graph_block`` descriptor MUST carry, beyond the general required
@@ -294,6 +271,8 @@ inline constexpr const char* const kScatterPolicies[] = { "unique_write", "accum
 // requiredness can drift. KEEP IN SYNC with ``BLOCK_REQUIRED_FIELDS``.
 // A schema-key rename (both-ends): ``fanin``/``fanout`` ->
 // ``in_degree``/``out_degree``. SCHEMA_VERSION stays 1 (pre-release hard break).
+/// Fields a `graph_block` descriptor must carry beyond the general required
+/// set.
 inline constexpr const char* const kBlockRequiredFields[] = {
     "in_degree", "out_degree", "input_width", "output_width", "state_width",
     "param_width", "scatter_policy", "forward_exec",
@@ -304,6 +283,7 @@ inline constexpr const char* const kBlockRequiredFields[] = {
 // strictly shaped when present. The C++ parser also uses this list to BOUND each
 // nested object before scanning top-level keys — see parse_sidecar.
 // KEEP IN SYNC with ``BLOCK_EXEC_REF_FIELDS``.
+/// Keys of a `graph_block` descriptor whose values are exec references.
 inline constexpr const char* const kBlockExecRefFields[] = {
     "forward_exec", "vjp_exec", "jvp_exec",
 };
@@ -318,25 +298,26 @@ inline constexpr const char* const kBlockExecRefFields[] = {
 // empty string / empty container for absence throughout, so a present-but-empty
 // value is indistinguishable from absence by construction, and any real copy of
 // one of these fields is non-empty. KEEP IN SYNC with ``BLOCK_FORBIDDEN_FIELDS``.
+/// Kernel fields a `graph_block` descriptor must not carry.
 inline constexpr const char* const kBlockForbiddenFields[] = {
     "aether_abi", "derivative", "buffers", "mutables", "mat_shapes", "host_entry",
 };
 
-// Is ``kind`` a recognized exec-reference kind?
+/// Is ``kind`` a recognized exec-reference kind?
 inline bool is_valid_exec_ref_kind(const std::string& kind) {
     for (const char* k : kExecRefKinds)
         if (kind == k) return true;
     return false;
 }
 
-// Is ``policy`` a recognized terminal-write contract?
+/// Is ``policy`` a recognized terminal-write contract?
 inline bool is_valid_scatter_policy(const std::string& policy) {
     for (const char* p : kScatterPolicies)
         if (policy == p) return true;
     return false;
 }
 
-// A human-readable "kernel" rendering of ``kExecRefKinds``.
+/// A human-readable "kernel" rendering of ``kExecRefKinds``.
 inline std::string exec_ref_kinds_joined() {
     std::string s;
     for (std::size_t i = 0; i < sizeof(kExecRefKinds) / sizeof(kExecRefKinds[0]); ++i) {
@@ -346,7 +327,7 @@ inline std::string exec_ref_kinds_joined() {
     return s;
 }
 
-// A human-readable rendering of ``kBlockRequiredFields`` (declaration order).
+/// A human-readable rendering of ``kBlockRequiredFields`` (declaration order).
 inline std::string block_required_fields_joined() {
     std::string s;
     for (std::size_t i = 0;
@@ -357,7 +338,7 @@ inline std::string block_required_fields_joined() {
     return s;
 }
 
-// A human-readable rendering of ``kBlockForbiddenFields`` (declaration order).
+/// A human-readable rendering of ``kBlockForbiddenFields`` (declaration order).
 inline std::string block_forbidden_fields_joined() {
     std::string s;
     for (std::size_t i = 0;
@@ -368,7 +349,7 @@ inline std::string block_forbidden_fields_joined() {
     return s;
 }
 
-// A human-readable "unique_write" rendering of ``kScatterPolicies``.
+/// A human-readable "unique_write" rendering of ``kScatterPolicies``.
 inline std::string scatter_policies_joined() {
     std::string s;
     for (std::size_t i = 0;
@@ -384,20 +365,19 @@ inline std::string scatter_policies_joined() {
 // registries' ``declared_tables``) ``kind == "lookup"`` comprehension is DISPATCH,
 // not validation — an unrecognized kind would silently vanish from the binding set
 // rather than fail. ``validate_sidecar`` (sidecar.h) closes that filter by rejecting
-// the value up front. KEEP IN SYNC with
-// ``eagle/python/eagle/roles.py``'s ``BUFFER_KINDS`` (order-independent; the
-// cross-check test enforces set equality).
+// the value up front.
+/// The buffer `kind` values a sidecar may declare: `lookup`.
 inline constexpr const char* const kBufferKinds[] = { "lookup" };
 
-// Is ``kind`` one of the canonical schema-v1 buffer kinds?
+/// Is ``kind`` one of the canonical schema-v1 buffer kinds?
 inline bool is_valid_buffer_kind(const std::string& kind) {
     for (const char* k : kBufferKinds)
         if (kind == k) return true;
     return false;
 }
 
-// A human-readable "lookup" rendering of ``kBufferKinds``, for an error message
-// naming the supported set.
+/// A human-readable "lookup" rendering of ``kBufferKinds``, for an error message
+/// naming the supported set.
 inline std::string buffer_kinds_joined() {
     std::string s;
     for (std::size_t i = 0; i < sizeof(kBufferKinds) / sizeof(kBufferKinds[0]); ++i) {
@@ -416,25 +396,26 @@ inline std::string buffer_kinds_joined() {
 // rather than handed to the loader as though it were one of the known kinds.
 // ``host`` is a host shared library, loaded only by the host registry; the device
 // registries refuse it.
-// KEEP IN SYNC with ``eagle/python/eagle/roles.py``'s ``MANIFEST_FORMATS``
-// (order-independent; the cross-check test enforces set equality).
+/// The artifact formats a manifest entry may name: `ptx`, `cubin`, `fatbin` and
+/// `host`.
 inline constexpr const char* const kManifestFormats[] = { "ptx", "cubin", "fatbin", "host" };
 
 // The reserved ``lookup`` plane a finishing kernel counts newly finished samples into: one
 // ``uint32`` cell. Both C++ registries allocate, zero before each run and bind it
 // themselves, so a caller never supplies it (and may not consolidate that name).
-// KEEP IN SYNC with ``eagle/python/eagle/sidecar.py``'s ``FINISH_COUNTER``.
+/// Name of the lookup plane both registries bind for the finished-sample
+/// counter, one uint32 cell.
 inline constexpr const char* const kFinishedCounter = "finished_count";
 
-// Is ``format`` one of the canonical schema-v1 manifest-entry artifact formats?
+/// Is ``format`` one of the canonical schema-v1 manifest-entry artifact formats?
 inline bool is_valid_manifest_format(const std::string& format) {
     for (const char* f : kManifestFormats)
         if (format == f) return true;
     return false;
 }
 
-// A human-readable "ptx, cubin, fatbin, host" rendering of ``kManifestFormats``, for an
-// error message naming the supported set.
+/// A human-readable "ptx, cubin, fatbin, host" rendering of ``kManifestFormats``, for an
+/// error message naming the supported set.
 inline std::string manifest_formats_joined() {
     std::string s;
     for (std::size_t i = 0;

@@ -29,18 +29,18 @@
 | control_flow | all | float64 | 1,000,000 | jump | ok | 11.6 ms (38.9 µs) | 3 | 1785.0 | 1.09x |
 | control_flow | all | float64 | 1,000,000 | segmented | ok | 772 ms (8.02 ms) | 3 | 1785.0 | 72.6x |
 | control_flow | all | float64 | 1,000,000 | warp | ok | 9.43 ms (61.3 µs) | 3 | 1785.0 | 0.887x |
-| linalg_lane | n8 | float64 | 131,072 | hawk | ok | 1.66 ms (40 µs) | 3 | 1785.0 | 1x |
-| linalg_lane | n8 | float64 | 131,072 | cupy | ok | 6.44 ms (218 µs) | 4 | 1785.0 | 3.89x |
-| linalg_lane | n8 | float64 | 131,072 | torch | failed: _LinAlgError: cusolver error: CUSOLVER_STATUS_INVALID_VALUE, when calling `cusolverDnXsyevBatched_bufferSize( handle, params, jobz, uplo, n, CUDA_R_64F, reinterpret_cast<cons | – | – | – | – |
-| linalg_lane | n8 | float32 | 131,072 | hawk | ok | 664 µs (32.2 µs) | 8 | 1785.0 | 1x |
-| linalg_lane | n8 | float32 | 131,072 | cupy | ok | 4.56 ms (214 µs) | 4 | 1785.0 | 6.88x |
-| linalg_lane | n8 | float32 | 131,072 | torch | failed: _LinAlgError: cusolver error: CUSOLVER_STATUS_INVALID_VALUE, when calling `cusolverDnXsyevBatched_bufferSize( handle, params, jobz, uplo, n, CUDA_R_32F, reinterpret_cast<cons | – | – | – | – |
-| linalg_lane | n32 | float64 | 8,192 | hawk | ok | 10.5 ms (69 µs) | 3 | 1785.0 | 1x |
-| linalg_lane | n32 | float64 | 8,192 | cupy | ok | 4.54 ms (211 µs) | 3 | 1785.0 | 0.431x |
-| linalg_lane | n32 | float64 | 8,192 | torch | ok | 8.59 ms (105 µs) | 3 | 1785.0 | 0.815x |
-| linalg_lane | n32 | float32 | 8,192 | hawk | ok | 5.39 ms (51 µs) | 3 | 1785.0 | 1x |
-| linalg_lane | n32 | float32 | 8,192 | cupy | ok | 2.21 ms (103 µs) | 8 | 1785.0 | 0.411x |
-| linalg_lane | n32 | float32 | 8,192 | torch | ok | 4.91 ms (24 µs) | 3 | 1785.0 | 0.911x |
+| linalg_sample | n8 | float64 | 131,072 | hawk | ok | 1.66 ms (40 µs) | 3 | 1785.0 | 1x |
+| linalg_sample | n8 | float64 | 131,072 | cupy | ok | 6.44 ms (218 µs) | 4 | 1785.0 | 3.89x |
+| linalg_sample | n8 | float64 | 131,072 | torch | failed: _LinAlgError: cusolver error: CUSOLVER_STATUS_INVALID_VALUE, when calling `cusolverDnXsyevBatched_bufferSize( handle, params, jobz, uplo, n, CUDA_R_64F, reinterpret_cast<cons | – | – | – | – |
+| linalg_sample | n8 | float32 | 131,072 | hawk | ok | 664 µs (32.2 µs) | 8 | 1785.0 | 1x |
+| linalg_sample | n8 | float32 | 131,072 | cupy | ok | 4.56 ms (214 µs) | 4 | 1785.0 | 6.88x |
+| linalg_sample | n8 | float32 | 131,072 | torch | failed: _LinAlgError: cusolver error: CUSOLVER_STATUS_INVALID_VALUE, when calling `cusolverDnXsyevBatched_bufferSize( handle, params, jobz, uplo, n, CUDA_R_32F, reinterpret_cast<cons | – | – | – | – |
+| linalg_sample | n32 | float64 | 8,192 | hawk | ok | 10.5 ms (69 µs) | 3 | 1785.0 | 1x |
+| linalg_sample | n32 | float64 | 8,192 | cupy | ok | 4.54 ms (211 µs) | 3 | 1785.0 | 0.431x |
+| linalg_sample | n32 | float64 | 8,192 | torch | ok | 8.59 ms (105 µs) | 3 | 1785.0 | 0.815x |
+| linalg_sample | n32 | float32 | 8,192 | hawk | ok | 5.39 ms (51 µs) | 3 | 1785.0 | 1x |
+| linalg_sample | n32 | float32 | 8,192 | cupy | ok | 2.21 ms (103 µs) | 8 | 1785.0 | 0.411x |
+| linalg_sample | n32 | float32 | 8,192 | torch | ok | 4.91 ms (24 µs) | 3 | 1785.0 | 0.911x |
 | linalg_team | n512 | float64 | 16 | team | ok | 65.5 ms (4.29 µs) | 3 | 1785.0 | 1x |
 | linalg_team | n512 | float64 | 16 | cupy | ok | 19.8 ms (85.9 µs) | 3 | 1785.0 | 0.302x |
 | linalg_team | n512 | float64 | 16 | torch | ok | 5.97 ms (108 µs) | 3 | 1785.0 | 0.0911x |
@@ -54,9 +54,9 @@
 | contraction | all | float32 | 65,536 | einsum | ok | 125 µs (136 µs) | 9 | 1785.0 | 4.32x |
 | fft | all | float64 | 100,000 | fft | ok | 1.08 ms (42.1 µs) | 8 | 1785.0 | 1x |
 | fft | all | float64 | 100,000 | cupy_fft | ok | 1.14 ms (29.9 µs) | 3 | 1785.0 | 1.06x |
-| lane_set | all | float64 | 4,194,304 | dense | ok | 170 µs (15 µs) | 9 | 1785.0 | 1x |
-| lane_set | all | float64 | 4,194,304 | map | ok | 53.5 µs (26.6 µs) | 9 | 1785.0 | 0.315x |
-| lane_set | all | float64 | 4,194,304 | prefix | ok | 49.6 µs (12.6 µs) | 9 | 1785.0 | 0.292x |
+| sample_set | all | float64 | 4,194,304 | dense | ok | 170 µs (15 µs) | 9 | 1785.0 | 1x |
+| sample_set | all | float64 | 4,194,304 | map | ok | 53.5 µs (26.6 µs) | 9 | 1785.0 | 0.315x |
+| sample_set | all | float64 | 4,194,304 | prefix | ok | 49.6 µs (12.6 µs) | 9 | 1785.0 | 0.292x |
 | scatter | all | float64 | 4,194,304 | keyed | ok | 393 µs (21.8 µs) | 9 | 1785.0 | 1x |
 | scatter | all | float64 | 4,194,304 | ordered | ok | 1.46 ms (60.8 µs) | 9 | 1785.0 | 3.71x |
 | scatter | all | float64 | 4,194,304 | or | ok | 467 µs (75.1 µs) | 9 | 1785.0 | 1.19x |

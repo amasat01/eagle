@@ -10,20 +10,17 @@
 // See https://github.com/llvm/llvm-project/issues/62939#issuecomment-1563455451
 
 #ifdef __clang__
-#pragma push_macro("AETHER_NOINLINE()")
-#undef AETHER_NOINLINE()
+#pragma push_macro("AETHER_NOINLINE")
+#undef AETHER_NOINLINE
 #endif
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
 #include <random>
 
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wrestrict"
-#include <gtest/gtest.h>
-#pragma GCC diagnostic pop
+#include "Gtest.h"
 #ifdef __clang__
-#pragma pop_macro("AETHER_NOINLINE()")
+#pragma pop_macro("AETHER_NOINLINE")
 #endif
 
 #include "eagle/typedefs.h"

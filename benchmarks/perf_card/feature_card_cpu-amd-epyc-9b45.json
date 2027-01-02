@@ -421,7 +421,7 @@
      "status": "ok",
      "n": 1000000,
      "checks": {
-      "y equals the NumPy loop on the first 1024 lanes": true
+      "y equals the NumPy loop on the first 1024 samples": true
      },
      "rule": "iqr",
      "note": null,
@@ -445,7 +445,7 @@
      "status": "ok",
      "n": 1000000,
      "checks": {
-      "y equals the NumPy loop on the first 1024 lanes": true
+      "y equals the NumPy loop on the first 1024 samples": true
      },
      "rule": "iqr",
      "note": null,
@@ -469,7 +469,7 @@
      "status": "ok",
      "n": 1000000,
      "checks": {
-      "y equals the NumPy loop on the first 1024 lanes": true
+      "y equals the NumPy loop on the first 1024 samples": true
      },
      "rule": "iqr",
      "note": null,
@@ -503,7 +503,7 @@
    }
   },
   {
-   "row": "linalg_lane",
+   "row": "linalg_sample",
    "case": "n8",
    "dtype": "float64",
    "n": 131072,
@@ -568,7 +568,7 @@
    }
   },
   {
-   "row": "linalg_lane",
+   "row": "linalg_sample",
    "case": "n8",
    "dtype": "float32",
    "n": 131072,
@@ -633,7 +633,7 @@
    }
   },
   {
-   "row": "linalg_lane",
+   "row": "linalg_sample",
    "case": "n32",
    "dtype": "float64",
    "n": 8192,
@@ -698,7 +698,7 @@
    }
   },
   {
-   "row": "linalg_lane",
+   "row": "linalg_sample",
    "case": "n32",
    "dtype": "float32",
    "n": 8192,
@@ -994,7 +994,7 @@
    "ratio_to_reference": {}
   },
   {
-   "row": "lane_set",
+   "row": "sample_set",
    "case": "all",
    "dtype": "float64",
    "n": 4194304,

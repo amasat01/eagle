@@ -84,7 +84,7 @@ done
 #     ens  = 10 captures (5 arms x spread, uniform; the attempt kernel, one launch) x 30 s + 40 x (persist and simulate kernel
 #            times 17 s) + 6 short captures x 40 x 0.12 s = 10 min;  A100: kernel times / 20 (FP64) = 6 min, minus the 2 simulate
 #            captures (a100 plan: --a100, same kernel as persist) x 30 s = 5.
-#     feat = 43 cells (the 0.7.3 items among them: ordered sum and scatter, wide_forms team_k8, steps jvp_K8 and vjp_K8_auto, linalg_lane
+#     feat = 43 cells (the 0.7.3 items among them: ordered sum and scatter, wide_forms team_k8, steps jvp_K8 and vjp_K8_auto, linalg_sample
 #            n32 f32/f64, linalg_team n512, the sample_sum cell arms; their expectations ride in the row note) x (15 s + ~6 kernels x 5 s)
 #            + the long kernels (segmented 3.7 s, ordered 0.8 s, x 40) = 39 cells 43 min + 4 new x 0.75 = 46 min; A100 36 + 3 = 39.
 #     corp = <= 12 cells x (30 s + 40 x 0.2 s) x ~ 1.2 = 12 min; A100 10.

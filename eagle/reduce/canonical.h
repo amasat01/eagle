@@ -27,7 +27,7 @@
  * those are exact, so the tree only fixes the cost.
  *
  * The result is a function of the values in sample order only: it does not
- * depend on the OpenMP thread count, on the GPU grid, or on host vs device.
+ * depend on the host team size, on the GPU grid, or on host vs device.
  * Chunks of ``leafSize * 2^q`` samples are subtrees, so combining their
  * partials with the same pairwise levels gives the identical bits.
  *
@@ -46,6 +46,7 @@
 
 #pragma once
 
+#include "eagle/exec/HostPool.h"
 #include "eagle/typedefs.h"
 #include "eagle/util/throw.h"
 
@@ -109,20 +110,39 @@ inline constexpr bool compensated_v
 /** @brief ``min(a, b)``, the exact fold beside ``aether::MaxOp`` (``a < b ? a : b``). */
 template<typename T>
 struct MinOp {
+    /**
+     * @brief The smaller of @p a and @p b: @p a when it is less than @p b,
+     *        else @p b (so @p b when the two are equal or unordered).
+     */
     AETHER_DEVICEHOST() constexpr T operator()(T a, T b) const { return a < b ? a : b; }
 };
 
 /** @brief A partial of an exact operator: one plain value. */
 template<typename T, typename OP, bool C = compensated_v<T, OP>>
 struct Partial {
+    /** @brief The folded value so far. */
     T h;
+    /**
+     * @brief A partial holding the single value @p x; the second argument is
+     *        ignored because an exact operator carries no compensation.
+     */
     AETHER_DEVICEHOST() static Partial of(T x, T) { return { x }; }
+    /** @brief Folds @p x into the partial with the operator. */
     AETHER_DEVICEHOST() void add(T x) { h = OP {}(h, x); }
+    /**
+     * @brief Folds @p x into the partial; the second argument is ignored
+     *        because an exact operator carries no compensation.
+     */
     AETHER_DEVICEHOST() void add(T x, T) { add(x); }
+    /**
+     * @brief The partial of the two partials' values folded with the
+     *        operator.
+     */
     AETHER_DEVICEHOST() static Partial join(const Partial& a, const Partial& b)
     {
         return { OP {}(a.h, b.h) };
     }
+    /** @brief The folded value. */
     AETHER_DEVICEHOST() T value() const { return h; }
 };
 
@@ -130,23 +150,38 @@ struct Partial {
  *  drops ``comp``, so the value then follows IEEE through ``hi``. */
 template<typename T, typename OP>
 struct Partial<T, OP, true> {
-    T h, c;
+    T h, /**< the running sum */
+        c; /**< the compensation: the rounding error carried by the additions */
+    /**
+     * @brief A partial holding @p x with compensation @p xc; @p xc is
+     *        dropped when @p x is not finite.
+     */
     AETHER_DEVICEHOST() static Partial of(T x, T xc)
     {
         return { x, eft::isFinite_(x) ? xc : T(0) };
     }
+    /** @brief Adds @p x with a compensated (Neumaier) step. */
     AETHER_DEVICEHOST() void add(T x) { eft::neumaierAdd_(h, c, x); }
+    /**
+     * @brief Adds @p x with a compensated step, then adds the compensation
+     *        @p xc; the compensation is dropped when the sum is not finite.
+     */
     AETHER_DEVICEHOST() void add(T x, T xc)
     {
         eft::neumaierAdd_(h, c, x);
         c = eft::isFinite_(h) ? c + xc : T(0);
     }
+    /**
+     * @brief The partial that sums the two partials, combining both sums and
+     *        both compensations.
+     */
     AETHER_DEVICEHOST() static Partial join(const Partial& a, const Partial& b)
     {
         Partial o;
         eft::pairCombine_(a.h, a.c, b.h, b.c, o.h, o.c);
         return o;
     }
+    /** @brief The sum @c h + @c c when @c h is finite, else @c h. */
     AETHER_DEVICEHOST() T value() const { return eft::isFinite_(h) ? h + c : h; }
 };
 
@@ -164,16 +199,26 @@ struct Partial<T, OP, true> {
  * Infinities and NaN set sticky flags and the value follows IEEE.
  */
 struct FixedPartial {
+    /// @cond
     __extension__ typedef __int128 I;
     __extension__ typedef unsigned __int128 U;
+    /// @endcond
+    /** @brief The unit exponent of a partial that has seen no term. */
     static constexpr std::int32_t empty = -100000; // the unit of a partial that saw no term
-    static constexpr std::int32_t posInf = 1, negInf = 2, nan = 4;
+    static constexpr std::int32_t posInf = 1, /**< flag bit: a +infinity term is seen */
+        negInf = 2, /**< flag bit: a -infinity term is seen */
+        nan = 4; /**< flag bit: a NaN term is seen */
 
+    /** @brief Low 64 bits of the 128-bit value @c v. */
     std::uint64_t lo;
+    /** @brief High 64 bits (signed) of the 128-bit value @c v. */
     std::int64_t hi;
-    std::int32_t u, fl;
+    std::int32_t u, /**< unit exponent: the value is @c v times 2 to the power @c u */
+        fl; /**< sticky flag bits posInf, negInf and nan */
 
+    /** @brief The 128-bit value assembled from @c hi and @c lo. */
     AETHER_DEVICEHOST() AETHER_FORCEINLINE() I get() const { return I(U(std::uint64_t(hi)) << 64 | U(lo)); }
+    /** @brief Stores the 128-bit value @p v into @c hi and @c lo. */
     AETHER_DEVICEHOST() AETHER_FORCEINLINE() void set(I v)
     {
         lo = std::uint64_t(U(v));
@@ -182,6 +227,7 @@ struct FixedPartial {
     /** @brief ``v >> d`` (floor), any ``d >= 0``. */
     AETHER_DEVICEHOST() AETHER_FORCEINLINE() static I shr(I v, std::int32_t d) { return v >> (d < 127 ? d : 127); }
 
+    /** @brief The IEEE-754 bit pattern of @p x. */
     AETHER_DEVICEHOST() AETHER_FORCEINLINE() static std::uint64_t bits(double x)
     {
 #ifdef __CUDA_ARCH__
@@ -193,6 +239,7 @@ struct FixedPartial {
 #endif
     }
 
+    /** @brief The double whose IEEE-754 bit pattern is @p b. */
     AETHER_DEVICEHOST() AETHER_FORCEINLINE() static double ofBits(std::uint64_t b)
     {
 #ifdef __CUDA_ARCH__
@@ -204,6 +251,7 @@ struct FixedPartial {
 #endif
     }
 
+    /** @brief A partial holding the two terms @p x and @p xc. */
     AETHER_DEVICEHOST() static FixedPartial of(double x, double xc)
     {
         FixedPartial p { 0, 0, empty, 0 };
@@ -211,6 +259,7 @@ struct FixedPartial {
         p.add(xc);
         return p;
     }
+    /** @brief Adds both terms @p x and @p xc. */
     AETHER_DEVICEHOST() void add(double x, double xc)
     {
         add(x);
@@ -353,9 +402,10 @@ inline P leaf(const In& in, idx_t base, idx_t cnt, const Cin& cin = {})
 }
 
 /** @brief Level-by-level pairwise reduction of ``v[0..m)`` (``m >= 1``), in
- *  place; returns the root. An odd last node is carried. */
+ *  place, on at most ``team`` host threads; returns the root. An odd last node
+ *  is carried. The tree is fixed: the bits do not depend on ``team``. */
 template<typename P>
-inline P pairwise(P* v, idx_t m)
+inline P pairwise(P* v, idx_t m, int team = eagle::exec::host_max_threads())
 {
     while (m > 1) {
         const idx_t pairs = m / 2;
@@ -363,9 +413,7 @@ inline P pairwise(P* v, idx_t m)
         // a later read in place).
         if (pairs >= 8192) {
             std::vector<P> nxt((m + 1) / 2);
-#pragma omp parallel for schedule(static)
-            for (idx_t i = 0; i < pairs; ++i)
-                nxt[i] = P::join(v[2 * i], v[2 * i + 1]);
+            eagle::exec::hostFor(pairs, team, [&](idx_t i) { nxt[i] = P::join(v[2 * i], v[2 * i + 1]); });
             if (m & 1)
                 nxt[pairs] = v[m - 1];
             std::copy(nxt.begin(), nxt.end(), v);
@@ -382,43 +430,43 @@ inline P pairwise(P* v, idx_t m)
 
 /** @brief Pairwise-combine partials (e.g. chunk results, in chunk order). */
 template<typename P>
-inline P combine(std::vector<P> partials)
+inline P combine(std::vector<P> partials, int team = eagle::exec::host_max_threads())
 {
     EAGLE_ASSERT(!partials.empty(), "canonical::combine: no partials");
-    return pairwise(partials.data(), idx_t(partials.size()));
+    return pairwise(partials.data(), idx_t(partials.size()), team);
 }
 
 /**
  * @brief Host canonical partial of ``in(begin) .. in(begin + n - 1)``,
- *        ``n >= 1``. OpenMP over leaves; bitwise independent of the thread
- *        count.
+ *        ``n >= 1``. The leaves run on at most ``team`` host threads; bitwise
+ *        independent of ``team``.
  */
 template<typename T, typename OP, typename P = Partial<T, OP>, typename In, typename Cin = NoComp>
-inline P partialRange(const In& in, idx_t begin, idx_t n, const Cin& cin = {})
+inline P partialRange(const In& in, idx_t begin, idx_t n, const Cin& cin = {},
+                      int team = eagle::exec::host_max_threads())
 {
     EAGLE_ASSERT(n >= 1, "canonical::partialRange: empty range");
     const idx_t nl = leafCount(n);
     std::vector<P> parts(nl);
-#pragma omp parallel for schedule(static)
-    for (idx_t l = 0; l < nl; ++l) {
+    eagle::exec::hostFor(nl, team, [&](idx_t l) {
         const idx_t b = l * leafSize;
         parts[l]      = leaf<T, OP, P>(in, begin + b, std::min(leafSize, n - b), cin);
-    }
-    return pairwise(parts.data(), nl);
+    });
+    return pairwise(parts.data(), nl, team);
 }
 
-/** @brief Host canonical reduction of ``in(begin) .. in(begin + n - 1)``. */
+/** @brief Host canonical reduction of ``in(begin) .. in(begin + n - 1)`` on at most ``team`` host threads. */
 template<typename T, typename OP, typename In>
-inline T reduceRange(const In& in, idx_t begin, idx_t n)
+inline T reduceRange(const In& in, idx_t begin, idx_t n, int team = eagle::exec::host_max_threads())
 {
-    return partialRange<T, OP>(in, begin, n).value();
+    return partialRange<T, OP>(in, begin, n, NoComp{}, team).value();
 }
 
-/** @brief Host canonical reduction of ``in(0) .. in(n-1)``. */
+/** @brief Host canonical reduction of ``in(0) .. in(n-1)`` on at most ``team`` host threads. */
 template<typename T, typename OP, typename In>
-inline T reduce(const In& in, idx_t n)
+inline T reduce(const In& in, idx_t n, int team = eagle::exec::host_max_threads())
 {
-    return reduceRange<T, OP>(in, 0, n);
+    return reduceRange<T, OP>(in, 0, n, team);
 }
 
 /**
@@ -427,22 +475,25 @@ inline T reduce(const In& in, idx_t n)
  *        partials combined by the pairwise levels. Bitwise equal to ``reduce``.
  */
 template<typename T, typename OP, typename In>
-inline T reduceChunked(const In& in, idx_t n, idx_t chunk)
+inline T reduceChunked(const In& in, idx_t n, idx_t chunk, int team = eagle::exec::host_max_threads())
 {
     EAGLE_ASSERT(n >= 1, "canonical::reduceChunked: empty range");
     EAGLE_ASSERT(isAlignedChunk(chunk),
         "canonical::reduceChunked: chunk must be leafSize * 2^q");
     std::vector<Partial<T, OP>> parts;
     for (idx_t b = 0; b < n; b += chunk)
-        parts.push_back(partialRange<T, OP>(in, b, std::min(chunk, n - b)));
-    return combine(std::move(parts)).value();
+        parts.push_back(partialRange<T, OP>(in, b, std::min(chunk, n - b), NoComp{}, team));
+    return combine(std::move(parts), team).value();
 }
 
 /** @brief Column ``j`` of a row-major ``(rows, cols)`` host plane as ``in(i)``. */
 template<typename In>
 struct Column {
+    /** @brief Accessor of the plane: the element at a flat row-major index. */
     In in;
-    idx_t cols, j;
+    idx_t cols, /**< number of columns of the plane */
+        j; /**< index of the column read */
+    /** @brief Element of row @p i of the column. */
     auto operator()(idx_t i) const { return in(i * cols + j); }
 };
 
@@ -451,7 +502,9 @@ struct Column {
 /** @brief A raw device pointer as an ``in(i)`` accessor for the kernels. */
 template<typename T>
 struct DevicePtr {
+    /** @brief Pointer to the first element of the device array. */
     const T* p;
+    /** @brief The element at index @p i. */
     AETHER_DEVICEHOST() T operator()(idx_t i) const { return p[i]; }
 };
 

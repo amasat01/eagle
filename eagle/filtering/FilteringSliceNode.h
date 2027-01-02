@@ -39,8 +39,11 @@ namespace filtering {
 template<typename MyClass>
 class FilteringSliceNode {
 public:
+    /** @brief The slice of the filtered class that the node works on. */
     using SliceT    = util::Slice<MyClass>;
+    /** @brief The scanner type that numbers the kept samples. */
     using ScannerT  = Scanner<idx_t, aether::SumOp<idx_t>, false>;
+    /** @brief Non-owning reference to the slice. */
     using SliceGRef = typename SliceT::GRef;
     /** @brief Mode-agnostic stream type (``cudaStream_t`` under CUDA,
      *  ``int`` in ``EAGLE_CPU_ONLY``). */

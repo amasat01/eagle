@@ -29,18 +29,18 @@
 | control_flow | all | float64 | 1,000,000 | jump | ok | 422 ms (264 µs) | 3 | 2040.0 | 1.1x |
 | control_flow | all | float64 | 1,000,000 | segmented | ok | 3.73 s (2.91 ms) | 3 | 2040.0 | 9.74x |
 | control_flow | all | float64 | 1,000,000 | warp | ok | 404 ms (103 µs) | 3 | 2040.0 | 1.06x |
-| linalg_lane | n8 | float64 | 131,072 | hawk | ok | 10.4 ms (14.6 µs) | 3 | 2040.0 | 1x |
-| linalg_lane | n8 | float64 | 131,072 | cupy | ok | 117 ms (154 µs) | 3 | 2040.0 | 11.3x |
-| linalg_lane | n8 | float64 | 131,072 | torch | out_of_memory | – | – | – | – |
-| linalg_lane | n8 | float32 | 131,072 | hawk | ok | 2.4 ms (18.2 µs) | 3 | 2040.0 | 1x |
-| linalg_lane | n8 | float32 | 131,072 | cupy | ok | 9.43 ms (168 µs) | 3 | 2040.0 | 3.94x |
-| linalg_lane | n8 | float32 | 131,072 | torch | out_of_memory | – | – | – | – |
-| linalg_lane | n32 | float64 | 8,192 | hawk | ok | 74.4 ms (2.49 ms) | 3 | 1515.0 | 1x |
-| linalg_lane | n32 | float64 | 8,192 | cupy | ok | 212 ms (159 µs) | 3 | 2040.0 | 2.86x |
-| linalg_lane | n32 | float64 | 8,192 | torch | ok | 105 ms (18.8 µs) | 3 | 2040.0 | 1.41x |
-| linalg_lane | n32 | float32 | 8,192 | hawk | ok | 11.5 ms (15.5 µs) | 3 | 2040.0 | 1x |
-| linalg_lane | n32 | float32 | 8,192 | cupy | ok | 8.88 ms (175 µs) | 3 | 2040.0 | 0.776x |
-| linalg_lane | n32 | float32 | 8,192 | torch | ok | 21.5 ms (70.6 µs) | 3 | 2040.0 | 1.88x |
+| linalg_sample | n8 | float64 | 131,072 | hawk | ok | 10.4 ms (14.6 µs) | 3 | 2040.0 | 1x |
+| linalg_sample | n8 | float64 | 131,072 | cupy | ok | 117 ms (154 µs) | 3 | 2040.0 | 11.3x |
+| linalg_sample | n8 | float64 | 131,072 | torch | out_of_memory | – | – | – | – |
+| linalg_sample | n8 | float32 | 131,072 | hawk | ok | 2.4 ms (18.2 µs) | 3 | 2040.0 | 1x |
+| linalg_sample | n8 | float32 | 131,072 | cupy | ok | 9.43 ms (168 µs) | 3 | 2040.0 | 3.94x |
+| linalg_sample | n8 | float32 | 131,072 | torch | out_of_memory | – | – | – | – |
+| linalg_sample | n32 | float64 | 8,192 | hawk | ok | 74.4 ms (2.49 ms) | 3 | 1515.0 | 1x |
+| linalg_sample | n32 | float64 | 8,192 | cupy | ok | 212 ms (159 µs) | 3 | 2040.0 | 2.86x |
+| linalg_sample | n32 | float64 | 8,192 | torch | ok | 105 ms (18.8 µs) | 3 | 2040.0 | 1.41x |
+| linalg_sample | n32 | float32 | 8,192 | hawk | ok | 11.5 ms (15.5 µs) | 3 | 2040.0 | 1x |
+| linalg_sample | n32 | float32 | 8,192 | cupy | ok | 8.88 ms (175 µs) | 3 | 2040.0 | 0.776x |
+| linalg_sample | n32 | float32 | 8,192 | torch | ok | 21.5 ms (70.6 µs) | 3 | 2040.0 | 1.88x |
 | linalg_team | n512 | float64 | 16 | team | ok | 62 ms (7.25 µs) | 3 | 2040.0 | 1x |
 | linalg_team | n512 | float64 | 16 | cupy | ok | 39.3 ms (28.2 µs) | 3 | 2040.0 | 0.634x |
 | linalg_team | n512 | float64 | 16 | torch | ok | 9.49 ms (142 µs) | 3 | 2025.0 | 0.153x |
@@ -54,9 +54,9 @@
 | contraction | all | float32 | 65,536 | einsum | ok | 266 µs (39.4 µs) | 9 | 2040.0 | 3.71x |
 | fft | all | float64 | 100,000 | fft | ok | 19.6 ms (14.3 µs) | 3 | 2040.0 | 1x |
 | fft | all | float64 | 100,000 | cupy_fft | ok | 19.8 ms (150 µs) | 3 | 2025.0 | 1.01x |
-| lane_set | all | float64 | 4,194,304 | dense | ok | 5.99 ms (20.1 µs) | 3 | 2040.0 | 1x |
-| lane_set | all | float64 | 4,194,304 | map | ok | 712 µs (22.1 µs) | 3 | 2040.0 | 0.119x |
-| lane_set | all | float64 | 4,194,304 | prefix | ok | 705 µs (18.5 µs) | 3 | 2040.0 | 0.118x |
+| sample_set | all | float64 | 4,194,304 | dense | ok | 5.99 ms (20.1 µs) | 3 | 2040.0 | 1x |
+| sample_set | all | float64 | 4,194,304 | map | ok | 712 µs (22.1 µs) | 3 | 2040.0 | 0.119x |
+| sample_set | all | float64 | 4,194,304 | prefix | ok | 705 µs (18.5 µs) | 3 | 2040.0 | 0.118x |
 | scatter | all | float64 | 4,194,304 | keyed | ok | 602 µs (24.5 µs) | 3 | 2040.0 | 1x |
 | scatter | all | float64 | 4,194,304 | ordered | ok | 1.75 ms (71.7 µs) | 3 | 2040.0 | 2.91x |
 | scatter | all | float64 | 4,194,304 | or | ok | 576 µs (28.6 µs) | 3 | 2040.0 | 0.956x |

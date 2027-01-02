@@ -31,5 +31,5 @@ lanes cost the most; the committed card carries no cell for them, and the profil
 
 ## Memory
 
-Every arm keeps one state per sample and no mask planes. At N = 1,000,000 `eagle.simulate` holds
+Every arm keeps one state per sample and no mask arrays. At N = 1,000,000 `eagle.simulate` holds
 <!--c mib arm=eagle_simulate-->102 MiB<!--/c--> on the device, <!--c xmin arm=eagle_simulate-->1.4×<!--/c--> the bare minimum state.

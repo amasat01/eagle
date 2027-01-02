@@ -11,7 +11,7 @@
 //
 // Two properties this plugin boundary relies on:
 //
-//   - Plain C: extern "C" over <cstdint>/<cstddef> and nothing else. It wraps
+//   - Plain C: extern "C" over <stdint.h>/<stddef.h> (<cstdint>/<cstddef> in C++) and nothing else. It wraps
 //     no type from any other library here, so a plugin compiled against it
 //     needs no other header of ours present.
 //
@@ -22,10 +22,10 @@
 //     included first wins and the second is a no-op. That holds only while the
 //     copies agree, which is why the offset guard exists.
 //
-// <cstdint>/<cstddef> here, where upstream writes <stdint.h>/<stddef.h>: the
+// C++ translation units read <cstdint>/<cstddef> here, where upstream writes <stdint.h>/<stddef.h>: the
 // C++ names parse under NVRTC and the plain-C ones do not resolve there at
-// all. The declarations below are unaffected -- both spellings re-export the
-// same global-namespace fixed-width names.
+// all. A C translation unit reads the plain-C names, so a C caller needs no header of ours but this one. The
+// declarations below are unaffected -- both spellings re-export the same global-namespace fixed-width names.
 //
 // Do not hand-edit the vendored block below.
 /*!
@@ -62,8 +62,13 @@
 #define DLPACK_DLL
 #endif
 
+#ifdef __cplusplus
 #include <cstdint>
 #include <cstddef>
+#else
+#include <stdint.h>
+#include <stddef.h>
+#endif
 
 #ifdef __cplusplus
 extern "C" {

@@ -69,7 +69,11 @@ using HostEntryV2 = eagle::exec::HostEntryV2;
  * by-name buffers from host memory the caller already owns (no device upload —
  * the data is already where the kernel reads it), then ``run(n)`` packs each
  * plugin's args in ``arg_spec`` order and calls its host entry. Move-only; the
- * destructor ``dlclose``s every loaded object.
+ * destructor ``dlclose``s every loaded object, which releases the handle and leaves the object mapped: a
+ * plugin stays in the process until it ends, so a rebuilt plugin at the same path is not read again.
+ *
+ * A plugin states no stack. Its host entry runs with the stack its thread has: the check that refuses a
+ * compiled kernel on a thread with too little stack does not cover an entry loaded here.
  */
 template <class Scalar>
 class BasicPluginRegistry {
@@ -91,18 +95,34 @@ public:
      *  same args over many tiles — moving a std::vector moves its buffer, so the
      *  interior pointers survive the move. */
     struct PackedArgs {
+        /** @brief (W, N) views for the out, vec_in, mat_in and vector or
+         *  matrix mutable arguments, one per such argument. */
         std::vector<GRefMirror> grefs;
+        /** @brief Flat handles for the per-sample, terminated, lookup, wide
+         *  and accumulate arguments and scalar mutables. */
         std::vector<ScalarHandle> handles;
+        /** @brief By-value float uniforms. */
         std::vector<Scalar> scalars;
+        /** @brief By-value integer uniforms. */
         std::vector<UniformInt> ints;
+        /** @brief Sample count values for the nsamples arguments. */
         std::vector<unsigned> counts;
+        /** @brief Address of each argument in arg_spec order, as passed to the
+         *  entry call. */
         std::vector<void*> params;
     };
 
+    /** @brief Constructs an empty registry that has loaded no plugin. */
     BasicPluginRegistry()                                      = default;
+    /** @brief Deleted: a registry owns its loaded objects and is move-only. */
     BasicPluginRegistry(const BasicPluginRegistry&)            = delete;
+    /** @brief Deleted: a registry owns its loaded objects and is move-only. */
     BasicPluginRegistry& operator=(const BasicPluginRegistry&) = delete;
 
+    /** @brief Takes over the plugins and bindings of another registry, which
+     *  is left owning no plugin.
+     *
+     *  @param o Registry to take over. */
     BasicPluginRegistry(BasicPluginRegistry&& o) noexcept
         : plugins_(std::move(o.plugins_))
         , vec_(std::move(o.vec_))
@@ -117,6 +137,7 @@ public:
             .clear(); // moved-from owns nothing -> its dtor dlcloses nothing
     }
 
+    /** @brief Calls dlclose on every loaded plugin object. */
     ~BasicPluginRegistry()
     {
         for (auto& p : plugins_)
@@ -173,7 +194,9 @@ public:
         // signature (v2 takes the partition triple) and whether the layout
         // self-check symbol is required.
         p.abi_version = abi_version_of(sc.aether_abi);
-        p.handle  = dlopen(so_path.c_str(), RTLD_NOW | RTLD_LOCAL);
+        // RTLD_NODELETE: a plugin may be the only object holding a threading runtime whose idle workers are still
+        // inside it; unmapping the plugin at dlclose would unmap that runtime under them.
+        p.handle = dlopen(so_path.c_str(), RTLD_NOW | RTLD_LOCAL | RTLD_NODELETE);
         if (!p.handle) {
             const char* dl_err = dlerror();
             throw std::runtime_error("host plugin '" + sc.kernel + "': dlopen('"
@@ -290,7 +313,10 @@ public:
         }
     }
 
+    /** @brief Sets the global flag that gates every run; when off, running
+     *  launches no plugin. */
     void set_enabled(bool on) { enabled_ = on; }
+    /** @brief Returns the global run flag, true by default. */
     bool enabled() const { return enabled_; }
 
     /** @brief How many plugins one ``run()`` would call: the global flag AND
@@ -497,6 +523,7 @@ public:
         return pack_(at_(index), nSamples);
     }
 
+    /** @brief Number of plugins loaded, enabled or not. */
     std::size_t size() const { return plugins_.size(); }
 
     /** @brief Samples a finishing kernel counted as finished in the current/last run (the

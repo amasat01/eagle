@@ -78,6 +78,7 @@ inline void reverseSteps(std::int64_t* steps, const std::int8_t* status, idx_t n
 #ifdef __CUDACC__
 namespace device {
 
+/** @brief One thread per sample: apply kOpSeed or kOpSelect to that sample; any other `op` does nothing. */
 template <class T>
 __global__ void sensitivityKernel(EventPlanes<T> p, std::uint32_t op) {
     const idx_t i = static_cast<idx_t>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -109,13 +110,13 @@ void apply(const EventPlanes<T>& p, std::uint32_t op, cudaStream_t stream) {
 
 /** @brief Any event operation (Refine.h's or this header's) on the host. */
 template <class T>
-void applyHost(const EventPlanes<T>& p, std::uint32_t op) {
+void applyHost(const EventPlanes<T>& p, std::uint32_t op, int team = exec::host_max_threads()) {
     if (op == kOpSeed)
-        forEachSample(p, [](const EventPlanes<T>& q, idx_t i) { seed(q, i); });
+        forEachSample(p, [](const EventPlanes<T>& q, idx_t i) { seed(q, i); }, team);
     else if (op == kOpSelect)
-        forEachSample(p, [](const EventPlanes<T>& q, idx_t i) { select(q, i); });
+        forEachSample(p, [](const EventPlanes<T>& q, idx_t i) { select(q, i); }, team);
     else
-        refineHost(p, op);
+        refineHost(p, op, team);
 }
 
 }  // namespace events

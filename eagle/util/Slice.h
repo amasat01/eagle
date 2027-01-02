@@ -31,7 +31,12 @@ public:
     using T = typename SliceT::T::GRef;
     /** @brief Expose the accessed element reference types */
     using ViewT      = typename T::reference;
+    /**
+     * @brief The element reference type of a read-only access: the same as
+     *        ViewT.
+     */
     using ConstViewT = typename T::reference;
+    /** @brief Stream handle type of the backend. */
     using StreamT    = nativeStream_t;
 
     /** @brief Factory method to construct from the index view and the view
@@ -58,6 +63,9 @@ public:
     {
         return coredata_.eval(truei(i));
     }
+    /**
+     * @brief Read-only access to the slice element at the sample index @p i.
+     */
     AETHER_DEVICEHOST() decltype(auto) operator[](const SampleIndex& i) const
     {
         return coredata_.eval(truei(i));
@@ -95,7 +103,12 @@ public:
 
     /** @brief Data members made public for PODification */
     T coredata_;
+    /** @brief The indices into the sliced object, one per slot of the slice. */
     ParentT indexes_;
+    /**
+     * @brief One-element view holding the number of valid indices of the
+     *        slice.
+     */
     ParentT sliceSize_;
 
 protected:
@@ -110,7 +123,8 @@ protected:
     }
 };
 
-/** @brief Slice */
+/** @brief A selection of elements of one `MyClass` object, held as an array of indices into it
+ *  and the number of those indices that are valid; the object itself is not copied. */
 template<typename MyClass>
 class Slice : public aether::Array<idx_t> {
     using ParentT = aether::Array<idx_t>;
@@ -123,9 +137,11 @@ public:
 
     /** @brief Expose the one non-owning reference tier. */
     using GRef    = RefSlice<Self>;
+    /** @brief Stream handle type of the backend. */
     using StreamT = nativeStream_t;
 
     /* Slice determiner based on pointer value (For default construction) */
+    /** @brief The size of the object @p ptr points to; 0 for a null pointer. */
     static idx_t getSize(T* ptr)
     {
         if (ptr == nullptr)
@@ -174,6 +190,7 @@ public:
 
     /** @brief Copy constructor is forbidden */
     Slice(Slice& other)       = delete;
+    /** @brief Copying is forbidden: a slice owns its index arrays. */
     Slice(const Slice& other) = delete;
 
     /** @brief Move constructor */
@@ -186,6 +203,7 @@ public:
 
     /** @brief Copy assignment is forbidden */
     Slice& operator=(Slice& other)       = delete;
+    /** @brief Copy assignment is forbidden: a slice owns its index arrays. */
     Slice& operator=(const Slice& other) = delete;
 
     /** @brief Move assignment operator */
@@ -216,6 +234,9 @@ public:
         return GRef::make(self.ParentT::hostView(), coredata_->hostRef(),
             self.sliceSize_.hostView());
     }
+    /**
+     * @brief A non-owning reference to the host copy; the same as hostRef().
+     */
     GRef ref() const { return hostRef(); }
 
 #ifndef EAGLE_CPU_ONLY
@@ -276,6 +297,10 @@ public:
 
     /** @brief update the core data */
     void updateCoreData(T& obj) { coredata_ = std::move(CoreT(obj)); }
+    /**
+     * @brief Replaces the core data with a reference to the object @p obj
+     *        points to.
+     */
     void updateCoreData(T* obj) { coredata_ = std::move(CoreT(obj)); }
 
     /** @brief Expose the core data */

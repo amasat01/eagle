@@ -151,8 +151,8 @@ smi_clocks() {
     --format=csv 2>&1 || true
 }
 
-PKGS="raptor-eagle raptor-hawk raptor-core cupy-cuda12x warp-lang numpy"
-[[ $CUDA == 13 ]] && PKGS="raptor-eagle raptor-hawk raptor-core cupy-cuda13x warp-lang cuda-bindings nvidia-ml-py numpy"
+PKGS="raptor-aerie raptor-hawk raptor-core cupy-cuda12x warp-lang numpy"
+[[ $CUDA == 13 ]] && PKGS="raptor-aerie raptor-hawk raptor-core cupy-cuda13x warp-lang cuda-bindings nvidia-ml-py numpy"
 
 write_facts() {  # PHASE: before | after
   local f=$OUT/facts.txt
@@ -220,8 +220,8 @@ fatal() { PREFLIGHT_ERROR=$1; printf '[repro] ERROR: %s\n' "$1" >&2; exit 2; }
 
 # --- preflight ----------------------------------------------------------------------------
 [[ -f $ENV_FILE ]] || fatal "env script $ENV_FILE not found: run bootstrap.sh --profile gpu first (or pass --env)"
-if ! import_out=$( cd "$EROOT" && . "$ENV_FILE" && python -c 'import eagle, hawk, warp, cupy' 2>&1 ); then
-  fatal "the environment $ENV_FILE cannot import eagle, hawk, warp and cupy: ${import_out##*$'\n'}"
+if ! import_out=$( cd "$EROOT" && . "$ENV_FILE" && python -c 'import hawk, warp, cupy' 2>&1 ); then
+  fatal "the environment $ENV_FILE cannot import hawk, warp and cupy: ${import_out##*$'\n'}"
 fi
 command -v nvidia-smi >/dev/null 2>&1 || fatal "nvidia-smi not found: this needs an NVIDIA driver"
 NGPU=$(nvidia-smi -L 2>/dev/null | grep -c '^GPU')

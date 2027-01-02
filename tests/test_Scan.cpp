@@ -5,9 +5,6 @@
 
 #include "TestBase.h"
 
-#include <atomic>
-#include <omp.h>
-
 namespace eagle_tests {
 namespace ScanTest {
 
@@ -204,7 +201,7 @@ public:
 template<typename SliceT>
 void OMPfeed(typename SliceT::GRef slice, ArrT::GRef left, ArrT::GRef right)
 {
-#pragma omp parallel for simd
+#pragma omp parallel for
     for (idx_t i = 0; i < idx_t(left.samples()); i++) {
         slice.scanner().inputs()(i) = left(i) || right(i);
     }
@@ -213,7 +210,7 @@ void OMPfeed(typename SliceT::GRef slice, ArrT::GRef left, ArrT::GRef right)
 template<typename SliceT>
 void OMPedit(typename SliceT::GRef slice)
 {
-#pragma omp parallel for simd
+#pragma omp parallel for
     for (idx_t i = 0; i < slice.size(); i++) {
         eagle::SampleIndex idx = eagle::SampleIndex::make(i);
         slice[idx]            = 4;
@@ -298,6 +295,26 @@ void verifyNestedHostUpdateMatches(FixtureT& fixture, int numThreads)
     }
 }
 
+/** @brief A host slice update gives the same indexes for every team of the host pool (the scan inside is team-invariant). */
+TEST_F(LargeScatterSlice, HostUpdateGivesTheSameIndexesForEveryTeam)
+{
+    std::vector<eagle::idx_t> one;
+    for (int team : { 1, 2, 7 }) {
+        eagle::exec::host_threads_setting().store(team);
+        SliceT slice(data_);
+        OMPfeed<SliceT>(slice.hostRef(), lflags_.hostRef(), rflags_.hostRef());
+        slice.hostUpdate();
+        const SliceT::GRef ref = slice.hostRef();
+        std::vector<eagle::idx_t> got;
+        for (idx_t i = 0; i < ref.size(); i++)
+            got.push_back(ref.rawIndexes().eval(eagle::SampleIndex::make(i)));
+        if (team == 1)
+            one = got;
+        EXPECT_EQ(got, one) << "team=" << team;
+    }
+    eagle::exec::host_threads_setting().store(0);
+}
+
 TEST_F(SmallScatterSlice, NestedHostUpdate_T1) { verifyNestedHostUpdateMatches(*this, 1); }
 TEST_F(SmallScatterSlice, NestedHostUpdate_T2) { verifyNestedHostUpdateMatches(*this, 2); }
 TEST_F(SmallScatterSlice, NestedHostUpdate_T4) { verifyNestedHostUpdateMatches(*this, 4); }
@@ -308,71 +325,38 @@ TEST_F(LargeScatterSlice, NestedHostUpdate_T2) { verifyNestedHostUpdateMatches(*
 TEST_F(LargeScatterSlice, NestedHostUpdate_T4) { verifyNestedHostUpdateMatches(*this, 4); }
 TEST_F(LargeScatterSlice, NestedHostUpdate_T8) { verifyNestedHostUpdateMatches(*this, 8); }
 
-/* A scan helper must not open a team inside a region of one thread: there
- * `omp_in_parallel()` is false, but the caller's region is still the team. */
-namespace {
-
-std::atomic<int> g_deepestLevel{ 0 };
-
-struct LevelSumOp {
-    idx_t operator()(idx_t a, idx_t b) const
-    {
-        int seen = omp_get_level();
-        int top  = g_deepestLevel.load();
-        while (seen > top && !g_deepestLevel.compare_exchange_weak(top, seen)) {
+/** @brief The host scan runs its blocks on the host pool: for every team the results equal the one-thread run and the
+ *  serial prefix, exactly (integer sums). */
+template<bool Inclusive>
+void expectScanTeamInvariant()
+{
+    for (idx_t n : { idx_t(1), idx_t(2), idx_t(255), idx_t(256), idx_t(257), idx_t(1000003) }) {
+        const auto size = static_cast<std::size_t>(n);
+        std::vector<idx_t> in(size), want(size);
+        idx_t acc = 0;
+        for (idx_t i = 0; i < n; ++i) {
+            in[std::size_t(i)] = (i * 7919) % 13;
+            want[std::size_t(i)] = Inclusive ? acc + in[std::size_t(i)] : acc;
+            acc += in[std::size_t(i)];
         }
-        return a + b;
+        const idx_t blocks = (n + 1023) / 1024;
+        std::vector<idx_t> one;
+        for (int team : { 1, 2, 7 }) {
+            std::vector<idx_t> out(std::size_t(n), -1), sums(std::size_t(blocks), -1);
+            eagle::cpu::Scan::scan<idx_t, aether::SumOp<idx_t>, Inclusive>(
+                eagle::spanView<idx_t>(in.data(), n, eagle::hostDevice()).as_const(),
+                eagle::spanView<idx_t>(out.data(), n, eagle::hostDevice()),
+                eagle::spanView<idx_t>(sums.data(), blocks, eagle::hostDevice()), idx_t(0), team);
+            EXPECT_EQ(out, want) << "n=" << n << " team=" << team;
+            if (team == 1)
+                one = out;
+            EXPECT_EQ(out, one) << "n=" << n << " team=" << team;
+        }
     }
-};
-
-/* Scan 0/1 flags with `LevelSumOp`; the deepest OpenMP level the operator ran
- * at, and whether the inclusive sums equal the serial reference. */
-struct LevelScan {
-    int level;
-    bool valuesMatch;
-};
-
-LevelScan scanAt(bool insideRegionOfOne)
-{
-    constexpr idx_t N = 50'000;
-    Scanner<idx_t, LevelSumOp, true> scanner{ N };
-    auto in = scanner.hostRef().inputs();
-    for (idx_t i = 0; i < N; ++i)
-        in(i) = (i % 3 == 0);
-    g_deepestLevel = 0;
-    if (insideRegionOfOne) {
-#pragma omp parallel if (0)
-        scanner.hostRun();
-    } else {
-        scanner.hostRun();
-    }
-    auto out  = scanner.hostRef().results();
-    idx_t sum = 0;
-    bool same = true;
-    for (idx_t i = 0; i < N; ++i) {
-        sum += (i % 3 == 0);
-        same = same && out(i) == sum;
-    }
-    return { g_deepestLevel.load(), same };
 }
 
-} // namespace
-
-TEST(ScanRegionTest, InsideARegionOfOneThreadTheScanOpensNoTeam)
-{
-    omp_set_num_threads(4);
-    const LevelScan inside = scanAt(true);
-    EXPECT_EQ(inside.level, 1);
-    EXPECT_TRUE(inside.valuesMatch);
-}
-
-TEST(ScanRegionTest, OutsideAnyRegionTheScanStillOpensItsTeam)
-{
-    omp_set_num_threads(4);
-    const LevelScan outside = scanAt(false);
-    EXPECT_EQ(outside.level, 1);
-    EXPECT_TRUE(outside.valuesMatch);
-}
+TEST(HostScan, InclusiveGivesTheSameResultForEveryTeam) { expectScanTeamInvariant<true>(); }
+TEST(HostScan, ExclusiveGivesTheSameResultForEveryTeam) { expectScanTeamInvariant<false>(); }
 
 } // namespace ScanTest
 } // namespace eagle_tests

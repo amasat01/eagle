@@ -7,29 +7,16 @@
  * @file WarpShuffle.h
  * @brief Warp-shuffle transport generic over the reduction/scan operand type.
  *
- * CUDA's `__shfl_*_sync` intrinsics cover built-in scalars only. The emulated
- * arm's carrier — `aether::banded::Band`, three bare FP32 limbs  — is
- * transported as its RAW BIT PATTERNS (`Band::toBits`/`Band::fromBits`): pure
- * register moves through the shuffle network, never the FP64 arithmetic pipes,
- * so emulated kernels stay free of FP64 instructions (the portability
- * requirement for cards without FP64 hardware).
- *
- * Three limbs means THREE 32-bit shuffles, not one 64-bit one — the shape of
- * the carrier, not a choice. `toBits`/`fromBits` are a bare per-limb
- * reinterpret with no rounding, no admission check and no normalization
- * (`aether/banded/Band.h`), so the round trip is bit-exact BY CONSTRUCTION:
- * the transported `Band` is the SAME value, not a re-encoded one.
- *
- * The banded accumulator (`aether::banded::BandAccum`: the carrier plus its
- * float error lane `c`) travels the same way, the lane as one more 32-bit
- * shuffle, so a warp reduce can merge accumulators with `BandAccum::combine`.
+ * CUDA's `__shfl_*_sync` intrinsics cover built-in scalars only. The values of
+ * the emulated precision's folds (`aether::emulated::SumFold::Value`, and the
+ * value `MaxFold` and `MinFold` share) move through the fold's own
+ * `shuffle_down`, `shuffle_up` and `shuffle_xor`, which move a whole value bit
+ * for bit; every other type moves through the intrinsic itself.
  */
 
-#include <cstdint>
 #include <type_traits>
 
-#include <aether/banded/Accum.h>
-#include <aether/banded/Band.h>
+#include <aether/emulated.h>
 
 #ifndef EAGLE_CPU_ONLY
 
@@ -40,17 +27,10 @@ namespace cuda {
 template<typename T>
 AETHER_DEVICE() inline T shflDown(unsigned int mask, T val, unsigned int offset)
 {
-    if constexpr (std::is_same_v<T, aether::banded::Band>) {
-        std::uint32_t hi, lo, tail;
-        val.toBits(hi, lo, tail);
-        return aether::banded::Band::fromBits(__shfl_down_sync(mask, hi, offset),
-            __shfl_down_sync(mask, lo, offset),
-            __shfl_down_sync(mask, tail, offset));
-    } else if constexpr (std::is_same_v<T, aether::banded::BandAccum>) {
-        aether::banded::BandAccum o;
-        o.s = shflDown(mask, val.s, offset);
-        o.c = __shfl_down_sync(mask, val.c, offset);
-        return o;
+    if constexpr (std::is_same_v<T, aether::emulated::SumFold::Value>) {
+        return aether::emulated::SumFold::shuffle_down(mask, val, offset);
+    } else if constexpr (std::is_same_v<T, aether::emulated::MaxFold::Value>) {
+        return aether::emulated::MaxFold::shuffle_down(mask, val, offset);
     } else {
         return __shfl_down_sync(mask, val, offset);
     }
@@ -60,17 +40,10 @@ AETHER_DEVICE() inline T shflDown(unsigned int mask, T val, unsigned int offset)
 template<typename T>
 AETHER_DEVICE() inline T shflUp(unsigned int mask, T val, unsigned int offset)
 {
-    if constexpr (std::is_same_v<T, aether::banded::Band>) {
-        std::uint32_t hi, lo, tail;
-        val.toBits(hi, lo, tail);
-        return aether::banded::Band::fromBits(__shfl_up_sync(mask, hi, offset),
-            __shfl_up_sync(mask, lo, offset),
-            __shfl_up_sync(mask, tail, offset));
-    } else if constexpr (std::is_same_v<T, aether::banded::BandAccum>) {
-        aether::banded::BandAccum o;
-        o.s = shflUp(mask, val.s, offset);
-        o.c = __shfl_up_sync(mask, val.c, offset);
-        return o;
+    if constexpr (std::is_same_v<T, aether::emulated::SumFold::Value>) {
+        return aether::emulated::SumFold::shuffle_up(mask, val, offset);
+    } else if constexpr (std::is_same_v<T, aether::emulated::MaxFold::Value>) {
+        return aether::emulated::MaxFold::shuffle_up(mask, val, offset);
     } else {
         return __shfl_up_sync(mask, val, offset);
     }
@@ -80,17 +53,10 @@ AETHER_DEVICE() inline T shflUp(unsigned int mask, T val, unsigned int offset)
 template<typename T>
 AETHER_DEVICE() inline T shflXor(unsigned int mask, T val, int laneMask)
 {
-    if constexpr (std::is_same_v<T, aether::banded::Band>) {
-        std::uint32_t hi, lo, tail;
-        val.toBits(hi, lo, tail);
-        return aether::banded::Band::fromBits(__shfl_xor_sync(mask, hi, laneMask),
-            __shfl_xor_sync(mask, lo, laneMask),
-            __shfl_xor_sync(mask, tail, laneMask));
-    } else if constexpr (std::is_same_v<T, aether::banded::BandAccum>) {
-        aether::banded::BandAccum o;
-        o.s = shflXor(mask, val.s, laneMask);
-        o.c = __shfl_xor_sync(mask, val.c, laneMask);
-        return o;
+    if constexpr (std::is_same_v<T, aether::emulated::SumFold::Value>) {
+        return aether::emulated::SumFold::shuffle_xor(mask, val, laneMask);
+    } else if constexpr (std::is_same_v<T, aether::emulated::MaxFold::Value>) {
+        return aether::emulated::MaxFold::shuffle_xor(mask, val, laneMask);
     } else {
         return __shfl_xor_sync(mask, val, laneMask);
     }

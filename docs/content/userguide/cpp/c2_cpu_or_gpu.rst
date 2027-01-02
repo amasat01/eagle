@@ -8,8 +8,10 @@ C2 CPU or GPU
 command · **You need:** C1 (the capture/replay vocabulary), a C++23 compiler
 
 ``eagle::cpu::Host::launch`` runs one task per index through eagle's OpenMP +
-SIMD host launcher: consecutive indices are batched into aether SIMD packets and
-spread across threads. The *same source* compiles and runs in CUDA mode
+SIMD host launcher: consecutive indices are batched into aether SIMD packets. Called
+inside your own ``#pragma omp parallel`` region it shares the packets among that
+region's threads; called bare, as in this example, it runs serially on the calling
+thread, vectorized. The *same source* compiles and runs in CUDA mode
 (``02_host_dispatch.cu``) and pure-C++ mode (``02_host_dispatch.cpp``) -- that is
 eagle's dual-mode promise.
 
@@ -30,11 +32,11 @@ are *N*\ :sup:`2`):
 What just happened
 ^^^^^^^^^^^^^^^^^^^
 
-- The loop body is one line, written once; ``Host::launch`` is what changes
-  between the CUDA build (a device kernel over the same body) and the pure-C++
-  build (an OpenMP + SIMD host loop).
-- N=1024 lanes each wrote their own prefix sum; the host and device builds
-  agree on every element, not just the final total.
+- The loop body is one line, written once. ``cpu::Host::launch`` is a host loop in
+  both builds: ``02_host_dispatch.cu`` under ``nvcc`` runs the same host loop as the
+  pure-C++ build. For a device launch, see C1 and C3.
+- N=1024 samples each wrote their own odd number; the program checks their sum, which
+  is N\ :sup:`2`.
 - Nothing in ``02_host_dispatch.cu``/``.cpp`` names ``CUDA`` or ``OpenMP``
   directly -- the backend is a build flag (``EAGLE_CPU_ONLY``), not a code
   branch.

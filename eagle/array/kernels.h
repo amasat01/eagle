@@ -41,6 +41,8 @@
 
 namespace eagle::array {
 
+/// The array ops, numbered as the backend's cell codes. The operand layout of each
+/// (which of `Args`' fields it reads and writes) is listed in the file header.
 enum class Op : std::uint32_t {
     Add = 9, Fill = 10, Sub = 11, Mul = 12, Max = 13, Eq = 14, Ne = 15, Gt = 16, Where = 17, Clip = 18,
     Arange = 19, Linspace = 20, Take = 21, Cumsum = 22, Scatter = 23, CountNz = 24, FlatNz = 25,
@@ -49,23 +51,37 @@ enum class Op : std::uint32_t {
 
 /// The operands of one op (the seam desc, flattened).
 struct Args {
+    /// Destination of the op (the result buffer, or the count cell for a count
+    /// op).
     void* p0 = nullptr;
+    /// First source operand buffer.
     const void* p1 = nullptr;
+    /// Second source operand buffer, or an index buffer or scratch, depending
+    /// on the op.
     const void* p2 = nullptr;
+    /// Third buffer: a mask or an output cell, depending on the op.
     const void* p3 = nullptr;
+    /// Number of elements the op runs over.
     std::int64_t n = 0;
-    std::int64_t i0 = 0, i1 = 0;
-    double f0 = 0.0, f1 = 0.0;
+    std::int64_t i0 = 0, /**< first integer parameter: the start of Arange, the value of Fill, or the scalar (or lower bound of Clip) of a scalar op */
+        i1 = 0;  /**< second integer parameter: the step of Arange, or the upper bound of Clip */
+    double f0 = 0.0, /**< first real parameter: the start of Linspace, the value of Fill, or the scalar (or lower bound of Clip) of a scalar op */
+        f1 = 0.0;  /**< second real parameter: the step of Linspace, or the upper bound of Clip */
+    /// Element dtype code of the op, an EAGLE_BACKEND_DTYPE_* value; the
+    /// default is float64.
     int dtype = 7;   // an EAGLE_BACKEND_DTYPE_* code
 };
 
 /// A tag carrying an element type, for the dtype dispatch.
-template <class T> struct Tag { using type = T; };
+template <class T> struct Tag { /** The element type the tag stands for. */ using type = T; };
 
 /// True for the real types an op treats as floating point: ``float``, ``double`` and the two 16-bit floats
 /// (the device build specialises it for ``__half`` and ``__nv_bfloat16``).
 template <class T> struct IsFloat : std::is_floating_point<T> {};
+/// IsFloat for the host 16-bit float type SmallFloat: true.
 template <int M, int E> struct IsFloat<SmallFloat<M, E>> : std::true_type {};
+/// True when ``T`` is a floating-point type, including the 16-bit SmallFloat
+/// types.
 template <class T> inline constexpr bool is_float_v = IsFloat<T>::value;
 
 /// ``f(Tag<T>{})`` for the C++ type of compute dtype ``dt`` (bool is stored as ``uint8_t``); ``H`` and ``B`` are the
@@ -86,6 +102,7 @@ inline decltype(auto) with_type(int dt, F&& f)
     }
 }
 
+/// The larger of `a` and `b`; for floating-point types a NaN operand is returned (as numpy.maximum).
 template <class T> EAGLE_ARRAY_HD inline T maxv(T a, T b)
 {
     if constexpr (is_float_v<T>) {
@@ -95,6 +112,7 @@ template <class T> EAGLE_ARRAY_HD inline T maxv(T a, T b)
     return a < b ? b : a;
 }
 
+/// `x` limited to the closed range [`lo`, `hi`].
 template <class T> EAGLE_ARRAY_HD inline T clipv(T x, T lo, T hi) { return x < lo ? lo : (x > hi ? hi : x); }
 
 /// The scalar parameter ``k`` (0 or 1) of a clip / fill as ``T``.
@@ -173,7 +191,9 @@ inline void check_arch(Op op, int dtype, int cc_major, int cc_minor)
 
 /// Tile size (elements) of the device cumsum and the bytes of zeroed scratch it needs for ``n`` elements.
 inline constexpr std::int64_t kCumsumTile = 1024;
+/// The number of kCumsumTile-element tiles the device cumsum uses for `n` elements.
 EAGLE_ARRAY_HD inline std::int64_t cumsum_tiles(std::int64_t n) { return (n + kCumsumTile - 1) / kCumsumTile; }
+/// The bytes of zeroed scratch the device cumsum needs for `n` elements.
 inline std::size_t cumsum_scratch_bytes(std::int64_t n)
 {
     const std::size_t t = static_cast<std::size_t>(cumsum_tiles(n));

@@ -63,6 +63,7 @@ public:
 
     /** @brief Copy is forbidden — ownership is exclusive. */
     CapturedGraph(const CapturedGraph&)            = delete;
+    /** @brief Copy assignment is forbidden: ownership is exclusive. */
     CapturedGraph& operator=(const CapturedGraph&) = delete;
 
     /** @brief Move constructor. Source becomes empty. */

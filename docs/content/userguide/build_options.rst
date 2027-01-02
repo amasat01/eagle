@@ -66,13 +66,13 @@ is not given:
    cmake -DEAGLE_CUDA_ARCHS=all -B build .
    cmake -DEAGLE_CUDA_ARCHS="80;90" -B build .
 
-The published wheel is built with CUDA 12.9 and no override, so it carries SASS
+A build with CUDA 12.9 and no override carries SASS
 for every architecture that ``nvcc`` lists from ``sm_60`` up: ``60 61 62 70 72
 75 80 86 87 89 90 100 101 103 120 121``, plus PTX at ``100`` and ``121``. A CUDA 13 ``nvcc``
 with the same default lists ``75`` up and ``110``, drops ``101``, and ends in
 the same two PTX targets. The list a plugin was built for is reported by its ``archs``
-field, SASS first and PTX after a slash (e.g. ``61,70,90/90``), and CI checks that the wheel
-lists SASS ``100`` and ``120`` and PTX ``100``. The PTX at ``100`` is what lets a CUDA 13 driver
+field, SASS first and PTX after a slash (e.g. ``61,70,90/90``). The prebuilt backend packages come
+from the backend repository, whose pages state the architectures they carry. The PTX at ``100`` is what lets a CUDA 13 driver
 run on Jetson Thor (sm_110), which has no SASS here.
 
 .. list-table:: Driver requirements (Linux; the driver, not the installed toolkit, decides, because the plugin uses the driver API only)
@@ -82,10 +82,10 @@ run on Jetson Thor (sm_110), which has no SASS here.
      - GPUs
      - Minimum driver
    * - Precompiled SASS (every listed architecture)
-     - Any GPU the wheel lists
+     - Any GPU the build lists
      - Any driver that supports the GPU: ``>= 525.60.13`` for CUDA 12.x GPUs; Blackwell needs ``>= 570.26`` for the GPU itself
    * - PTX fallback (``compute_100``, ``compute_121``)
-     - GPUs with no SASS in the wheel: Jetson Thor under a CUDA 13 driver (sm_110), future GPUs
+     - GPUs with no SASS in the build: Jetson Thor under a CUDA 13 driver (sm_110), future GPUs
      - ``>= 575.51.03`` (the CUDA 12.9 PTX ISA); the driver compiles the PTX at first load and caches it in ``~/.nv/ComputeCache``, near-SASS speed after a one-off JIT delay
 
 ``CMAKE_CUDA_ARCHITECTURES``, when given, still wins. aether takes the same
@@ -95,11 +95,12 @@ Platform support
 ----------------
 
 Pure C++ (host) execution is built and measured on x86-64 Linux (AVX-512
-and AVX2-only CPUs) and on aarch64 Linux; the performance page lists the CPUs.
+and AVX2-only CPUs), on aarch64 Linux and on macOS arm64; the performance page lists the CPUs.
 On aarch64 the step is not vectorised and there is no vector-math profile.
-The aether headers eagle builds on are compiled with ``-march=x86-64-v3``
-(AVX2 and FMA) by default on x86-64, so the host path needs an x86-64 CPU of
-that level or newer; the ``AETHER_MARCH`` CMake variable overrides it.
+eagle's own build (tests, demo) uses ``-march=x86-64-v3`` (AVX2 and FMA) on
+x86-64 under CI and the build machine's CPU otherwise; the
+``EAGLE_MARCH`` CMake variable overrides it. An installed eagle sets no
+``-march`` on its consumers: the consumer chooses the CPU target.
 
 On the device side, eagle is built with CUDA 12.6 or newer; the register gate
 pins the toolkits it exercises, and each performance card records the toolkit

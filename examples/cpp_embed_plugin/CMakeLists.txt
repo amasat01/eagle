@@ -14,8 +14,7 @@
 #
 # This does NOT replace or duplicate the three existing plugin/ demos
 # (plugin_host.cpp, plugin/graph_inject/inject_demo.cu,
-# plugin/pure_inject/pure_inject_demo.cu, all driven by
-# eagle/python/tests/cpp_demo.py) -- see README.rst for how the four relate. Like
+# plugin/pure_inject/pure_inject_demo.cu) -- see README.rst for how the four relate. Like
 # pure_inject/graph_inject, this needs both the CUDA Driver API (cuLaunchKernel,
 # via the independent PluginRegistry) and the Runtime API (stream/graph capture),
 # so it is an nvcc build.

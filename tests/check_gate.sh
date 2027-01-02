@@ -16,14 +16,19 @@
 #
 # Usage:
 #   tests/check_gate.sh <cuda|cpp> <path/to/eagle_tests>
+#   tests/check_gate.sh <cuda|cpp> <path/to/eagle_tests> --wall
 #   tests/check_gate.sh <cuda|cpp> <path/to/eagle_tests> --remint [--allow-removals]
+#
+# The WALL rows (WALL_SUITES below) time two arms against each other: only an idle machine with at least eight cores
+# judges them. The manifest lists them with every other row; the plain run leaves them out and expects the rest, and
+# --wall runs exactly them.
 #
 # There is deliberately NO count argument: the expectation is the manifest data file
 # tests/expected_tests_<mode>.txt, never a literal on a command line or in CI YAML.
 #
 # Checks (C1-C6):
 #   C1  a gtest summary line exists and reports ran >= 1
-#   C2  ran == manifest line count
+#   C2  ran == the manifest's lines of this run (all but the wall rows; with --wall, the wall rows), and no ambient filter
 #   C3  env-scrubbed live listing set == manifest set, BOTH directions
 #   C4  no summary line => RED (abort path)
 #   C5  the binary's own rc != 0 => RED even when every count matches (the `| tee`
@@ -38,9 +43,10 @@ BIN_LABEL="eagle_tests"
 
 usage() {
     cat >&2 <<EOF
-usage: $PROG <cuda|cpp> <path/to/$BIN_LABEL> [--remint [--allow-removals]]
+usage: $PROG <cuda|cpp> <path/to/$BIN_LABEL> [--wall | --remint [--allow-removals]]
 
   <cuda|cpp>          selects tests/expected_tests_<mode>.txt as the pinned manifest
+  --wall              run only the wall-time rows, which need an idle machine with at least eight cores
   --remint            regenerate that manifest from this binary (local only; refused in CI)
   --allow-removals    required when a re-mint would DELETE manifest lines
 
@@ -49,12 +55,17 @@ EOF
     exit 2
 }
 
+# The suites whose rows are wall times.
+WALL_SUITES="HostScheduleWall"
+
 MODE=""
 BIN=""
+WALL=0
 REMINT=0
 ALLOW_REMOVALS=0
 while [ $# -gt 0 ]; do
     case "$1" in
+        --wall)           WALL=1 ;;
         --remint)         REMINT=1 ;;
         --allow-removals) ALLOW_REMOVALS=1 ;;
         -h|--help)        usage ;;
@@ -68,6 +79,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 [ -n "$MODE" ] && [ -n "$BIN" ] || usage
+[ "$WALL" -eq 0 ] || [ "$REMINT" -eq 0 ] || usage
 case "$MODE" in cuda|cpp) ;; *) echo "$PROG: mode must be 'cuda' or 'cpp', got '$MODE'" >&2; usage ;; esac
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -225,14 +237,34 @@ if [ -s "$TMP/missing.txt" ] || [ -s "$TMP/extra.txt" ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# Run the suite. The RUN is deliberately NOT env-scrubbed (LOCK): an ambient
-# GTEST_FILTER must make this gate RED, not be laundered into a clean run.
+# Run the suite: every row but the wall rows, or with --wall those alone. The filter on the
+# command line overrides an ambient one, so an ambient filter is RED by itself (LOCK): it must
+# never be laundered into a clean run.
 # ---------------------------------------------------------------------------
+if [ -n "${GTEST_FILTER:-}" ] || [ -n "${TESTBRIDGE_TEST_ONLY:-}" ]; then
+    red "[C2] an ambient test filter is set (GTEST_FILTER='${GTEST_FILTER:-}', TESTBRIDGE_TEST_ONLY='${TESTBRIDGE_TEST_ONLY:-}'): unset it"
+fi
+WALL_ROWS=0
+WALL_FILTER=""
+for suite in $WALL_SUITES; do
+    rows=$(grep -c "^$suite\." "$MANIFEST")
+    [ "$rows" -gt 0 ] || red "[C6] the wall suite $suite has no row in $MANIFEST: drop it from WALL_SUITES"
+    WALL_ROWS=$((WALL_ROWS + rows))
+    WALL_FILTER="$WALL_FILTER${WALL_FILTER:+:}$suite.*"
+done
+if [ "$WALL" -eq 1 ]; then
+    FILTER="$WALL_FILTER"
+    TO_RUN=$WALL_ROWS
+else
+    FILTER="-$WALL_FILTER"
+    TO_RUN=$((EXPECTED - WALL_ROWS))
+    echo "== $PROG: $WALL_ROWS wall-time row(s) are not run here ($WALL_FILTER): run them with --wall on an idle machine with at least eight cores =="
+fi
 LOG="$BIN_DIR/gtest.log"
 XML="$(basename "$BIN_ABS").xml"
-echo "== $PROG: running $BIN_ABS (mode=$MODE, pinned $EXPECTED tests) =="
+echo "== $PROG: running $BIN_ABS (mode=$MODE, $TO_RUN of the $EXPECTED pinned tests) =="
 ( cd "$BIN_DIR" && time "$BIN_EXE" --gtest_repeat=1 --gtest_break_on_failure \
-    --gtest_shuffle --gtest_output="xml:$XML" ) 2>&1 | tee "$LOG"
+    --gtest_filter="$FILTER" --gtest_shuffle --gtest_output="xml:$XML" ) 2>&1 | tee "$LOG"
 BIN_RC=${PIPESTATUS[0]}
 
 # C5 -- the binary's own rc, judged on its own. `| tee` above would otherwise
@@ -242,22 +274,18 @@ if [ "$BIN_RC" -ne 0 ]; then
 fi
 
 # C1/C4 — the summary line must exist and report ran >= 1.
-RAN=$(grep -oP '^\[==========\] \K[0-9]+(?= tests? from .* ran)' "$LOG" | tail -1)
+RAN=$(sed -n -E 's/^\[==========\] ([0-9]+) tests? from .* ran.*/\1/p' "$LOG" | tail -1)   # POSIX sed: BSD grep has no -P
 if [ -z "$RAN" ]; then
     red "[C4] no gtest summary line in $LOG — the suite never reported a run (aborted, crashed, or not a gtest binary)"
 elif [ "$RAN" -lt 1 ]; then
     red "[C1] the suite ran $RAN tests — gtest exits 0 having run NOTHING when a filter matches nothing"
-elif [ "$RAN" -ne "$EXPECTED" ]; then
+elif [ "$RAN" -ne "$TO_RUN" ]; then
     # C2
-    red "[C2] ran $RAN tests, manifest pins $EXPECTED"
-    if [ "$RAN" -lt "$EXPECTED" ]; then
-        echo "         A run smaller than the listing is the FILTER class: check GTEST_FILTER" >&2
-        echo "         (GTEST_FILTER='${GTEST_FILTER:-<unset>}', TESTBRIDGE_TEST_ONLY='${TESTBRIDGE_TEST_ONLY:-<unset>}')" >&2
-    fi
+    red "[C2] ran $RAN tests, $TO_RUN of the $EXPECTED the manifest pins were to run"
 fi
 
 echo "-----------------------------------------------------------------------"
-echo "mode=$MODE  manifest=$MANIFEST  pinned=$EXPECTED  listed=$LISTED  ran=${RAN:-<none>}  binary_rc=$BIN_RC"
+echo "mode=$MODE  manifest=$MANIFEST  pinned=$EXPECTED  listed=$LISTED  to_run=$TO_RUN  ran=${RAN:-<none>}  binary_rc=$BIN_RC"
 if [ "$RED" -ne 0 ]; then
     echo "" >&2
     echo "VERDICT: RED" >&2

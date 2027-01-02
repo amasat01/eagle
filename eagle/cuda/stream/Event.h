@@ -19,6 +19,7 @@ public:
 
     /** @brief Copy constructor */
     Event(Event& other)       = delete;
+    /** @brief Copying is forbidden: an event owns one CUDA event. */
     Event(const Event& other) = delete;
 
     /** @brief Move constructor */
@@ -30,6 +31,7 @@ public:
 
     /** @brief Copy constructor is forbidden */
     Event& operator=(Event& other)       = delete;
+    /** @brief Copy assignment is forbidden: an event owns one CUDA event. */
     Event& operator=(const Event& other) = delete;
 
     /** @brief Move assignment operator*/
@@ -61,7 +63,7 @@ public:
         }
     }
 
-    /** @brief Default constructor */
+    /** @brief Destroy the event if this object owns one. */
     ~Event() { destroy_(); }
 
 protected:

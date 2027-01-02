@@ -5,21 +5,55 @@ C++ quickstart
    :local:
    :depth: 2
 
-For Python see :doc:`quickstart_python`. This page walks through a minimal eagle program: capture a kernel launch into
-a CUDA graph, instantiate a launcher, and replay it.  It mirrors the shipped
-``eagle_demo.cu`` smoke test.
+This page walks through a minimal eagle program in both modes. With CUDA, it captures a kernel
+launch into a CUDA graph, instantiates a launcher and replays it (``eagle_demo.cu``). With no GPU,
+it dispatches a loop through the OpenMP and SIMD host dispatcher (``eagle_demo.cpp``), which runs on
+Linux and macOS.
 
 .. note::
 
-   New to eagle's vocabulary? :doc:`foundations` introduces ``Stream``,
+   New to eagle's vocabulary? :doc:`/content/concepts-and-reference/graphs-host-dispatch-threads` introduces ``Stream``,
    ``Graph``, ``StreamCapturer``, and ``Launcher`` one at a time before this
    page puts them together. This page's code block is a working confirmation
    of that walkthrough, not a first introduction.
 
+A minimal program with no GPU (pure C++)
+----------------------------------------
+
+Install eagle in ``EAGLE_CPP_MODE`` (see :doc:`installation`). ``cpu::Host::launch`` runs the body once
+per sample, ``i.global()`` is the sample index, and a bare call runs on the calling thread (threads
+join in only inside an ``omp parallel`` region of the caller):
+
+.. literalinclude:: ../../../eagle_demo.cpp
+   :language: cpp
+   :start-after: #include <eagle/eagle.h>
+
+Build it with this ``CMakeLists.txt`` (the compiler must support OpenMP) and run it:
+
+.. code-block:: cmake
+
+   cmake_minimum_required(VERSION 3.20)
+   project(eagle_demo LANGUAGES CXX)
+   find_package(eagle CONFIG REQUIRED)
+   add_executable(demo eagle_demo.cpp)
+   target_link_libraries(demo PRIVATE eagle::eagle)
+
+.. code-block:: bash
+
+   cmake -S . -B build -DCMAKE_PREFIX_PATH=${CONDA_PREFIX}
+   cmake --build build
+   ./build/demo
+
+.. code-block:: text
+
+   eagle_demo (C++): OK
+
+``docs/examples/run_examples.sh`` compiles and runs this program with the other host examples.
+
 A minimal capture-and-launch (CUDA)
 -----------------------------------
 
-The four objects below are introduced in full in :doc:`foundations`; in
+The four objects below are introduced in full in :doc:`/content/concepts-and-reference/graphs-host-dispatch-threads`; in
 short, here's what each does in the program that follows:
 
 - ``Stream`` — an RAII wrapper around a ``cudaStream_t``, the ordered queue
@@ -73,8 +107,8 @@ short, here's what each does in the program that follows:
        return 0;
    }
 
-Building the example
---------------------
+Building the CUDA example
+-------------------------
 
 .. code-block:: cmake
 
@@ -82,16 +116,16 @@ Building the example
    add_executable(demo demo.cu)
    target_link_libraries(demo PRIVATE eagle::eagle)
 
-The same source compiles unchanged in ``EAGLE_CPP_MODE`` when written against
-the ``eagle::cpu::Host`` dispatcher instead of the CUDA graph launchers — see
-:doc:`../modules/module_host`.
+This arm needs eagle installed in CUDA mode and a GPU to run; it is shown here and not run by the
+documentation gate. The CUDA graph launchers do not exist in ``EAGLE_CPP_MODE``: there, use the
+``eagle::cpu::Host`` dispatcher as above. See the
+:doc:`API reference </content/concepts-and-reference/cpp-api-reference>`.
 
 Next steps
 ----------
 
-* :doc:`cuda_graphs` — the graph execution model in depth.
-* :doc:`../modules/modules` — a tour of every module.
-* :doc:`../api/api_reference` — the full C++ API.
+* :doc:`/content/concepts-and-reference/graphs-host-dispatch-threads` — the graph execution model in depth.
+* :doc:`API reference </content/concepts-and-reference/cpp-api-reference>` — a tour of every module.
 
 .. seealso::
 

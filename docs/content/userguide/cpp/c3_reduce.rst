@@ -2,7 +2,7 @@ C3 Reduce an array
 ==================
 
     Sum an aether SoA array on the GPU with a multi-level CUDA reduction, or
-    on the CPU with a cache-padded OpenMP one -- same call, same answer.
+    on the CPU with a cache-padded OpenMP one -- the same operator and array, the same answer.
 
 **Time:** ~2 min · **Runs on:** CUDA GPU or CPU (OpenMP) · **You need:** C2
 
@@ -32,8 +32,9 @@ What just happened
 ^^^^^^^^^^^^^^^^^^^
 
 - ``Reduction`` took the same aether array and the same combine operator on
-  both backends; only the class name (``eagle::cuda::Reduction`` vs.
-  ``eagle::cpu::Reduction``) differs between the two source files.
+  both backends. The two source files differ in the call: the CUDA one uploads the
+  array, creates a stream and calls ``eagle::cuda::Reduction::reduceBlocking`` with it;
+  the CPU one calls ``eagle::cpu::Reduction<T, Sum>::reduce`` on the host view of the array.
 - The GPU build reduces in multiple levels (block, then grid); the CPU build
   pads each OpenMP thread's partial sum to its own cache line to avoid false
   sharing -- two different implementations reaching the same ``sum(1..1000)``.
@@ -52,6 +53,6 @@ Next
 C4 -- embedding a compiled plugin in your own C++ program, in
 :doc:`c4_embed_a_kernel` -- the other side of eagle: a binary ABI a C++ host can load
 with no aether headers, no Python, and no code generator at build or run
-time. deeper: :doc:`../cuda_graphs` for the concepts behind capture/replay, and
-the :doc:`../../modules/module_reduce` / :doc:`../../modules/module_host` module
+time. deeper: :doc:`/content/concepts-and-reference/graphs-host-dispatch-threads` for the concepts behind capture/replay, and
+the :doc:`API reference </content/concepts-and-reference/cpp-api-reference>` / :doc:`API reference </content/concepts-and-reference/cpp-api-reference>` module
 guides for the reduction and host APIs.

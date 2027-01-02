@@ -9,11 +9,11 @@ features (``ROWS``), every arm on the kernel the feature is about:
 ``wide_forms``     hawk's wide-value kernels in the thread, team and staged forms, against an opaque NumPy mask and torch
 ``steps_fused``    a fused ``steps=K`` body (K = 1, 8, 32), its jvp, and its vjp fused and as the auto table picks it
 ``control_flow``   a runtime trip count with a 4000 cap: guard, no guard, a ``jump=`` switch, segmented units, against Warp
-``linalg_lane``    per-lane solve + eigh at n = 8 and 32, against cuSOLVER (CuPy) and torch.linalg
+``linalg_sample``    per-sample solve + eigh at n = 8 and 32, against cuSOLVER (CuPy) and torch.linalg
 ``linalg_team``    a team solve at n = 512
 ``contraction``    64 x 64 tables, a shared-axis sum (the thread box shape): box, no box, the GEMM route, against einsum
 ``fft``            batched c2c (1e5 x 1024) against cuFFT
-``lane_set``       10 % active lanes: dense, map, prefix
+``sample_set``       10 % active samples: dense, map, prefix
 ``scatter``        keyed, ordered and OR scatter against ``cupyx.scatter_add`` and ``np.add.at``
 ``sample_sum``     a sum over samples, keyed and as a cell (``hawk.sum(x)``): compensated, ordered, auto, against ``cupy.sum``
 ``mpi_partition``  the C1 ensemble through ``RankPartition`` on 2 GPUs (N = 2e6) against one rank (N = 1e6)
@@ -39,7 +39,6 @@ import json
 import math
 import os
 import pathlib
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -143,14 +142,14 @@ def _sync(ctx):
         cupy.cuda.runtime.deviceSynchronize()
 
 
-def _plan(kernel, ctx, form=None):
-    import eagle.plan
+def _plan(kernel, ctx, form=None, contraction=None):
+    import hawk
 
     cache = os.environ.get("FEATURE_CARD_CACHE") or tempfile.mkdtemp(prefix="feature_cache_")
     if form is not None:
         from hawk.targets.cards import _probe_wide
         return _probe_wide._auto(kernel, ctx.dtype, cache, form)
-    return eagle.plan.auto(kernel, targets=(ctx.target,), scalar_type=ctx.dtype, cache_dir=cache)
+    return hawk.deploy(kernel, targets=(ctx.target,), scalar_type=ctx.dtype, cache_dir=cache, contraction=contraction)
 
 
 def _planes(ctx, ins, outs):
@@ -162,14 +161,14 @@ def _planes(ctx, ins, outs):
     return planes
 
 
-def _bound(kernel, planes, ctx, form=None, **extent):
-    return _plan(kernel, ctx, form).bind(**planes, **extent).launch
+def _bound(kernel, planes, ctx, form=None, contraction=None, **extent):
+    return _plan(kernel, ctx, form, contraction).bind(**planes, **extent).launch
 
 
-def _launcher(kernel, ins, outs, ctx, form=None, **extent):
+def _launcher(kernel, ins, outs, ctx, form=None, contraction=None, **extent):
     """``(run, planes)``: ``kernel`` built for the target and bound; ``run`` launches and waits."""
     planes = _planes(ctx, ins, outs)
-    launch = _bound(kernel, planes, ctx, form, **extent)
+    launch = _bound(kernel, planes, ctx, form, contraction, **extent)
 
     def run():
         launch()
@@ -285,14 +284,10 @@ def setup_steps_fused(ctx):
     if arm in ("vjp_K8_fused", "vjp_K8_auto"):
         by, bc = ints(wk.ROWS, n), ints(n)
         want_x, want_c = w.astype(np.float64).T @ by, bc + by.sum(axis=0)
-        choice = "fused"
         if arm.endswith("auto"):
-            from hawk.ir import steps_class
-
-            props = importlib.import_module("eagle.launch")._device_props(-1) if ctx.target == "cuda" else {}
-            resident = int(props.get("multiProcessorCount", 0)) * int(props.get("maxThreadsPerMultiProcessor", 0))
-            choice = steps_class._choose(ctx.target == "cuda", 2, 8, n, resident)
-            ctx.note = f"steps_reverse auto picks {choice}"
+            raise NotRun("hawk offers no call that states which steps_reverse choice 'auto' makes before a run: the figure is "
+                         "read from Runner.figures() of a recorded run, which this row does not make")
+        choice = "fused"
         outs = {"bar_x": ((wk.W, n), None), "bar_c": ((n,), None)}
         if choice == "fused":
             fused = hawk.Kernel("steps_matvec_vjp_fused", step_vjp(hawk.steps(k1, 8), wrt=("c", "x"), steps_reverse="fused", primal_unit=unit))
@@ -387,7 +382,7 @@ def setup_control_flow(ctx):
     v = rng.uniform(-1.0, 1.0, n)
     head = min(n, 1024)
     want = fk.loop_want(v[:head], steps[:head], k[:head], jump=ctx.arm == "jump")
-    what = "y equals the NumPy loop on the first 1024 lanes"
+    what = "y equals the NumPy loop on the first 1024 samples"
     if ctx.arm in ("guard", "no_guard", "jump"):
         kernel = {"guard": fk.loop_guard, "no_guard": fk.loop_noguard, "jump": fk.loop_jump}[ctx.arm]
         run, planes = _launcher(kernel, {"k": k, "n": steps, "v": v}, {"y": ((n,), None)}, ctx)
@@ -395,18 +390,18 @@ def setup_control_flow(ctx):
     if ctx.target != "cuda":
         raise NotRun("needs a GPU")
     if ctx.arm == "segmented":
-        import eagle
-        from eagle import arrays
+        import hawk
 
-        os.environ["HAWK_CACHE_DIR"] = os.environ.get("FEATURE_CARD_CACHE") or tempfile.mkdtemp(prefix="feature_cache_")
         got = {}
+        plan = hawk.deploy(fk.loop_segmented, targets=("cuda",), scalar_type=ctx.dtype, dispatch="segmented",
+                           cache_dir=os.environ.get("FEATURE_CARD_CACHE") or tempfile.mkdtemp(prefix="feature_cache_"))
 
         def up(a):
-            return arrays.asarray(_np().ascontiguousarray(a), device="cuda:0")
+            return hawk.asarray(_np().ascontiguousarray(a), "cuda:0")
 
         def run():
-            res = eagle.simulate(fk.loop_segmented, max_steps=int(cap), dispatch="segmented", scalar_type=ctx.dtype,
-                                 k=up(k.astype(np.int64)), count=up(steps.astype(np.float64)), v=up(v), c=up(np.zeros(n)))
+            res = hawk.simulate(plan, max_steps=int(cap), k=up(k.astype(np.int64)), count=up(steps.astype(np.float64)),
+                                v=up(v), c=up(np.zeros(n)))
             got["v"] = _get(res.state["v"])
         return run, (lambda: (run() or _close(got["v"][:head], want, ctx.dtype), what))
     wp = _need("warp")
@@ -483,7 +478,7 @@ def _linalg(ctx, n, solve_eigh):
     return _discard(run), (lambda: (_close(run()[:, :, 0].T, want_x, ctx.dtype, 50.0), "x matches NumPy"))
 
 
-def setup_linalg_lane(ctx):
+def setup_linalg_sample(ctx):
     return _linalg(ctx, int(ctx.case[1:]), True)
 
 
@@ -501,10 +496,8 @@ def setup_contraction(ctx):
         run, planes = _launcher(fk.contract, planes_in, {"y": ((fk.ROWS * fk.SAMPLES,), None)}, ctx)
         return run, (lambda: (run() or _close(_get(planes["y"]), want, ctx.dtype), "y equals the NumPy matrix product"))
     if ctx.arm == "gemm":
-        from hawk.emit import policy
-
-        with policy.using(contraction="gemm"):      # the opt-in route: one GEMM into the lane plane
-            run, planes = _launcher(fk.contract, planes_in, {"y": ((fk.ROWS * fk.SAMPLES,), None)}, ctx)
+        # the opt-in route: one GEMM into the sample plane
+        run, planes = _launcher(fk.contract, planes_in, {"y": ((fk.ROWS * fk.SAMPLES,), None)}, ctx, contraction="gemm")
         return run, (lambda: (run() or _close(_get(planes["y"]), want, ctx.dtype), "y equals the NumPy matrix product"))
     if ctx.target != "cuda":
         raise NotRun("needs a GPU")
@@ -526,21 +519,18 @@ def setup_fft(ctx):
     if ctx.target != "cuda":
         raise NotRun("needs a GPU")
     if ctx.arm == "fft":
-        import eagle
-        import eagle.fft as F
-        from eagle import arrays
+        import hawk
 
-        out = arrays.zeros((count, n, 2), "float64", "cuda:0")
-        graph = eagle.Graph().add_node(F.c2c(arrays.asarray(pairs, "float64", "cuda:0"), out, (1,), forward=True)).build()
+        plane, made = hawk.asarray(pairs, "cuda:0"), {}
 
         def run():
-            graph.launch()
+            made["out"] = hawk.fft.c2c(plane, axes=(1,))
             _sync(ctx)
 
         def check():
             run()
-            got = _get(out)[:8]
-            return bool(np.abs(got[..., 0] + 1j * got[..., 1] - want).max() < 1e-9 * n), "eagle.fft equals numpy.fft on 8 rows"
+            got = hawk.to_numpy(made["out"])[:8]
+            return bool(np.abs(got[..., 0] + 1j * got[..., 1] - want).max() < 1e-9 * n), "hawk.fft equals numpy.fft on 8 rows"
         return run, check
     cp = _need("cupy")
     z = cp.asarray(pairs.view(np.complex128)[..., 0])
@@ -552,7 +542,7 @@ def setup_fft(ctx):
     return run, (lambda: (run() or bool(np.abs(out["y"][:8].get() - want).max() < 1e-9 * n), "cupy.fft equals numpy.fft on 8 rows"))
 
 
-def setup_lane_set(ctx):
+def setup_sample_set(ctx):
     np, fk = _np(), _kernels()
     n = ctx.n
     live = max(1, n // 10)
@@ -573,7 +563,7 @@ def setup_lane_set(ctx):
         run()
         y, rest = _get(planes["y"]), np.ones(n, bool)
         rest[ids] = False
-        return bool(np.allclose(y[ids], want[ids], rtol=1e-12, atol=1e-12) and not y[rest].any()), "live lanes equal the NumPy body; the rest are untouched"
+        return bool(np.allclose(y[ids], want[ids], rtol=1e-12, atol=1e-12) and not y[rest].any()), "live samples equal the NumPy body; the rest are untouched"
     return run, check
 
 
@@ -670,7 +660,7 @@ def _persist_arm(pc, n, inp):
 
 
 def setup_mpi_partition(ctx):
-    """The one-rank arm: the C1 ensemble (float64, spread) at N / 2 on one GPU; the two-rank arm is ``_mpi_worker``."""
+    """The one-rank arm: the C1 ensemble (float64, spread) at N / 2 on one GPU; the two-rank arm is refused (see :func:`_mpi`)."""
     if ctx.arm != "one_rank":
         raise NotRun("run by the parent under mpirun")
     if ctx.target != "cuda":
@@ -697,7 +687,7 @@ ROWS = {
     "control_flow": dict(setup=setup_control_flow, cases={"all": (1_000_000, 4096)}, dtypes=(F64,), ref="guard",
                          arms=("guard", "no_guard", "jump", "segmented", "warp"), host=("guard", "no_guard", "jump"),
                          baseline="Warp per-thread loop"),
-    "linalg_lane": dict(setup=setup_linalg_lane, cases={"n8": (131072, 250), "n32": (8192, 250)}, dtypes=(F64, F32), ref="hawk",
+    "linalg_sample": dict(setup=setup_linalg_sample, cases={"n8": (131072, 250), "n32": (8192, 250)}, dtypes=(F64, F32), ref="hawk",
                         arms=("hawk", "cupy", "torch"), host=("hawk", "torch"), baseline="cuSOLVER batched (CuPy); torch.linalg"),
     "linalg_team": dict(setup=setup_linalg_team, cases={"n512": (16, 2)}, dtypes=(F64,), ref="team",
                         arms=("team", "cupy", "torch"), host=(), baseline="CuPy; torch.linalg"),
@@ -705,7 +695,7 @@ ROWS = {
                         arms=("box", "no_box", "gemm", "einsum"), host=("box", "no_box", "gemm"), baseline="cupy.einsum"),
     "fft": dict(setup=setup_fft, cases={"all": (100_000, 64)}, dtypes=(F64,), ref="fft", arms=("fft", "cupy_fft"), host=(),
                 baseline="cupy.fft (cuFFT)"),
-    "lane_set": dict(setup=setup_lane_set, cases={"all": (1 << 22, 4096)}, dtypes=(F64,), ref="dense", arms=("dense", "map", "prefix"),
+    "sample_set": dict(setup=setup_sample_set, cases={"all": (1 << 22, 4096)}, dtypes=(F64,), ref="dense", arms=("dense", "map", "prefix"),
                      host=(), baseline="none: ratio to dense"),
     "scatter": dict(setup=setup_scatter, cases={"all": (1 << 22, 4096)}, dtypes=(F64,), ref="keyed",
                     arms=("keyed", "ordered", "or", "cupyx_scatter_add", "np_add_at"), host=("keyed", "ordered", "or", "np_add_at"),
@@ -865,72 +855,21 @@ def _run_arm_process(row, case, dtype, arm, smoke):
 
 
 def _mpi(smoke):
-    """The two-rank arm under mpirun (a fresh process pair), the one-rank arm as any other arm; both are saved as parts."""
+    """The saved parts of the two arms, and for an arm with none the reason it did not run."""
     n = 8192 if smoke else 2_000_000
     key = lambda arm: f"mpi_partition_all_{F64}_{arm}" + ("_smoke" if smoke else "")
     rec = {a: cc.part_load(_PARTS, key(a), keep_failed=_ASSEMBLE) for a in ROWS["mpi_partition"]["arms"]}
     if None not in rec.values():
         return rec, n
-    why = None
     if _ASSEMBLE or cc.deadline_passed():
         why = cc.SESSION_LIMIT.removeprefix("not_run: ")
     elif _gpu_count() < 2:
         why = f"needs 2 GPUs (this machine has {_gpu_count()}); a Kaggle T4 x2 row"
-    elif not shutil.which("mpirun"):
-        why = "mpirun not found"
-    elif not _installed("eagle._mpi"):
-        why = "this eagle build has no rank structure (eagle._mpi; -DEAGLE_PYTHON_MPI)"
-    if why:
-        return {a: r or {"status": f"not_run: {why}"} for a, r in rec.items()}, n
-    if rec["two_ranks"] is None:
-        done = subprocess.run(["mpirun", "--allow-run-as-root", "-n", "2", sys.executable, __file__, "--mpi-worker", str(n)]
-                              + (["--smoke"] if smoke else []), capture_output=True, text=True, timeout=PROCESS_TIMEOUT_S)
-        if done.returncode:
-            said = [ln.strip() for ln in (done.stderr + done.stdout).splitlines() if ln.strip().strip("-")]
-            rec["two_ranks"] = {"status": f"failed: the two-rank run failed (rc {done.returncode}): {(said or ['no output'])[-1][:160]}"}
-        else:
-            rec["two_ranks"] = json.loads(done.stdout.strip().splitlines()[-1])
-        cc.part_save(_PARTS, key("two_ranks"), rec["two_ranks"])
-    if rec["one_rank"] is None:
-        rec["one_rank"] = run_arm("mpi_partition", "all", F64, "one_rank", smoke)
-    return rec, n
+    else:
+        why = ("hawk offers no rank partition and no allgather of a plane (a rank's slice of the samples, the planes folded "
+               "back across ranks); the two-rank arm waits for such a call")
+    return {a: r or {"status": f"not_run: {why}"} for a, r in rec.items()}, n
 
-
-def _mpi_worker(n, smoke):
-    """Rank body: the C1 ensemble (float64) of ``n`` samples cut across the ranks by ``RankPartition.local``, each
-    rank on its own GPU, the planes folded back by ``allgather_plane``: the record of the timed rounds on rank 0."""
-    import ctypes
-
-    import numpy as np
-    import cupy as cp
-    import eagle.exec as eexec
-
-    rank, size = eexec.RankPartition.world()
-    cp.cuda.Device(rank % cp.cuda.runtime.getDeviceCount()).use()
-    pc = _perf_card()
-    whole = eexec.Partition(0, n, n)
-    mine = eexec.RankPartition.local(whole)
-    inp = {k: v for k, v in pc._inputs(n).items() if hasattr(v, "__len__")}
-    local = {k: v[mine.base: mine.base + mine.count] for k, v in inp.items()}
-    run, download = _persist_arm(pc, mine.count, local)
-    full = {k: np.zeros(n) for k in pc.STATE_NAMES}
-
-    def fold():
-        run()
-        out = download()
-        for k in full:
-            full[k][mine.base: mine.base + mine.count] = out[k]
-            eexec.RankPartition.allgather_plane(full[k].ctypes.data_as(ctypes.c_void_p).value, whole)
-    fold()
-    times = []
-    while len(times) < (1 if smoke else MAX_ROUNDS):
-        t0 = time.perf_counter()
-        fold()
-        times.append(time.perf_counter() - t0)
-    ok = bool(all(np.isfinite(full[k]).all() for k in full))
-    if rank == 0:
-        print(json.dumps({"status": "ok" if ok else "failed: value check", "n": n, "wall_s": {**cc.median_iqr(times), "rounds": len(times)},
-                          "sm_mhz": None, "checks": {"every folded plane is finite": ok}}))
 
 
 # --------------------------------------------------------------------------- #
@@ -974,7 +913,6 @@ def main(argv=None):
     ap.add_argument("--out-dir", type=pathlib.Path, default=HERE)
     ap.add_argument("--rows", nargs="+", choices=list(ROWS), default=list(ROWS))
     ap.add_argument("--arm", nargs=4, metavar=("ROW", "CASE", "DTYPE", "ARM"), help=argparse.SUPPRESS)
-    ap.add_argument("--mpi-worker", metavar="N", help=argparse.SUPPRESS)
     ap.add_argument("--assemble", action="store_true",
                     help="run nothing: write the card from the saved parts (--parts), a missing arm reads not_run: step time limit")
     ap.add_argument("--parts", type=pathlib.Path,
@@ -986,11 +924,8 @@ def main(argv=None):
     args = ap.parse_args(argv)
     global _PARTS, _ASSEMBLE
     _PARTS, _ASSEMBLE = args.parts, args.assemble
-    if args.reference and not (args.mpi_worker or args.arm):
+    if args.reference and not args.arm:
         cc.set_reference(args.reference, args.parts, cc.device_facts()[0]["name"])
-    if args.mpi_worker:
-        _mpi_worker(int(args.mpi_worker), args.smoke)
-        return 0
     if args.arm:
         return child(*args.arm, args.smoke)
     if args.smoke and args.out_dir == HERE:

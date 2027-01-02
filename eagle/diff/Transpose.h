@@ -44,22 +44,33 @@ using graph::gidx;
  *  flow into its vjp). Plane names are keys that are unique in the graph: two
  *  nodes touching the same memory use the same key. */
 struct NodeVjp {
+    /** @brief Id of the forward node. */
     gidx node = 0;
+    /** @brief Names of the planes the node's vjp reads. */
     std::vector<std::string> reads;
+    /** @brief Names of the planes the node writes. */
     std::vector<std::string> writes;
 };
 
 /** @brief Copy forward plane @c plane just before forward node @c node runs. */
 struct Snapshot {
+    /** @brief Id of the forward node. */
     gidx node = 0;
+    /** @brief Name of the plane to copy. */
     std::string plane;
 };
 
 /** @brief Reverse node @c target sums the adjoints of @c plane produced by
  *  @c sources, elementwise, in exactly this order. */
 struct Join {
+    /** @brief Id of the reverse node that sums. */
     gidx target = 0;
+    /** @brief Name of the plane whose adjoints are summed. */
     std::string plane;
+    /**
+     * @brief Reverse nodes producing the adjoints, in summing order; kSeed
+     *        stands for the caller's seed.
+     */
     std::vector<gidx> sources;
 };
 
@@ -77,7 +88,9 @@ struct ReversePlan {
     graph::Description reversed;
     /** @brief Per reverse node, the forward node it reverses; -1 for a join. */
     std::vector<gidx> forward;
+    /** @brief The sums of adjoints the reverse performs. */
     std::vector<Join> joins;
+    /** @brief The copies of forward planes the reverse takes. */
     std::vector<Snapshot> snapshots;
     /** @brief Per reverse node, per @c NodeVjp::writes entry: the reverse node
      *  whose adjoint it consumes, @c kSeed or @c kZero. Empty for a join. */
@@ -264,7 +277,9 @@ inline void orderedSum(T* dst, const std::vector<const T*>& src, std::ptrdiff_t 
 {
     if (src.empty())
         throw std::invalid_argument("orderedSum: no sources");
+#ifdef _OPENMP
 #pragma omp parallel for schedule(static)
+#endif
     for (std::ptrdiff_t i = 0; i < n; ++i) {
         T acc = src[0][i];
         for (std::size_t k = 1; k < src.size(); ++k)

@@ -79,6 +79,7 @@ concept NativeNode
  */
 class Graph {
 public:
+    /** @brief An empty graph with no nodes. */
     Graph() = default;
 
     /** @brief Add a host-native primitive (reduce / scan / filtering / custom)
@@ -150,12 +151,17 @@ public:
     /** @brief The graph's scratch arena; a node resolves its reserved handles
      *  through it inside ``runHost``. */
     ScratchArena& scratchArena() { return arena_; }
+    /** @brief The scratch arena of the graph, read-only. */
     const ScratchArena& scratchArena() const { return arena_; }
 
     /** @brief Per-sample working-set hint (bytes) nodes pass to
      *  ``Host::launch`` for cross-node L2 residency. ``0`` uses the
      *  compile-time default tile size. */
     idx_t bytesPerSample() const { return bytesPerSample_; }
+    /**
+     * @brief Sets the per-sample working-set hint in bytes (see
+     *        bytesPerSample) and returns the graph.
+     */
     Graph& setBytesPerSample(idx_t bytes)
     {
         bytesPerSample_ = bytes;

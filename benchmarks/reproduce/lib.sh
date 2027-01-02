@@ -12,6 +12,8 @@ REPRO_DRY_RUN=${REPRO_DRY_RUN:-0}
 
 log() { printf '[repro] %s\n' "$*" >&2; }
 die() { printf '[repro] ERROR: %s\n' "$*" >&2; exit 1; }
+# the kit's scripts keep tables in associative arrays: bash 4 or newer (macOS ships 3.2 as /bin/bash)
+[ "${BASH_VERSINFO[0]}" -ge 4 ] || die "bash ${BASH_VERSION} is too old: these scripts need bash 4 or newer"
 
 # run CMD...: print the command; execute it unless this is a dry run.
 run() {
@@ -52,7 +54,7 @@ detect_target() {
 checkout_root() {
   local here; here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
   local root; root=$(cd "$here/../../.." && pwd)
-  if [[ -d $root/eagle/python && -d $root/aether && -d $root/hawk && -d $root/raptor ]]; then
+  if [[ -d $root/eagle/eagle && -d $root/aether && -d $root/hawk && -d $root/raptor ]]; then
     echo "$root"
   fi
 }

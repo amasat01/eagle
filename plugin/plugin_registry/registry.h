@@ -57,40 +57,57 @@ namespace eagle {
 namespace cuda {
 using namespace eagle::plugin;
 
-// A bound vector buffer: device pointer + sample count N (built into a GRef).
+/// A bound vector buffer: device pointer + sample count N (built into a GRef).
 struct VecBinding {
+    /// Device pointer to the buffer.
     double* data = nullptr;
+    /// Number of samples in the buffer, as passed to bind_vector.
     std::uint32_t n = 0;
 };
 
-// A bound matrix buffer: device pointer + sample count N + the caller's asserted
-// (rows, cols). A matrix binds through the SAME GRef mirror as a vector (a matrix
-// GRef is a width-R*C vector GRef, dim = r*C + c, sample-fastest) — (rows, cols) is
-// carried here purely so ``inject()`` can validate it against the sidecar's declared
-// shape before launch (the device mirror of ``host_registry.h``'s ``MB``).
+/// A bound matrix buffer: device pointer + sample count N + the caller's asserted
+/// (rows, cols). A matrix binds through the SAME GRef mirror as a vector (a matrix
+/// GRef is a width-R*C vector GRef, dim = r*C + c, sample-fastest) — (rows, cols) is
+/// carried here purely so ``inject()`` can validate it against the sidecar's declared
+/// shape before launch (the device mirror of ``host_registry.h``'s ``MB``).
 struct MatBinding {
+    /// Device pointer to the flat (rows * cols, N) buffer.
     double* data = nullptr;
+    /// Number of samples in the buffer, as passed to bind_matrix.
     std::uint32_t n = 0;
+    /// Rows the caller asserts the matrix has.
     int rows = 0;
+    /// Columns the caller asserts the matrix has.
     int cols = 0;
 };
 
+/// The device plugin registry: loads the plugins a manifest lists, one CUDA module
+/// each, binds buffers and uniforms by name, and launches them over a sample range
+/// or partition. It owns the consolidated-table device memory, so it is move-only.
+/// A current CUDA context must be set before loading.
 class PluginRegistry {
 public:
+    /** @brief One loaded plugin: its module, entry points and binding state. */
     struct Plugin {
+        /// Plugin id of the manifest entry.
         std::string id;
         CUmodule module = nullptr;
+        /// Kernel function resolved from the sidecar's kernel name.
         CUfunction fn = nullptr;
+        /// The plugin's parsed sidecar.
         Sidecar sidecar;
+        /// Whether the plugin launches; set from the manifest entry and
+        /// changeable per plugin.
         bool enabled = true;
         // Which generation of the binary ABI this artifact speaks (1 or 2), from
         // its own sidecar tag. It DISPATCHES the launch: a v2 kernel takes the
         // int64 partition triple after its role args, a v1 one takes nothing and
         // may only ever be launched whole-view.
+        /// Binary-ABI generation (1 or 2) read from the sidecar's tag.
         int abi_version = 1;
     };
 
-    // One plugin's packed by-value arguments, in ``arg_spec`` order.
+    /** @brief One plugin's packed by-value arguments, in ``arg_spec`` order. */
     //
     // The per-kind vectors are STORAGE (reserved, never resized, so the addresses
     // in ``params`` stay valid); ``params`` is what a launch hands the driver. It
@@ -98,23 +115,41 @@ public:
     // SAME args over several partitions — moving a std::vector moves its buffer,
     // so the interior pointers survive the move.
     struct PackedArgs {
+        /// (W, N) views for the out, vec_in, mat_in and vector or matrix
+        /// mutable arguments.
         std::vector<GRefMirror> grefs;
+        /// Flat handles for the per-sample, terminated, lookup, wide and
+        /// accumulate arguments and scalar mutables.
         std::vector<ScalarHandle> handles;
+        /// By-value float uniforms.
         std::vector<double> scalars;
+        /// By-value integer uniforms.
         std::vector<UniformInt> ints;
+        /// Sample count values for the nsamples arguments.
         std::vector<unsigned> counts;
+        /// Address of each argument in arg_spec order, as handed to the driver.
         std::vector<void*> params;
+        /// Device address of the finished-sample counter; 0 when the kernel has
+        /// none.
         CUdeviceptr finished = 0;   // the registry's finished_count cell (0: the kernel has none)
     };
 
     // Owns consolidated-table device memory, so the registry is move-only: a copy
     // would alias (and then double-free) those allocations. A defaulted move
     // empties the source's table map, so the moved-from destructor frees nothing.
+    /// Constructs an empty registry with no plugin and no binding.
     PluginRegistry() = default;
+    /// Deleted: the registry owns device memory and is move-only.
     PluginRegistry(const PluginRegistry&) = delete;
+    /// Deleted: the registry owns device memory and is move-only.
     PluginRegistry& operator=(const PluginRegistry&) = delete;
+    /// Move-constructs, taking over the plugins, bindings and tables of the
+    /// source.
     PluginRegistry(PluginRegistry&&) = default;
+    /// Move-assigns, taking over the plugins, bindings and tables of the
+    /// source.
     PluginRegistry& operator=(PluginRegistry&&) = default;
+    /// Frees the device memory of every consolidated table.
     ~PluginRegistry() { for (auto& kv : tables_) cuMemFree(kv.second.dptr); }
 
     // Load every plugin in the manifest — one CUmodule each — resolving the fixed
@@ -124,6 +159,8 @@ public:
     // Exactly `add_plugin` on a fresh registry: the gate order, the messages and
     // the append order are ONE implementation (v0.2.3), so the whole-manifest
     // door and the merging door cannot drift apart.
+    /// Builds a registry from the manifest at the given path; the same as
+    /// add_plugin on an empty registry.
     static PluginRegistry from_manifest(const std::string& manifest_path) {
         PluginRegistry reg;
         reg.add_plugin(manifest_path);
@@ -159,6 +196,10 @@ public:
     // staged in a local vector and spliced in only after the last one has loaded,
     // so a manifest whose third artifact is missing does not leave two plugins
     // half-merged.
+    /// Appends the plugins of the manifest at the given path after those
+    /// already held. A failure while loading a plugin leaves the registry as it
+    /// was; a failure of the finished-counter allocation after the append does
+    /// not undo the append.
     void add_plugin(const std::string& manifest_path) {
         const Manifest m = parse_manifest(manifest_path);
         // Reject a manifest built against a different binary ABI (GRef/HandleT POD
@@ -271,7 +312,7 @@ public:
                     "'float32'. Launch it through eagle's Python/torch "
                     "device path (eagle.LoadedVector / eagle.LoadedPure), "
                     "which supports float32");
-            // banded: planes are 8-byte cells of eagle dtype code 13 (eagle::array::DType::Banded); the binding
+            // banded: planes are 8-byte cells of eagle dtype code 13 (eagle::array::DType::Emulated); the binding
             // surface (double* of 8-byte words, by-value 8-byte uniforms) is byte-compatible, so a banded artifact
             // loads and launches through it unmodified
             // (tests/test_PluginRegistryDtype.cu, PluginRegistryDtypeTest.BandedLoadsAndLaunches).
@@ -293,6 +334,8 @@ public:
 
     // The finished-sample counter's current value (0 when no plugin names it): a blocking
     // device-to-host read, so call it after the stream that ran the kernels has synchronized.
+    /// Current value of the finished-sample counter, read from the device; 0
+    /// when no plugin names it.
     std::uint32_t finished_count() const {
         auto it = tables_.find(kFinishedCounter);
         if (it == tables_.end()) return 0;
@@ -312,6 +355,8 @@ public:
     // bundle off, that one on". Out of range THROWS, like `inject_plugin` and
     // unlike the total `will_launch` query: naming a plugin that does not exist
     // is a caller defect, not a no-op.
+    /// Turns the plugin at `index` on or off; throws std::out_of_range for an
+    /// index past the end.
     void set_plugin_enabled(std::size_t index, bool on) {
         if (index >= plugins_.size())
             throw std::out_of_range("plugin index " + std::to_string(index) +
@@ -321,13 +366,19 @@ public:
     }
 
     // --- the global runtime flag that gates the whole opening ------------------
+    /// Sets the global flag that gates the whole opening; when off, nothing
+    /// launches.
     void set_enabled(bool on) { enabled_ = on; }
+    /// Returns the global flag, true by default.
     bool enabled() const { return enabled_; }
 
+    /// Number of plugins loaded, enabled or not.
     std::size_t size() const { return plugins_.size(); }
 
     // How many plugins would actually launch: the global flag AND each plugin's
     // own manifest enable. This is the node count the opening contributes.
+    /// Number of plugins that would launch: the global flag and each plugin's
+    /// own enable.
     int active() const {
         if (!enabled_) return 0;
         int k = 0;
@@ -338,6 +389,8 @@ public:
     // --- name-based binding of PRE-ALLOCATED device memory (no allocation) -----
     // Names match the sidecar arg_spec: "out"/"position"/"velocity" (vectors),
     // "mass"/"area"/"cr"/"cd"/"terminated" (handles), "mu"/... (uniforms).
+    /// Binds the device buffer `data` of `n` samples to `name`; the registry
+    /// only references it.
     void bind_vector(const std::string& name, double* data, std::uint32_t n) {
         vec_[name] = VecBinding{data, n};
     }
@@ -347,14 +400,23 @@ public:
     // caller's asserted ``(rows, cols)``. Validated against the sidecar's declared
     // ``(R, C)`` at ``inject`` time (loud throw on mismatch) — the device mirror of
     // ``host_registry.h``'s ``bind_matrix`` / ``checked_matrix_gref_``.
+    /// Binds a matrix buffer, checked against the sidecar at inject time.
+    /// @param name Argument name the matrix is bound by.
+    /// @param data Device pointer to the flat (rows * cols, n) buffer.
+    /// @param n Number of samples.
+    /// @param rows Rows the caller asserts the matrix has.
+    /// @param cols Columns the caller asserts the matrix has.
     void bind_matrix(const std::string& name, double* data, std::uint32_t n,
                       int rows, int cols) {
         mat_[name] = MatBinding{data, n, rows, cols};
     }
+    /// Binds the device pointer `ptr` to `name` as a flat handle.
     void bind_handle(const std::string& name, void* ptr) { handle_[name] = ptr; }
     // Bind a float64 ``uniform`` by name — the kernel's ``AETHER_GRID_CONSTANT() Real p_<name>``
     // by-value parameter slot. Re-binding the same name overwrites (unchanged); binding
     // a name already bound as int64 is refused (uniform_binding.h names the reason).
+    /// Binds a float64 uniform `name`; refused when the name is already bound
+    /// as an int uniform.
     void bind_uniform(const std::string& name, double value) {
         check_uniform_kind_free(UniformKind::Real, uniform_.count(name) != 0,
                                 uniform_int_.count(name) != 0, name, "plugin registry");
@@ -365,6 +427,8 @@ public:
     //  (the code generator's spellings), so the parameter slot is ``AETHER_GRID_CONSTANT() Int
     // p_<name>`` and this packs the matching 8 signed bytes. Same name-keyed map
     // discipline as ``bind_uniform``, and the same one-type-per-name refusal.
+    /// Binds an int64 uniform `name`; refused when the name is already bound as
+    /// a float uniform.
     void bind_uniform_int(const std::string& name, UniformInt value) {
         check_uniform_kind_free(UniformKind::Int, uniform_.count(name) != 0,
                                 uniform_int_.count(name) != 0, name, "plugin registry");
@@ -377,6 +441,9 @@ public:
     // host opens its stream capture; the table is then immutable for the run.
     // Re-consolidating the same name replaces the prior allocation. ``count`` is
     // the flat element count (== prod(shape)); the table is read as ``handle[k]``.
+    /// Copies `count` doubles from `host` into registry-owned device memory as
+    /// the lookup table `name`, replacing any earlier table of that name.
+    /// Throws when the table budget would be exceeded.
     void consolidate(const std::string& name, const double* host, std::size_t count) {
         if (name == kFinishedCounter)
             throw std::runtime_error("lookup '" + name + "' is allocated and bound by the "
@@ -410,7 +477,10 @@ public:
     }
 
     // Optional ceiling (bytes) on total consolidated-table memory; 0 = unbounded.
+    /// Sets the ceiling in bytes on consolidated-table memory; 0 means
+    /// unbounded.
     void set_table_budget(std::size_t bytes) { budget_ = bytes; }
+    /// Total bytes held by the consolidated tables.
     std::size_t table_bytes() const {
         std::size_t t = 0; for (const auto& kv : tables_) t += kv.second.bytes;
         return t;
@@ -421,6 +491,8 @@ public:
     // Tables share ONE global name namespace, so two plugins declaring the same
     // name with DIFFERENT element counts is a hard error (it would otherwise bind
     // both to one undersized allocation -> a silent out-of-bounds device read).
+    /// The distinct lookup tables the enabled plugins declare, by name. Throws
+    /// when two declare one name with different element counts.
     std::vector<BufferInfo> declared_tables() const {
         std::vector<BufferInfo> out;
         std::map<std::string, std::size_t> seen;   // name -> flat element count
@@ -449,6 +521,8 @@ public:
     // per-plugin stable storage, and launch on `stream`. If `stream` is being
     // captured the launch is recorded as a graph node; otherwise it runs eagerly.
     // Returns the number of kernels launched (0 when the flag is off).
+    /// Launches every enabled plugin on `stream` over `n` samples with block
+    /// size `block`; returns how many launched.
     int inject(CUstream stream, int n, int block = 256) {
         return inject_partition(stream, eagle::exec::Partition::whole(n), block);
     }
@@ -478,6 +552,8 @@ public:
     // the global flag AND this plugin's own manifest enable. Total (an
     // out-of-range index is simply "no"), because this is the QUERY a caller
     // walking 0..size()-1 uses to decide whether to open a capture at all.
+    /// Whether the plugin at `index` would launch; false for an index past the
+    /// end.
     bool will_launch(std::size_t index) const {
         return enabled_ && index < plugins_.size() && plugins_[index].enabled;
     }
@@ -497,6 +573,13 @@ public:
     // order is still the caller's to walk. Out of range THROWS (unlike the
     // total `will_launch` query): a launch aimed at a plugin that does not
     // exist is a caller defect, not a "nothing to do".
+    /// Launches only one plugin; returns 1 if it launched, 0 if the global flag
+    /// or the plugin is off. Throws std::out_of_range for an index past the
+    /// end.
+    /// @param stream Stream to launch on.
+    /// @param index Position of the plugin in registry order.
+    /// @param n Number of samples.
+    /// @param block Block size of the launch.
     int inject_plugin(CUstream stream, std::size_t index, int n, int block = 256) {
         if (index >= plugins_.size())
             throw std::out_of_range("plugin index " + std::to_string(index) +
