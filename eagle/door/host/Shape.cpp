@@ -152,7 +152,7 @@ std::string GraphShape::fork_end() {
                         reason = "eg_record_fork_end: a " + std::string(graph::kindName(kind)) + " race between node " + std::to_string(i) + " (" +
                                  ni.label + ") slot '" + ni.uses[static_cast<std::size_t>(ua)].name + "' and node " + std::to_string(j) + " (" +
                                  nj.label + ") slot '" + nj.uses[static_cast<std::size_t>(ub)].name + "' of different branches: give the branches " +
-                                 "disjoint planes or order them with eg_record_wait";
+                                 "disjoint arrays or order them with eg_record_wait";
                     });
                     if (!reason.empty()) return reason;
                 }
